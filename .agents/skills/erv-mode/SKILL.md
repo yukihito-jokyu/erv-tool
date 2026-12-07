@@ -92,7 +92,7 @@ pstack の poteto-mode の考え方を、このプロジェクト向けに作り
 
 **聞かずに進める**：戻せる作業は全部。issue・枝・コミット・push・PR の作成、issue と PR へのコメント、作業役の起動。[見直す](playbooks/review.md) の条件を満たした PR の develop への merge と、次の issue への移り。
 
-**必ず止まって聞く**：戻せない操作。共有の枝への force-push、配備、データの削除、main への merge、外の人への連絡。AGENTS.md が人の承認を求めるもの（外の部品を足す、`minimumReleaseAgeExclude` に例外を足す）も同じく止まる。
+**必ず止まって聞く**：戻せない操作。共有の枝への force-push、配備、データの削除、main への merge、外の人への連絡。AGENTS.md が人の承認を求めるもの（外の部品を足す）も同じく止まる。
 
 **人が言ったら続ける**：「止まらずに」「寝るので」「終わるまで」と言われたら、止まる操作に当たるまで続ける。
 
