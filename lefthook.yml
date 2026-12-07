@@ -1,0 +1,17 @@
+glob_matcher: doublestar
+
+pre-commit:
+  parallel: true
+  commands:
+    format-nix:
+      glob: "**/*.nix"
+      run: nixfmt --check {staged_files}
+    format-go:
+      glob: "**/*.go"
+      run: golangci-lint fmt --diff {staged_files}
+    lint-go:
+      glob: "**/*.go"
+      run: golangci-lint run ./...
+    lint-workflows:
+      glob: ".github/**/*.{yml,yaml}"
+      run: uv run --locked --script .gha/gha.py check
