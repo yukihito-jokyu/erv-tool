@@ -1,4 +1,4 @@
-# プルリクエストと develop への push で、整形と lint の合否と、全ジョブ・全ステップの処理時間を PR に出す
+# プルリクエストと develop への push で、整形・lint・テストの合否と、全ジョブ・全ステップの処理時間を PR に出す
 name: ci
 on:
   pull_request:
@@ -13,7 +13,7 @@ defaults:
   run:
     shell: bash
 jobs:
-  lint:
+  check:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -31,7 +31,7 @@ jobs:
         run: nix develop .#ci -c task check
   report:
     needs:
-      - lint
+      - check
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
