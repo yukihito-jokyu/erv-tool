@@ -1,0 +1,32 @@
+version: "3"
+
+tasks:
+  fmt:
+    desc: 整形する（Nix・Go）
+    cmds:
+      - nix fmt
+      - golangci-lint fmt
+
+  fmt:check:
+    desc: 整形の崩れがないか確かめる
+    cmds:
+      - nix fmt -- --ci
+      - golangci-lint fmt --diff
+
+  lint:
+    desc: lint を動かす（Go・ワークフロー）
+    cmds:
+      # Go の包みが無いうちは golangci-lint が「対象なし」で落ちるので飛ばす。最初のコードが入ったら効く
+      - if [ -n "$(go list -e ./... 2>/dev/null)" ]; then golangci-lint run ./...; else echo "Go の包みが無いので Go の lint を飛ばす"; fi
+      - uv run --locked --script .gha/gha.py check
+
+  test:
+    desc: Go のテストを流す
+    # go list に -e を付ける。付けないと1つの包みの誤りで一覧が空になり、go test が何も見ずに成功してしまう
+    # Go の包みが無いうちは go test が落ちるので飛ばす
+    cmds:
+      - pkgs="$(go list -e ./... 2>/dev/null)"; if [ -n "$pkgs" ]; then go test -race $pkgs; else echo "Go の包みが無いので Go のテストを飛ばす"; fi
+
+  check:
+    desc: 検証一式（完了前に必須）
+    deps: [fmt:check, lint, test]
