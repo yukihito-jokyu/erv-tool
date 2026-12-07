@@ -1,0 +1,69 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":dependencyDashboard",
+    "schedule:monthly"
+  ],
+  "timezone": "Asia/Tokyo",
+  "prConcurrentLimit": 5,
+  "labels": [
+    "dependencies"
+  ],
+  "automerge": false,
+  "minimumReleaseAge": "7 days",
+  "ignorePaths": [
+    ".gha/**"
+  ],
+  "nix": {
+    "enabled": true
+  },
+  "github-actions": {
+    "enabled": false
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": [
+      "dependencies",
+      "security"
+    ],
+    "minimumReleaseAge": null,
+    "schedule": []
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "extends": [
+      "schedule:monthly"
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "Nix の小さな更新をまとめる",
+      "matchManagers": [
+        "nix"
+      ],
+      "matchUpdateTypes": [
+        "digest",
+        "lockFileMaintenance",
+        "minor",
+        "patch",
+        "pin"
+      ],
+      "groupName": "Nix dependencies"
+    },
+    {
+      "description": "Go の小さな更新をまとめる",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchUpdateTypes": [
+        "digest",
+        "lockFileMaintenance",
+        "minor",
+        "patch",
+        "pin"
+      ],
+      "groupName": "Go dependencies"
+    }
+  ]
+}
