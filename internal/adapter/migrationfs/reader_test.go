@@ -24,6 +24,7 @@ func TestReaderReadWholeFileAsOneStatement(t *testing.T) {
 	}{
 		{name: "Flyway", reader: NewFlywayReader(), file: "V1__a.sql"},
 		{name: "golang-migrate", reader: NewGolangMigrateReader(), file: "1_a.up.sql"},
+		{name: "Prisma", reader: NewPrismaReader(), file: "20240101000000_a/migration.sql"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

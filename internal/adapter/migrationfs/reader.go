@@ -1,4 +1,4 @@
-// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate・goose・Liquibase）ごとの決まりで読む。
+// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate・goose・Liquibase・Prisma）ごとの決まりで読む。
 package migrationfs
 
 import (
@@ -25,6 +25,9 @@ var ErrUnreadable = errors.New("migration: cannot read")
 // ErrNotRegularFile は、読む候補の名前のものが普通のファイルでない（FIFO など）ことを表す。
 var ErrNotRegularFile = errors.New("migration: not a regular file")
 
+// ErrVersionDirLink は、版のフォルダ（Prisma の migrations/<名前>）がシンボリックリンクであることを表す。
+var ErrVersionDirLink = errors.New("migration: a version folder must not be a symbolic link")
+
 var _ usecase.MigrationReader = (*Reader)(nil)
 
 // Reader は、1つの形式のマイグレーションのフォルダを読む。形式ごとのコンストラクタで作る。
@@ -45,6 +48,17 @@ type format struct {
 	versions func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error)
 	// ordinal があれば、版はファイルの名前から取らず、ファイルのパスを ordinal で比べた順とファイルの中の順に 1 から振る。
 	ordinal func(a, b string) int
+	// versionDir があれば、dir の直下のフォルダを1つの版とし、中の versionDir の名前のファイルを読む。
+	// candidate と parseName はフォルダの名前に当て、直下のファイルは読まない。版のフォルダへのリンクは誤りにする。
+	versionDir string
+	// lock があれば、dir の直下の設定のファイルを、Read の dialect と食い違わないか確かめる。ファイルが無ければ確かめない。
+	lock *lockFile
+}
+
+// lockFile は、dir の直下にある、形式の設定のファイル（Prisma の migration_lock.toml）。
+type lockFile struct {
+	name  string
+	check func(content string, dialect domain.Dialect) error
 }
 
 type fileName struct {
@@ -114,6 +128,10 @@ func (r *Reader) Read(ctx context.Context, dir string, dialect domain.Dialect) (
 	s := &scan{format: r.format, dialect: dialect}
 	if err = s.dir(ctx, dir, info); err != nil {
 		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
+	}
+
+	if r.format.lock != nil {
+		s.lockFile(filepath.Join(dir, r.format.lock.name))
 	}
 
 	migrations, err := domain.NewMigrations(s.migrations())
@@ -219,15 +237,94 @@ func (s *scan) entry(ctx context.Context, path, name string) error {
 			return s.dir(ctx, path, info)
 		}
 
-	case !candidate:
-	case !info.Mode().IsRegular():
-		// FIFO などは開くと止まることがあるので、開かずに誤りにする。
-		s.fail(path, ErrNotRegularFile)
+		if candidate && s.format.versionDir != "" {
+			s.versionDir(path, name)
+		}
+
+	case !candidate || s.format.versionDir != "":
 	default:
-		s.file(path, name)
+		s.regularFile(path, name, info)
 	}
 
 	return nil
+}
+
+// regularFile は、info を os.Stat で得た path が普通のファイルなら読む。
+func (s *scan) regularFile(path, name string, info os.FileInfo) {
+	if !info.Mode().IsRegular() {
+		// FIFO などは開くと止まることがあるので、開かずに誤りにする。
+		s.fail(path, ErrNotRegularFile)
+
+		return
+	}
+
+	s.file(path, name)
+}
+
+// versionDir は、版のフォルダ path の中の、versionDir の名前のファイルを読む。版と名前はフォルダの名前 name から取る。
+func (s *scan) versionDir(path, name string) {
+	if _, _, err := s.format.parseName(name); err != nil {
+		s.fail(path, err)
+
+		return
+	}
+
+	link, err := os.Lstat(path)
+	if err != nil {
+		s.unreadable(path, err)
+
+		return
+	}
+
+	if link.Mode()&fs.ModeSymlink != 0 {
+		s.fail(path, ErrVersionDirLink)
+
+		return
+	}
+
+	file := filepath.Join(path, s.format.versionDir)
+
+	info, err := os.Stat(file)
+	if err != nil {
+		s.unreadable(file, err)
+
+		return
+	}
+
+	s.regularFile(file, name, info)
+}
+
+// lockFile は、設定のファイル path を読み、lock.check で確かめる。path が無ければ確かめない。切れたリンクは誤りにする。
+func (s *scan) lockFile(path string) {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(path); errors.Is(lerr, fs.ErrNotExist) {
+			return
+		}
+	}
+
+	if err != nil {
+		s.unreadable(path, err)
+
+		return
+	}
+
+	if !info.Mode().IsRegular() {
+		s.fail(path, ErrNotRegularFile)
+
+		return
+	}
+
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		s.unreadable(path, err)
+
+		return
+	}
+
+	if err := s.format.lock.check(string(data), s.dialect); err != nil {
+		s.fail(path, err)
+	}
 }
 
 func (s *scan) file(path, name string) {
