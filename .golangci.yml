@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://golangci-lint.run/jsonschema/golangci.v2.15.jsonschema.json
 # golangci-lint v2 形式。依存方向のルールは AGENTS.md と対応している。
-# 層のフォルダ（internal/{domain,usecase,adapter,infra}）は仮の置き場所。#3 でフォルダ構成を決めたら合わせる。
+# 層のフォルダは AGENTS.md の「ディレクトリと置き場所」の表（#3 で決めた）と対応している。
 version: "2"
 
 linters:
