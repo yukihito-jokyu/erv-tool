@@ -69,12 +69,10 @@ func TestLiquibaseReaderRead(t *testing.T) {
 			files: map[string]string{
 				"1.sql": "-- 生の SQL。\nCREATE TABLE a (id int);\n--changeset x:1\n",
 				"2.SQL": "\n  \n" + lbHeader + "--changeset x:1\nSELECT 1;\n",
-				"3.sql": "  \n",
 			},
 			want: []string{
 				migrationLine("1.sql", "1", "includeAll:raw", "生の SQL。"),
 				migrationLine("2.SQL", "2", "x:1", ""),
-				migrationLine("3.sql", "3", "includeAll:raw", ""),
 			},
 		},
 		{
@@ -89,6 +87,14 @@ func TestLiquibaseReaderRead(t *testing.T) {
 				"sub/README.md": "",
 			},
 			want: []string{migrationLine("b.sql", "1", "x:1", "")},
+		},
+		{
+			name: "ignore:true の changeset は版にせず、重なりも確かめない",
+			files: map[string]string{
+				"a.sql": lbHeader + "--changeset x:1 ignore:true\nSELECT 0;\n--changeset x:1\nSELECT 1;\n" +
+					"--changeset x:2 ignore:false\nSELECT 2;\n",
+			},
+			want: []string{migrationLine("a.sql", "1", "x:1", ""), migrationLine("a.sql", "2", "x:2", "")},
 		},
 		{
 			name: "先頭の BOM と \\r\\n・\\r の改行",
@@ -231,7 +237,7 @@ func TestLiquibaseReaderReadRawStatements(t *testing.T) {
 		want []string
 	}{
 		{name: "分けずに前後の空白と \\r を除く", sql: "\r\nSELECT 1;\r\nSELECT 2;\r\n", want: []string{"SELECT 1;\nSELECT 2;"}},
-		{name: "空白だけなら文は無い", sql: " \n\t\n", want: nil},
+		{name: "コメントだけでも1つの文にする", sql: "-- 説明\n", want: []string{"-- 説明"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -290,7 +296,7 @@ func TestLiquibaseReaderReadInvalid(t *testing.T) {
 			name:      "見えない文字を含む名前は引用する",
 			files:     map[string]string{"a\nb.sql": lbHeader + "--changeset x:1\n"},
 			wantErrs:  []error{ErrLiquibaseSQL},
-			wantLines: []string{`"a\nb.sql"` + sqlErr + "line 2: changeset x:1 has no SQL"},
+			wantLines: []string{`"a\nb.sql"` + sqlErr + "line 2: changeset \"x:1\" has no SQL"},
 		},
 		{
 			name: "注釈の誤り",
@@ -319,16 +325,18 @@ func TestLiquibaseReaderReadInvalid(t *testing.T) {
 				"18_ignore_lines.sql": lbHeader + "--changeset x:1\n--ignoreLines:many\nSELECT 1;\n",
 				"19_ignore_lines_end.sql": lbHeader + "--changeset x:1\n--ignoreLines:start\n" +
 					"-ignoreLines:end\nSELECT 1;\n",
-				"20_property.sql":      lbHeader + "--property x\n",
-				"21_end_delimiter.sql": lbHeader + "--changeset x:1 endDelimiter:(?<=x)go\nSELECT 1;\n",
+				"20_property.sql":       lbHeader + "--property x\n",
+				"22_blank_raw.sql":      " \n\t\n",
+				"23_ignored_no_sql.sql": lbHeader + "--changeset x:1 ignore:true\n--changeset x:2\nSELECT 1;\n",
+				"21_end_delimiter.sql":  lbHeader + "--changeset x:1 endDelimiter:(?<=x)go\nSELECT 1;\n",
 			},
 			wantErrs: []error{ErrLiquibaseSQL},
 			wantLines: []string{
 				"01_empty.sql" + sqlErr + "file is empty",
 				"02_bom_only.sql" + sqlErr + "file is empty",
-				"03_duplicate.sql" + sqlErr + "line 6: changeset x:1 appears twice (line 2)",
-				"04_no_sql.sql" + sqlErr + "line 2: changeset x:1 has no SQL",
-				"05_no_sql_last.sql" + sqlErr + "line 4: changeset x:2 has no SQL",
+				"03_duplicate.sql" + sqlErr + "line 6: changeset \"x:1\" appears twice (line 2)",
+				"04_no_sql.sql" + sqlErr + "line 2: changeset \"x:1\" has no SQL",
+				"05_no_sql_last.sql" + sqlErr + "line 4: changeset \"x:2\" has no SQL",
 				"06_space_after_colon.sql" + sqlErr + "line 2: changeset must be --changeset <author>:<id>",
 				"07_no_id.sql" + sqlErr + "line 2: changeset must be --changeset <author>:<id>",
 				"08_one_dash.sql" + sqlErr + "line 2: changeset must be --changeset <author>:<id>",
@@ -347,6 +355,8 @@ func TestLiquibaseReaderReadInvalid(t *testing.T) {
 				"20_property.sql" + sqlErr + "line 2: property must be --property name:<name> value:<value>",
 				"21_end_delimiter.sql" + sqlErr + `line 2: endDelimiter cannot be read as a regular expression: ` +
 					`"(?<=x)go"`,
+				"22_blank_raw.sql" + sqlErr + "file has no SQL",
+				"23_ignored_no_sql.sql" + sqlErr + `line 2: changeset "x:1" has no SQL`,
 			},
 		},
 	}

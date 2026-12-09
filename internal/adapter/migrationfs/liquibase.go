@@ -39,6 +39,7 @@ var liquibaseOtherExts = []string{".xml", ".yaml", ".yml", ".json"}
 //   - .xml・.yaml・.yml・.json は、開かずに ErrLiquibaseChangelogFormat の誤りとして返す
 //   - それ以外のファイル（README など）は読まない
 //   - 流す文は rollback を除いた changeset の SQL を、Liquibase と同じ規則で分けたもの。注釈の誤りは ErrLiquibaseSQL の誤りとして返す
+//   - ignore:true の changeset は、Liquibase と同じく流さないので版にしない
 //   - 説明は --comment。無ければ changeset の SQL の先頭のコメント
 func NewLiquibaseReader() *Reader {
 	return &Reader{format: format{
@@ -102,18 +103,19 @@ func isLiquibaseFormatted(lines []string) bool {
 }
 
 // liquibaseRawVersion は、Liquibase の SqlChangeLogParser と同じく、ファイル全体を分けずに1つの文にする。
+// 空白だけのファイルは、Liquibase の検証（'sql' is required）と同じく誤り。
 func liquibaseRawVersion(sql string) ([]fileVersion, error) {
+	stmt := javaTrim(strings.ReplaceAll(sql, "\r", ""))
+	if stmt == "" {
+		return nil, fmt.Errorf("%w: %w", ErrLiquibaseSQL, lineError(0, "file has no SQL"))
+	}
+
 	description, err := domain.MigrationDescriptionFromSQL(sql)
 	if err != nil {
 		return nil, err
 	}
 
-	var stmts []string
-	if s := javaTrim(strings.ReplaceAll(sql, "\r", "")); s != "" {
-		stmts = []string{s}
-	}
-
-	return []fileVersion{{name: liquibaseRawName, description: description, statements: stmts}}, nil
+	return []fileVersion{{name: liquibaseRawName, description: description, statements: []string{stmt}}}, nil
 }
 
 // liquibaseParser は、Liquibase の AbstractFormattedChangeLogParser.parse（main 5fbc433）を写したもの。
@@ -135,6 +137,8 @@ type liquibaseChangeset struct {
 	split        bool
 	strip        bool
 	endDelimiter *string
+	// ignore なら、Liquibase は流さず、重なりも確かめない（ignore:true）。
+	ignore bool
 }
 
 func (p *liquibaseParser) parse() error {
@@ -244,20 +248,22 @@ func (p *liquibaseParser) changeset(n int, line, authorGroup, idGroup string) er
 		return lineError(n, "changeset id is empty")
 	}
 
-	name := stripEnclosingQuotes(authorGroup) + ":" + id
-
-	if first, ok := p.seen[name]; ok {
-		return lineError(n, "changeset %s appears twice (line %d)", name, first)
-	}
-
-	p.seen[name] = n
-
 	c := &liquibaseChangeset{
-		line:  n,
-		name:  name,
-		split: javaBool(lbSplitStatements, line, true),
-		strip: javaBool(lbStripComments, line, true),
+		line:   n,
+		name:   stripEnclosingQuotes(authorGroup) + ":" + id,
+		split:  javaBool(lbSplitStatements, line, true),
+		strip:  javaBool(lbStripComments, line, true),
+		ignore: javaBool(lbIgnore, line, false),
 	}
+
+	if !c.ignore {
+		if first, ok := p.seen[c.name]; ok {
+			return lineError(n, "changeset %q appears twice (line %d)", c.name, first)
+		}
+
+		p.seen[c.name] = n
+	}
+
 	if m := lbEndDelimiter.FindStringSubmatch(line); m != nil {
 		c.endDelimiter = &m[1]
 	}
@@ -369,7 +375,11 @@ func (p *liquibaseParser) finish(eof bool) error {
 
 	sql := javaTrim(c.sql.String())
 	if sql == "" {
-		return lineError(c.line, "changeset %s has no SQL", c.name)
+		return lineError(c.line, "changeset %q has no SQL", c.name)
+	}
+
+	if c.ignore {
+		return nil
 	}
 
 	if eof && c.endDelimiter == nil && strings.HasSuffix(sql, "\n/") {
@@ -501,6 +511,7 @@ var (
 
 	lbSplitStatements = lbRegexp(`.*` + ci("splitStatements") + `:(\w+).*`)
 	lbStripComments   = lbRegexp(`.*` + ci("stripComments") + `:(\w+).*`)
+	lbIgnore          = lbRegexp(`.*` + ci("ignore") + `:(\w*).*`)
 	lbEndDelimiter    = lbRegexp(`.*\b` + ci("endDelimiter") + `:(\S*).*`)
 
 	lbRollbackSQLFile = lbRegexp(`\s*--\s*` + ci("rollbackSqlFile") + `\s+(.*)`)
