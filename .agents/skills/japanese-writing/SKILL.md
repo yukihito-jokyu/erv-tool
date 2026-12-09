@@ -8,7 +8,7 @@ allowed-tools: Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/yomiyasu_lint.py *) Bash
 
 # japanese-writing
 
-日本語の文章を書く・直すときの決まりと手順。erv-mode は「日本語の文章（返答・PR・コミット・文書）は japanese-writing に従う」と引いている。場面ごとに、どこまで当てるかを次の表で決める。
+日本語の文章（返答・PR・コミット・文書）を書く・直すときの決まりと手順。場面ごとに、どこまで当てるかを次の表で決める。
 
 | 場面 | 当てるもの |
 | --- | --- |

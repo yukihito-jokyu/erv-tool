@@ -56,7 +56,7 @@ AI コーディングエージェント（Claude Code・Codex）向けの作業�
 
 ## 作業の進め方
 
-- 作業は入口のスキル [erv-mode](.agents/skills/erv-mode/SKILL.md)（`/erv-mode`）で進める。依頼を手順書に振り分け、原則を引いて判断する
+- 作業は base プラグインの `/base-mode` で進める
 - 戻せる作業（issue・枝・コミット・push・PR の作成など）は聞かずに進め、確かめた結果を見せる。止まって聞くのは、共有の枝への force-push・配備・データの削除・main への merge・外の人への連絡と、この文書が承認を求めるもの（外の部品の追加）だけ
 - 作業ごとに issue → 枝 `feature/<issue番号>` → develop への PR → AI の見直しと直し → develop への merge → 次の issue。見直しで人に聞く指摘が残ったら merge しない。main へ入れるのは人が確かめてから
 - issue は段階のマイルストーン（「段階1 …」〜「段階7 …」）の小さい順、その中で番号の小さい順に進める。一覧は #2 にある
@@ -66,7 +66,6 @@ AI コーディングエージェント（Claude Code・Codex）向けの作業�
 
 ## スキル
 
-- 入口は erv-mode。手順書は `.agents/skills/erv-mode/playbooks/`、原則は `.agents/skills/principle-*/`
 - CI のワークフローを作る・直すときは gha-workflow、見直すときは gha-review を使う。直した後は `uv run --locked --script .gha/gha.py check` を通す
 - 日本語の文章を書く・直すときは japanese-writing を使う
 
