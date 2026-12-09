@@ -1,6 +1,6 @@
 //go:build unix
 
-package flyway
+package migrationfs
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func TestReaderReadNotRegularFile(t *testing.T) {
+func TestFlywayReaderReadNotRegularFile(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -38,7 +38,7 @@ func TestReaderReadNotRegularFile(t *testing.T) {
 				t.Skipf("FIFO を作れない: %v", err)
 			}
 
-			err := readWithin(t, dir, 5*time.Second)
+			err := readWithin(t, NewFlywayReader(), dir, 5*time.Second)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -51,26 +51,5 @@ func TestReaderReadNotRegularFile(t *testing.T) {
 				t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.wantLines, "\n"))
 			}
 		})
-	}
-}
-
-// readWithin は dir を読み、limit を過ぎても終わらなければテストを落とす。
-func readWithin(t *testing.T, dir string, limit time.Duration) error {
-	t.Helper()
-
-	done := make(chan error, 1)
-
-	go func() {
-		_, err := NewReader().Read(t.Context(), dir)
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(limit):
-		t.Fatal("Read が止まったまま終わらない")
-
-		return nil
 	}
 }

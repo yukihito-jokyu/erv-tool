@@ -1,0 +1,270 @@
+// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate・goose）ごとの決まりで読む。
+package migrationfs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
+)
+
+// ErrNotDirectory は、マイグレーションのフォルダの値がフォルダでないことを表す。
+var ErrNotDirectory = errors.New("migration: not a directory")
+
+// ErrUnreadable は、マイグレーションのフォルダやその中のファイルが読めないことを表す。
+var ErrUnreadable = errors.New("migration: cannot read")
+
+// ErrNotRegularFile は、読む候補の名前のものが普通のファイルでない（FIFO など）ことを表す。
+var ErrNotRegularFile = errors.New("migration: not a regular file")
+
+var _ usecase.MigrationReader = (*Reader)(nil)
+
+// Reader は、1つの形式のマイグレーションのフォルダを読む。形式ごとのコンストラクタで作る。
+type Reader struct {
+	format format
+}
+
+// format は、形式ごとの読み方の違い。
+type format struct {
+	// recursive なら、フォルダの中のフォルダも読む。
+	recursive bool
+	// candidate は、名前から、読む候補（版のファイルか、誤りとして知らせるファイル）かを返す。
+	candidate func(name string) bool
+	// parseName は、候補の名前から版と名前を取る。版を持たないもの（Flyway の R__ など）は ok が偽。
+	parseName func(name string) (fn fileName, ok bool, err error)
+	// descriptionSQL は、ファイルの中身から、版の説明（先頭のコメント）を取る部分を返す。
+	descriptionSQL func(sql string) string
+	// statements は、ファイルの中身から、版を当てるときに流す文を取る。
+	statements func(sql string) ([]string, error)
+}
+
+type fileName struct {
+	version string
+	name    string
+}
+
+func wholeFile(sql string) string {
+	return sql
+}
+
+func wholeFileStatement(sql string) ([]string, error) {
+	return []string{sql}, nil
+}
+
+// Read は dir を読み、版のファイルを版の順に並べて返す。
+//   - dir が無い・フォルダでなければ、migrations.dir の *domain.FieldError を返す。dir がフォルダへのリンクならたどる
+//   - 「.」で始まる隠しファイル・隠しフォルダは読まない
+//   - 候補の名前のものが普通のファイルでない（FIFO など）なら、開かずにそのファイルの誤りとして返す
+//
+// 形に合わないファイル、読めないファイルやフォルダ（切れたリンクも）、同じ版の重なりがあれば、
+// 全部を *domain.InvalidMigrationsError で返す。権限で dir の中を読めないときも、dir の誤りとしてここに入る。
+func (r *Reader) Read(ctx context.Context, dir string) (domain.Migrations, error) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return domain.Migrations{}, &domain.FieldError{
+			Field: domain.FieldMigrationsDir,
+			Err:   fmt.Errorf("%s: %w: %w", dir, ErrUnreadable, withoutPath(err)),
+		}
+	}
+
+	if !info.IsDir() {
+		return domain.Migrations{}, &domain.FieldError{
+			Field: domain.FieldMigrationsDir,
+			Err:   fmt.Errorf("%s: %w", dir, ErrNotDirectory),
+		}
+	}
+
+	s := &scan{format: r.format}
+	if err = s.dir(ctx, dir, info); err != nil {
+		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
+	}
+
+	migrations, err := domain.NewMigrations(s.ms)
+
+	ie, ok := errors.AsType[*domain.InvalidMigrationsError](err)
+
+	switch {
+	case ok:
+		s.errs = append(s.errs, ie.Errors...)
+	case err != nil:
+		return domain.Migrations{}, fmt.Errorf("new migrations: %w", err)
+	}
+
+	if len(s.errs) > 0 {
+		slices.SortStableFunc(s.errs, func(a, b *domain.MigrationFileError) int {
+			return strings.Compare(a.Files[0], b.Files[0])
+		})
+
+		return domain.Migrations{}, &domain.InvalidMigrationsError{Errors: s.errs}
+	}
+
+	return migrations, nil
+}
+
+// scan は、フォルダをたどって読めた版と誤りをためる。
+type scan struct {
+	format  format
+	visited []os.FileInfo
+	ms      []domain.Migration
+	errs    []*domain.MigrationFileError
+}
+
+// dir は、info を os.Stat で得たフォルダ path の中を読む。止めるよう ctx で求められたときだけ誤りを返す。
+// 読めないものは s.errs にためる。
+// 読んだフォルダは os.SameFile（デバイスと inode）で見分けるので、リンクの綴りが大文字と小文字や NFC と NFD で
+// 違っても、同じフォルダは1回だけ読む。
+func (s *scan) dir(ctx context.Context, path string, info os.FileInfo) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled: %w", err)
+	}
+
+	if slices.ContainsFunc(s.visited, func(v os.FileInfo) bool { return os.SameFile(v, info) }) {
+		return nil
+	}
+
+	s.visited = append(s.visited, info)
+
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		s.unreadable(path, err)
+
+		return nil
+	}
+
+	// 中の名前は読めても辿れない（x の無い）フォルダは、子ごとでなくフォルダの誤り1つにする。
+	// lstat は子そのものの権限を見ないので、権限で断られるのはフォルダを辿れないときだけ。
+	if len(entries) > 0 {
+		if _, err := os.Lstat(filepath.Join(path, entries[0].Name())); errors.Is(err, fs.ErrPermission) {
+			s.unreadable(path, err)
+
+			return nil
+		}
+	}
+
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("canceled: %w", err)
+		}
+
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+
+		if err := s.entry(ctx, filepath.Join(path, e.Name()), e.Name()); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// entry は、フォルダの中の1つを読む。中のフォルダを読む形式では、候補でない名前も、フォルダかを見るため stat する。
+// そのため切れたリンクは、フォルダだったかもしれないので名前に依らず誤りになる。
+func (s *scan) entry(ctx context.Context, path, name string) error {
+	candidate := s.format.candidate(name)
+	if !candidate && !s.format.recursive {
+		return nil
+	}
+
+	info, err := os.Stat(path)
+
+	switch {
+	case err != nil:
+		s.unreadable(path, err)
+	case info.IsDir():
+		if s.format.recursive {
+			return s.dir(ctx, path, info)
+		}
+
+	case !candidate:
+	case !info.Mode().IsRegular():
+		// FIFO などは開くと止まることがあるので、開かずに誤りにする。
+		s.fail(path, ErrNotRegularFile)
+	default:
+		s.file(path, name)
+	}
+
+	return nil
+}
+
+func (s *scan) file(path, name string) {
+	fn, ok, err := s.format.parseName(name)
+	if err != nil {
+		s.fail(path, err)
+
+		return
+	}
+
+	if !ok {
+		return
+	}
+
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		s.unreadable(path, err)
+
+		return
+	}
+
+	sql := string(data)
+
+	description, err := domain.MigrationDescriptionFromSQL(s.format.descriptionSQL(sql))
+	if err != nil {
+		s.fail(path, err)
+
+		return
+	}
+
+	statements, err := s.format.statements(sql)
+	if err != nil {
+		s.fail(path, err)
+
+		return
+	}
+
+	m, err := domain.NewMigration(domain.MigrationParams{
+		File:        path,
+		Version:     fn.version,
+		Name:        fn.name,
+		Description: description,
+		Statements:  statements,
+	})
+	if err != nil {
+		s.fail(path, err)
+
+		return
+	}
+
+	s.ms = append(s.ms, m)
+}
+
+// unreadable は、読めなかった理由を path の誤りとしてためる。理由に入っているパスは誤りの頭と重なるので除く。
+func (s *scan) unreadable(path string, err error) {
+	s.fail(path, fmt.Errorf("%w: %w", ErrUnreadable, withoutPath(err)))
+}
+
+func (s *scan) fail(path string, err error) {
+	if fe, ok := errors.AsType[*domain.MigrationFileError](err); ok {
+		s.errs = append(s.errs, fe)
+
+		return
+	}
+
+	s.errs = append(s.errs, &domain.MigrationFileError{Files: []string{path}, Err: err})
+}
+
+// withoutPath は、*fs.PathError ならパスを除いた理由だけを返す。
+func withoutPath(err error) error {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		return pe.Err
+	}
+
+	return err
+}

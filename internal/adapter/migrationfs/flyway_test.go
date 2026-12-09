@@ -1,9 +1,8 @@
-package flyway
+package migrationfs
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,7 +13,7 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
-func TestReaderRead(t *testing.T) {
+func TestFlywayReaderRead(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -92,7 +91,7 @@ func TestReaderRead(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			ms, err := NewReader().Read(t.Context(), dir)
+			ms, err := NewFlywayReader().Read(t.Context(), dir)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -104,7 +103,7 @@ func TestReaderRead(t *testing.T) {
 	}
 }
 
-func TestReaderReadInvalid(t *testing.T) {
+func TestFlywayReaderReadInvalid(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -132,7 +131,7 @@ func TestReaderReadInvalid(t *testing.T) {
 				"afterMigrateX.sql":  "",
 				"afterMigrate_x.sql": "",
 			},
-			wantErrs: []error{ErrFileName},
+			wantErrs: []error{ErrFlywayFileName},
 			wantLines: []string{
 				"AfterClean.sql" + nameErr,
 				"Rx.sql" + nameErr,
@@ -177,7 +176,7 @@ func TestReaderReadInvalid(t *testing.T) {
 		{
 			name:     "形の誤りと重なりをまとめて返す",
 			files:    map[string]string{"V1__a.sql": "", "V01__b.sql": "", "bad.sql": "", "V2__c.sql": ""},
-			wantErrs: []error{ErrFileName, domain.ErrMigrationVersionDuplicate},
+			wantErrs: []error{ErrFlywayFileName, domain.ErrMigrationVersionDuplicate},
 			wantLines: []string{
 				"V01__b.sql, V1__a.sql" + dupErr,
 				"bad.sql" + nameErr,
@@ -190,7 +189,7 @@ func TestReaderReadInvalid(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			_, err := NewReader().Read(t.Context(), dir)
+			_, err := NewFlywayReader().Read(t.Context(), dir)
 			for _, want := range tt.wantErrs {
 				if !errors.Is(err, want) {
 					t.Errorf("err = %v, want %v", err, want)
@@ -205,7 +204,7 @@ func TestReaderReadInvalid(t *testing.T) {
 	}
 }
 
-func TestReaderReadRelativeRootAndAbsoluteLink(t *testing.T) {
+func TestFlywayReaderReadRelativeRootAndAbsoluteLink(t *testing.T) {
 	t.Parallel()
 
 	base := t.TempDir()
@@ -226,7 +225,7 @@ func TestReaderReadRelativeRootAndAbsoluteLink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ms, err := NewReader().Read(t.Context(), dir)
+	ms, err := NewFlywayReader().Read(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -237,7 +236,7 @@ func TestReaderReadRelativeRootAndAbsoluteLink(t *testing.T) {
 	}
 }
 
-func TestReaderReadUnreadable(t *testing.T) {
+func TestFlywayReaderReadUnreadable(t *testing.T) {
 	t.Parallel()
 
 	if os.Geteuid() == 0 {
@@ -264,9 +263,9 @@ func TestReaderReadUnreadable(t *testing.T) {
 	chmod(t, filepath.Join(dir, "locked"), 0o000)
 	chmod(t, filepath.Join(dir, "listonly"), 0o400)
 
-	_, err := NewReader().Read(t.Context(), dir)
-	if !errors.Is(err, ErrUnreadable) || !errors.Is(err, ErrFileName) {
-		t.Errorf("err = %v, want ErrUnreadable and ErrFileName", err)
+	_, err := NewFlywayReader().Read(t.Context(), dir)
+	if !errors.Is(err, ErrUnreadable) || !errors.Is(err, ErrFlywayFileName) {
+		t.Errorf("err = %v, want ErrUnreadable and ErrFlywayFileName", err)
 	}
 
 	want := []string{
@@ -283,7 +282,7 @@ func TestReaderReadUnreadable(t *testing.T) {
 	}
 }
 
-func TestReaderReadSymlink(t *testing.T) {
+func TestFlywayReaderReadSymlink(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -333,7 +332,7 @@ func TestReaderReadSymlink(t *testing.T) {
 
 			dir := filepath.Join(base, "m")
 
-			ms, err := NewReader().Read(t.Context(), dir)
+			ms, err := NewFlywayReader().Read(t.Context(), dir)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -345,7 +344,7 @@ func TestReaderReadSymlink(t *testing.T) {
 	}
 }
 
-func TestReaderReadSameDirSpelledDifferently(t *testing.T) {
+func TestFlywayReaderReadSameDirSpelledDifferently(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -401,7 +400,7 @@ func TestReaderReadSameDirSpelledDifferently(t *testing.T) {
 
 			dir := filepath.Join(base, tt.root)
 
-			ms, err := NewReader().Read(t.Context(), dir)
+			ms, err := NewFlywayReader().Read(t.Context(), dir)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -413,7 +412,7 @@ func TestReaderReadSameDirSpelledDifferently(t *testing.T) {
 	}
 }
 
-func TestReaderReadRoot(t *testing.T) {
+func TestFlywayReaderReadRoot(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -457,7 +456,7 @@ func TestReaderReadRoot(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "m")
 			writeFilesIn(t, dir, map[string]string{"V1__a.sql": ""})
 
-			ms, err := NewReader().Read(t.Context(), tt.root(t, dir))
+			ms, err := NewFlywayReader().Read(t.Context(), tt.root(t, dir))
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -474,7 +473,7 @@ func TestReaderReadRoot(t *testing.T) {
 	}
 }
 
-func TestReaderReadCanceled(t *testing.T) {
+func TestFlywayReaderReadCanceled(t *testing.T) {
 	t.Parallel()
 
 	dir := writeFiles(t, map[string]string{"V1__a.sql": "", "sub/V2__b.sql": ""})
@@ -482,7 +481,7 @@ func TestReaderReadCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	ms, err := NewReader().Read(ctx, dir)
+	ms, err := NewFlywayReader().Read(ctx, dir)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
@@ -492,12 +491,12 @@ func TestReaderReadCanceled(t *testing.T) {
 	}
 }
 
-func TestReaderReadMissingDir(t *testing.T) {
+func TestFlywayReaderReadMissingDir(t *testing.T) {
 	t.Parallel()
 
 	dir := filepath.Join(t.TempDir(), "none")
 
-	_, err := NewReader().Read(t.Context(), dir)
+	_, err := NewFlywayReader().Read(t.Context(), dir)
 	if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, ErrUnreadable) {
 		t.Errorf("err = %v, want fs.ErrNotExist and ErrUnreadable", err)
 	}
@@ -510,115 +509,4 @@ func TestReaderReadMissingDir(t *testing.T) {
 	if want := "migrations.dir: " + dir + ": migration: cannot read: no such file or directory"; fe.Error() != want {
 		t.Errorf("Error() = %q, want %q", fe.Error(), want)
 	}
-}
-
-func migrationLines(t *testing.T, dir string, ms domain.Migrations) []string {
-	t.Helper()
-
-	lines := []string{}
-	for _, m := range ms.All() {
-		lines = append(
-			lines,
-			migrationLine(relPath(t, dir, m.File()), m.Version().String(), m.Name(), m.Description()),
-		)
-	}
-
-	return lines
-}
-
-func migrationLine(file, version, name, description string) string {
-	return fmt.Sprintf("%s %s %s %q", file, version, name, description)
-}
-
-func relativeLines(t *testing.T, dir string, err error) []string {
-	t.Helper()
-
-	ie, ok := errors.AsType[*domain.InvalidMigrationsError](err)
-	if !ok {
-		t.Fatalf("err = %v, want *domain.InvalidMigrationsError", err)
-	}
-
-	lines := make([]string, 0, len(ie.Errors))
-	for _, line := range ie.DiagnosticLines() {
-		lines = append(lines, strings.ReplaceAll(line, dir+string(filepath.Separator), ""))
-	}
-
-	return lines
-}
-
-func writeFiles(t *testing.T, files map[string]string) string {
-	t.Helper()
-
-	dir := t.TempDir()
-	writeFilesIn(t, dir, files)
-
-	return dir
-}
-
-func writeFilesIn(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
-
-	for name, content := range files {
-		path := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func writeLinksIn(t *testing.T, dir string, links map[string]string) {
-	t.Helper()
-
-	for link, target := range links {
-		path := filepath.Join(dir, filepath.FromSlash(link))
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			t.Fatal(err)
-		}
-
-		symlink(t, filepath.FromSlash(target), path)
-	}
-}
-
-func chmod(t *testing.T, path string, mode os.FileMode) {
-	t.Helper()
-
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		if err := os.Chmod(path, info.Mode().Perm()); err != nil {
-			t.Error(err)
-		}
-	})
-}
-
-func symlink(t *testing.T, target, link string) string {
-	t.Helper()
-
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
-
-	return link
-}
-
-func relPath(t *testing.T, dir, path string) string {
-	t.Helper()
-
-	rel, err := filepath.Rel(dir, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return filepath.ToSlash(rel)
 }

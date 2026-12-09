@@ -86,16 +86,55 @@ func TestMigrationVersionCompare(t *testing.T) {
 func TestNewMigration(t *testing.T) {
 	t.Parallel()
 
-	params := domain.MigrationParams{File: "m/V1__a.sql", Version: "1", Name: "a", Description: "説明"}
+	tests := []struct {
+		name   string
+		params domain.MigrationParams
+	}{
+		{
+			name:   "流す文が無い",
+			params: domain.MigrationParams{File: "m/V1__a.sql", Version: "1", Name: "a", Description: "説明"},
+		},
+		{
+			name: "流す文を順に持つ",
+			params: domain.MigrationParams{
+				File: "m/1_a.sql", Version: "1", Name: "a",
+				Statements: []string{"CREATE TABLE a (id int);", "CREATE FUNCTION f() ...;\nEND;"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	got, err := domain.NewMigration(params)
+			got, err := domain.NewMigration(tt.params)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if got.File() != tt.params.File || got.Version().String() != tt.params.Version ||
+				got.Name() != tt.params.Name || got.Description() != tt.params.Description ||
+				!slices.Equal(got.Statements(), tt.params.Statements) {
+				t.Errorf("got %+v, want %+v", got, tt.params)
+			}
+		})
+	}
+}
+
+func TestMigrationStatementsAreCopied(t *testing.T) {
+	t.Parallel()
+
+	in := []string{"SELECT 1;"}
+
+	m, err := domain.NewMigration(domain.MigrationParams{File: "m/1_a.sql", Version: "1", Statements: in})
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
 
-	if got.File() != params.File || got.Version().String() != params.Version ||
-		got.Name() != params.Name || got.Description() != params.Description {
-		t.Errorf("got %+v, want %+v", got, params)
+	in[0] = "DROP TABLE a;"
+	m.Statements()[0] = "DROP TABLE b;"
+
+	if got := m.Statements(); !slices.Equal(got, []string{"SELECT 1;"}) {
+		t.Errorf("Statements() = %q, want [\"SELECT 1;\"]", got)
 	}
 }
 

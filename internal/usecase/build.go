@@ -23,6 +23,7 @@ type BuildOutput struct {
 type MigrationReaders struct {
 	Flyway        MigrationReader
 	GolangMigrate MigrationReader
+	Goose         MigrationReader
 }
 
 // BuildUsecase は設定とマイグレーションを読み、サイトを書き出す。
@@ -68,6 +69,8 @@ func (u *BuildUsecase) readMigrations(ctx context.Context, setting domain.BuildS
 		reader = u.migrations.Flyway
 	case domain.MigrationFormatGolangMigrate:
 		reader = u.migrations.GolangMigrate
+	case domain.MigrationFormatGoose:
+		reader = u.migrations.Goose
 	default:
 		return domain.Migrations{}, fmt.Errorf("read migrations: %w: %q",
 			domain.ErrUnsupportedMigrationFormat, setting.MigrationsFormat())
