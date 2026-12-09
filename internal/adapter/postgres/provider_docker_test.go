@@ -117,7 +117,6 @@ func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
 		t.Errorf("work database %s does not match %s", name, workName)
 	}
 
-	// 生きている間は、名前から決まる鍵の advisory lock を持ち続ける。
 	if !locked(t, server, name) {
 		t.Errorf("no advisory lock for %s while in use", name)
 	}

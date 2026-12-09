@@ -11,7 +11,6 @@ import (
 func TestPIDNamespace(t *testing.T) {
 	t.Parallel()
 
-	// 名前空間を確かめられる OS では、OS の名前と、起動ごとに替わる値の印を返す。
 	want := map[string]*regexp.Regexp{
 		"linux":  regexp.MustCompile(`^linux-[0-9a-f-]{36}-\d+$`),
 		"darwin": regexp.MustCompile(`^darwin-[0-9A-F-]{36}$`),

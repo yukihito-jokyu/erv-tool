@@ -192,7 +192,6 @@ func dropOrphans(ctx context.Context, conn *pgx.Conn) error {
 			continue
 		}
 
-		// FORCE を付けないので、誰かがつないでいれば失敗する。失敗は飛ばす（上の説明）。
 		_, _ = conn.Exec(ctx, dropStatement(name, false)) //nolint:errcheck // 消せない残りは飛ばす（上の説明）
 	}
 

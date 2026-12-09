@@ -107,7 +107,6 @@ func TestProviderFailsWhenPortIsUnreachable(t *testing.T) {
 		t.Fatalf("err = %v, want %v that suggests database.url", err, ErrPortUnreachable)
 	}
 
-	// 届かなければ、立てたコンテナを消してから返る。
 	if calls := f.calls(t); calls[len(calls)-1] != "rm" {
 		t.Errorf("calls = %v, want rm at the end", calls)
 	}
