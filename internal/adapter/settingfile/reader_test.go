@@ -190,7 +190,7 @@ func TestReaderReadInvalid(t *testing.T) {
 				"erv.yaml:3:11: migrations.format: " + wantFormats,
 				"erv.yaml:5:12: database.dialect: must be postgres or mysql",
 				"erv.yaml:6:3: database.port: unknown field",
-				"erv.yaml:8:8: output.dir: must be a string",
+				"erv.yaml:8:8: output.dir: must be a string; quote it like \"3\"",
 				"erv.yaml:9:1: extra: unknown field",
 			},
 			wantErrs: []error{
@@ -211,6 +211,15 @@ func TestReaderReadInvalid(t *testing.T) {
 				"erv.yaml:7:12: database.version: is only used without database.url",
 			},
 			wantErrs: []error{domain.ErrDatabaseURLInvalid, domain.ErrSettingVersionWithURL},
+		},
+		{
+			name: "版を数で書くと、元の書き方のまま引用符で囲むよう添える",
+			yaml: "migrations:\n  dir: db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\n  version: 18.10\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:6:12: database.version: must be a string; quote it like \"18.10\"",
+			},
+			wantErrs: []error{ErrNotString},
 		},
 		{
 			name: "版が tag の文法に合わない",

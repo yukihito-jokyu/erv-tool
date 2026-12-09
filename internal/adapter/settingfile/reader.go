@@ -371,8 +371,18 @@ func (w *walker) walkLeafNullAtKey(field string, k, v *yaml.Node) {
 	case v.Kind == yaml.AliasNode:
 		w.addTypeError(position{line: v.Line, column: v.Column}, field, ErrAlias)
 	default:
-		w.addTypeError(position{line: v.Line, column: v.Column}, field, ErrNotString)
+		w.addTypeError(position{line: v.Line, column: v.Column}, field, notString(v))
 	}
+}
+
+// notString は、文字列でない値の誤りを返す。数や真偽値（18、true など）は、書いたままの形で引用符で囲むよう添える。
+// YAML は 18.10 を数の 18.1 と読むので、版などの文字列は引用符が要る。
+func notString(v *yaml.Node) error {
+	if v.Kind != yaml.ScalarNode {
+		return ErrNotString
+	}
+
+	return fmt.Errorf("%w; quote it like %q", ErrNotString, v.Value)
 }
 
 // walkListLeafNullAtKey は、文字列の列の値を読む。null の値（項目名だけ）は欠けとし、項目名の場所で返す。
@@ -397,7 +407,7 @@ func (w *walker) walkListLeafNullAtKey(l leaf, k, v *yaml.Node) {
 			case item.Kind == yaml.AliasNode:
 				w.addTypeError(pos, field, ErrAlias)
 			default:
-				w.addTypeError(pos, field, ErrNotString)
+				w.addTypeError(pos, field, notString(item))
 			}
 		}
 
