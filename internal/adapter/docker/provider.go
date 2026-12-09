@@ -164,6 +164,11 @@ func (p *Provider) pullIfMissing(ctx context.Context, image string) error {
 		return nil
 	}
 
+	// 合図で ctx が切れて確かめられなかったときは、pull を試さず（誤りが pull の失敗に見えないよう）切れたことを返す。
+	if ctx.Err() != nil {
+		return fmt.Errorf("docker: %s: %w", image, ctx.Err())
+	}
+
 	_, err := p.run(ctx, nil, "pull", "--quiet", image)
 
 	return err

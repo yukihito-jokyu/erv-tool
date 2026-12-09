@@ -28,7 +28,7 @@ rm)
     echo "Error response from daemon: removal of container erv-orphan is already in progress" >&2; exit 1
   fi
   exit 0 ;;
-image) [ -z "$FAKE_IMAGE_MISSING" ] ;;
+image) [ -n "$FAKE_IMAGE_SLEEP" ] && sleep "$FAKE_IMAGE_SLEEP"; [ -z "$FAKE_IMAGE_MISSING" ] ;;
 pull) exit 0 ;;
 run) [ -n "$FAKE_RUN_SLEEP" ] && sleep "$FAKE_RUN_SLEEP"; echo run-finished >> "$FAKE_LOG" ;;
 exec) [ -z "$FAKE_EXEC_FAILS" ] ;;
@@ -178,6 +178,31 @@ func TestProviderLetsRunFinishOnCancel(t *testing.T) {
 
 	if got, want := f.calls(t), []string{"ps", "image", "run", "run-finished", "rm"}; !slices.Equal(got, want) {
 		t.Errorf("calls = %v, want %v", got, want)
+	}
+}
+
+func TestProviderDoesNotBlamePullOnCancel(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t)
+	p := NewProvider(f.docker, []string{"FAKE_LOG=" + f.log, "FAKE_IMAGE_SLEEP=1"},
+		testUnitOwner(t), func(int) bool { return true })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	go func() {
+		for !slices.Contains(readCalls(f.log), "image") {
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		cancel()
+	}()
+
+	// 合図で ctx が切れたせいでイメージを確かめられなかったときは、pull を試さず、切れたことを返す。
+	_, err := p.Provide(ctx, usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "pull") {
+		t.Errorf("err = %v, want %v without pull", err, context.Canceled)
 	}
 }
 
