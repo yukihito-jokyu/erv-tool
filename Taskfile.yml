@@ -17,7 +17,8 @@ tasks:
     desc: lint を動かす（Go・ワークフロー）
     cmds:
       # Go の包みが無いうちは golangci-lint が「対象なし」で落ちるので飛ばす。最初のコードが入ったら効く
-      - if [ -n "$(go list -e ./... 2>/dev/null)" ]; then golangci-lint run ./...; else echo "Go の包みが無いので Go の lint を飛ばす"; fi
+      # Docker を使う結合テスト（ビルドタグ docker）も lint する。流すのは test:docker だけ
+      - if [ -n "$(go list -e ./... 2>/dev/null)" ]; then golangci-lint run --build-tags docker ./...; else echo "Go の包みが無いので Go の lint を飛ばす"; fi
       - uv run --locked --script .gha/gha.py check
 
   test:
@@ -26,6 +27,11 @@ tasks:
     # Go の包みが無いうちは go test が落ちるので飛ばす
     cmds:
       - pkgs="$(go list -e ./... 2>/dev/null)"; if [ -n "$pkgs" ]; then go test -race $pkgs; else echo "Go の包みが無いので Go のテストを飛ばす"; fi
+
+  test:docker:
+    desc: Docker を使う結合テストも含めて流す（Docker が要る。test では流さない）
+    cmds:
+      - go test -race -count=1 -tags docker ./...
 
   check:
     desc: 検証一式（完了前に必須）

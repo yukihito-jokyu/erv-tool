@@ -1,0 +1,257 @@
+//go:build docker
+
+package main_test
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const ervYAML = `migrations:
+  dir: db/migration
+  format: flyway
+database:
+  dialect: postgres
+output:
+  dir: erv-site
+`
+
+// TestBuildLeavesNoContainer は、build した erv を動かし、正常に終わっても、SIGINT・SIGTERM で止めても、
+// 持ち主（このホストと erv のプロセス番号）のラベルのコンテナが残らないことを確かめる。
+// 合図は、docker run がコンテナを作った直後か、コンテナが動き出して DB が接続を受けるのを待っている間に送る。
+func TestBuildLeavesNoContainer(t *testing.T) {
+	t.Parallel()
+
+	bin, dir := buildErv(t), project(t)
+
+	tests := []struct {
+		name   string
+		signal os.Signal
+		// running なら、コンテナが動き出してから少し待って合図を送る（DB の用意を待つ間に当てる）。
+		running  bool
+		wantCode int
+		wantOut  string
+	}{
+		{name: "正常に終わる", wantCode: 0, wantOut: "wrote erv-site"},
+		{name: "SIGINT（docker run の間）", signal: os.Interrupt, wantCode: 1, wantOut: "docker run"},
+		{name: "SIGTERM（docker run の間）", signal: syscall.SIGTERM, wantCode: 1, wantOut: "docker run"},
+		{name: "SIGINT（DB の用意を待つ間）", signal: os.Interrupt, running: true, wantCode: 1, wantOut: "did not become ready"},
+		{
+			name: "SIGTERM（DB の用意を待つ間）", signal: syscall.SIGTERM, running: true, wantCode: 1,
+			wantOut: "did not become ready",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd, out := startErv(t, bin, dir)
+			owner := ownerOf(t, cmd)
+
+			if tt.signal != nil {
+				signalWhenStarted(t, cmd, owner, tt.signal, tt.running)
+			}
+
+			code := exitCode(t, cmd.Wait())
+			t.Logf("exit %d, output:\n%s", code, out)
+
+			if code != tt.wantCode || !strings.Contains(out.String(), tt.wantOut) {
+				t.Errorf("exit code = %d, want %d with output containing %q", code, tt.wantCode, tt.wantOut)
+			}
+
+			if n := containers(t, owner); n != 0 {
+				t.Errorf("containers of %s = %d, want 0", owner, n)
+			}
+		})
+	}
+}
+
+// TestBuildRemovesContainerLeftBySIGKILL は、SIGKILL で残ったコンテナを、次の erv の起動が消すことを確かめる。
+func TestBuildRemovesContainerLeftBySIGKILL(t *testing.T) {
+	t.Parallel()
+
+	bin, dir := buildErv(t), project(t)
+
+	killed, _ := startErv(t, bin, dir)
+	owner := ownerOf(t, killed)
+	waitContainer(t, owner)
+
+	if err := killed.Process.Kill(); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+
+	if err := killed.Wait(); err == nil {
+		t.Fatal("killed erv exited normally")
+	}
+
+	// コンテナが接続を受けるまで待ってから数える（docker run の途中で殺すと、立ち上がりが遅れることがある）。
+	if n := containers(t, owner); n != 1 {
+		t.Fatalf("containers of %s after SIGKILL = %d, want 1", owner, n)
+	}
+
+	t.Cleanup(func() {
+		ids := dockerOut(t, "ps", "--all", "--quiet", "--filter", "label=erv.owner="+owner)
+		for id := range strings.FieldsSeq(ids) {
+			dockerOut(t, "rm", "--force", "--volumes", id)
+		}
+	})
+
+	next, out := startErv(t, bin, dir)
+	if code := exitCode(t, next.Wait()); code != 0 {
+		t.Fatalf("next run exit code = %d, output:\n%s", code, out)
+	}
+
+	if n := containers(t, owner); n != 0 {
+		t.Errorf("containers of %s after the next run = %d, want 0", owner, n)
+	}
+}
+
+// signalWhenStarted は、持ち主のコンテナが現れたら（running なら、動き出して少し経ったら）合図を送る。
+func signalWhenStarted(t *testing.T, cmd *exec.Cmd, owner string, sig os.Signal, running bool) {
+	t.Helper()
+
+	waitContainer(t, owner)
+
+	if running {
+		waitRunning(t, owner)
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	if err := cmd.Process.Signal(sig); err != nil {
+		t.Fatalf("signal: %v", err)
+	}
+}
+
+func buildErv(t *testing.T) string {
+	t.Helper()
+
+	bin := filepath.Join(t.TempDir(), "erv")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v: %s", err, out)
+	}
+
+	return bin
+}
+
+func project(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "db", "migration"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	files := map[string]string{
+		"erv.yaml":                          ervYAML,
+		"db/migration/V1__create_users.sql": "CREATE TABLE users (id bigint PRIMARY KEY);\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return dir
+}
+
+// output は、erv の標準出力と標準エラー出力を、終わった後に読むために持つ。
+type output struct {
+	strings.Builder
+}
+
+func startErv(t *testing.T, bin, dir string) (*exec.Cmd, *output) {
+	t.Helper()
+
+	out := &output{}
+	cmd := exec.Command(bin, "build")
+	cmd.Dir = dir
+	cmd.Stdout = out
+	cmd.Stderr = out
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	return cmd, out
+}
+
+func ownerOf(t *testing.T, cmd *exec.Cmd) string {
+	t.Helper()
+
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return host + ":" + strconv.Itoa(cmd.Process.Pid)
+}
+
+func waitContainer(t *testing.T, owner string) {
+	t.Helper()
+
+	deadline := time.Now().Add(time.Minute)
+	for containers(t, owner) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("no container of %s appeared", owner)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func waitRunning(t *testing.T, owner string) {
+	t.Helper()
+
+	deadline := time.Now().Add(time.Minute)
+
+	for {
+		if dockerOut(t, "ps", "--quiet", "--filter", "status=running", "--filter", "label=erv.owner="+owner) != "" {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("no running container of %s", owner)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func containers(t *testing.T, owner string) int {
+	t.Helper()
+
+	return len(strings.Fields(dockerOut(t, "ps", "--all", "--quiet", "--filter", "label=erv.owner="+owner)))
+}
+
+func dockerOut(t *testing.T, args ...string) string {
+	t.Helper()
+
+	out, err := exec.Command("docker", args...).Output()
+	if err != nil {
+		t.Fatalf("docker %v: %v", args, err)
+	}
+
+	return strings.TrimSpace(string(out))
+}
+
+func exitCode(t *testing.T, err error) int {
+	t.Helper()
+
+	if err == nil {
+		return 0
+	}
+
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("wait: %v", err)
+	}
+
+	return exitErr.ExitCode()
+}
