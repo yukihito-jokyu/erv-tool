@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +34,8 @@ var (
 		"migration: the git repository is a shallow clone; " +
 			"fetch the whole history (fetch-depth: 0 in actions/checkout)",
 	)
+	// ErrPathOutsideRepository は、スキーマのパスが、git のリポジトリの外を指すことを表す。
+	ErrPathOutsideRepository = errors.New("migration: path is outside the git repository")
 	// ErrPathNotInHistory は、スキーマのパスを変えたコミットが、HEAD の first-parent の履歴に1つも無いことを表す。
 	ErrPathNotInHistory = errors.New("migration: path is not in the first-parent history of HEAD")
 	// ErrGit は、git の命令が失敗したことを表す。
@@ -86,11 +89,12 @@ func (r *Reader) Read(ctx context.Context, src usecase.MigrationSource) (domain.
 		return domain.Migrations{}, err
 	}
 
-	if err = g.checkRepository(ctx); err != nil {
+	prefix, err := g.checkRepository(ctx)
+	if err != nil {
 		return domain.Migrations{}, err
 	}
 
-	if err = g.checkPaths(ctx, src.Paths); err != nil {
+	if err = g.checkPaths(ctx, prefix, src.Paths); err != nil {
 		return domain.Migrations{}, err
 	}
 
@@ -158,32 +162,33 @@ func (r *Reader) open(ctx context.Context, dir string) (*repo, error) {
 	return g, nil
 }
 
-// checkRepository は、フォルダが git のリポジトリの中にあり、浅い clone でないことを確かめる。
-func (g *repo) checkRepository(ctx context.Context) error {
-	dir := g.dir
-
-	out, err := g.run(ctx, nil, "rev-parse", "--is-shallow-repository")
+// checkRepository は、フォルダが git のリポジトリの中にあり、浅い clone でないことを確かめ、
+// リポジトリの一番上からフォルダへのパス（「app/db/」の形。一番上や、作業ツリーの無いリポジトリでは空）を返す。
+func (g *repo) checkRepository(ctx context.Context) (string, error) {
+	out, err := g.run(ctx, nil, "rev-parse", "--is-shallow-repository", "--show-prefix")
 	if errors.Is(err, ErrGit) {
-		return &domain.FieldError{
+		return "", &domain.FieldError{
 			Field: domain.FieldMigrationsDir,
-			Err:   fmt.Errorf("%s: %w: %w", dir, ErrNotGitRepository, err),
+			Err:   fmt.Errorf("%s: %w: %w", g.dir, ErrNotGitRepository, err),
 		}
 	}
 
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	if strings.TrimSpace(string(out)) == "true" {
-		return fmt.Errorf("%s: %w", dir, ErrShallowRepository)
+	shallow, prefix, _ := strings.Cut(string(out), "\n")
+	if shallow == "true" {
+		return "", fmt.Errorf("%s: %w", g.dir, ErrShallowRepository)
 	}
 
-	return nil
+	return strings.TrimSuffix(prefix, "\n"), nil
 }
 
-// checkPaths は、どのパスにも、そのパスを変えたコミットが HEAD の first-parent の履歴にあることを確かめる。
-// 1 つのパスの綴りの誤りで、そのパスのファイルが黙って抜けないよう、パスごとに確かめる。コミットが 1 つも無ければ、どのパスも誤り。
-func (g *repo) checkPaths(ctx context.Context, paths []string) error {
+// checkPaths は、どのパスもリポジトリの中を指し、そのパスを変えたコミットが HEAD の first-parent の履歴にあることを確かめる。
+// 1 つのパスの綴りの誤りで、そのパスのファイルが黙って抜けないよう、パスごとに確かめ、誤りを全部返す。
+// コミットが 1 つも無ければ、どのパスも誤り。prefix は、リポジトリの一番上からフォルダへのパス。
+func (g *repo) checkPaths(ctx context.Context, prefix string, paths []string) error {
 	hasHead, err := g.hasHead(ctx)
 	if err != nil {
 		return err
@@ -192,6 +197,15 @@ func (g *repo) checkPaths(ctx context.Context, paths []string) error {
 	var errs []error
 
 	for i, p := range paths {
+		if _, ok := repoPath(prefix, p); !ok {
+			errs = append(errs, &domain.FieldError{
+				Field: domain.FieldMigrationsPath(i),
+				Err:   fmt.Errorf("%s: %w", p, ErrPathOutsideRepository),
+			})
+
+			continue
+		}
+
 		found := false
 
 		if hasHead {
@@ -212,6 +226,14 @@ func (g *repo) checkPaths(ctx context.Context, paths []string) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// repoPath は、フォルダからのパス p を、リポジトリの一番上からのパスにする（一番上は「.」）。
+// p がリポジトリの外を指せば偽を返す。prefix は、リポジトリの一番上からフォルダへのパス。
+func repoPath(prefix, p string) (string, bool) {
+	q := path.Clean(prefix + p)
+
+	return q, q != ".." && !strings.HasPrefix(q, "../")
 }
 
 // hasHead は、HEAD がコミットを指すかを返す。コミットの無いリポジトリでは偽。
@@ -327,16 +349,16 @@ func (g *repo) schemaFiles(ctx context.Context, hash string, paths []string) ([]
 		// ls-tree は、パスのバイトの順に並べて出す。
 		for entry := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
 			// 1 つの項目は「<mode> <type> <オブジェクト>\t<パス>」。
-			meta, path, ok := strings.Cut(entry, "\t")
+			meta, name, ok := strings.Cut(entry, "\t")
 			fields := strings.Fields(meta)
 
 			if !ok || len(fields) != 3 || !slices.Contains(regularFileModes, fields[0]) ||
-				!strings.HasSuffix(path, ".sql") || seen[path] {
+				!strings.HasSuffix(name, ".sql") || seen[name] {
 				continue
 			}
 
-			seen[path] = true
-			files = append(files, schemaFile{path: path, blob: fields[2]})
+			seen[name] = true
+			files = append(files, schemaFile{path: name, blob: fields[2]})
 		}
 	}
 

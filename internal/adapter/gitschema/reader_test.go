@@ -278,12 +278,12 @@ func TestReaderReadError(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name      string
-		git       string
-		setup     func(t *testing.T, r *testRepo) (dir string, paths []string)
-		wantErrs  []error
-		wantField string
-		wantText  string
+		name       string
+		git        string
+		setup      func(t *testing.T, r *testRepo) (dir string, paths []string)
+		wantErrs   []error
+		wantFields []string
+		wantText   string
 	}{
 		{
 			name: "git の命令が無い",
@@ -298,8 +298,8 @@ func TestReaderReadError(t *testing.T) {
 			setup: func(_ *testing.T, r *testRepo) (string, []string) {
 				return filepath.Join(r.dir, "nope"), []string{"schema.sql"}
 			},
-			wantErrs:  []error{ErrUnreadable, fs.ErrNotExist},
-			wantField: domain.FieldMigrationsDir,
+			wantErrs:   []error{ErrUnreadable, fs.ErrNotExist},
+			wantFields: []string{domain.FieldMigrationsDir},
 		},
 		{
 			name: "フォルダでない",
@@ -308,8 +308,8 @@ func TestReaderReadError(t *testing.T) {
 
 				return filepath.Join(r.dir, "schema.sql"), []string{"schema.sql"}
 			},
-			wantErrs:  []error{ErrNotDirectory},
-			wantField: domain.FieldMigrationsDir,
+			wantErrs:   []error{ErrNotDirectory},
+			wantFields: []string{domain.FieldMigrationsDir},
 		},
 		{
 			name: "リポジトリの中にない",
@@ -318,8 +318,8 @@ func TestReaderReadError(t *testing.T) {
 
 				return t.TempDir(), []string{"schema.sql"}
 			},
-			wantErrs:  []error{ErrNotGitRepository, ErrGit},
-			wantField: domain.FieldMigrationsDir,
+			wantErrs:   []error{ErrNotGitRepository, ErrGit},
+			wantFields: []string{domain.FieldMigrationsDir},
 		},
 		{
 			name: "浅い clone は fetch-depth: 0 を勧める",
@@ -347,17 +347,37 @@ func TestReaderReadError(t *testing.T) {
 
 				return r.dir, []string{"schema.sql", "shcema.sql"}
 			},
-			wantErrs:  []error{ErrPathNotInHistory},
-			wantField: "migrations.paths[1]",
-			wantText:  "shcema.sql",
+			wantErrs:   []error{ErrPathNotInHistory},
+			wantFields: []string{"migrations.paths[1]"},
+			wantText:   "shcema.sql",
+		},
+		{
+			name: "リポジトリの外に出るパスは、パスごとの誤りにし、ほかのパスの誤りと一緒に返す",
+			setup: func(_ *testing.T, r *testRepo) (string, []string) {
+				r.write("app/db/a.sql", "CREATE TABLE a (id int);\n")
+				r.commit("表 a を作る")
+
+				return filepath.Join(
+					r.dir,
+					"app",
+				), []string{
+					"db",
+					"../..",
+					"nope",
+					"../../" + filepath.Base(r.dir) + "/app",
+				}
+			},
+			wantErrs:   []error{ErrPathOutsideRepository, ErrPathNotInHistory},
+			wantFields: []string{"migrations.paths[1]", "migrations.paths[2]", "migrations.paths[3]"},
+			wantText:   "../..",
 		},
 		{
 			name: "コミットの無いリポジトリでは、どのパスも無い",
 			setup: func(_ *testing.T, r *testRepo) (string, []string) {
 				return r.dir, []string{"schema.sql"}
 			},
-			wantErrs:  []error{ErrPathNotInHistory},
-			wantField: "migrations.paths[0]",
+			wantErrs:   []error{ErrPathNotInHistory},
+			wantFields: []string{"migrations.paths[0]"},
 		},
 		{
 			name: "UTF-8 でないファイルは、コミットとファイルの誤りにする",
@@ -384,13 +404,14 @@ func TestReaderReadError(t *testing.T) {
 			}
 
 			_, err := NewReader(git).Read(t.Context(), source(dir, paths))
-			assertError(t, err, tt.wantErrs, tt.wantField, tt.wantText)
+			assertError(t, err, tt.wantErrs, tt.wantFields, tt.wantText)
 		})
 	}
 }
 
-// assertError は、err が wantErrs のどれにも当たり、wantText を含むかを確かめる。wantField が空でなければ、その項目の誤りかも確かめる。
-func assertError(t *testing.T, err error, wantErrs []error, wantField, wantText string) {
+// assertError は、err が wantErrs のどれにも当たり、wantText を含むかを確かめる。
+// wantFields が空でなければ、err の中の項目の誤りが、その項目の誤りちょうどかも確かめる。
+func assertError(t *testing.T, err error, wantErrs []error, wantFields []string, wantText string) {
 	t.Helper()
 
 	if err == nil {
@@ -403,14 +424,31 @@ func assertError(t *testing.T, err error, wantErrs []error, wantField, wantText 
 		}
 	}
 
-	fe, ok := errors.AsType[*domain.FieldError](err)
-	if wantField != "" && (!ok || fe.Field != wantField) {
-		t.Errorf("err = %v, want field %s", err, wantField)
+	if got := fields(err); wantFields != nil && !slices.Equal(got, wantFields) {
+		t.Errorf("err = %v, fields = %q, want %q", err, got, wantFields)
 	}
 
 	if !strings.Contains(err.Error(), wantText) {
 		t.Errorf("err = %v, want to contain %q", err, wantText)
 	}
+}
+
+// fields は、err の中の項目の誤りの項目を、errors.Join の順に返す。
+func fields(err error) []string {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var got []string
+		for _, e := range joined.Unwrap() {
+			got = append(got, fields(e)...)
+		}
+
+		return got
+	}
+
+	if fe, ok := errors.AsType[*domain.FieldError](err); ok {
+		return []string{fe.Field}
+	}
+
+	return nil
 }
 
 func versions(ms domain.Migrations) []version {
