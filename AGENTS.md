@@ -54,7 +54,7 @@ AI コーディングエージェント（Claude Code・Codex）向けの作業�
 - エラーは `%w` で包み、`errors.Is` で判定する。ログは命令の入口の adapter と、`main.go` の起動と終了でだけ `log/slog` で出す
 - 現在時刻は usecase の `now` から受け取る。環境変数は `infra/config` でだけ読む
 - `util`・`common`・`pkg`・`helper`・`shared` を作らない。DI は `main.go` に手書きし、DI の部品を入れない
-- 使ってよい外の部品は `.golangci.yml` の gomodguard の許可にあるものだけ（今は無い）。足すときは先に承認を得る
+- 使ってよい外の部品は `.golangci.yml` の gomodguard の許可にあるものだけ（今は go.yaml.in/yaml/v3 だけ）。足すときは先に承認を得る
 
 ## テスト
 
