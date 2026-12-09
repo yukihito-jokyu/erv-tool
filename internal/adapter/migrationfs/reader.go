@@ -51,7 +51,7 @@ type format struct {
 	// versionDir があれば、dir の直下のフォルダを1つの版とし、中の versionDir の名前のファイルを読む。
 	// candidate と parseName はフォルダの名前に当て、直下のファイルは読まない。版のフォルダへのリンクは誤りにする。
 	versionDir string
-	// lock があれば、フォルダの中の lock.name の名前のファイルを、Read の dialect と食い違わないか確かめる。
+	// lock があれば、フォルダの中の lock.name の名前のファイルを、Read の src.Dialect と食い違わないか確かめる。
 	// ファイルが無ければ確かめない。フォルダの中を読む形式（recursive）には使わない。
 	lock *lockFile
 }
@@ -103,14 +103,16 @@ func wholeFileStatement(sql string) ([]string, error) {
 	return []string{sql}, nil
 }
 
-// Read は dir を読み、版のファイルを版の順に並べて返す。dialect は流す先の DB の種類。
-//   - dir が無い・フォルダでなければ、migrations.dir の *domain.FieldError を返す。dir がフォルダへのリンクならたどる
+// Read は src.Dir のフォルダを読み、版のファイルを版の順に並べて返す。src.Dialect は流す先の DB の種類。
+//   - src.Dir が無い・フォルダでなければ、migrations.dir の *domain.FieldError を返す。フォルダへのリンクならたどる
 //   - 「.」で始まる隠しファイル・隠しフォルダは読まない
 //   - 候補の名前のものが普通のファイルでない（FIFO など）なら、開かずにそのファイルの誤りとして返す
 //
 // 形に合わないファイル、読めないファイルやフォルダ（切れたリンクも）、同じ版の重なりがあれば、
 // 全部を *domain.InvalidMigrationsError で返す。権限で dir の中を読めないときも、dir の誤りとしてここに入る。
-func (r *Reader) Read(ctx context.Context, dir string, dialect domain.Dialect) (domain.Migrations, error) {
+func (r *Reader) Read(ctx context.Context, src usecase.MigrationSource) (domain.Migrations, error) {
+	dir := src.Dir
+
 	info, err := os.Stat(dir)
 	if err != nil {
 		return domain.Migrations{}, &domain.FieldError{
@@ -126,7 +128,7 @@ func (r *Reader) Read(ctx context.Context, dir string, dialect domain.Dialect) (
 		}
 	}
 
-	s := &scan{format: r.format, dialect: dialect}
+	s := &scan{format: r.format, dialect: src.Dialect}
 	if err = s.dir(ctx, dir, info); err != nil {
 		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
 	}

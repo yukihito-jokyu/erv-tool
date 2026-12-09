@@ -101,7 +101,7 @@ func TestGolangMigrateReaderRead(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			ms, err := NewGolangMigrateReader().Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := NewGolangMigrateReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -195,7 +195,7 @@ func TestGolangMigrateReaderReadInvalid(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			_, err := NewGolangMigrateReader().Read(t.Context(), dir, domain.DialectPostgres)
+			_, err := NewGolangMigrateReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			for _, want := range tt.wantErrs {
 				if !errors.Is(err, want) {
 					t.Errorf("err = %v, want %v", err, want)
@@ -236,7 +236,7 @@ func TestGolangMigrateReaderReadUnreadable(t *testing.T) {
 	chmod(t, filepath.Join(dir, "2_b.down.sql"), 0o000)
 	chmod(t, filepath.Join(dir, "locked"), 0o000)
 
-	_, err := NewGolangMigrateReader().Read(t.Context(), dir, domain.DialectPostgres)
+	_, err := NewGolangMigrateReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 	if !errors.Is(err, ErrUnreadable) || !errors.Is(err, ErrGolangMigrateFileName) {
 		t.Errorf("err = %v, want ErrUnreadable and ErrGolangMigrateFileName", err)
 	}
@@ -262,7 +262,7 @@ func TestGolangMigrateReaderReadListOnlyDir(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"1_a.up.sql": "", "2_b.up.sql": "", "README": ""})
 	chmod(t, dir, 0o400)
 
-	_, err := NewGolangMigrateReader().Read(t.Context(), dir, domain.DialectPostgres)
+	_, err := NewGolangMigrateReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 
 	ie, ok := errors.AsType[*domain.InvalidMigrationsError](err)
 	if !ok {
@@ -307,7 +307,7 @@ func TestGolangMigrateReaderReadSymlink(t *testing.T) {
 
 			dir := filepath.Join(base, "m")
 
-			ms, err := NewGolangMigrateReader().Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := NewGolangMigrateReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -363,7 +363,7 @@ func TestGolangMigrateReaderReadRoot(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "m")
 			writeFilesIn(t, dir, map[string]string{"1_a.up.sql": "", "1_a.down.sql": ""})
 
-			ms, err := NewGolangMigrateReader().Read(t.Context(), tt.root(t, dir), domain.DialectPostgres)
+			ms, err := NewGolangMigrateReader().Read(t.Context(), source(tt.root(t, dir), domain.DialectPostgres))
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -395,7 +395,7 @@ func TestGolangMigrateReaderReadRelativeRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ms, err := NewGolangMigrateReader().Read(t.Context(), rel, domain.DialectPostgres)
+	ms, err := NewGolangMigrateReader().Read(t.Context(), source(rel, domain.DialectPostgres))
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -426,7 +426,7 @@ func TestGolangMigrateReaderReadCanceled(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 
-			ms, err := NewGolangMigrateReader().Read(ctx, dir, domain.DialectPostgres)
+			ms, err := NewGolangMigrateReader().Read(ctx, source(dir, domain.DialectPostgres))
 			if !errors.Is(err, context.Canceled) {
 				t.Errorf("err = %v, want context.Canceled", err)
 			}
@@ -443,7 +443,7 @@ func TestGolangMigrateReaderReadMissingDir(t *testing.T) {
 
 	dir := filepath.Join(t.TempDir(), "none")
 
-	_, err := NewGolangMigrateReader().Read(t.Context(), dir, domain.DialectPostgres)
+	_, err := NewGolangMigrateReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 	if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, ErrUnreadable) {
 		t.Errorf("err = %v, want fs.ErrNotExist and ErrUnreadable", err)
 	}

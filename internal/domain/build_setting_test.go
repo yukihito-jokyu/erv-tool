@@ -23,6 +23,38 @@ func TestNewBuildSetting(t *testing.T) {
 		{name: "liquibase", modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "liquibase" }},
 		{name: "prisma", modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "prisma" }},
 		{name: "接続先あり", modify: func(p *domain.BuildSettingParams) { p.DatabaseURL = "postgres://localhost/db" }},
+		{name: "declarative", modify: declarative("schema.sql", "db", ".", "../shared/schema.sql")},
+		{
+			name:   "declarative でスキーマのパスが無い",
+			modify: declarative(),
+			want:   []domain.FieldError{{Field: domain.FieldMigrationsPaths, Err: domain.ErrSettingValueRequired}},
+		},
+		{
+			name:   "declarative でスキーマのパスに誤りがある",
+			modify: declarative("schema.sql", " ", "/abs/schema.sql", "db\nschema.sql"),
+			want: []domain.FieldError{
+				{Field: "migrations.paths[1]", Err: domain.ErrSettingValueRequired},
+				{Field: "migrations.paths[2]", Err: domain.ErrSettingPathNotRelative},
+				{Field: "migrations.paths[3]", Err: domain.ErrSettingPathHasControlChar},
+			},
+		},
+		{
+			name: "形式が対応外ならスキーマのパスを確かめない",
+			modify: func(p *domain.BuildSettingParams) {
+				p.MigrationsFormat = "rails"
+				p.MigrationsPaths = []string{"/abs"}
+			},
+			want: []domain.FieldError{
+				{Field: domain.FieldMigrationsFormat, Err: domain.ErrUnsupportedMigrationFormat},
+			},
+		},
+		{
+			name:   "declarative でない形式にスキーマのパスがある",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsPaths = []string{"schema.sql"} },
+			want: []domain.FieldError{
+				{Field: domain.FieldMigrationsPaths, Err: domain.ErrSettingPathsNotDeclarative},
+			},
+		},
 		{
 			name:   "マイグレーションのフォルダが空",
 			modify: func(p *domain.BuildSettingParams) { p.MigrationsDir = "" },
@@ -199,6 +231,17 @@ func TestBuildSettingAccessors(t *testing.T) {
 			},
 		},
 		{
+			name:   "declarative",
+			modify: declarative("schema.sql"),
+			want: view{
+				MigrationsPath: "/repo/db/migration",
+				Format:         domain.MigrationFormatDeclarative,
+				Dialect:        domain.DialectPostgres,
+				UsesDocker:     true,
+				OutputPath:     "/repo/erv-site",
+			},
+		},
+		{
 			name:   "prisma",
 			modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "prisma" },
 			want: view{
@@ -249,6 +292,63 @@ func TestBuildSettingAccessors(t *testing.T) {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestBuildSettingMigrationsPaths(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		modify func(p *domain.BuildSettingParams)
+		want   []string
+	}{
+		{name: "flyway", modify: func(*domain.BuildSettingParams) {}, want: nil},
+		{name: "declarative", modify: declarative("schema.sql", "db"), want: []string{"schema.sql", "db"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := validParams()
+			tt.modify(&p)
+
+			s, err := domain.NewBuildSetting(p)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if got := s.MigrationsPaths(); !slices.Equal(got, tt.want) {
+				t.Errorf("MigrationsPaths() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuildSettingMigrationsPathsIsACopy(t *testing.T) {
+	t.Parallel()
+
+	p := validParams()
+	declarative("schema.sql", "db")(&p)
+
+	s, err := domain.NewBuildSetting(p)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+
+	p.MigrationsPaths[0] = "changed"
+	s.MigrationsPaths()[1] = "changed"
+
+	if got, want := s.MigrationsPaths(), []string{"schema.sql", "db"}; !slices.Equal(got, want) {
+		t.Errorf("MigrationsPaths() = %q, want %q", got, want)
+	}
+}
+
+// declarative は、形式を declarative にし、スキーマのパスを paths にする。
+func declarative(paths ...string) func(p *domain.BuildSettingParams) {
+	return func(p *domain.BuildSettingParams) {
+		p.MigrationsFormat = "declarative"
+		p.MigrationsPaths = paths
 	}
 }
 

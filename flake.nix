@@ -18,6 +18,8 @@
         let
           pkgs = pkgsFor system;
           checkTools = [
+            # erv は git の履歴から宣言型のスキーマを読み、テストは git のリポジトリを組む
+            pkgs.git
             pkgs.go_1_27
             pkgs.go-task
             pkgs.golangci-lint

@@ -32,6 +32,8 @@ var (
 	ErrDuplicateField = errors.New("duplicate field")
 	// ErrNotMapping は、項目を並べるべきところに別の型の値があることを表す。
 	ErrNotMapping = errors.New("must be a mapping")
+	// ErrNotSequence は、列（- で並べたもの）であるべきところに別の型の値があることを表す。
+	ErrNotSequence = errors.New("must be a sequence")
 	// ErrNotString は、文字列であるべきところに別の型の値があることを表す。
 	ErrNotString = errors.New("must be a string")
 	// ErrAlias は、別名（*name）を使っていることを表す。
@@ -47,6 +49,8 @@ const rootField = "(root)"
 type leaf struct {
 	key   string
 	field string
+	// item があれば、値は文字列の列で、item は i 番目（0 から数える）の項目名を返す。
+	item func(i int) string
 }
 
 type section struct {
@@ -58,6 +62,7 @@ var schema = []section{
 	{key: "migrations", leaves: []leaf{
 		{key: "dir", field: domain.FieldMigrationsDir},
 		{key: "format", field: domain.FieldMigrationsFormat},
+		{key: "paths", field: domain.FieldMigrationsPaths, item: domain.FieldMigrationsPath},
 	}},
 	{key: "database", leaves: []leaf{
 		{key: "dialect", field: domain.FieldDatabaseDialect},
@@ -72,7 +77,8 @@ var domainDescriptions = map[error]string{
 	domain.ErrSettingValueRequired:       "is required",
 	domain.ErrSettingPathNotRelative:     "must be a path relative to the setting file",
 	domain.ErrSettingPathHasControlChar:  "must not contain control or invisible characters",
-	domain.ErrUnsupportedMigrationFormat: "must be flyway, golang-migrate, goose, liquibase or prisma",
+	domain.ErrSettingPathsNotDeclarative: "is only used with format declarative",
+	domain.ErrUnsupportedMigrationFormat: "must be flyway, golang-migrate, goose, liquibase, prisma or declarative",
 	domain.ErrUnsupportedDialect:         "must be postgres or mysql",
 }
 
@@ -94,6 +100,10 @@ func (d Diagnostic) String() string {
 	desc, ok := domainDescriptions[d.Err]
 	if !ok {
 		desc = d.Err.Error()
+	}
+
+	if errors.Is(d.Err, domain.ErrSettingPathNotRelative) && strings.HasPrefix(d.Field, domain.FieldMigrationsPaths) {
+		desc = "must be a path relative to " + domain.FieldMigrationsDir
 	}
 
 	return fmt.Sprintf("%s:%d:%d: %s: %s", d.Path, d.Line, d.Column, d.Field, desc)
@@ -158,6 +168,7 @@ type position struct {
 type walker struct {
 	path        string
 	values      map[string]string
+	lists       map[string][]string
 	positions   map[string]position
 	typeErrored map[string]bool
 	diagnostics []Diagnostic
@@ -172,6 +183,7 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 	w := &walker{
 		path:        path,
 		values:      map[string]string{},
+		lists:       map[string][]string{},
 		positions:   map[string]position{},
 		typeErrored: map[string]bool{},
 	}
@@ -181,6 +193,7 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 		BaseDir:          filepath.Dir(path),
 		MigrationsDir:    w.values[domain.FieldMigrationsDir],
 		MigrationsFormat: w.values[domain.FieldMigrationsFormat],
+		MigrationsPaths:  w.lists[domain.FieldMigrationsPaths],
 		Dialect:          w.values[domain.FieldDatabaseDialect],
 		DatabaseURL:      w.values[domain.FieldDatabaseURL],
 		OutputDir:        w.values[domain.FieldOutputDir],
@@ -333,7 +346,11 @@ func (w *walker) walkSectionMissingAtParent(s section, node *yaml.Node, parentPo
 			return false
 		}
 
-		w.walkLeafNullAtKey(s.leaves[i].field, k, v)
+		if l := s.leaves[i]; l.item != nil {
+			w.walkListLeafNullAtKey(l, k, v)
+		} else {
+			w.walkLeafNullAtKey(l.field, k, v)
+		}
 
 		return true
 	})
@@ -343,13 +360,48 @@ func (w *walker) walkLeafNullAtKey(field string, k, v *yaml.Node) {
 	switch {
 	case isNull(v):
 		w.positions[field] = position{line: k.Line, column: k.Column}
-	case v.Kind == yaml.ScalarNode && v.ShortTag() == "!!str":
+	case isString(v):
 		w.positions[field] = position{line: v.Line, column: v.Column}
 		w.values[field] = v.Value
 	case v.Kind == yaml.AliasNode:
 		w.addTypeError(position{line: v.Line, column: v.Column}, field, ErrAlias)
 	default:
 		w.addTypeError(position{line: v.Line, column: v.Column}, field, ErrNotString)
+	}
+}
+
+// walkListLeafNullAtKey は、文字列の列の値を読む。null の値（項目名だけ）は欠けとし、項目名の場所で返す。
+// null の項目は空の文字列として渡し、domain に欠けとして返させる。型の誤りの項目も、項目の番号をずらさないよう空にして渡す。
+func (w *walker) walkListLeafNullAtKey(l leaf, k, v *yaml.Node) {
+	switch {
+	case isNull(v):
+		w.positions[l.field] = position{line: k.Line, column: k.Column}
+	case v.Kind == yaml.SequenceNode:
+		w.positions[l.field] = position{line: v.Line, column: v.Column}
+
+		items := make([]string, len(v.Content))
+		for i, item := range v.Content {
+			field := l.item(i)
+			pos := position{line: item.Line, column: item.Column}
+			w.positions[field] = pos
+
+			switch {
+			case isNull(item):
+			case isString(item):
+				items[i] = item.Value
+			case item.Kind == yaml.AliasNode:
+				w.addTypeError(pos, field, ErrAlias)
+			default:
+				w.addTypeError(pos, field, ErrNotString)
+			}
+		}
+
+		w.lists[l.field] = items
+
+	case v.Kind == yaml.AliasNode:
+		w.addTypeError(position{line: v.Line, column: v.Column}, l.field, ErrAlias)
+	default:
+		w.addTypeError(position{line: v.Line, column: v.Column}, l.field, ErrNotSequence)
 	}
 }
 
@@ -388,7 +440,7 @@ func keyError(k *yaml.Node) error {
 		return ErrAlias
 	case k.ShortTag() == "!!merge":
 		return ErrMergeKey
-	case k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str":
+	case !isString(k):
 		return ErrKeyNotString
 	default:
 		return nil
@@ -453,6 +505,10 @@ func (w *walker) add(pos position, field string, err error) {
 		Field:  field,
 		Err:    err,
 	})
+}
+
+func isString(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!str"
 }
 
 func isNull(n *yaml.Node) bool {

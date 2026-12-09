@@ -91,7 +91,7 @@ func TestFlywayReaderRead(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			ms, err := NewFlywayReader().Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := NewFlywayReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -189,7 +189,7 @@ func TestFlywayReaderReadInvalid(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			_, err := NewFlywayReader().Read(t.Context(), dir, domain.DialectPostgres)
+			_, err := NewFlywayReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			for _, want := range tt.wantErrs {
 				if !errors.Is(err, want) {
 					t.Errorf("err = %v, want %v", err, want)
@@ -225,7 +225,7 @@ func TestFlywayReaderReadRelativeRootAndAbsoluteLink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ms, err := NewFlywayReader().Read(t.Context(), dir, domain.DialectPostgres)
+	ms, err := NewFlywayReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -263,7 +263,7 @@ func TestFlywayReaderReadUnreadable(t *testing.T) {
 	chmod(t, filepath.Join(dir, "locked"), 0o000)
 	chmod(t, filepath.Join(dir, "listonly"), 0o400)
 
-	_, err := NewFlywayReader().Read(t.Context(), dir, domain.DialectPostgres)
+	_, err := NewFlywayReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 	if !errors.Is(err, ErrUnreadable) || !errors.Is(err, ErrFlywayFileName) {
 		t.Errorf("err = %v, want ErrUnreadable and ErrFlywayFileName", err)
 	}
@@ -332,7 +332,7 @@ func TestFlywayReaderReadSymlink(t *testing.T) {
 
 			dir := filepath.Join(base, "m")
 
-			ms, err := NewFlywayReader().Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := NewFlywayReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -400,7 +400,7 @@ func TestFlywayReaderReadSameDirSpelledDifferently(t *testing.T) {
 
 			dir := filepath.Join(base, tt.root)
 
-			ms, err := NewFlywayReader().Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := NewFlywayReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -456,7 +456,7 @@ func TestFlywayReaderReadRoot(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "m")
 			writeFilesIn(t, dir, map[string]string{"V1__a.sql": ""})
 
-			ms, err := NewFlywayReader().Read(t.Context(), tt.root(t, dir), domain.DialectPostgres)
+			ms, err := NewFlywayReader().Read(t.Context(), source(tt.root(t, dir), domain.DialectPostgres))
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -481,7 +481,7 @@ func TestFlywayReaderReadCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	ms, err := NewFlywayReader().Read(ctx, dir, domain.DialectPostgres)
+	ms, err := NewFlywayReader().Read(ctx, source(dir, domain.DialectPostgres))
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
@@ -496,7 +496,7 @@ func TestFlywayReaderReadMissingDir(t *testing.T) {
 
 	dir := filepath.Join(t.TempDir(), "none")
 
-	_, err := NewFlywayReader().Read(t.Context(), dir, domain.DialectPostgres)
+	_, err := NewFlywayReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 	if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, ErrUnreadable) {
 		t.Errorf("err = %v, want fs.ErrNotExist and ErrUnreadable", err)
 	}

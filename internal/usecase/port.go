@@ -16,9 +16,18 @@ type SiteWriter interface {
 	Write(ctx context.Context, outputPath string) error
 }
 
-// MigrationReader はマイグレーションのフォルダを読み、版の順に並べて返す。
-// dialect は流す先の DB の種類。形式が DB ごとに流すものを選ぶとき（Liquibase の dbms）と、
-// 形式の設定の DB の種類と食い違わないか確かめるとき（Prisma の migration_lock.toml）に使う。
+// MigrationSource は、MigrationReader が読むマイグレーションの元。
+type MigrationSource struct {
+	// Dir はマイグレーションのフォルダ。宣言型（declarative）では、git を動かすフォルダ。
+	Dir string
+	// Paths は、宣言型のスキーマのパス（Dir からの相対パス）。ほかの形式では空。
+	Paths []string
+	// Dialect は流す先の DB の種類。形式が DB ごとに流すものを選ぶとき（Liquibase の dbms）と、
+	// 形式の設定の DB の種類と食い違わないか確かめるとき（Prisma の migration_lock.toml）に使う。
+	Dialect domain.Dialect
+}
+
+// MigrationReader はマイグレーションを読み、版の順に並べて返す。
 type MigrationReader interface {
-	Read(ctx context.Context, dir string, dialect domain.Dialect) (domain.Migrations, error)
+	Read(ctx context.Context, src MigrationSource) (domain.Migrations, error)
 }

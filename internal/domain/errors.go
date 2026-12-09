@@ -11,6 +11,8 @@ var (
 	ErrSettingPathHasControlChar = errors.New("build setting: path must not contain control or invisible characters")
 	// ErrUnsupportedMigrationFormat は、マイグレーションの形式が対応していないことを表す。
 	ErrUnsupportedMigrationFormat = errors.New("build setting: unsupported migration format")
+	// ErrSettingPathsNotDeclarative は、宣言型でない形式に、スキーマのパス（migrations.paths）を書いたことを表す。
+	ErrSettingPathsNotDeclarative = errors.New("build setting: paths are only for the declarative format")
 	// ErrUnsupportedDialect は、DB の種類が対応していないことを表す。
 	ErrUnsupportedDialect = errors.New("build setting: unsupported dialect")
 

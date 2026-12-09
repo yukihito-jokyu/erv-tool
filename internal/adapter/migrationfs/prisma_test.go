@@ -140,7 +140,7 @@ func TestPrismaReaderRead(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			ms, err := NewPrismaReader().Read(t.Context(), dir, tt.dialect)
+			ms, err := NewPrismaReader().Read(t.Context(), source(dir, tt.dialect))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -319,7 +319,7 @@ func TestPrismaReaderReadInvalid(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			_, err := NewPrismaReader().Read(t.Context(), dir, tt.dialect)
+			_, err := NewPrismaReader().Read(t.Context(), source(dir, tt.dialect))
 			for _, want := range tt.wantErrs {
 				if !errors.Is(err, want) {
 					t.Errorf("err = %v, want %v", err, want)
@@ -354,7 +354,7 @@ func TestPrismaReaderReadUnreadable(t *testing.T) {
 	chmod(t, filepath.Join(dir, "20240102000000_b", "migration.sql"), 0o000)
 	chmod(t, filepath.Join(dir, "20240103000000_c"), 0o000)
 
-	_, err := NewPrismaReader().Read(t.Context(), dir, domain.DialectPostgres)
+	_, err := NewPrismaReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 	if !errors.Is(err, ErrUnreadable) {
 		t.Errorf("err = %v, want ErrUnreadable", err)
 	}
@@ -407,7 +407,7 @@ func TestPrismaReaderReadUnreadableDir(t *testing.T) {
 			dir := writeFiles(t, tt.files)
 			chmod(t, dir, tt.mode)
 
-			_, err := NewPrismaReader().Read(t.Context(), dir, domain.DialectPostgres)
+			_, err := NewPrismaReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 
 			ie, ok := errors.AsType[*domain.InvalidMigrationsError](err)
 			if !ok {
@@ -439,7 +439,7 @@ func TestPrismaReaderReadSymlink(t *testing.T) {
 
 	dir := filepath.Join(base, "m")
 
-	ms, err := NewPrismaReader().Read(t.Context(), dir, domain.DialectPostgres)
+	ms, err := NewPrismaReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -498,7 +498,7 @@ func TestPrismaReaderReadInvalidSymlink(t *testing.T) {
 
 			dir := filepath.Join(base, "m")
 
-			_, err := NewPrismaReader().Read(t.Context(), dir, domain.DialectPostgres)
+			_, err := NewPrismaReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -529,7 +529,7 @@ func TestPrismaReaderReadCanceled(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 
-			ms, err := NewPrismaReader().Read(ctx, dir, domain.DialectPostgres)
+			ms, err := NewPrismaReader().Read(ctx, source(dir, domain.DialectPostgres))
 			if !errors.Is(err, context.Canceled) {
 				t.Errorf("err = %v, want context.Canceled", err)
 			}
@@ -558,7 +558,7 @@ func TestPrismaReaderReadDirIsNotDirectory(t *testing.T) {
 
 			base := writeFiles(t, map[string]string{"migration_lock.toml": prismaLockPostgres})
 
-			_, err := NewPrismaReader().Read(t.Context(), filepath.Join(base, tt.path), domain.DialectPostgres)
+			_, err := NewPrismaReader().Read(t.Context(), source(filepath.Join(base, tt.path), domain.DialectPostgres))
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("err = %v, want %v", err, tt.wantErr)
 			}

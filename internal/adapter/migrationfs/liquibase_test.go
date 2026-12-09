@@ -166,7 +166,7 @@ func TestLiquibaseReaderRead(t *testing.T) {
 				dialect = domain.DialectPostgres
 			}
 
-			ms, err := NewLiquibaseReader().Read(t.Context(), dir, dialect)
+			ms, err := NewLiquibaseReader().Read(t.Context(), source(dir, dialect))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -298,7 +298,7 @@ func TestLiquibaseReaderReadStatements(t *testing.T) {
 
 			dir := writeFiles(t, map[string]string{"a.sql": lbHeader + tt.sql})
 
-			ms, err := NewLiquibaseReader().Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := NewLiquibaseReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -327,7 +327,7 @@ func TestLiquibaseReaderReadRawStatements(t *testing.T) {
 
 			dir := writeFiles(t, map[string]string{"a.sql": tt.sql})
 
-			ms, err := NewLiquibaseReader().Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := NewLiquibaseReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -453,7 +453,7 @@ func TestLiquibaseReaderReadInvalid(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			_, err := NewLiquibaseReader().Read(t.Context(), dir, domain.DialectPostgres)
+			_, err := NewLiquibaseReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			for _, want := range tt.wantErrs {
 				if !errors.Is(err, want) {
 					t.Errorf("err = %v, want %v", err, want)
@@ -486,7 +486,7 @@ func TestLiquibaseReaderReadUnreadable(t *testing.T) {
 	chmod(t, filepath.Join(dir, "b.sql"), 0o000)
 	chmod(t, filepath.Join(dir, "locked"), 0o000)
 
-	_, err := NewLiquibaseReader().Read(t.Context(), dir, domain.DialectPostgres)
+	_, err := NewLiquibaseReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 	if !errors.Is(err, ErrUnreadable) {
 		t.Errorf("err = %v, want ErrUnreadable", err)
 	}
@@ -537,7 +537,7 @@ func TestLiquibaseReaderReadSymlink(t *testing.T) {
 
 			dir := filepath.Join(base, "m")
 
-			ms, err := NewLiquibaseReader().Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := NewLiquibaseReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -568,7 +568,7 @@ func TestLiquibaseReaderReadCanceled(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 
-			ms, err := NewLiquibaseReader().Read(ctx, dir, domain.DialectPostgres)
+			ms, err := NewLiquibaseReader().Read(ctx, source(dir, domain.DialectPostgres))
 			if !errors.Is(err, context.Canceled) {
 				t.Errorf("err = %v, want context.Canceled", err)
 			}
@@ -597,7 +597,9 @@ func TestLiquibaseReaderReadDirIsNotDirectory(t *testing.T) {
 
 			base := writeFiles(t, map[string]string{"a.sql": lbHeader})
 
-			_, err := NewLiquibaseReader().Read(t.Context(), filepath.Join(base, tt.path), domain.DialectPostgres)
+			src := source(filepath.Join(base, tt.path), domain.DialectPostgres)
+
+			_, err := NewLiquibaseReader().Read(t.Context(), src)
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("err = %v, want %v", err, tt.wantErr)
 			}

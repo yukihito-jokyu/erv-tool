@@ -96,7 +96,7 @@ func TestGooseReaderRead(t *testing.T) {
 				}
 			}
 
-			ms, err := NewGooseReader().Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := NewGooseReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -184,7 +184,7 @@ func TestGooseReaderReadStatements(t *testing.T) {
 
 			dir := writeFiles(t, map[string]string{"1_a.sql": tt.sql})
 
-			ms, err := NewGooseReader().Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := NewGooseReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -330,7 +330,7 @@ func TestGooseReaderReadInvalid(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			_, err := NewGooseReader().Read(t.Context(), dir, domain.DialectPostgres)
+			_, err := NewGooseReader().Read(t.Context(), source(dir, domain.DialectPostgres))
 			for _, want := range tt.wantErrs {
 				if !errors.Is(err, want) {
 					t.Errorf("err = %v, want %v", err, want)

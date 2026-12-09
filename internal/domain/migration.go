@@ -95,24 +95,27 @@ func NewMigration(p MigrationParams) (Migration, error) {
 	}, nil
 }
 
-// File はマイグレーションのファイルのパスを返す。
+// File はマイグレーションのファイルのパスを返す。宣言型では「<短いハッシュ>:<リポジトリからのパス>, ...」（ファイルが無ければハッシュだけ）。
 func (m Migration) File() string {
 	return m.file
 }
 
 // Version は版を返す。Liquibase では、changeset をファイルのパスの順と中の順に並べて 1 から振った数。
 // Prisma では、版のフォルダを名前の順（Prisma が流す順）に並べて 1 から振った数。
+// 宣言型（declarative）では、版にするコミットを古い順に並べて 1 から振った数。
 func (m Migration) Version() MigrationVersion {
 	return m.version
 }
 
 // Name はファイル名の版の後ろにある名前を返す（V1__create_users.sql なら create_users）。V1.sql・V1__.sql なら空。
 // Liquibase では changeset の <作者>:<id>。Prisma では版のフォルダの名前（20240101000000_init など）。
+// 宣言型ではコミットの短いハッシュ。
 func (m Migration) Name() string {
 	return m.name
 }
 
 // Description は版の説明（SQL の先頭のコメント）を返す。無ければ空。
+// 宣言型では、コミットのメッセージの 1 行目（題が「Merge pull request 」で始まり本文のあるマージコミットでは、本文の 1 行目）。
 func (m Migration) Description() string {
 	return m.description
 }
@@ -120,6 +123,8 @@ func (m Migration) Description() string {
 // Statements は、この版を当てるときに流す SQL を、流す順に返す。1つずつ DB に送る。
 // 1つに複数の文が入っていてもよい。Flyway・golang-migrate・Prisma は、中身に依らずファイルの全体を1つにする（空のファイルなら空文字列が1つ）。
 // goose は Up の文を1つずつにし、Up に文が無ければ空。Liquibase は rollback を除いた changeset の SQL を、Liquibase と同じ規則で分ける。
+// 宣言型は、そのコミットのスキーマのファイルの中身を、ファイルごとに1つずつ（ファイルが無ければ空）。
+// 全部で、前の版に足すのでなく、新しい DB に流すスキーマの全体になる。
 func (m Migration) Statements() []string {
 	return slices.Clone(m.statements)
 }

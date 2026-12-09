@@ -16,7 +16,7 @@ func readWithin(t *testing.T, r *Reader, dir string, limit time.Duration) error 
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := r.Read(t.Context(), dir, domain.DialectPostgres)
+		_, err := r.Read(t.Context(), source(dir, domain.DialectPostgres))
 		done <- err
 	}()
 
