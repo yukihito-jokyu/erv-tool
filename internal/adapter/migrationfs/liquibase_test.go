@@ -18,10 +18,28 @@ const lbHeader = "--liquibase formatted sql\n"
 func TestLiquibaseReaderRead(t *testing.T) {
 	t.Parallel()
 
+	const dbmsChangelog = lbHeader +
+		"--changeset x:1 dbms:all\nSELECT 1;\n" +
+		"--changeset x:2 dbms:none\nSELECT 2;\n" +
+		"--changeset x:3 DBMS:MySQL,PostgreSQL\nSELECT 3;\n" +
+		// dbms の値は「,」と英数字と「!」だけを読むので、「!mysql,」になる。末尾の空の名前は除く。
+		"--changeset x:4 dbms:!mysql, postgresql\nSELECT 4;\n" +
+		"--changeset x:5 dbms:!postgresql\nSELECT 5;\n" +
+		"--changeset x:6 dbms:mysql,mariadb\nSELECT 6;\n" +
+		"--changeset x:7 dbms:all,!postgresql\nSELECT 7;\n" +
+		"--changeset x:8 dbms:none,postgresql\nSELECT 8;\n" +
+		"--changeset x:9 dbms:!mysql,mariadb\nSELECT 9;\n"
+
+	const dupDbmsChangelog = lbHeader +
+		"--changeset alice:1 dbms:postgresql\n--comment pg\nSELECT 1;\n" +
+		"--changeset alice:1 dbms:mysql\n--comment my\nSELECT 1;\n"
+
 	tests := []struct {
 		name  string
 		files map[string]string
-		want  []string
+		// dialect は Read に渡す DB の種類。空なら postgres。
+		dialect domain.Dialect
+		want    []string
 	}{
 		{name: "空のフォルダ", files: map[string]string{}, want: []string{}},
 		{
@@ -97,6 +115,39 @@ func TestLiquibaseReaderRead(t *testing.T) {
 			want: []string{migrationLine("a.sql", "1", "x:1", ""), migrationLine("a.sql", "2", "x:2", "")},
 		},
 		{
+			name:  "dbms が postgresql に合わない changeset は版にしない",
+			files: map[string]string{"a.sql": dbmsChangelog},
+			want: []string{
+				migrationLine("a.sql", "1", "x:1", ""),
+				migrationLine("a.sql", "2", "x:3", ""),
+				migrationLine("a.sql", "3", "x:4", ""),
+				migrationLine("a.sql", "4", "x:7", ""),
+			},
+		},
+		{
+			name:    "dbms が mysql に合わない changeset は版にしない。mariadb は mysql に含めない",
+			files:   map[string]string{"a.sql": dbmsChangelog},
+			dialect: domain.DialectMySQL,
+			want: []string{
+				migrationLine("a.sql", "1", "x:1", ""),
+				migrationLine("a.sql", "2", "x:3", ""),
+				migrationLine("a.sql", "3", "x:5", ""),
+				migrationLine("a.sql", "4", "x:6", ""),
+				migrationLine("a.sql", "5", "x:7", ""),
+			},
+		},
+		{
+			name:  "dbms で書き分けた同じ <作者>:<id> は、流す先の DB に合うものだけで重なりを確かめる（postgres）",
+			files: map[string]string{"a.sql": dupDbmsChangelog},
+			want:  []string{migrationLine("a.sql", "1", "alice:1", "pg")},
+		},
+		{
+			name:    "dbms で書き分けた同じ <作者>:<id> は、流す先の DB に合うものだけで重なりを確かめる（mysql）",
+			files:   map[string]string{"a.sql": dupDbmsChangelog},
+			dialect: domain.DialectMySQL,
+			want:    []string{migrationLine("a.sql", "1", "alice:1", "my")},
+		},
+		{
 			name: "先頭の BOM と \\r\\n・\\r の改行",
 			files: map[string]string{
 				"a.sql": "\xef\xbb\xbf--liquibase formatted sql\r\n--changeset x:1\r-- 説明\r\nSELECT 1;\r\n",
@@ -110,7 +161,12 @@ func TestLiquibaseReaderRead(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			ms, err := NewLiquibaseReader().Read(t.Context(), dir)
+			dialect := tt.dialect
+			if dialect == "" {
+				dialect = domain.DialectPostgres
+			}
+
+			ms, err := NewLiquibaseReader().Read(t.Context(), dir, dialect)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -237,7 +293,7 @@ func TestLiquibaseReaderReadStatements(t *testing.T) {
 
 			dir := writeFiles(t, map[string]string{"a.sql": lbHeader + tt.sql})
 
-			ms, err := NewLiquibaseReader().Read(t.Context(), dir)
+			ms, err := NewLiquibaseReader().Read(t.Context(), dir, domain.DialectPostgres)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -266,7 +322,7 @@ func TestLiquibaseReaderReadRawStatements(t *testing.T) {
 
 			dir := writeFiles(t, map[string]string{"a.sql": tt.sql})
 
-			ms, err := NewLiquibaseReader().Read(t.Context(), dir)
+			ms, err := NewLiquibaseReader().Read(t.Context(), dir, domain.DialectPostgres)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -346,10 +402,13 @@ func TestLiquibaseReaderReadInvalid(t *testing.T) {
 				"18_ignore_lines.sql": lbHeader + "--changeset x:1\n--ignoreLines:many\nSELECT 1;\n",
 				"19_ignore_lines_end.sql": lbHeader + "--changeset x:1\n--ignoreLines:start\n" +
 					"-ignoreLines:end\nSELECT 1;\n",
-				"20_property.sql":       lbHeader + "--property x\n",
-				"22_blank_raw.sql":      " \n\t\n",
-				"23_ignored_no_sql.sql": lbHeader + "--changeset x:1 ignore:true\n--changeset x:2\nSELECT 1;\n",
-				"21_end_delimiter.sql":  lbHeader + "--changeset x:1 endDelimiter:(?<=x)go\nSELECT 1;\n",
+				"20_property.sql":          lbHeader + "--property x\n",
+				"22_blank_raw.sql":         " \n\t\n",
+				"23_ignored_no_sql.sql":    lbHeader + "--changeset x:1 ignore:true\n--changeset x:2\nSELECT 1;\n",
+				"21_end_delimiter.sql":     lbHeader + "--changeset x:1 endDelimiter:(?<=x)go\nSELECT 1;\n",
+				"24_other_dbms_no_sql.sql": lbHeader + "--changeset x:1 dbms:mysql\n--changeset x:2\nSELECT 1;\n",
+				"25_duplicate_dbms.sql": lbHeader + "--changeset x:1 dbms:postgresql\nSELECT 1;\n" +
+					"--changeset x:1 dbms:all\nSELECT 2;\n",
 			},
 			wantErrs: []error{ErrLiquibaseSQL},
 			wantLines: []string{
@@ -378,6 +437,8 @@ func TestLiquibaseReaderReadInvalid(t *testing.T) {
 					`"(?<=x)go"`,
 				"22_blank_raw.sql" + sqlErr + "file has no SQL",
 				"23_ignored_no_sql.sql" + sqlErr + `line 2: changeset "x:1" has no SQL`,
+				"24_other_dbms_no_sql.sql" + sqlErr + `line 2: changeset "x:1" has no SQL`,
+				"25_duplicate_dbms.sql" + sqlErr + `line 4: changeset "x:1" appears twice (line 2)`,
 			},
 		},
 	}
@@ -387,7 +448,7 @@ func TestLiquibaseReaderReadInvalid(t *testing.T) {
 
 			dir := writeFiles(t, tt.files)
 
-			_, err := NewLiquibaseReader().Read(t.Context(), dir)
+			_, err := NewLiquibaseReader().Read(t.Context(), dir, domain.DialectPostgres)
 			for _, want := range tt.wantErrs {
 				if !errors.Is(err, want) {
 					t.Errorf("err = %v, want %v", err, want)
@@ -420,7 +481,7 @@ func TestLiquibaseReaderReadUnreadable(t *testing.T) {
 	chmod(t, filepath.Join(dir, "b.sql"), 0o000)
 	chmod(t, filepath.Join(dir, "locked"), 0o000)
 
-	_, err := NewLiquibaseReader().Read(t.Context(), dir)
+	_, err := NewLiquibaseReader().Read(t.Context(), dir, domain.DialectPostgres)
 	if !errors.Is(err, ErrUnreadable) {
 		t.Errorf("err = %v, want ErrUnreadable", err)
 	}
@@ -471,7 +532,7 @@ func TestLiquibaseReaderReadSymlink(t *testing.T) {
 
 			dir := filepath.Join(base, "m")
 
-			ms, err := NewLiquibaseReader().Read(t.Context(), dir)
+			ms, err := NewLiquibaseReader().Read(t.Context(), dir, domain.DialectPostgres)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -502,7 +563,7 @@ func TestLiquibaseReaderReadCanceled(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 
-			ms, err := NewLiquibaseReader().Read(ctx, dir)
+			ms, err := NewLiquibaseReader().Read(ctx, dir, domain.DialectPostgres)
 			if !errors.Is(err, context.Canceled) {
 				t.Errorf("err = %v, want context.Canceled", err)
 			}
@@ -531,7 +592,7 @@ func TestLiquibaseReaderReadDirIsNotDirectory(t *testing.T) {
 
 			base := writeFiles(t, map[string]string{"a.sql": lbHeader})
 
-			_, err := NewLiquibaseReader().Read(t.Context(), filepath.Join(base, tt.path))
+			_, err := NewLiquibaseReader().Read(t.Context(), filepath.Join(base, tt.path), domain.DialectPostgres)
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("err = %v, want %v", err, tt.wantErr)
 			}

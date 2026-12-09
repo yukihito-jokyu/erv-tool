@@ -41,7 +41,8 @@ type format struct {
 	// parseName は、候補の名前から版と名前を取る。版を持たないもの（Flyway の R__ など）は ok が偽。
 	parseName func(name string) (fn fileName, ok bool, err error)
 	// versions は、ファイルの中身から版を取る。1つのファイルが複数の版を持ってもよい。
-	versions func(fn fileName, sql string) ([]fileVersion, error)
+	// dialect は流す先の DB の種類で、DB ごとに流すものを選ぶ形式（Liquibase）だけが使う。
+	versions func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error)
 	// ordinal なら、版はファイルの名前から取らず、ファイルのパスの順とファイルの中の順に 1 から振る。
 	ordinal bool
 }
@@ -63,8 +64,8 @@ type fileVersion struct {
 func oneVersion(
 	descriptionSQL func(sql string) string,
 	statements func(sql string) ([]string, error),
-) func(fn fileName, sql string) ([]fileVersion, error) {
-	return func(fn fileName, sql string) ([]fileVersion, error) {
+) func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error) {
+	return func(fn fileName, sql string, _ domain.Dialect) ([]fileVersion, error) {
 		description, err := domain.MigrationDescriptionFromSQL(descriptionSQL(sql))
 		if err != nil {
 			return nil, err
@@ -87,14 +88,14 @@ func wholeFileStatement(sql string) ([]string, error) {
 	return []string{sql}, nil
 }
 
-// Read は dir を読み、版のファイルを版の順に並べて返す。
+// Read は dir を読み、版のファイルを版の順に並べて返す。dialect は流す先の DB の種類。
 //   - dir が無い・フォルダでなければ、migrations.dir の *domain.FieldError を返す。dir がフォルダへのリンクならたどる
 //   - 「.」で始まる隠しファイル・隠しフォルダは読まない
 //   - 候補の名前のものが普通のファイルでない（FIFO など）なら、開かずにそのファイルの誤りとして返す
 //
 // 形に合わないファイル、読めないファイルやフォルダ（切れたリンクも）、同じ版の重なりがあれば、
 // 全部を *domain.InvalidMigrationsError で返す。権限で dir の中を読めないときも、dir の誤りとしてここに入る。
-func (r *Reader) Read(ctx context.Context, dir string) (domain.Migrations, error) {
+func (r *Reader) Read(ctx context.Context, dir string, dialect domain.Dialect) (domain.Migrations, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return domain.Migrations{}, &domain.FieldError{
@@ -110,7 +111,7 @@ func (r *Reader) Read(ctx context.Context, dir string) (domain.Migrations, error
 		}
 	}
 
-	s := &scan{format: r.format}
+	s := &scan{format: r.format, dialect: dialect}
 	if err = s.dir(ctx, dir, info); err != nil {
 		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
 	}
@@ -140,6 +141,7 @@ func (r *Reader) Read(ctx context.Context, dir string) (domain.Migrations, error
 // scan は、フォルダをたどって読めた版と誤りをためる。
 type scan struct {
 	format  format
+	dialect domain.Dialect
 	visited []os.FileInfo
 	files   []readFile
 	errs    []*domain.MigrationFileError
@@ -247,7 +249,7 @@ func (s *scan) file(path, name string) {
 		return
 	}
 
-	versions, err := s.format.versions(fn, string(data))
+	versions, err := s.format.versions(fn, string(data), s.dialect)
 	if err != nil {
 		s.fail(path, err)
 

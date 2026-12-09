@@ -31,11 +31,12 @@ func (f *fakeReader) Read(_ context.Context, path string) (domain.BuildSetting, 
 type fakeMigrationReader struct {
 	migrations domain.Migrations
 	err        error
-	gotDirs    []string
+	// gotCalls は、受け取ったフォルダと DB の種類を「<フォルダ> <種類>」の形で持つ。
+	gotCalls []string
 }
 
-func (f *fakeMigrationReader) Read(_ context.Context, dir string) (domain.Migrations, error) {
-	f.gotDirs = append(f.gotDirs, dir)
+func (f *fakeMigrationReader) Read(_ context.Context, dir string, dialect domain.Dialect) (domain.Migrations, error) {
+	f.gotCalls = append(f.gotCalls, dir+" "+string(dialect))
 
 	return f.migrations, f.err
 }
@@ -85,7 +86,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 				VersionCount:   2,
 				OutputPath:     "/repo/erv-site",
 			},
-			wantMigrationCalls: []string{"/repo/db/migration"},
+			wantMigrationCalls: []string{"/repo/db/migration postgres"},
 			wantWriteCalls:     []string{"/repo/erv-site"},
 		},
 		{
@@ -102,13 +103,13 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			name:               "マイグレーションを読めないと書き出さない",
 			readMigrationsErr:  errReadMigrations,
 			wantErr:            errReadMigrations,
-			wantMigrationCalls: []string{"/repo/db/migration"},
+			wantMigrationCalls: []string{"/repo/db/migration postgres"},
 		},
 		{
 			name:               "書き出しの誤りを返す",
 			writeErr:           errWrite,
 			wantErr:            errWrite,
-			wantMigrationCalls: []string{"/repo/db/migration"},
+			wantMigrationCalls: []string{"/repo/db/migration postgres"},
 			wantWriteCalls:     []string{"/repo/erv-site"},
 		},
 	}
@@ -135,7 +136,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			}
 
 			assertCalls(t, "read paths", reader.gotPaths, []string{"conf/erv.yaml"})
-			assertCalls(t, "migration dirs", migrationReader.gotDirs, tt.wantMigrationCalls)
+			assertCalls(t, "migration calls", migrationReader.gotCalls, tt.wantMigrationCalls)
 			assertCalls(t, "write paths", writer.gotPaths, tt.wantWriteCalls)
 		})
 	}
@@ -146,16 +147,20 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 
 	tests := []struct {
 		format            string
+		dialect           string
 		wantFlywayDirs    []string
 		wantGolangMigrate []string
 		wantGoose         []string
 		wantLiquibase     []string
 		wantVersionCount  int
 	}{
-		{format: "flyway", wantFlywayDirs: []string{"/repo/db"}, wantVersionCount: 1},
-		{format: "golang-migrate", wantGolangMigrate: []string{"/repo/db"}, wantVersionCount: 2},
-		{format: "goose", wantGoose: []string{"/repo/db"}, wantVersionCount: 3},
-		{format: "liquibase", wantLiquibase: []string{"/repo/db"}, wantVersionCount: 4},
+		{format: "flyway", dialect: "postgres", wantFlywayDirs: []string{"/repo/db postgres"}, wantVersionCount: 1},
+		{
+			format: "golang-migrate", dialect: "mysql",
+			wantGolangMigrate: []string{"/repo/db mysql"}, wantVersionCount: 2,
+		},
+		{format: "goose", dialect: "postgres", wantGoose: []string{"/repo/db postgres"}, wantVersionCount: 3},
+		{format: "liquibase", dialect: "mysql", wantLiquibase: []string{"/repo/db mysql"}, wantVersionCount: 4},
 	}
 	for _, tt := range tests {
 		t.Run(tt.format, func(t *testing.T) {
@@ -165,7 +170,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 				BaseDir:          "/repo",
 				MigrationsDir:    "db",
 				MigrationsFormat: tt.format,
-				Dialect:          "postgres",
+				Dialect:          tt.dialect,
 				OutputDir:        "erv-site",
 			})
 			if err != nil {
@@ -196,10 +201,10 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 				t.Errorf("VersionCount = %d, want %d", got.VersionCount, tt.wantVersionCount)
 			}
 
-			assertCalls(t, "flyway dirs", flyway.gotDirs, tt.wantFlywayDirs)
-			assertCalls(t, "golang-migrate dirs", golangMigrate.gotDirs, tt.wantGolangMigrate)
-			assertCalls(t, "goose dirs", goose.gotDirs, tt.wantGoose)
-			assertCalls(t, "liquibase dirs", liquibase.gotDirs, tt.wantLiquibase)
+			assertCalls(t, "flyway calls", flyway.gotCalls, tt.wantFlywayDirs)
+			assertCalls(t, "golang-migrate calls", golangMigrate.gotCalls, tt.wantGolangMigrate)
+			assertCalls(t, "goose calls", goose.gotCalls, tt.wantGoose)
+			assertCalls(t, "liquibase calls", liquibase.gotCalls, tt.wantLiquibase)
 		})
 	}
 }

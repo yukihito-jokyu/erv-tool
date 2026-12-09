@@ -39,7 +39,8 @@ var liquibaseOtherExts = []string{".xml", ".yaml", ".yml", ".json"}
 //   - .xml・.yaml・.yml・.json は、開かずに ErrLiquibaseChangelogFormat の誤りとして返す
 //   - それ以外のファイル（README など）は読まない
 //   - 流す文は rollback を除いた changeset の SQL を、Liquibase と同じ規則で分けたもの。注釈の誤りは ErrLiquibaseSQL の誤りとして返す
-//   - ignore:true の changeset は、Liquibase と同じく流さないので版にしない
+//   - ignore:true の changeset と、dbms が Read の dialect に合わない changeset は、Liquibase と同じく流さないので版にせず、
+//     重なりも確かめない
 //   - 説明は --comment。無ければ changeset の SQL の先頭のコメント
 func NewLiquibaseReader() *Reader {
 	return &Reader{format: format{
@@ -66,8 +67,8 @@ func parseLiquibaseName(name string) (fileName, bool, error) {
 	return fileName{}, false, ErrLiquibaseChangelogFormat
 }
 
-// liquibaseVersions は、changelog の changeset を書いた順に返す。版は Reader が振る。
-func liquibaseVersions(_ fileName, sql string) ([]fileVersion, error) {
+// liquibaseVersions は、changelog の changeset のうち dialect の DB に流すものを、書いた順に返す。版は Reader が振る。
+func liquibaseVersions(_ fileName, sql string, dialect domain.Dialect) ([]fileVersion, error) {
 	if !utf8.ValidString(sql) {
 		return nil, domain.ErrMigrationSQLNotUTF8
 	}
@@ -82,7 +83,7 @@ func liquibaseVersions(_ fileName, sql string) ([]fileVersion, error) {
 		return liquibaseRawVersion(sql)
 	}
 
-	p := liquibaseParser{lines: lines, seen: map[string]int{}}
+	p := liquibaseParser{lines: lines, shortName: liquibaseShortNames[dialect], seen: map[string]int{}}
 	if err := p.parse(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrLiquibaseSQL, err)
 	}
@@ -122,7 +123,9 @@ func liquibaseRawVersion(sql string) ([]fileVersion, error) {
 type liquibaseParser struct {
 	lines []string
 	next  int
-	cur   *liquibaseChangeset
+	// shortName は、流す先の DB の、Liquibase の名前（Database.getShortName）。
+	shortName string
+	cur       *liquibaseChangeset
 	// seen は、<作者>:<id> ごとの、changeset の行。
 	seen     map[string]int
 	versions []fileVersion
@@ -136,8 +139,8 @@ type liquibaseChangeset struct {
 	split        bool
 	strip        bool
 	endDelimiter *string
-	// ignore なら、Liquibase は流さず、重なりも確かめない（ignore:true）。
-	ignore bool
+	// skip なら、Liquibase は流さず、重なりも確かめない（ignore:true か、dbms が流す先の DB に合わない）。
+	skip bool
 }
 
 func (p *liquibaseParser) parse() error {
@@ -248,14 +251,14 @@ func (p *liquibaseParser) changeset(n int, line, authorGroup, idGroup string) er
 	}
 
 	c := &liquibaseChangeset{
-		line:   n,
-		name:   stripEnclosingQuotes(authorGroup) + ":" + id,
-		split:  javaBool(lbSplitStatements, line, true),
-		strip:  javaBool(lbStripComments, line, true),
-		ignore: javaBool(lbIgnore, line, false),
+		line:  n,
+		name:  stripEnclosingQuotes(authorGroup) + ":" + id,
+		split: javaBool(lbSplitStatements, line, true),
+		strip: javaBool(lbStripComments, line, true),
+		skip:  javaBool(lbIgnore, line, false) || !dbmsMatches(liquibaseDbms(line), p.shortName),
 	}
 
-	if !c.ignore {
+	if !c.skip {
 		if first, ok := p.seen[c.name]; ok {
 			return lineError(n, "changeset %q appears twice (line %d)", c.name, first)
 		}
@@ -377,7 +380,7 @@ func (p *liquibaseParser) finish(eof bool) error {
 		return lineError(c.line, "changeset %q has no SQL", c.name)
 	}
 
-	if c.ignore {
+	if c.skip {
 		return nil
 	}
 
@@ -457,6 +460,62 @@ func javaBool(re *regexp.Regexp, line string, def bool) bool {
 	return strings.EqualFold(m[1], "true")
 }
 
+// liquibaseShortNames は、erv の DB の種類と、Liquibase の Database.getShortName（main 5fbc433）の組。
+// MariaDB の MariaDBDatabase は MySQLDatabase を継ぐが、名前は mariadb で、dbms:mysql には当たらない。
+var liquibaseShortNames = map[domain.Dialect]string{
+	domain.DialectPostgres: "postgresql",
+	domain.DialectMySQL:    "mysql",
+}
+
+// liquibaseDbms は、changeset の行の dbms: の値を、Liquibase の DatabaseList.toDbmsSet と同じく、
+// 小文字にして「,」で分けた名前の並びにする。dbms: が無ければ nil。
+// Java の String.split と同じく、末尾の空の名前は除く。
+func liquibaseDbms(line string) []string {
+	m := lbDbms.FindStringSubmatch(line)
+	if m == nil {
+		return nil
+	}
+
+	names := strings.Split(strings.ToLower(javaTrim(m[1])), ",")
+	for len(names) > 0 && names[len(names)-1] == "" {
+		names = names[:len(names)-1]
+	}
+
+	for i, n := range names {
+		names[i] = javaTrim(n)
+	}
+
+	return names
+}
+
+// dbmsMatches は、Liquibase の DatabaseList.definitionMatches（空なら true）を写したもの。
+// dbms が空か all を含めば当たり、none を含めば当たらない。!<名前> を含めば、その DB には当たらない。
+// それ以外は、! の付かない名前が無いか、その中に shortName があれば当たる。
+func dbmsMatches(dbms []string, shortName string) bool {
+	switch {
+	case len(dbms) == 0, slices.Contains(dbms, "all"):
+		return true
+	case slices.Contains(dbms, "none"), slices.Contains(dbms, "!"+shortName):
+		return false
+	}
+
+	positive := false
+
+	for _, d := range dbms {
+		if strings.HasPrefix(d, "!") {
+			continue
+		}
+
+		positive = true
+
+		if d == shortName {
+			return true
+		}
+	}
+
+	return !positive
+}
+
 func stripEnclosingQuotes(s string) string {
 	if len(s) > 1 && (s[0] == '"' || s[0] == '\'') && s[0] == s[len(s)-1] {
 		return s[1 : len(s)-1]
@@ -512,6 +571,7 @@ var (
 	lbStripComments   = lbRegexp(`.*` + ci("stripComments") + `:(\w+).*`)
 	lbIgnore          = lbRegexp(`.*` + ci("ignore") + `:(\w*).*`)
 	lbEndDelimiter    = lbRegexp(`.*\b` + ci("endDelimiter") + `:(\S*).*`)
+	lbDbms            = lbRegexp(`.*` + ci("dbms") + `:([^,][\w!,]+).*`)
 
 	lbRollbackSQLFile = lbRegexp(`\s*--\s*` + ci("rollbackSqlFile") + `\s+(.*)`)
 	lbTagDatabase     = lbRegexp(`\s*?--\s*?` + ci("tagDatabase") + `:\s+?(.*)`)
