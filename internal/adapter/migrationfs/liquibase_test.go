@@ -286,6 +286,11 @@ func TestLiquibaseReaderReadStatements(t *testing.T) {
 			sql:  "--changeset x:1\nSELECT 'a'.\ngo\nSELECT \"a\".\ngo\n",
 			want: []string{"SELECT 'a'.", "SELECT \"a\".\ngo"},
 		},
+		{
+			name: "前置き（E など）の付いた文字列の後の「.名前」も、Liquibase と同じく文字列とつなげない",
+			sql:  "--changeset x:1\nSELECT E\"a\".\ngo\nSELECT 2\n",
+			want: []string{"SELECT E\"a\".", "SELECT 2"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -198,7 +198,7 @@ func mergeDelimiterTokens(tokens []string, endDelimiter string) []string {
 
 // liquibaseTokens は、SQL を Liquibase の SimpleSqlGrammar.jj（main 5fbc433）の字句に分ける。
 // 空白と、comments なら行と複数行のコメントも字句にする。区切りと BEGIN・END の見分けに要る字句だけを写し、
-// 数や文字列の前置き（E” など）は細かく分けない。Liquibase が字句にできない制御文字は、1文字の記号にする。
+// 数の形は細かく分けない。Liquibase が字句にできない制御文字は、1文字の記号にする。
 func liquibaseTokens(sql string, comments bool) []string {
 	var tokens []string
 
@@ -245,7 +245,9 @@ func tokenLen(s string) (int, bool) {
 			return n, false
 		}
 
-		return complexIdentLen(s, identLen(s)), false
+		n := identLen(s)
+
+		return max(complexIdentLen(s, n), prefixedStringLen(s, n)), false
 	}
 
 	return size, false
@@ -324,6 +326,21 @@ func complexIdentLen(s string, n int) int {
 
 		n = i + m
 	}
+}
+
+// prefixedStringLen は、長さ n の識別子が文字列の前置き（u・e・n・r・b・rb・_utf8、大文字と小文字は区別しない）で、
+// 直後に文字列が続けば、前置きを含めた文字列の長さを返す。当たらなければ 0。SimpleSqlGrammar の S_QUOTED_STRING と同じ。
+func prefixedStringLen(s string, n int) int {
+	if n >= len(s) || (s[n] != '\'' && s[n] != '"') ||
+		!equalFoldAny(s[:n], "u", "e", "n", "r", "b", "rb", "_utf8") {
+		return 0
+	}
+
+	if m := stringLen(s[n:], s[n]); m > 0 {
+		return n + m
+	}
+
+	return 0
 }
 
 // numberLen は、数（12・1.5・1e3 など）の長さを返す。
