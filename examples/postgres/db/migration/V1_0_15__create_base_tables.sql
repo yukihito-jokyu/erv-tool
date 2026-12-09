@@ -31,7 +31,6 @@ CREATE TABLE orders (
     customer_id bigint NOT NULL CONSTRAINT fk_orders_customer_id REFERENCES customers (id),
     status text NOT NULL,
     amount integer NOT NULL,
-    billing_ref text,
     ordered_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()

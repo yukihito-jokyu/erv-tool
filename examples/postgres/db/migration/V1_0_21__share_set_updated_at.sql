@@ -23,3 +23,5 @@ CREATE TRIGGER trg_products_set_updated_at
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 COMMENT ON COLUMN orders.status IS '注文の状態(draft / placed / cancelled)';
+
+ALTER TABLE orders ADD COLUMN billing_ref text;
