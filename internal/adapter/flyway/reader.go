@@ -118,8 +118,8 @@ func (*Reader) Read(ctx context.Context, dir string) (domain.Migrations, error) 
 		}
 	}
 
-	s := &scan{visited: map[string]bool{}}
-	if err = s.dir(ctx, dir); err != nil {
+	s := &scan{}
+	if err = s.dir(ctx, dir, info); err != nil {
 		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
 	}
 
@@ -147,29 +147,25 @@ func (*Reader) Read(ctx context.Context, dir string) (domain.Migrations, error) 
 
 // scan は、フォルダをたどって読めた版と誤りをためる。
 type scan struct {
-	visited map[string]bool
+	visited []os.FileInfo
 	ms      []domain.Migration
 	errs    []*domain.MigrationFileError
 }
 
-// dir は path の中を読む。止めるよう ctx で求められたときだけ誤りを返す。読めないものは s.errs にためる。
-func (s *scan) dir(ctx context.Context, path string) error {
+// dir は、info を os.Stat で得たフォルダ path の中を読む。止めるよう ctx で求められたときだけ誤りを返す。
+// 読めないものは s.errs にためる。
+// 読んだフォルダは os.SameFile（デバイスと inode）で見分けるので、リンクの綴りが大文字と小文字や NFC と NFD で
+// 違っても、同じフォルダは1回だけ読む。
+func (s *scan) dir(ctx context.Context, path string, info os.FileInfo) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("canceled: %w", err)
 	}
 
-	resolved, err := realDir(path)
-	if err != nil {
-		s.unreadable(path, err)
-
+	if slices.ContainsFunc(s.visited, func(v os.FileInfo) bool { return os.SameFile(v, info) }) {
 		return nil
 	}
 
-	if s.visited[resolved] {
-		return nil
-	}
-
-	s.visited[resolved] = true
+	s.visited = append(s.visited, info)
 
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -208,7 +204,7 @@ func (s *scan) entry(ctx context.Context, path, name string) error {
 	case err != nil:
 		s.unreadable(path, err)
 	case info.IsDir():
-		return s.dir(ctx, path)
+		return s.dir(ctx, path, info)
 	case !strings.EqualFold(filepath.Ext(name), ".sql"):
 	case !info.Mode().IsRegular():
 		// FIFO などは開くと止まることがあるので、開かずに誤りにする。
@@ -268,22 +264,6 @@ func (s *scan) file(path, name string) {
 	}
 
 	s.ms = append(s.ms, m)
-}
-
-// realDir は、path の実体の絶対パスを返す。相対パスと絶対パスのリンクで同じフォルダに着いても、同じ値になる。
-// 先に絶対パスにするのは、今いるフォルダがリンク（macOS の /tmp など）でも実体まで解くため。
-func realDir(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("abs: %w", err)
-	}
-
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", fmt.Errorf("resolve: %w", err)
-	}
-
-	return resolved, nil
 }
 
 // unreadable は、読めなかった理由を path の誤りとしてためる。理由に入っているパスは誤りの頭と重なるので除く。

@@ -345,6 +345,74 @@ func TestReaderReadSymlink(t *testing.T) {
 	}
 }
 
+func TestReaderReadSameDirSpelledDifferently(t *testing.T) {
+	t.Parallel()
+
+	const (
+		nfc = "\u30c7\u30fc\u30bf"       // データ（デ を1文字で書く）
+		nfd = "\u30c6\u3099\u30fc\u30bf" // データ（テ と濁点に分けて書く）
+	)
+
+	tests := []struct {
+		name  string
+		files map[string]string
+		links map[string]string
+		root  string
+		probe string
+		want  []string
+	}{
+		{
+			name:  "大文字と小文字の違うリンク",
+			files: map[string]string{"m/sub/V1__a.sql": ""},
+			links: map[string]string{"m/link": "SUB"},
+			root:  "m",
+			probe: "m/SUB",
+			want:  []string{migrationLine("link/V1__a.sql", "1", "a", "")},
+		},
+		{
+			name:  "大文字と小文字の違う migrations.dir と、戻るリンク",
+			files: map[string]string{"m/V1__a.sql": ""},
+			links: map[string]string{"m/back": "../m"},
+			root:  "M",
+			probe: "M",
+			want:  []string{migrationLine("V1__a.sql", "1", "a", "")},
+		},
+		{
+			name:  "NFC のフォルダへ NFD で書いたリンク",
+			files: map[string]string{"m/" + nfc + "/V1__a.sql": ""},
+			links: map[string]string{"m/link": nfd},
+			root:  "m",
+			probe: "m/" + nfd,
+			want:  []string{migrationLine("link/V1__a.sql", "1", "a", "")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := t.TempDir()
+			writeFilesIn(t, base, tt.files)
+
+			if _, err := os.Stat(filepath.Join(base, filepath.FromSlash(tt.probe))); err != nil {
+				t.Skipf("この場所のファイルシステムは綴りの違いを同じ名前として扱わない: %v", err)
+			}
+
+			writeLinksIn(t, base, tt.links)
+
+			dir := filepath.Join(base, tt.root)
+
+			ms, err := NewReader().Read(t.Context(), dir)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if got := migrationLines(t, dir, ms); !slices.Equal(got, tt.want) {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
 func TestReaderReadRoot(t *testing.T) {
 	t.Parallel()
 
