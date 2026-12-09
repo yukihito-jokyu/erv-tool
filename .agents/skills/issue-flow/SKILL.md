@@ -33,10 +33,10 @@ base プラグインのルートは、`~/.claude/plugins/cache/*/base/*/skills/b
 1. **base-mode** スキル（`skills/base-mode/SKILL.md`）を Read して従う。**Autonomous run** プレイブック（`skills/base-mode/playbooks/autonomous-run.md`）を Read して従い、終了条件を「選べる issue が無い、または止まる条件に当たった」とする。
 2. **show-me-your-work** スキル（`skills/show-me-your-work/SKILL.md`）を Read して従い、記録を `.agent-logs/issue-flow.tsv` に付ける。issue を選んだとき、プレイブックを振り分けたとき、merge したとき、止まったときに 1 行ずつ書く。
 3. issue を選ぶ。
-   1. develop 向けの開いた PR のうち、題の末尾が段階の issue の ` #<番号>` のものがあれば、新しい issue を選ばずに、その PR を手順 6 から再開する（`gh pr list --state open --base develop --json number,title`）
+   1. develop 向けの開いた PR のうち、題の末尾が段階の issue か #25 の ` #<番号>` のものがあれば、新しい issue を選ばずに、その PR を手順 6 から再開する（`gh pr list --state open --base develop --json number,title`）
    2. 済んだ issue の番号を集める。済んだ issue とは、develop に merge 済みの PR の題の末尾が ` #<番号>` の issue（`gh pr list --state merged --base develop --limit 1000 --json title`）と、`## 決めたこと` で始まるコメントがある issue である（`gh issue list --state open --limit 1000 --json number,milestone,labels,body,comments`。手順 3 の 3 もこの一覧を使う）。題の番号は、末尾の ` #` の後の数字全体で照らす（`#5` を `#55` に当てない）
-   3. マイルストーンが「段階<数>」の開いている issue から、済んだものを除き、段階の数がいちばん小さいもの、その中で番号がいちばん小さいものを選ぶ。本文の「先に要る issue」に済んでいない issue がある issue は飛ばし、飛ばした理由を記録に書く
-      - 例外：#25（画面の画像と動画を撮る仕組み）は、マイルストーンが「開発の仕組み」でも、先に要る #17 が済んでいれば、段階2 のどの issue よりも先に選ぶ
+   3. マイルストーンが「段階<数>」の開いている issue と #25 から、済んだものを除き、段階の数がいちばん小さいもの、その中で番号がいちばん小さいものを選ぶ。本文の「先に要る issue」に済んでいない issue がある issue は飛ばし、飛ばした理由を記録に書く
+      - #25（画面の画像と動画を撮る仕組み）は、マイルストーンが「開発の仕組み」でも段階2 の issue として扱い、段階2 の中では番号に依らず最初に選ぶ
    4. 選べる issue が無く、済んでいない段階の issue が残っているときは、それぞれを止めている issue の一覧を書いて止まる（手順 8）
 4. プレイブックを振り分け、Read して従う。枝は develop から切った `feature/<issue番号>` にする。ラベルが無い issue は、本文から振る舞いを足すか、試して決めるか、不具合を直すかを読んで決める。
    - `feature`：**Feature**（`skills/base-mode/playbooks/feature.md`）。実装は新しい `base:base-agent` に任せる
