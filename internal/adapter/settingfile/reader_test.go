@@ -47,6 +47,19 @@ func TestReaderReadValid(t *testing.T) {
 		},
 		{name: "先頭に文書の始まりの印がある", yaml: "---\n" + validYAML, wantDialect: domain.DialectPostgres, wantUsesDocker: true},
 		{name: "末尾に文書の終わりの印がある", yaml: validYAML + "...\n", wantDialect: domain.DialectPostgres, wantUsesDocker: true},
+		{name: "末尾の中身の無い文書は数えない", yaml: validYAML + "---\n", wantDialect: domain.DialectPostgres, wantUsesDocker: true},
+		{
+			name:           "末尾のコメントだけの文書は数えない",
+			yaml:           validYAML + "---\n# comment\n",
+			wantDialect:    domain.DialectPostgres,
+			wantUsesDocker: true,
+		},
+		{
+			name:           "先頭の中身の無い文書は数えない",
+			yaml:           "---\n---\n" + validYAML,
+			wantDialect:    domain.DialectPostgres,
+			wantUsesDocker: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -280,10 +293,33 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantErrs:  []error{ErrMultipleDocuments},
 		},
 		{
-			name:      "2つ目の文書が空でも誤りにする",
-			yaml:      validYAML + "---\n",
+			name:      "中身の無い文書を挟んだ2つ目の文書も誤りにする",
+			yaml:      validYAML + "---\n# comment\n---\nmigrations:\n  dir: other\n",
+			wantLines: []string{"erv.yaml:11:1: (root): must contain a single document"},
+			wantErrs:  []error{ErrMultipleDocuments},
+		},
+		{
+			name:      "2つ目の文書が明示した null なら誤りにする",
+			yaml:      validYAML + "---\n~\n",
 			wantLines: []string{"erv.yaml:9:1: (root): must contain a single document"},
 			wantErrs:  []error{ErrMultipleDocuments},
+		},
+		{
+			name: "中身の無い文書だけなら、必須の欠けを返す",
+			yaml: "---\n---\n",
+			wantLines: []string{
+				"erv.yaml:1:1: database.dialect: is required",
+				"erv.yaml:1:1: migrations.dir: is required",
+				"erv.yaml:1:1: migrations.format: is required",
+				"erv.yaml:1:1: output.dir: is required",
+			},
+			wantErrs: []error{domain.ErrSettingValueRequired},
+		},
+		{
+			name:      "中身の無い文書の後の構文の誤りを返す",
+			yaml:      validYAML + "---\n---\nmigrations:\n\tdir: x\n",
+			wantLines: []string{"erv.yaml:12:1: (root): invalid YAML: found character that cannot start any token"},
+			wantErrs:  []error{ErrSyntax},
 		},
 		{
 			name:      "2つ目の文書の構文の誤りを返す",

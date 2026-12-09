@@ -196,30 +196,53 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 	return setting, nil
 }
 
+// decodeSingleDocument は、中身のある文書を1つだけ取り出す。
+// 中身の無い文書（`---` だけや、コメントだけ）は数えない。
 func decodeSingleDocument(path string, data []byte) (*yaml.Node, Diagnostic, bool) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 
-	var doc yaml.Node
-	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
-		return nil, syntaxDiagnostic(path, err), false
+	var doc *yaml.Node
+
+	for {
+		var next yaml.Node
+
+		err := dec.Decode(&next)
+		switch {
+		case errors.Is(err, io.EOF):
+			if doc == nil {
+				doc = &yaml.Node{}
+			}
+
+			return doc, Diagnostic{}, true
+
+		case err != nil:
+			return nil, syntaxDiagnostic(path, err), false
+		case isEmptyDocument(&next):
+			continue
+		case doc != nil:
+			return nil, Diagnostic{
+				Path:   path,
+				Line:   next.Line,
+				Column: next.Column,
+				Field:  rootField,
+				Err:    ErrMultipleDocuments,
+			}, false
+
+		default:
+			doc = &next
+		}
+	}
+}
+
+// isEmptyDocument は、文書に値が書かれていないかを返す。`~` や `null` と書いたものは中身とみなす。
+func isEmptyDocument(doc *yaml.Node) bool {
+	if len(doc.Content) == 0 {
+		return true
 	}
 
-	var next yaml.Node
+	root := doc.Content[0]
 
-	switch err := dec.Decode(&next); {
-	case errors.Is(err, io.EOF):
-		return &doc, Diagnostic{}, true
-	case err != nil:
-		return nil, syntaxDiagnostic(path, err), false
-	default:
-		return nil, Diagnostic{
-			Path:   path,
-			Line:   next.Line,
-			Column: next.Column,
-			Field:  rootField,
-			Err:    ErrMultipleDocuments,
-		}, false
-	}
+	return isNull(root) && root.Value == ""
 }
 
 func syntaxDiagnostic(path string, err error) Diagnostic {
