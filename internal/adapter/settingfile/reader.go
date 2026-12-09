@@ -1,0 +1,362 @@
+// Package settingfile は erv build の設定ファイル（YAML）を読む。
+package settingfile
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
+)
+
+var (
+	// ErrSyntax は、YAML として読めないことを表す。
+	ErrSyntax = errors.New("invalid YAML")
+	// ErrUnknownField は、知らない項目があることを表す。
+	ErrUnknownField = errors.New("unknown field")
+	// ErrDuplicateField は、同じ項目が2回以上あることを表す。
+	ErrDuplicateField = errors.New("duplicate field")
+	// ErrNotMapping は、項目を並べるべきところに別の型の値があることを表す。
+	ErrNotMapping = errors.New("must be a mapping")
+	// ErrNotString は、文字列であるべきところに別の型の値があることを表す。
+	ErrNotString = errors.New("must be a string")
+)
+
+// rootField は、設定ファイルの最上位を指す項目名。
+const rootField = "(root)"
+
+type leaf struct {
+	key   string
+	field string
+}
+
+type section struct {
+	key    string
+	leaves []leaf
+}
+
+// schema は設定ファイルの形。ここに無い項目は知らない項目として誤りにする。
+var schema = []section{
+	{key: "migrations", leaves: []leaf{
+		{key: "dir", field: domain.FieldMigrationsDir},
+		{key: "format", field: domain.FieldMigrationsFormat},
+	}},
+	{key: "database", leaves: []leaf{
+		{key: "dialect", field: domain.FieldDatabaseDialect},
+		{key: "url", field: domain.FieldDatabaseURL},
+	}},
+	{key: "output", leaves: []leaf{
+		{key: "dir", field: domain.FieldOutputDir},
+	}},
+}
+
+// domainDescriptions は domain の誤りを、利用者に見せる説明に直す。
+var domainDescriptions = map[error]string{
+	domain.ErrSettingValueRequired:       "is required",
+	domain.ErrSettingPathNotRelative:     "must be a path relative to the setting file",
+	domain.ErrUnsupportedMigrationFormat: "must be flyway",
+	domain.ErrUnsupportedDialect:         "must be postgres or mysql",
+}
+
+var syntaxLine = regexp.MustCompile(`^yaml: line (\d+): (.*)$`)
+
+// Diagnostic は設定ファイルの誤りの1つ。
+type Diagnostic struct {
+	Path   string
+	Line   int
+	Column int
+	Field  string
+	Err    error
+}
+
+// String は誤りを `<パス>:<行>:<列>: <項目名>: <説明>` の形で返す。
+func (d Diagnostic) String() string {
+	desc, ok := domainDescriptions[d.Err]
+	if !ok {
+		desc = d.Err.Error()
+	}
+
+	return fmt.Sprintf("%s:%d:%d: %s: %s", d.Path, d.Line, d.Column, d.Field, desc)
+}
+
+// InvalidSettingError は、設定ファイルにある誤りを全部持つ。
+type InvalidSettingError struct {
+	Diagnostics []Diagnostic
+}
+
+// Error は誤りを1行に1つずつ並べて返す。
+func (e *InvalidSettingError) Error() string {
+	return strings.Join(e.DiagnosticLines(), "\n")
+}
+
+// DiagnosticLines は誤りを1つずつ文字列にして返す。
+func (e *InvalidSettingError) DiagnosticLines() []string {
+	lines := make([]string, 0, len(e.Diagnostics))
+	for _, d := range e.Diagnostics {
+		lines = append(lines, d.String())
+	}
+
+	return lines
+}
+
+// Unwrap は誤りの種類を返す。errors.Is で domain や settingfile の ErrXxx を判定できる。
+func (e *InvalidSettingError) Unwrap() []error {
+	errs := make([]error, 0, len(e.Diagnostics))
+	for _, d := range e.Diagnostics {
+		errs = append(errs, d.Err)
+	}
+
+	return errs
+}
+
+var _ usecase.SettingReader = (*Reader)(nil)
+
+// Reader は設定ファイルを読む。
+type Reader struct{}
+
+// NewReader は Reader を作る。
+func NewReader() *Reader {
+	return &Reader{}
+}
+
+// Read は path の設定ファイルを読み、検証して返す。
+// フォルダの項目は、設定ファイルのあるフォルダからの相対パスとして扱う。
+func (*Reader) Read(_ context.Context, path string) (domain.BuildSetting, error) {
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return domain.BuildSetting{}, fmt.Errorf("read setting file: %w", err)
+	}
+
+	return parse(path, data)
+}
+
+// position は YAML の中の場所。
+type position struct {
+	line   int
+	column int
+}
+
+// walker は YAML を schema に沿ってたどり、値と場所と誤りを集める。
+type walker struct {
+	path        string
+	values      map[string]string
+	positions   map[string]position
+	reported    map[string]bool
+	diagnostics []Diagnostic
+}
+
+func parse(path string, data []byte) (domain.BuildSetting, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return domain.BuildSetting{}, &InvalidSettingError{Diagnostics: []Diagnostic{syntaxDiagnostic(path, err)}}
+	}
+
+	w := &walker{
+		path:      path,
+		values:    map[string]string{},
+		positions: map[string]position{},
+		reported:  map[string]bool{},
+	}
+	w.walkRoot(&doc)
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		BaseDir:          filepath.Dir(path),
+		MigrationsDir:    w.values[domain.FieldMigrationsDir],
+		MigrationsFormat: w.values[domain.FieldMigrationsFormat],
+		Dialect:          w.values[domain.FieldDatabaseDialect],
+		DatabaseURL:      w.values[domain.FieldDatabaseURL],
+		OutputDir:        w.values[domain.FieldOutputDir],
+	})
+	w.addDomainErrors(err)
+
+	if len(w.diagnostics) > 0 {
+		slices.SortStableFunc(w.diagnostics, func(a, b Diagnostic) int {
+			return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column), cmp.Compare(a.Field, b.Field))
+		})
+
+		return domain.BuildSetting{}, &InvalidSettingError{Diagnostics: w.diagnostics}
+	}
+
+	return setting, nil
+}
+
+func syntaxDiagnostic(path string, err error) Diagnostic {
+	d := Diagnostic{Path: path, Line: 1, Column: 1, Field: rootField, Err: fmt.Errorf("%w: %w", ErrSyntax, err)}
+	if m := syntaxLine.FindStringSubmatch(err.Error()); m != nil {
+		if line, convErr := strconv.Atoi(m[1]); convErr == nil {
+			d.Line = line
+		}
+
+		d.Err = fmt.Errorf("%w: %s", ErrSyntax, m[2])
+	}
+
+	return d
+}
+
+func (w *walker) walkRoot(doc *yaml.Node) {
+	rootPos := position{line: 1, column: 1}
+
+	var root *yaml.Node
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {
+		root = doc.Content[0]
+	}
+
+	switch {
+	case root == nil || isNull(root):
+		root = nil
+	case root.Kind != yaml.MappingNode:
+		w.add(position{line: root.Line, column: root.Column}, rootField, ErrNotMapping)
+		w.markReported(schema...)
+
+		root = nil
+	}
+
+	found := map[string]*yaml.Node{}
+	keyPos := map[string]position{}
+
+	if root != nil {
+		w.eachPair(root, "", func(key string, k, v *yaml.Node) bool {
+			if !slices.ContainsFunc(schema, func(s section) bool { return s.key == key }) {
+				return false
+			}
+
+			found[key] = v
+			keyPos[key] = position{line: k.Line, column: k.Column}
+
+			return true
+		})
+	}
+
+	for _, s := range schema {
+		pos, ok := keyPos[s.key]
+		if !ok {
+			pos = rootPos
+		}
+
+		w.walkSection(s, found[s.key], pos)
+	}
+}
+
+// walkSection は1つの節をたどる。欠けた項目の場所は parentPos にする。
+func (w *walker) walkSection(s section, node *yaml.Node, parentPos position) {
+	for _, l := range s.leaves {
+		w.positions[l.field] = parentPos
+	}
+
+	if node == nil || isNull(node) {
+		return
+	}
+
+	if node.Kind != yaml.MappingNode {
+		w.add(position{line: node.Line, column: node.Column}, s.key, ErrNotMapping)
+		w.markReported(s)
+
+		return
+	}
+
+	w.eachPair(node, s.key+".", func(key string, k, v *yaml.Node) bool {
+		i := slices.IndexFunc(s.leaves, func(l leaf) bool { return l.key == key })
+		if i < 0 {
+			return false
+		}
+
+		w.walkLeaf(s.leaves[i].field, k, v)
+
+		return true
+	})
+}
+
+// walkLeaf は1つの項目の値を読む。値が null なら、場所は項目名のところにする。
+func (w *walker) walkLeaf(field string, k, v *yaml.Node) {
+	switch {
+	case isNull(v):
+		w.positions[field] = position{line: k.Line, column: k.Column}
+	case v.Kind == yaml.ScalarNode && v.ShortTag() == "!!str":
+		w.positions[field] = position{line: v.Line, column: v.Column}
+		w.values[field] = v.Value
+	default:
+		w.add(position{line: v.Line, column: v.Column}, field, ErrNotString)
+	}
+}
+
+// eachPair は mapping の組を順に渡す。同じ項目と、known が false を返した項目を誤りにする。
+func (w *walker) eachPair(m *yaml.Node, prefix string, known func(key string, k, v *yaml.Node) bool) {
+	seen := map[string]bool{}
+
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k, v := m.Content[i], m.Content[i+1]
+		pos := position{line: k.Line, column: k.Column}
+
+		switch {
+		case seen[k.Value]:
+			w.add(pos, prefix+k.Value, ErrDuplicateField)
+		case !known(k.Value, k, v):
+			w.add(pos, prefix+k.Value, ErrUnknownField)
+		}
+
+		seen[k.Value] = true
+	}
+}
+
+// addDomainErrors は domain の誤りを場所付きの誤りに直す。型の誤りなどで報告済みの項目は飛ばす。
+func (w *walker) addDomainErrors(err error) {
+	if err == nil {
+		return
+	}
+
+	var joined interface{ Unwrap() []error }
+	if !errors.As(err, &joined) {
+		w.add(position{line: 1, column: 1}, rootField, err)
+
+		return
+	}
+
+	for _, e := range joined.Unwrap() {
+		var fe *domain.FieldError
+		if !errors.As(e, &fe) {
+			w.add(position{line: 1, column: 1}, rootField, e)
+
+			continue
+		}
+
+		if w.reported[fe.Field] {
+			continue
+		}
+
+		w.add(w.positions[fe.Field], fe.Field, fe.Err)
+	}
+}
+
+// markReported は、節の項目を報告済みにする。上の階層の型の誤りを報告したときに、欠けた項目の誤りを重ねないために使う。
+func (w *walker) markReported(sections ...section) {
+	for _, s := range sections {
+		for _, l := range s.leaves {
+			w.reported[l.field] = true
+		}
+	}
+}
+
+func (w *walker) add(pos position, field string, err error) {
+	w.reported[field] = true
+	w.diagnostics = append(w.diagnostics, Diagnostic{
+		Path:   w.path,
+		Line:   pos.line,
+		Column: pos.column,
+		Field:  field,
+		Err:    err,
+	})
+}
+
+func isNull(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null"
+}

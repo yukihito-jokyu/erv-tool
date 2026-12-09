@@ -1,0 +1,212 @@
+package settingfile
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+const validYAML = `migrations:
+  dir: db/migration
+  format: flyway
+database:
+  dialect: postgres
+  url: ""
+output:
+  dir: erv-site
+`
+
+func TestReaderReadValid(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		yaml           string
+		wantDialect    domain.Dialect
+		wantUsesDocker bool
+	}{
+		{name: "url が空", yaml: validYAML, wantDialect: domain.DialectPostgres, wantUsesDocker: true},
+		{
+			name: "url を省き mysql にする",
+			yaml: "migrations:\n  dir: db/migration\n  format: flyway\n" +
+				"database:\n  dialect: mysql\noutput:\n  dir: erv-site\n",
+			wantDialect:    domain.DialectMySQL,
+			wantUsesDocker: true,
+		},
+		{
+			name:           "url がある",
+			yaml:           strings.Replace(validYAML, `url: ""`, "url: postgres://localhost/db", 1),
+			wantDialect:    domain.DialectPostgres,
+			wantUsesDocker: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			path := writeFile(t, dir, tt.yaml)
+
+			got, err := NewReader().Read(t.Context(), path)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if want := filepath.Join(dir, "db", "migration"); got.MigrationsPath() != want {
+				t.Errorf("MigrationsPath() = %q, want %q", got.MigrationsPath(), want)
+			}
+
+			if want := filepath.Join(dir, "erv-site"); got.OutputPath() != want {
+				t.Errorf("OutputPath() = %q, want %q", got.OutputPath(), want)
+			}
+
+			if got.Dialect() != tt.wantDialect || got.UsesDocker() != tt.wantUsesDocker {
+				t.Errorf("Dialect() = %q, UsesDocker() = %v", got.Dialect(), got.UsesDocker())
+			}
+		})
+	}
+}
+
+func TestReaderReadInvalid(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		yaml      string
+		wantLines []string
+		wantErrs  []error
+	}{
+		{
+			name: "空のファイルは必須の項目を1行目で返す",
+			yaml: "",
+			wantLines: []string{
+				"erv.yaml:1:1: database.dialect: is required",
+				"erv.yaml:1:1: migrations.dir: is required",
+				"erv.yaml:1:1: migrations.format: is required",
+				"erv.yaml:1:1: output.dir: is required",
+			},
+			wantErrs: []error{domain.ErrSettingValueRequired},
+		},
+		{
+			name: "欠けた項目は親の項目の場所で返す",
+			yaml: "migrations:\n  format: flyway\ndatabase:\n  dialect: postgres\noutput:\n  dir: erv-site\n",
+			wantLines: []string{
+				"erv.yaml:1:1: migrations.dir: is required",
+			},
+			wantErrs: []error{domain.ErrSettingValueRequired},
+		},
+		{
+			name: "null の値は項目名の場所で返す",
+			yaml: strings.Replace(validYAML, "dir: erv-site", "dir:", 1),
+			wantLines: []string{
+				"erv.yaml:8:3: output.dir: is required",
+			},
+			wantErrs: []error{domain.ErrSettingValueRequired},
+		},
+		{
+			name: "誤りを全部返す",
+			yaml: "migrations:\n  dir: /abs\n  format: goose\n" +
+				"database:\n  dialect: oracle\n  port: 5432\noutput:\n  dir: 3\nextra: true\n",
+			wantLines: []string{
+				"erv.yaml:2:8: migrations.dir: must be a path relative to the setting file",
+				"erv.yaml:3:11: migrations.format: must be flyway",
+				"erv.yaml:5:12: database.dialect: must be postgres or mysql",
+				"erv.yaml:6:3: database.port: unknown field",
+				"erv.yaml:8:8: output.dir: must be a string",
+				"erv.yaml:9:1: extra: unknown field",
+			},
+			wantErrs: []error{
+				domain.ErrSettingPathNotRelative,
+				domain.ErrUnsupportedMigrationFormat,
+				domain.ErrUnsupportedDialect,
+				ErrUnknownField,
+				ErrNotString,
+			},
+		},
+		{
+			name: "節の型の誤りは、その中の欠けた項目を重ねない",
+			yaml: "migrations: x\ndatabase:\n  dialect: mysql\noutput:\n  dir: [a]\n  dir: b\n",
+			wantLines: []string{
+				"erv.yaml:1:13: migrations: must be a mapping",
+				"erv.yaml:5:8: output.dir: must be a string",
+				"erv.yaml:6:3: output.dir: duplicate field",
+			},
+			wantErrs: []error{ErrNotMapping, ErrNotString, ErrDuplicateField},
+		},
+		{
+			name:      "最上位が mapping でない",
+			yaml:      "- a\n",
+			wantLines: []string{"erv.yaml:1:1: (root): must be a mapping"},
+			wantErrs:  []error{ErrNotMapping},
+		},
+		{
+			name:      "YAML として読めない",
+			yaml:      "migrations:\n\tdir: x\n",
+			wantLines: []string{"erv.yaml:2:1: (root): invalid YAML: found character that cannot start any token"},
+			wantErrs:  []error{ErrSyntax},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			path := writeFile(t, dir, tt.yaml)
+
+			_, err := NewReader().Read(t.Context(), path)
+
+			if got := diagnosticLines(t, err, dir); !slices.Equal(got, tt.wantLines) {
+				t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.wantLines, "\n"))
+			}
+
+			for _, want := range tt.wantErrs {
+				if !errors.Is(err, want) {
+					t.Errorf("errors.Is(err, %v) = false", want)
+				}
+			}
+		})
+	}
+}
+
+func TestReaderReadMissingFile(t *testing.T) {
+	t.Parallel()
+
+	_, err := NewReader().Read(t.Context(), filepath.Join(t.TempDir(), "erv.yaml"))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want fs.ErrNotExist", err)
+	}
+}
+
+// diagnosticLines は err の誤りの行を、パスを dir からの相対にして返す。
+func diagnosticLines(t *testing.T, err error, dir string) []string {
+	t.Helper()
+
+	var invalid *InvalidSettingError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v, want *InvalidSettingError", err)
+	}
+
+	lines := invalid.DiagnosticLines()
+	for i := range lines {
+		lines[i] = strings.TrimPrefix(lines[i], dir+string(filepath.Separator))
+	}
+
+	return lines
+}
+
+func writeFile(t *testing.T, dir, content string) string {
+	t.Helper()
+
+	path := filepath.Join(dir, "erv.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	return path
+}
