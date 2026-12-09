@@ -1,6 +1,7 @@
 package migrationfs
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -169,6 +170,9 @@ type gooseParser struct {
 	buf strings.Builder
 	// bufLine は、buf の中で、空白だけでない最初の行。まだ無ければ 0。
 	bufLine int
+	// sqlLine は、buf の中で、空白だけでもコメントだけでもない最初の行。まだ無ければ 0。
+	// 誤りはこの行を指し、無ければ bufLine を指す。
+	sqlLine int
 	stmts   []string
 }
 
@@ -197,12 +201,7 @@ func (p *gooseParser) line(n int, line string) error {
 		return lineError(n, "SQL comes before -- +goose Up")
 	}
 
-	if p.bufLine == 0 && strings.TrimSpace(line) != "" {
-		p.bufLine = n
-	}
-
-	p.buf.WriteString(line)
-	p.buf.WriteByte('\n')
+	p.write(n, line)
 
 	if p.blockLine == 0 && endsWithSemicolon(line) {
 		p.flush()
@@ -294,10 +293,26 @@ func (p *gooseParser) end() error {
 	return p.unfinished()
 }
 
+// write は n 行目を buf に足す。
+func (p *gooseParser) write(n int, line string) {
+	if t := strings.TrimSpace(line); t != "" {
+		if p.bufLine == 0 {
+			p.bufLine = n
+		}
+
+		if p.sqlLine == 0 && !strings.HasPrefix(t, "--") {
+			p.sqlLine = n
+		}
+	}
+
+	p.buf.WriteString(line)
+	p.buf.WriteByte('\n')
+}
+
 // unfinished は、「;」で閉じていない文があれば誤りを返す。
 func (p *gooseParser) unfinished() error {
 	if strings.TrimSpace(p.buf.String()) != "" {
-		return lineError(p.bufLine, "statement does not end with ;")
+		return lineError(cmp.Or(p.sqlLine, p.bufLine), "statement does not end with ;")
 	}
 
 	return nil
@@ -312,6 +327,7 @@ func (p *gooseParser) flush() {
 	p.buf.Reset()
 
 	p.bufLine = 0
+	p.sqlLine = 0
 }
 
 // gooseSyntaxError は、goose の SQL マイグレーションの書き方の誤りと、その行。line が 0 なら行を示さない。
