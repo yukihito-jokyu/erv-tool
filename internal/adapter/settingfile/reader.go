@@ -24,7 +24,7 @@ import (
 var (
 	// ErrSyntax は、YAML として読めないことを表す。
 	ErrSyntax = errors.New("invalid YAML")
-	// ErrMultipleDocuments は、YAML の文書が2つ以上あることを表す。
+	// ErrMultipleDocuments は、中身のある YAML の文書が2つ以上あることを表す。
 	ErrMultipleDocuments = errors.New("must contain a single document")
 	// ErrUnknownField は、知らない項目があることを表す。
 	ErrUnknownField = errors.New("unknown field")
