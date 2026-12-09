@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -31,12 +32,12 @@ func (f *fakeReader) Read(_ context.Context, path string) (domain.BuildSetting, 
 type fakeMigrationReader struct {
 	migrations domain.Migrations
 	err        error
-	// gotCalls は、受け取ったフォルダと DB の種類を「<フォルダ> <種類>」の形で持つ。
+	// gotCalls は、受け取ったフォルダと DB の種類とパスを「<フォルダ> <種類> <パス>...」の形で持つ。
 	gotCalls []string
 }
 
 func (f *fakeMigrationReader) Read(_ context.Context, src usecase.MigrationSource) (domain.Migrations, error) {
-	f.gotCalls = append(f.gotCalls, src.Dir+" "+string(src.Dialect))
+	f.gotCalls = append(f.gotCalls, strings.Join(append([]string{src.Dir, string(src.Dialect)}, src.Paths...), " "))
 
 	return f.migrations, f.err
 }
@@ -152,7 +153,9 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 		wantGolangMigrate []string
 		wantGoose         []string
 		wantLiquibase     []string
+		paths             []string
 		wantPrisma        []string
+		wantDeclarative   []string
 		wantVersionCount  int
 	}{
 		{format: "flyway", dialect: "postgres", wantFlywayDirs: []string{"/repo/db postgres"}, wantVersionCount: 1},
@@ -163,6 +166,10 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 		{format: "goose", dialect: "postgres", wantGoose: []string{"/repo/db postgres"}, wantVersionCount: 3},
 		{format: "liquibase", dialect: "mysql", wantLiquibase: []string{"/repo/db mysql"}, wantVersionCount: 4},
 		{format: "prisma", dialect: "postgres", wantPrisma: []string{"/repo/db postgres"}, wantVersionCount: 5},
+		{
+			format: "declarative", dialect: "postgres", paths: []string{"schema.sql", "db"},
+			wantDeclarative: []string{"/repo/db postgres schema.sql db"}, wantVersionCount: 6,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.format, func(t *testing.T) {
@@ -172,6 +179,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 				BaseDir:          "/repo",
 				MigrationsDir:    "db",
 				MigrationsFormat: tt.format,
+				MigrationsPaths:  tt.paths,
 				Dialect:          tt.dialect,
 				OutputDir:        "erv-site",
 			})
@@ -184,6 +192,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 			goose := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3")}
 			liquibase := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3", "4")}
 			prisma := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3", "4", "5")}
+			declarative := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3", "4", "5", "6")}
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
 				usecase.MigrationReaders{
@@ -192,6 +201,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 					Goose:         goose,
 					Liquibase:     liquibase,
 					Prisma:        prisma,
+					Declarative:   declarative,
 				},
 				&fakeWriter{},
 			)
@@ -210,6 +220,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 			assertCalls(t, "goose calls", goose.gotCalls, tt.wantGoose)
 			assertCalls(t, "liquibase calls", liquibase.gotCalls, tt.wantLiquibase)
 			assertCalls(t, "prisma calls", prisma.gotCalls, tt.wantPrisma)
+			assertCalls(t, "declarative calls", declarative.gotCalls, tt.wantDeclarative)
 		})
 	}
 }

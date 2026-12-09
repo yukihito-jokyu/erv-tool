@@ -26,6 +26,7 @@ type MigrationReaders struct {
 	Goose         MigrationReader
 	Liquibase     MigrationReader
 	Prisma        MigrationReader
+	Declarative   MigrationReader
 }
 
 // BuildUsecase は設定とマイグレーションを読み、サイトを書き出す。
@@ -77,12 +78,18 @@ func (u *BuildUsecase) readMigrations(ctx context.Context, setting domain.BuildS
 		reader = u.migrations.Liquibase
 	case domain.MigrationFormatPrisma:
 		reader = u.migrations.Prisma
+	case domain.MigrationFormatDeclarative:
+		reader = u.migrations.Declarative
 	default:
 		return domain.Migrations{}, fmt.Errorf("read migrations: %w: %q",
 			domain.ErrUnsupportedMigrationFormat, setting.MigrationsFormat())
 	}
 
-	migrations, err := reader.Read(ctx, MigrationSource{Dir: setting.MigrationsPath(), Dialect: setting.Dialect()})
+	migrations, err := reader.Read(ctx, MigrationSource{
+		Dir:     setting.MigrationsPath(),
+		Paths:   setting.MigrationsPaths(),
+		Dialect: setting.Dialect(),
+	})
 	if err != nil {
 		return domain.Migrations{}, fmt.Errorf("read migrations: %w", err)
 	}
