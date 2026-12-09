@@ -247,10 +247,15 @@ func TestGooseReaderReadInvalid(t *testing.T) {
 			files: map[string]string{
 				"00001_a.sql":        "-- +goose Up\n",
 				"00002_add_users.go": notUTF8,
+				"+3_plus.go":         notUTF8,
+				"4_a\nb.go":          notUTF8,
+				"-5_minus.go":        notUTF8,
 			},
 			wantErrs: []error{ErrGoMigration},
 			wantLines: []string{
+				"+3_plus.go: migration: Go migrations cannot be read; erv reads only SQL migrations",
 				"00002_add_users.go: migration: Go migrations cannot be read; erv reads only SQL migrations",
+				`"4_a\nb.go": migration: Go migrations cannot be read; erv reads only SQL migrations`,
 			},
 		},
 		{

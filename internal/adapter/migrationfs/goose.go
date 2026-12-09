@@ -24,9 +24,9 @@ var ErrGoMigration = errors.New("migration: Go migrations cannot be read; erv re
 // ErrGooseSQL は、goose の SQL マイグレーションの注釈（-- +goose Up など）の誤りを表す。
 var ErrGooseSQL = errors.New("migration: invalid goose SQL migration")
 
-// gooseNamePattern は goose のマイグレーションの名前。goose の NumericComponent（main c2c0d0c）と同じく、
-// 最初の「_」の前を版、拡張子を .sql か .go とする。1つ目が版、2つ目が名前、3つ目が拡張子。
-var gooseNamePattern = regexp.MustCompile(`^(\d+)_(.*)\.(sql|go)$`)
+// gooseNamePattern は goose の SQL マイグレーションの名前。goose の NumericComponent（main c2c0d0c）と同じく、
+// 最初の「_」の前を版とする。1つ目が版、2つ目が名前。
+var gooseNamePattern = regexp.MustCompile(`^(\d+)_(.*)\.sql$`)
 
 // NewGooseReader は、goose 形式のマイグレーションのフォルダを読む Reader を作る。
 // Read は dir の直下の <版>_<名前>.sql を読み、版の順に並べて返す。版は最初の「_」の前の数で、名前は空でもよい。
@@ -34,6 +34,7 @@ var gooseNamePattern = regexp.MustCompile(`^(\d+)_(.*)\.(sql|go)$`)
 //   - 版は 1 から 9223372036854775807 まで。数として同じ版（00001_a.sql と 1_b.sql）は重なりの誤りにする
 //   - 形に合わない .sql のファイル（.SQL など大文字を含む拡張子も）は名前の誤りとして返す
 //   - 版の付いた .go のファイル（Go で書いたマイグレーション）は、開かずに ErrGoMigration の誤りとして返す。
+//     版の見分けは goose と同じで、+6_x.go も版の付いた .go とする。
 //     _test.go と、版の付かない .go（helpers.go・0_x.go など）は goose と同じく読まない
 //   - それ以外のファイル（README など）は読まない
 //   - 流す文は Up の部分だけを goose と同じ規則で分けたもの。注釈の誤りは ErrGooseSQL の誤りとして返す
@@ -47,25 +48,31 @@ func NewGooseReader() *Reader {
 	}}
 }
 
-// isGooseCandidate は、.sql と、goose が Go のマイグレーションとして数える .go（版が正しく、_test.go でない）を候補にする。
+// isGooseCandidate は、.sql と、goose が Go のマイグレーションとして数える .go を候補にする。
 func isGooseCandidate(name string) bool {
 	if strings.HasSuffix(name, ".go") {
-		m := gooseNamePattern.FindStringSubmatch(name)
-
-		return !strings.HasSuffix(name, "_test.go") && len(m) == gooseNamePattern.NumSubexp()+1 && isGooseVersion(m[1])
+		return isGooseGoMigration(name)
 	}
 
 	return strings.EqualFold(filepath.Ext(name), ".sql")
 }
 
+// isGooseGoMigration は、goose が Go のマイグレーションとして数える .go かを返す。goose の NumericComponent と同じく、
+// 最初の「_」の前を strconv.ParseInt で読めて 1 以上なら版とする（+6 も 6 と読み、名前の残りは問わない）。_test.go は除く。
+func isGooseGoMigration(name string) bool {
+	version, _, ok := strings.Cut(name, "_")
+
+	return ok && !strings.HasSuffix(name, "_test.go") && isGooseVersion(version)
+}
+
 func parseGooseName(name string) (fileName, bool, error) {
+	if strings.HasSuffix(name, ".go") {
+		return fileName{}, false, ErrGoMigration
+	}
+
 	m := gooseNamePattern.FindStringSubmatch(name)
 	if len(m) != gooseNamePattern.NumSubexp()+1 {
 		return fileName{}, false, ErrGooseFileName
-	}
-
-	if m[3] == "go" {
-		return fileName{}, false, ErrGoMigration
 	}
 
 	if !isGooseVersion(m[1]) {
