@@ -21,7 +21,15 @@ AI コーディングエージェント（Claude Code・Codex）向けの作業�
 ## ディレクトリと置き場所
 
 - Go のモジュールは直下の `go.mod`（module github.com/yukihito-jokyu/erv-tool）
-- コードの置き場所（フォルダ構成）はまだ決めていない。#3 で決め、この節と `.golangci.yml` の depguard を合わせる。それまで depguard は層のフォルダを `internal/{domain,usecase,adapter,infra}` と仮に置いている
+- コードは次のフォルダに置く（#3 で決めた）
+
+| フォルダ | 置くもの | 包み |
+| --- | --- | --- |
+| `cmd/erv/` | 入口の `main.go`。DI を手書きし、起動と終了のログを出す | `main`（`go install .../cmd/erv@latest` で `erv` が入る） |
+| `internal/domain/` | 集約・値・`errors.go` | `domain` の1つ。集約ごとに分けない |
+| `internal/usecase/` | `<集約>Usecase` と、interface を置く `port.go` | `usecase` の1つ。集約ごとに分けない |
+| `internal/adapter/<相手>/` | port を満たす実装。相手ごとに1つ（命令の入口の `cli` など） | 相手ごとに1つ |
+| `internal/infra/<道具>/` | 層の意味を持たない技術の土台（環境変数を読む `config` など） | 道具ごとに1つ |
 - フォルダは、その中身を入れるときに初めて作る。空のフォルダを先に作らない
 
 ## 絶対に守るルール（Go の依存の向き）
