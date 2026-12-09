@@ -34,6 +34,10 @@ var (
 	ErrNotMapping = errors.New("must be a mapping")
 	// ErrNotString は、文字列であるべきところに別の型の値があることを表す。
 	ErrNotString = errors.New("must be a string")
+	// ErrAlias は、別名（*name）を使っていることを表す。
+	ErrAlias = errors.New("aliases are not allowed")
+	// ErrMergeKey は、マージキー（<<）を使っていることを表す。
+	ErrMergeKey = errors.New("merge keys are not allowed")
 )
 
 const rootField = "(root)"
@@ -250,7 +254,7 @@ func (w *walker) walkRoot(doc *yaml.Node) {
 	keyPos := map[string]position{}
 
 	if root != nil {
-		w.eachPair(root, "", func(key string, k, v *yaml.Node) bool {
+		w.eachPair(root, rootField, func(key string, k, v *yaml.Node) bool {
 			if !slices.ContainsFunc(schema, func(s section) bool { return s.key == key }) {
 				return false
 			}
@@ -282,13 +286,18 @@ func (w *walker) walkSection(s section, node *yaml.Node, parentPos position) {
 	}
 
 	if node.Kind != yaml.MappingNode {
-		w.add(position{line: node.Line, column: node.Column}, s.key, ErrNotMapping)
+		err := ErrNotMapping
+		if node.Kind == yaml.AliasNode {
+			err = ErrAlias
+		}
+
+		w.add(position{line: node.Line, column: node.Column}, s.key, err)
 		w.markTypeErrored(s)
 
 		return
 	}
 
-	w.eachPair(node, s.key+".", func(key string, k, v *yaml.Node) bool {
+	w.eachPair(node, s.key, func(key string, k, v *yaml.Node) bool {
 		i := slices.IndexFunc(s.leaves, func(l leaf) bool { return l.key == key })
 		if i < 0 {
 			return false
@@ -307,29 +316,59 @@ func (w *walker) walkLeaf(field string, k, v *yaml.Node) {
 	case v.Kind == yaml.ScalarNode && v.ShortTag() == "!!str":
 		w.positions[field] = position{line: v.Line, column: v.Column}
 		w.values[field] = v.Value
+	case v.Kind == yaml.AliasNode:
+		w.addTypeError(position{line: v.Line, column: v.Column}, field, ErrAlias)
 	default:
-		w.add(position{line: v.Line, column: v.Column}, field, ErrNotString)
-
-		w.typeErrored[field] = true
+		w.addTypeError(position{line: v.Line, column: v.Column}, field, ErrNotString)
 	}
 }
 
-func (w *walker) eachPair(m *yaml.Node, prefix string, known func(key string, k, v *yaml.Node) bool) {
+func (w *walker) addTypeError(pos position, field string, err error) {
+	w.typeErrored[field] = true
+	w.add(pos, field, err)
+}
+
+func (w *walker) eachPair(m *yaml.Node, parent string, known func(key string, k, v *yaml.Node) bool) {
 	seen := map[string]bool{}
 
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		k, v := m.Content[i], m.Content[i+1]
 		pos := position{line: k.Line, column: k.Column}
 
-		switch {
+		if err := keyError(k); err != nil {
+			w.add(pos, parent, err)
+
+			continue
+		}
+
+		switch field := childField(parent, k.Value); {
 		case seen[k.Value]:
-			w.add(pos, prefix+k.Value, ErrDuplicateField)
+			w.add(pos, field, ErrDuplicateField)
 		case !known(k.Value, k, v):
-			w.add(pos, prefix+k.Value, ErrUnknownField)
+			w.add(pos, field, ErrUnknownField)
 		}
 
 		seen[k.Value] = true
 	}
+}
+
+func keyError(k *yaml.Node) error {
+	switch {
+	case k.Kind == yaml.AliasNode:
+		return ErrAlias
+	case k.ShortTag() == "!!merge":
+		return ErrMergeKey
+	default:
+		return nil
+	}
+}
+
+func childField(parent, key string) string {
+	if parent == rootField {
+		return key
+	}
+
+	return parent + "." + key
 }
 
 func (w *walker) addDomainErrorsSkippingRequiredOnTypeError(err error) {

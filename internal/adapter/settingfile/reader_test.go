@@ -180,6 +180,62 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantErrs: []error{ErrUnknownField, domain.ErrSettingValueRequired},
 		},
 		{
+			name: "項目の値の別名は使えないと返す",
+			yaml: "d: &d site\nmigrations:\n  dir: db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\noutput:\n  dir: *d\n",
+			wantLines: []string{
+				"erv.yaml:1:1: d: unknown field",
+				"erv.yaml:8:8: output.dir: aliases are not allowed",
+			},
+			wantErrs: []error{ErrUnknownField, ErrAlias},
+		},
+		{
+			name: "節の値の別名は使えないと返す",
+			yaml: "m: &m\n  dir: db\n  format: flyway\nmigrations: *m\n" +
+				"database:\n  dialect: postgres\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:1:1: m: unknown field",
+				"erv.yaml:4:13: migrations: aliases are not allowed",
+			},
+			wantErrs: []error{ErrUnknownField, ErrAlias},
+		},
+		{
+			name: "キーの別名は使えないと返す",
+			yaml: "k: &k dir\nmigrations:\n  *k : db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:1:1: k: unknown field",
+				"erv.yaml:2:1: migrations.dir: is required",
+				"erv.yaml:3:3: migrations: aliases are not allowed",
+			},
+			wantErrs: []error{ErrUnknownField, ErrAlias, domain.ErrSettingValueRequired},
+		},
+		{
+			name: "マージキーは使えないと返す",
+			yaml: "base: &b\n  dir: db\nmigrations:\n  <<: *b\n  format: flyway\n" +
+				"database:\n  dialect: postgres\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:1:1: base: unknown field",
+				"erv.yaml:3:1: migrations.dir: is required",
+				"erv.yaml:4:3: migrations: merge keys are not allowed",
+			},
+			wantErrs: []error{ErrUnknownField, ErrMergeKey, domain.ErrSettingValueRequired},
+		},
+		{
+			name: "引用符で囲んだ << は知らない項目として返す",
+			yaml: strings.Replace(validYAML, "  format: flyway\n", "  format: flyway\n  \"<<\": x\n", 1),
+			wantLines: []string{
+				"erv.yaml:4:3: migrations.<<: unknown field",
+			},
+			wantErrs: []error{ErrUnknownField},
+		},
+		{
+			name:      "定義されていない別名は構文の誤りとして返す",
+			yaml:      "migrations:\n  dir: *nope\n",
+			wantLines: []string{"erv.yaml:1:1: (root): invalid YAML: yaml: unknown anchor 'nope' referenced"},
+			wantErrs:  []error{ErrSyntax},
+		},
+		{
 			name:      "最上位が mapping でない",
 			yaml:      "- a\n",
 			wantLines: []string{"erv.yaml:1:1: (root): must be a mapping"},
