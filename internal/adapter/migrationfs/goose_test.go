@@ -40,6 +40,11 @@ func TestGooseReaderRead(t *testing.T) {
 			},
 		},
 		{
+			name:  "先頭の BOM を除いて説明を取る",
+			files: map[string]string{"1_a.sql": "\xef\xbb\xbf-- +goose Up\n-- a を足す。\nSELECT 1;\n"},
+			want:  []string{migrationLine("1_a.sql", "1", "a", "a を足す。")},
+		},
+		{
 			name: "日時の版と番号の版",
 			files: map[string]string{
 				"20240102030405_b.sql": "-- +goose Up\n",
@@ -68,6 +73,7 @@ func TestGooseReaderRead(t *testing.T) {
 			files: map[string]string{
 				"1_a.sql":          "-- +goose Up\n",
 				"helpers.go":       "package migrations\n",
+				"0_zero.go":        "package migrations\n",
 				"main.go":          "package main\n",
 				"00002_x_test.go":  "package migrations\n",
 				"README.md":        "# migrations\n",
@@ -142,7 +148,12 @@ func TestGooseReaderReadStatements(t *testing.T) {
 		{
 			name: "注釈の綴りの揺れ（大文字と小文字、-- と +goose の間の空白）を受け付ける",
 			sql: "--+goose up\nSELECT 1;\n--  +goose   STATEMENTBEGIN\nSELECT 2;\n" +
-				"-- +goose statementend  \n-- +GOOSE DOWN\n",
+				"-- +goose statementend  \n-- +goose DOWN\nSELECT 3;\n",
+			want: []string{"SELECT 1;", "SELECT 2;"},
+		},
+		{
+			name: "+goose の綴りは大文字と小文字を区別し、+GOOSE の行はただのコメントにする",
+			sql:  "-- +goose Up\nSELECT 1;\n-- +GOOSE Down\nSELECT 2;\n",
 			want: []string{"SELECT 1;", "SELECT 2;"},
 		},
 		{

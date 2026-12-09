@@ -34,7 +34,7 @@ var gooseNamePattern = regexp.MustCompile(`^(\d+)_(.*)\.(sql|go)$`)
 //   - 版は 1 から 9223372036854775807 まで。数として同じ版（00001_a.sql と 1_b.sql）は重なりの誤りにする
 //   - 形に合わない .sql のファイル（.SQL など大文字を含む拡張子も）は名前の誤りとして返す
 //   - 版の付いた .go のファイル（Go で書いたマイグレーション）は、開かずに ErrGoMigration の誤りとして返す。
-//     _test.go と、版の付かない .go（helpers.go など）は goose と同じく読まない
+//     _test.go と、版の付かない .go（helpers.go・0_x.go など）は goose と同じく読まない
 //   - それ以外のファイル（README など）は読まない
 //   - 流す文は Up の部分だけを goose と同じ規則で分けたもの。注釈の誤りは ErrGooseSQL の誤りとして返す
 //   - 説明は、注釈の行を除いた先頭のコメント。-- +goose Down から後は見ない
@@ -47,9 +47,12 @@ func NewGooseReader() *Reader {
 	}}
 }
 
+// isGooseCandidate は、.sql と、goose が Go のマイグレーションとして数える .go（版が正しく、_test.go でない）を候補にする。
 func isGooseCandidate(name string) bool {
 	if strings.HasSuffix(name, ".go") {
-		return !strings.HasSuffix(name, "_test.go") && gooseNamePattern.MatchString(name)
+		m := gooseNamePattern.FindStringSubmatch(name)
+
+		return !strings.HasSuffix(name, "_test.go") && len(m) == gooseNamePattern.NumSubexp()+1 && isGooseVersion(m[1])
 	}
 
 	return strings.EqualFold(filepath.Ext(name), ".sql")
@@ -65,11 +68,18 @@ func parseGooseName(name string) (fileName, bool, error) {
 		return fileName{}, false, ErrGoMigration
 	}
 
-	if n, err := strconv.ParseInt(m[1], 10, 64); err != nil || n < 1 {
+	if !isGooseVersion(m[1]) {
 		return fileName{}, false, ErrGooseVersion
 	}
 
 	return fileName{version: m[1], name: m[2]}, true, nil
+}
+
+// isGooseVersion は、goose の NumericComponent と同じく、版が int64 に収まり 1 以上かを返す。
+func isGooseVersion(version string) bool {
+	n, err := strconv.ParseInt(version, 10, 64)
+
+	return err == nil && n >= 1
 }
 
 // gooseDescriptionSQL は、説明を取るために、注釈の行を除き、-- +goose Down から後を捨てた SQL を返す。
@@ -77,7 +87,7 @@ func parseGooseName(name string) (fileName, bool, error) {
 func gooseDescriptionSQL(sql string) string {
 	var b strings.Builder
 
-	for line := range strings.Lines(sql) {
+	for line := range strings.Lines(strings.TrimPrefix(sql, "\uFEFF")) {
 		if isGooseAnnotation(line) {
 			if a, err := gooseAnnotation(strings.TrimRight(line, "\r\n")); err == nil && a == annotationDown {
 				break
