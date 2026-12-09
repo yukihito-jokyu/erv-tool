@@ -22,6 +22,8 @@ output:
   dir: erv-site
 `
 
+const wantFormats = "must be flyway, golang-migrate, goose, liquibase, prisma or declarative"
+
 func TestReaderReadValid(t *testing.T) {
 	t.Parallel()
 
@@ -88,6 +90,47 @@ func TestReaderReadValid(t *testing.T) {
 	}
 }
 
+func TestReaderReadMigrationsPaths(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		yaml string
+		want []string
+	}{
+		{name: "flyway は空", yaml: validYAML, want: nil},
+		{
+			name: "declarative は書いた順",
+			yaml: strings.Replace(
+				validYAML,
+				"format: flyway",
+				"format: declarative\n  paths:\n    - schema.sql\n    - db",
+				1,
+			),
+			want: []string{"schema.sql", "db"},
+		},
+		{
+			name: "流れの形の列も読む",
+			yaml: strings.Replace(validYAML, "format: flyway", "format: declarative\n  paths: [db, schema.sql]", 1),
+			want: []string{"db", "schema.sql"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := NewReader().Read(t.Context(), writeFile(t, t.TempDir(), tt.yaml))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if !slices.Equal(got.MigrationsPaths(), tt.want) {
+				t.Errorf("MigrationsPaths() = %q, want %q", got.MigrationsPaths(), tt.want)
+			}
+		})
+	}
+}
+
 func TestReaderReadInvalid(t *testing.T) {
 	t.Parallel()
 
@@ -138,7 +181,7 @@ func TestReaderReadInvalid(t *testing.T) {
 				"database:\n  dialect: oracle\n  port: 5432\noutput:\n  dir: 3\nextra: true\n",
 			wantLines: []string{
 				"erv.yaml:2:8: migrations.dir: must be a path relative to the setting file",
-				"erv.yaml:3:11: migrations.format: must be flyway, golang-migrate, goose, liquibase or prisma",
+				"erv.yaml:3:11: migrations.format: " + wantFormats,
 				"erv.yaml:5:12: database.dialect: must be postgres or mysql",
 				"erv.yaml:6:3: database.port: unknown field",
 				"erv.yaml:8:8: output.dir: must be a string",
@@ -167,7 +210,7 @@ func TestReaderReadInvalid(t *testing.T) {
 			yaml: "migrations:\n  dir: db\n  format: rails\n  format: flyway\n" +
 				"database:\n  dialect: postgres\noutput:\n  dir: out\n",
 			wantLines: []string{
-				"erv.yaml:3:11: migrations.format: must be flyway, golang-migrate, goose, liquibase or prisma",
+				"erv.yaml:3:11: migrations.format: " + wantFormats,
 				"erv.yaml:4:3: migrations.format: duplicate field",
 			},
 			wantErrs: []error{domain.ErrUnsupportedMigrationFormat, ErrDuplicateField},
@@ -305,6 +348,56 @@ func TestReaderReadInvalid(t *testing.T) {
 				"erv.yaml:7:8: output.dir: must not contain control or invisible characters",
 			},
 			wantErrs: []error{domain.ErrSettingPathHasControlChar},
+		},
+		{
+			name: "declarative でスキーマのパスが無ければ、migrations の場所で返す",
+			yaml: strings.Replace(validYAML, "format: flyway", "format: declarative", 1),
+			wantLines: []string{
+				"erv.yaml:1:1: migrations.paths: is required",
+			},
+			wantErrs: []error{domain.ErrSettingValueRequired},
+		},
+		{
+			name: "declarative でスキーマのパスが空の列なら、値の場所で返す",
+			yaml: strings.Replace(validYAML, "format: flyway", "format: declarative\n  paths: []", 1),
+			wantLines: []string{
+				"erv.yaml:4:10: migrations.paths: is required",
+			},
+			wantErrs: []error{domain.ErrSettingValueRequired},
+		},
+		{
+			name: "スキーマのパスが列でなければ、必須の欠けを重ねない",
+			yaml: strings.Replace(validYAML, "format: flyway", "format: declarative\n  paths: schema.sql", 1),
+			wantLines: []string{
+				"erv.yaml:4:10: migrations.paths: must be a sequence",
+			},
+			wantErrs: []error{ErrNotSequence},
+		},
+		{
+			name: "スキーマのパスの項目の誤りは、項目ごとに項目の場所で返す",
+			yaml: "a: &a db\nmigrations:\n  dir: .\n  format: declarative\n  paths:\n    - schema.sql\n" +
+				"    -\n    - [x]\n    - /abs\n    - *a\n    - \"a\\nb\"\n" +
+				"database:\n  dialect: postgres\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:1:1: a: unknown field",
+				"erv.yaml:7:6: migrations.paths[1]: is required",
+				"erv.yaml:8:7: migrations.paths[2]: must be a string",
+				"erv.yaml:9:7: migrations.paths[3]: must be a path relative to migrations.dir",
+				"erv.yaml:10:7: migrations.paths[4]: aliases are not allowed",
+				"erv.yaml:11:7: migrations.paths[5]: must not contain control or invisible characters",
+			},
+			wantErrs: []error{
+				ErrUnknownField, ErrNotString, ErrAlias, domain.ErrSettingValueRequired,
+				domain.ErrSettingPathNotRelative, domain.ErrSettingPathHasControlChar,
+			},
+		},
+		{
+			name: "declarative でない形式のスキーマのパスは誤りにする",
+			yaml: strings.Replace(validYAML, "format: flyway", "format: flyway\n  paths: [schema.sql]", 1),
+			wantLines: []string{
+				"erv.yaml:4:10: migrations.paths: is only used with format declarative",
+			},
+			wantErrs: []error{domain.ErrSettingPathsNotDeclarative},
 		},
 		{
 			name:      "最上位が mapping でない",
