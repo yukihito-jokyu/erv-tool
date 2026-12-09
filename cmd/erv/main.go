@@ -10,6 +10,7 @@ import (
 
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/cli"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/flyway"
+	"github.com/yukihito-jokyu/erv-tool/internal/adapter/golangmigrate"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/settingfile"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/sitefs"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -32,7 +33,7 @@ func run() int {
 
 	build := usecase.NewBuildUsecase(
 		settingfile.NewReader(),
-		usecase.MigrationReaders{Flyway: flyway.NewReader()},
+		usecase.MigrationReaders{Flyway: flyway.NewReader(), GolangMigrate: golangmigrate.NewReader()},
 		sitefs.NewWriter(),
 	)
 	code := cli.New(v, build, os.Stdout, os.Stderr).Run(ctx, os.Args[1:])

@@ -18,6 +18,7 @@ func TestNewBuildSetting(t *testing.T) {
 	}{
 		{name: "正しい値", modify: func(*domain.BuildSettingParams) {}},
 		{name: "mysql", modify: func(p *domain.BuildSettingParams) { p.Dialect = "mysql" }},
+		{name: "golang-migrate", modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "golang-migrate" }},
 		{name: "接続先あり", modify: func(p *domain.BuildSettingParams) { p.DatabaseURL = "postgres://localhost/db" }},
 		{
 			name:   "マイグレーションのフォルダが空",
@@ -156,6 +157,17 @@ func TestBuildSettingAccessors(t *testing.T) {
 			want: view{
 				MigrationsPath: "/repo/db/migration",
 				Format:         domain.MigrationFormatFlyway,
+				Dialect:        domain.DialectPostgres,
+				UsesDocker:     true,
+				OutputPath:     "/repo/erv-site",
+			},
+		},
+		{
+			name:   "golang-migrate",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "golang-migrate" },
+			want: view{
+				MigrationsPath: "/repo/db/migration",
+				Format:         domain.MigrationFormatGolangMigrate,
 				Dialect:        domain.DialectPostgres,
 				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",
