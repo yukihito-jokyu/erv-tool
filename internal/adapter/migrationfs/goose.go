@@ -117,7 +117,7 @@ const (
 // goose の sqlparser.ParseSQLMigration（main c2c0d0c）を、向きを Up に決めて写したもの。
 //   - 文は、行の末尾の「;」（行の中の -- の前で最後の語が「;」で終わる）で区切る
 //   - StatementBegin〜StatementEnd の間は「;」で区切らず、1つの文にする（関数の本体など）
-//   - 文の前のコメントと空行は文に入れない。文の途中のコメントは文に入れる
+//   - 文の前のコメントとまったく空の行は文に入れない。空白だけの行と、文の途中のコメントは文に入れる
 //   - NO TRANSACTION・ENVSUB ON・ENVSUB OFF は受け付ける。erv は環境変数を展開しない
 //
 // 次は goose と同じく誤り：-- +goose Up の無いファイル、Up の前の SQL、Up や Down が2つ、Up の前の Down、
@@ -158,7 +158,7 @@ type gooseParser struct {
 	state gooseState
 	// buf は、まだ「;」や StatementEnd で閉じていない Up の文。
 	buf strings.Builder
-	// bufLine は、buf の文が始まった行。
+	// bufLine は、buf の中で、空白だけでない最初の行。まだ無ければ 0。
 	bufLine int
 	// blockLine は、開いている StatementBegin の行。
 	blockLine int
@@ -177,19 +177,25 @@ func (p *gooseParser) line(n int, line string) error {
 		return p.annotation(n, a)
 	}
 
-	if p.buf.Len() == 0 && (strings.HasPrefix(strings.TrimSpace(line), "--") || strings.TrimSpace(line) == "") {
+	// goose と同じく、文の前で飛ばすのは、コメントの行と、まったく空の行だけ。空白だけの行は文に入れる。
+	if p.buf.Len() == 0 && (strings.HasPrefix(strings.TrimSpace(line), "--") || line == "") {
 		return nil
 	}
 
 	switch p.state {
 	case gooseStart:
+		if strings.TrimSpace(line) == "" {
+			return nil
+		}
+
 		return lineError(n, "SQL comes before -- +goose Up")
+
 	case gooseDown, gooseDownBlock:
 		return nil
 	case gooseUp, gooseUpBlock:
 	}
 
-	if p.buf.Len() == 0 {
+	if p.bufLine == 0 && strings.TrimSpace(line) != "" {
 		p.bufLine = n
 	}
 
@@ -309,6 +315,8 @@ func (p *gooseParser) flush() {
 	}
 
 	p.buf.Reset()
+
+	p.bufLine = 0
 }
 
 // gooseSyntaxError は、goose の SQL マイグレーションの書き方の誤りと、その行。line が 0 なら行を示さない。

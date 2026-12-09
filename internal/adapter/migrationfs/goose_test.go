@@ -163,6 +163,11 @@ func TestGooseReaderReadStatements(t *testing.T) {
 			want: []string{"CREATE SCHEMA ${SCHEMA};"},
 		},
 		{
+			name: "文の前の空白だけの行は文に入れても、文の前後の空白は除く",
+			sql:  "-- +goose Up\n  \nSELECT 1;\n\t\n-- +goose Down\n  \n",
+			want: []string{"SELECT 1;"},
+		},
+		{
 			name: "改行が CRLF でも分ける",
 			sql:  "-- +goose Up\r\nSELECT 1;\r\nSELECT\r\n 2;\r\n-- +goose Down\r\nSELECT 3;\r\n",
 			want: []string{"SELECT 1;", "SELECT\n 2;"},
@@ -238,8 +243,11 @@ func TestGooseReaderReadInvalid(t *testing.T) {
 			},
 		},
 		{
-			name:     "Go で書いたマイグレーションは開かずに知らせる",
-			files:    map[string]string{"00001_a.sql": "-- +goose Up\n", "00002_add_users.go": notUTF8},
+			name: "Go で書いたマイグレーションは開かずに知らせる",
+			files: map[string]string{
+				"00001_a.sql":        "-- +goose Up\n",
+				"00002_add_users.go": notUTF8,
+			},
 			wantErrs: []error{ErrGoMigration},
 			wantLines: []string{
 				"00002_add_users.go: migration: Go migrations cannot be read; erv reads only SQL migrations",
@@ -277,6 +285,7 @@ func TestGooseReaderReadInvalid(t *testing.T) {
 				"15_twice.sql":         "-- +goose Up +goose Down\n",
 				"16_begin_first.sql":   "-- +goose StatementBegin\n",
 				"17_comment.sql":       "-- +goose Up\n-- see +goose docs\n",
+				"18_blank_comment.sql": "-- +goose Up\n  \n-- コメントだけ\n",
 			},
 			wantErrs: []error{ErrGooseSQL},
 			wantLines: []string{
@@ -297,6 +306,7 @@ func TestGooseReaderReadInvalid(t *testing.T) {
 				"15_twice.sql" + sqlErr + `line 1: annotation "-- +goose Up +goose Down" has +goose twice`,
 				"16_begin_first.sql" + sqlErr + "line 1: -- +goose StatementBegin comes before -- +goose Up",
 				"17_comment.sql" + sqlErr + `line 2: unknown annotation "-- see +goose docs"`,
+				"18_blank_comment.sql" + sqlErr + "line 3: statement does not end with ;",
 			},
 		},
 	}
