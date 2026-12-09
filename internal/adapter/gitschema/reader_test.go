@@ -112,13 +112,13 @@ func TestReaderRead(t *testing.T) {
 					{
 						"3", h3, h3 + ":db/schema/00_functions.sql, db/schema/10_tables.sql",
 						"関数と表のファイルに分ける",
-						[]string{whole},
+						[]string{"CREATE FUNCTION f() ...;\n", "CREATE TABLE a (id int);\n"},
 					},
 				}
 			},
 		},
 		{
-			name: "パスの順につなぎ、同じパスの下は名前の順にする。2 つのパスに当たるファイルは 1 回だけ。間に改行を入れる",
+			name: "ファイルごとに 1 つの文にし、パスの順に、同じパスの下は名前の順に並べる。2 つのパスに当たるファイルは 1 回だけ",
 			setup: func(r *testRepo) (string, []string, []version) {
 				r.write("db/a.sql", "CREATE TABLE a (id int); -- 改行で終わらない")
 				r.write("db/b.sql", "CREATE TABLE b (id int);\n")
@@ -133,9 +133,9 @@ func TestReaderRead(t *testing.T) {
 						h1 + ":db/z_types.sql, db/a.sql, db/b.sql",
 						"型と表を作る",
 						[]string{
-							"CREATE TYPE t AS ENUM ('x');\n" +
-								"CREATE TABLE a (id int); -- 改行で終わらない\n" +
-								"CREATE TABLE b (id int);\n",
+							"CREATE TYPE t AS ENUM ('x');",
+							"CREATE TABLE a (id int); -- 改行で終わらない",
+							"CREATE TABLE b (id int);\n",
 						},
 					},
 				}
@@ -169,7 +169,7 @@ func TestReaderRead(t *testing.T) {
 
 				return "app/db", []string{":(exclude)x.sql", "*.sql"}, []version{{
 					"1", h1, h1 + ":app/db/:(exclude)x.sql, app/db/*.sql", "表を作る",
-					[]string{"CREATE TABLE colon (id int);\nCREATE TABLE star (id int);\n"},
+					[]string{"CREATE TABLE colon (id int);\n", "CREATE TABLE star (id int);\n"},
 				}}
 			},
 		},
@@ -184,7 +184,24 @@ func TestReaderRead(t *testing.T) {
 
 				return "db", []string{"../schema.sql", "."}, []version{{
 					"1", h1, h1 + ":schema.sql, db/b.sql", "表を作る",
-					[]string{"CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n"},
+					[]string{"CREATE TABLE a (id int);\n", "CREATE TABLE b (id int);\n"},
+				}}
+			},
+		},
+		{
+			name: "最後に ; の無いファイルを、次のファイルとつながない。各ファイルの先頭の BOM を除く",
+			setup: func(r *testRepo) (string, []string, []version) {
+				r.write("db/01_users.sql", "\uFEFFCREATE TABLE users (id int PRIMARY KEY)\n")
+				r.write("db/02_orders.sql", "\uFEFFCREATE TABLE orders (id int REFERENCES users (id));\n")
+
+				h1 := r.commit("表を分けて作る")
+
+				return ".", []string{"db"}, []version{{
+					"1", h1, h1 + ":db/01_users.sql, db/02_orders.sql", "表を分けて作る",
+					[]string{
+						"CREATE TABLE users (id int PRIMARY KEY)\n",
+						"CREATE TABLE orders (id int REFERENCES users (id));\n",
+					},
 				}}
 			},
 		},
@@ -201,7 +218,7 @@ func TestReaderRead(t *testing.T) {
 
 				return ".", []string{"schema.sql"}, []version{
 					{"1", h1, h1 + ":schema.sql", "表 a を作る", []string{"CREATE TABLE a (id int);\n"}},
-					{"2", h2, h2, "スキーマを消す", []string{""}},
+					{"2", h2, h2, "スキーマを消す", nil},
 				}
 			},
 		},

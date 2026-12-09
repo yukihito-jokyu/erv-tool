@@ -123,7 +123,8 @@ func (m Migration) Description() string {
 // Statements は、この版を当てるときに流す SQL を、流す順に返す。1つずつ DB に送る。
 // 1つに複数の文が入っていてもよい。Flyway・golang-migrate・Prisma は、中身に依らずファイルの全体を1つにする（空のファイルなら空文字列が1つ）。
 // goose は Up の文を1つずつにし、Up に文が無ければ空。Liquibase は rollback を除いた changeset の SQL を、Liquibase と同じ規則で分ける。
-// 宣言型は、そのコミットのスキーマのファイルを全部つないだ1つ。前の版に足すのでなく、新しい DB に流すスキーマの全体。
+// 宣言型は、そのコミットのスキーマのファイルの中身を、ファイルごとに1つずつ（ファイルが無ければ空）。
+// 全部で、前の版に足すのでなく、新しい DB に流すスキーマの全体になる。
 func (m Migration) Statements() []string {
 	return slices.Clone(m.statements)
 }

@@ -74,8 +74,8 @@ type commit struct {
 // src.Paths のどれかを変えたコミット（git rev-list --first-parent HEAD -- <パス>...）を、古い順に版にする。
 //   - 版は古い順に 1 から振った数。名前はコミットの短いハッシュ
 //   - 説明はコミットのメッセージの 1 行目（題）。題が「Merge pull request 」で始まるマージコミットで本文があれば、本文の 1 行目
-//   - 流す文は、そのコミットの src.Paths の下の *.sql を全部つないだもの 1 つ。src.Paths の順に、同じパスの下は名前の順に
-//     つなぐ。2 つ目のパスにも当たるファイルは 1 回だけ入れる。ファイルの間には改行を入れる
+//   - 流す文は、そのコミットの src.Paths の下の *.sql の中身を、ファイルごとに 1 つずつ（psql にファイルを 1 つずつ渡すのと同じ）。
+//     src.Paths の順に、同じパスの下は名前の順に並べる。2 つ目のパスにも当たるファイルは 1 回だけ入れる。各ファイルの先頭の BOM は除く
 //   - src.Paths は src.Dir からの相対パス。作業ツリーとインデックスは見ないので、コミットしていない変更は入らない
 //   - 中身が同じ版（コメントの変更の revert、名前の変更）も残す
 //   - git には、リポジトリと pathspec を決める環境変数（フックの中で git が渡す GIT_DIR など）を渡さない。
@@ -381,9 +381,9 @@ func newMigration(
 	objects map[string][]byte,
 ) (domain.Migration, []*domain.MigrationFileError) {
 	var (
-		sql   strings.Builder
-		names []string
-		errs  []*domain.MigrationFileError
+		statements []string
+		names      []string
+		errs       []*domain.MigrationFileError
 	)
 
 	for _, f := range files {
@@ -399,12 +399,8 @@ func newMigration(
 			continue
 		}
 
-		// 前のファイルの最後の行が「--」のコメントでも、次のファイルの 1 行目を消さないよう、改行で区切る。
-		if sql.Len() > 0 && !strings.HasSuffix(sql.String(), "\n") {
-			sql.WriteString("\n")
-		}
-
-		sql.Write(content)
+		// goose・Liquibase の読み手と同じく、先頭の BOM を除く。
+		statements = append(statements, strings.TrimPrefix(string(content), "\uFEFF"))
 	}
 
 	file := c.short
@@ -417,7 +413,7 @@ func newMigration(
 		Version:     strconv.Itoa(n),
 		Name:        c.short,
 		Description: c.description,
-		Statements:  []string{sql.String()},
+		Statements:  statements,
 	})
 	if fe, ok := errors.AsType[*domain.MigrationFileError](err); ok {
 		errs = append(errs, fe)
