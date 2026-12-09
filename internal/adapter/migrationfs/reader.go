@@ -1,4 +1,4 @@
-// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate・goose）ごとの決まりで読む。
+// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate・goose・Liquibase）ごとの決まりで読む。
 package migrationfs
 
 import (
@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -39,15 +40,44 @@ type format struct {
 	candidate func(name string) bool
 	// parseName は、候補の名前から版と名前を取る。版を持たないもの（Flyway の R__ など）は ok が偽。
 	parseName func(name string) (fn fileName, ok bool, err error)
-	// descriptionSQL は、ファイルの中身から、版の説明（先頭のコメント）を取る部分を返す。
-	descriptionSQL func(sql string) string
-	// statements は、ファイルの中身から、版を当てるときに流す文を取る。
-	statements func(sql string) ([]string, error)
+	// versions は、ファイルの中身から版を取る。1つのファイルが複数の版を持ってもよい。
+	// dialect は流す先の DB の種類で、DB ごとに流すものを選ぶ形式（Liquibase）だけが使う。
+	versions func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error)
+	// ordinal なら、版はファイルの名前から取らず、ファイルのパスの順とファイルの中の順に 1 から振る。
+	ordinal bool
 }
 
 type fileName struct {
 	version string
 	name    string
+}
+
+type fileVersion struct {
+	version     string
+	name        string
+	description string
+	statements  []string
+}
+
+// oneVersion は、ファイル全体を1つの版として読む versions を作る。版と名前はファイルの名前から取る。
+// descriptionSQL は中身から説明（先頭のコメント）を取る部分を返し、statements は中身から流す文を取る。
+func oneVersion(
+	descriptionSQL func(sql string) string,
+	statements func(sql string) ([]string, error),
+) func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error) {
+	return func(fn fileName, sql string, _ domain.Dialect) ([]fileVersion, error) {
+		description, err := domain.MigrationDescriptionFromSQL(descriptionSQL(sql))
+		if err != nil {
+			return nil, err
+		}
+
+		stmts, err := statements(sql)
+		if err != nil {
+			return nil, err
+		}
+
+		return []fileVersion{{version: fn.version, name: fn.name, description: description, statements: stmts}}, nil
+	}
 }
 
 func wholeFile(sql string) string {
@@ -58,14 +88,14 @@ func wholeFileStatement(sql string) ([]string, error) {
 	return []string{sql}, nil
 }
 
-// Read は dir を読み、版のファイルを版の順に並べて返す。
+// Read は dir を読み、版のファイルを版の順に並べて返す。dialect は流す先の DB の種類。
 //   - dir が無い・フォルダでなければ、migrations.dir の *domain.FieldError を返す。dir がフォルダへのリンクならたどる
 //   - 「.」で始まる隠しファイル・隠しフォルダは読まない
 //   - 候補の名前のものが普通のファイルでない（FIFO など）なら、開かずにそのファイルの誤りとして返す
 //
 // 形に合わないファイル、読めないファイルやフォルダ（切れたリンクも）、同じ版の重なりがあれば、
 // 全部を *domain.InvalidMigrationsError で返す。権限で dir の中を読めないときも、dir の誤りとしてここに入る。
-func (r *Reader) Read(ctx context.Context, dir string) (domain.Migrations, error) {
+func (r *Reader) Read(ctx context.Context, dir string, dialect domain.Dialect) (domain.Migrations, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return domain.Migrations{}, &domain.FieldError{
@@ -81,12 +111,12 @@ func (r *Reader) Read(ctx context.Context, dir string) (domain.Migrations, error
 		}
 	}
 
-	s := &scan{format: r.format}
+	s := &scan{format: r.format, dialect: dialect}
 	if err = s.dir(ctx, dir, info); err != nil {
 		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
 	}
 
-	migrations, err := domain.NewMigrations(s.ms)
+	migrations, err := domain.NewMigrations(s.migrations())
 
 	ie, ok := errors.AsType[*domain.InvalidMigrationsError](err)
 
@@ -111,9 +141,15 @@ func (r *Reader) Read(ctx context.Context, dir string) (domain.Migrations, error
 // scan は、フォルダをたどって読めた版と誤りをためる。
 type scan struct {
 	format  format
+	dialect domain.Dialect
 	visited []os.FileInfo
-	ms      []domain.Migration
+	files   []readFile
 	errs    []*domain.MigrationFileError
+}
+
+type readFile struct {
+	path     string
+	versions []fileVersion
 }
 
 // dir は、info を os.Stat で得たフォルダ path の中を読む。止めるよう ctx で求められたときだけ誤りを返す。
@@ -213,36 +249,53 @@ func (s *scan) file(path, name string) {
 		return
 	}
 
-	sql := string(data)
-
-	description, err := domain.MigrationDescriptionFromSQL(s.format.descriptionSQL(sql))
+	versions, err := s.format.versions(fn, string(data), s.dialect)
 	if err != nil {
 		s.fail(path, err)
 
 		return
 	}
 
-	statements, err := s.format.statements(sql)
-	if err != nil {
-		s.fail(path, err)
+	s.files = append(s.files, readFile{path: path, versions: versions})
+}
 
-		return
+// migrations は、読めたファイルの版から Migration を作る。版の誤りは、ファイルごとに1つ s.errs にためる。
+func (s *scan) migrations() []domain.Migration {
+	if s.format.ordinal {
+		slices.SortStableFunc(s.files, func(a, b readFile) int { return strings.Compare(a.path, b.path) })
 	}
 
-	m, err := domain.NewMigration(domain.MigrationParams{
-		File:        path,
-		Version:     fn.version,
-		Name:        fn.name,
-		Description: description,
-		Statements:  statements,
-	})
-	if err != nil {
-		s.fail(path, err)
+	var ms []domain.Migration
 
-		return
+	n := 0
+
+	for _, f := range s.files {
+		for _, v := range f.versions {
+			n++
+
+			version := v.version
+			if s.format.ordinal {
+				version = strconv.Itoa(n)
+			}
+
+			m, err := domain.NewMigration(domain.MigrationParams{
+				File:        f.path,
+				Version:     version,
+				Name:        v.name,
+				Description: v.description,
+				Statements:  v.statements,
+			})
+			if err != nil {
+				s.fail(f.path, err)
+
+				break
+			}
+
+			ms = append(ms, m)
+		}
 	}
 
-	s.ms = append(s.ms, m)
+	return ms
 }
 
 // unreadable は、読めなかった理由を path の誤りとしてためる。理由に入っているパスは誤りの頭と重なるので除く。

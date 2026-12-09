@@ -24,6 +24,7 @@ const (
 	MigrationFormatFlyway        MigrationFormat = "flyway"
 	MigrationFormatGolangMigrate MigrationFormat = "golang-migrate"
 	MigrationFormatGoose         MigrationFormat = "goose"
+	MigrationFormatLiquibase     MigrationFormat = "liquibase"
 )
 
 // Dialect は DB の種類。
@@ -145,7 +146,7 @@ func isInvisible(r rune) bool {
 
 func validateMigrationFormat(format string) error {
 	switch MigrationFormat(format) {
-	case MigrationFormatFlyway, MigrationFormatGolangMigrate, MigrationFormatGoose:
+	case MigrationFormatFlyway, MigrationFormatGolangMigrate, MigrationFormatGoose, MigrationFormatLiquibase:
 		return nil
 	default:
 		if format == "" {

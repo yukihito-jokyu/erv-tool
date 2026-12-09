@@ -25,10 +25,9 @@ var golangMigrateNamePattern = regexp.MustCompile(`^(\d+)_(.*)\.(down|up)\.(.*)$
 //   - それ以外のファイル（README など）は読まない
 func NewGolangMigrateReader() *Reader {
 	return &Reader{format: format{
-		candidate:      isGolangMigrateCandidate,
-		parseName:      parseGolangMigrateName,
-		descriptionSQL: wholeFile,
-		statements:     wholeFileStatement,
+		candidate: isGolangMigrateCandidate,
+		parseName: parseGolangMigrateName,
+		versions:  oneVersion(wholeFile, wholeFileStatement),
 	}}
 }
 

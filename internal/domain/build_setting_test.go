@@ -20,6 +20,7 @@ func TestNewBuildSetting(t *testing.T) {
 		{name: "mysql", modify: func(p *domain.BuildSettingParams) { p.Dialect = "mysql" }},
 		{name: "golang-migrate", modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "golang-migrate" }},
 		{name: "goose", modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "goose" }},
+		{name: "liquibase", modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "liquibase" }},
 		{name: "接続先あり", modify: func(p *domain.BuildSettingParams) { p.DatabaseURL = "postgres://localhost/db" }},
 		{
 			name:   "マイグレーションのフォルダが空",
@@ -88,7 +89,7 @@ func TestNewBuildSetting(t *testing.T) {
 		},
 		{
 			name:   "形式が対応外",
-			modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "liquibase" },
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "rails" },
 			want: []domain.FieldError{
 				{Field: domain.FieldMigrationsFormat, Err: domain.ErrUnsupportedMigrationFormat},
 			},
@@ -180,6 +181,17 @@ func TestBuildSettingAccessors(t *testing.T) {
 			want: view{
 				MigrationsPath: "/repo/db/migration",
 				Format:         domain.MigrationFormatGoose,
+				Dialect:        domain.DialectPostgres,
+				UsesDocker:     true,
+				OutputPath:     "/repo/erv-site",
+			},
+		},
+		{
+			name:   "liquibase",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "liquibase" },
+			want: view{
+				MigrationsPath: "/repo/db/migration",
+				Format:         domain.MigrationFormatLiquibase,
 				Dialect:        domain.DialectPostgres,
 				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",

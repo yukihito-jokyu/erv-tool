@@ -5,6 +5,8 @@ package migrationfs
 import (
 	"testing"
 	"time"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
 // readWithin は r で dir を読み、limit を過ぎても終わらなければテストを落とす。
@@ -14,7 +16,7 @@ func readWithin(t *testing.T, r *Reader, dir string, limit time.Duration) error 
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := r.Read(t.Context(), dir)
+		_, err := r.Read(t.Context(), dir, domain.DialectPostgres)
 		done <- err
 	}()
 

@@ -17,6 +17,7 @@ type SiteWriter interface {
 }
 
 // MigrationReader はマイグレーションのフォルダを読み、版の順に並べて返す。
+// dialect は流す先の DB の種類。形式が DB ごとに流すものを選ぶとき（Liquibase の dbms）に使う。
 type MigrationReader interface {
-	Read(ctx context.Context, dir string) (domain.Migrations, error)
+	Read(ctx context.Context, dir string, dialect domain.Dialect) (domain.Migrations, error)
 }

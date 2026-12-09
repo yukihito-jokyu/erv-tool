@@ -134,11 +134,11 @@ func TestReaderReadInvalid(t *testing.T) {
 		},
 		{
 			name: "誤りを全部返す",
-			yaml: "migrations:\n  dir: /abs\n  format: liquibase\n" +
+			yaml: "migrations:\n  dir: /abs\n  format: rails\n" +
 				"database:\n  dialect: oracle\n  port: 5432\noutput:\n  dir: 3\nextra: true\n",
 			wantLines: []string{
 				"erv.yaml:2:8: migrations.dir: must be a path relative to the setting file",
-				"erv.yaml:3:11: migrations.format: must be flyway, golang-migrate or goose",
+				"erv.yaml:3:11: migrations.format: must be flyway, golang-migrate, goose or liquibase",
 				"erv.yaml:5:12: database.dialect: must be postgres or mysql",
 				"erv.yaml:6:3: database.port: unknown field",
 				"erv.yaml:8:8: output.dir: must be a string",
@@ -164,10 +164,10 @@ func TestReaderReadInvalid(t *testing.T) {
 		},
 		{
 			name: "重複した項目は、1つ目の値の誤りと重複の誤りを両方返す",
-			yaml: "migrations:\n  dir: db\n  format: liquibase\n  format: flyway\n" +
+			yaml: "migrations:\n  dir: db\n  format: rails\n  format: flyway\n" +
 				"database:\n  dialect: postgres\noutput:\n  dir: out\n",
 			wantLines: []string{
-				"erv.yaml:3:11: migrations.format: must be flyway, golang-migrate or goose",
+				"erv.yaml:3:11: migrations.format: must be flyway, golang-migrate, goose or liquibase",
 				"erv.yaml:4:3: migrations.format: duplicate field",
 			},
 			wantErrs: []error{domain.ErrUnsupportedMigrationFormat, ErrDuplicateField},

@@ -31,7 +31,7 @@ func TestReaderReadWholeFileAsOneStatement(t *testing.T) {
 
 			dir := writeFiles(t, map[string]string{tt.file: sql})
 
-			ms, err := tt.reader.Read(t.Context(), dir)
+			ms, err := tt.reader.Read(t.Context(), dir, domain.DialectPostgres)
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
