@@ -201,8 +201,6 @@ func (p *Provider) removeOrphans(ctx context.Context) error {
 		return err
 	}
 
-	var errs []error
-
 	for line := range strings.Lines(out) {
 		name, label, _ := strings.Cut(strings.TrimSpace(line), "\t")
 
@@ -211,10 +209,12 @@ func (p *Provider) removeOrphans(ctx context.Context) error {
 			continue
 		}
 
-		errs = append(errs, p.remove(ctx, name))
+		// 消せなくても続ける。同時に動く別の erv が消している最中（removal already in progress）などで、
+		// 自分のコンテナを立てるのには差し支えない。消し残しは次の起動でまた消す。
+		_ = p.remove(ctx, name) //nolint:errcheck // 残りを消せなくても build を止めない（上の説明）
 	}
 
-	return errors.Join(errs...)
+	return nil
 }
 
 // remove は、コンテナと、イメージが宣言した無名のボリュームを消す。無いコンテナを消しても誤りにしない。

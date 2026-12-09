@@ -1,0 +1,122 @@
+//go:build unix
+
+package docker
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
+)
+
+// fakeDocker は、docker の命令の代わりに動くシェルスクリプト。受けた引数を FAKE_LOG に 1 行ずつ書き、
+// 命令ごとの振る舞いを環境変数で変える。Docker が無くても、Provider が命令をどう並べ、失敗をどう扱うかを確かめられる。
+const fakeDocker = `#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+case "$1" in
+ps) [ -n "$FAKE_ORPHAN" ] && printf 'erv-orphan\t%s\n' "$FAKE_ORPHAN"; exit 0 ;;
+rm)
+  if [ "$4" = erv-orphan ] && [ -n "$FAKE_RM_ORPHAN_FAILS" ]; then
+    echo "Error response from daemon: removal of container erv-orphan is already in progress" >&2; exit 1
+  fi
+  exit 0 ;;
+image) exit 0 ;;
+run) exit 0 ;;
+exec) [ -z "$FAKE_EXEC_FAILS" ] ;;
+inspect) [ -n "$FAKE_GONE" ] && { echo "Error: No such object: $4" >&2; exit 1; }; echo running ;;
+port) echo "127.0.0.1:$FAKE_PORT" ;;
+esac
+`
+
+func TestProviderSkipsOrphanItCannotRemove(t *testing.T) {
+	t.Parallel()
+
+	owner := testUnitOwner(t)
+	f := newFake(t)
+	ns, _, _ := strings.Cut(owner.String(), ":")
+
+	p := NewProvider(f.docker, []string{
+		"FAKE_LOG=" + f.log,
+		"FAKE_PORT=" + listen(t),
+		"FAKE_ORPHAN=" + ns + ":999999",
+		"FAKE_RM_ORPHAN_FAILS=1",
+	}, owner, func(pid int) bool { return pid != 999999 })
+
+	db, err := p.Provide(t.Context(), usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
+	if err != nil {
+		t.Fatalf("Provide: %v (calls %v)", err, f.calls(t))
+	}
+
+	if err := db.Release(t.Context()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+}
+
+// fake は、fakeDocker を置いたパスと、命令の記録を書くファイルを持つ。
+type fake struct {
+	docker string
+	log    string
+}
+
+func newFake(t *testing.T) fake {
+	t.Helper()
+
+	dir := t.TempDir()
+	docker := filepath.Join(dir, "docker")
+
+	if err := os.WriteFile(docker, []byte(fakeDocker), 0o700); err != nil { //nolint:gosec // テストの偽の docker は実行できる必要がある
+		t.Fatal(err)
+	}
+
+	return fake{docker: docker, log: filepath.Join(dir, "log")}
+}
+
+// calls は、偽の docker が受けた命令を、1 つ目の引数（サブコマンド）だけ並べて返す。
+func (f fake) calls(t *testing.T) []string {
+	t.Helper()
+
+	data, err := os.ReadFile(f.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+
+	for line := range strings.Lines(string(data)) {
+		cmd, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		got = append(got, cmd)
+	}
+
+	return got
+}
+
+// listen は、ホストに出したポートの代わりに、接続を受ける TCP のポートを開く。
+func listen(t *testing.T) string {
+	t.Helper()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = l.Close() })
+
+	_, port, _ := strings.Cut(l.Addr().String(), ":")
+
+	return port
+}
+
+func testUnitOwner(t *testing.T) domain.DatabaseOwner {
+	t.Helper()
+
+	owner, err := domain.NewDatabaseOwner("erv-unit", 4242)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return owner
+}
