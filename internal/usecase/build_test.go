@@ -69,6 +69,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 
 	tests := []struct {
 		name               string
+		setting            *domain.BuildSetting
 		readErr            error
 		readMigrationsErr  error
 		writeErr           error
@@ -93,6 +94,11 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			wantErr: errRead,
 		},
 		{
+			name:    "形式に合う読み手が無ければ、マイグレーションを読まず書き出さない",
+			setting: &domain.BuildSetting{},
+			wantErr: domain.ErrUnsupportedMigrationFormat,
+		},
+		{
 			name:               "マイグレーションを読めないと書き出さない",
 			readMigrationsErr:  errReadMigrations,
 			wantErr:            errReadMigrations,
@@ -111,9 +117,13 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			t.Parallel()
 
 			reader := &fakeReader{setting: setting, err: tt.readErr}
+			if tt.setting != nil {
+				reader.setting = *tt.setting
+			}
+
 			migrationReader := &fakeMigrationReader{migrations: migrations, err: tt.readMigrationsErr}
 			writer := &fakeWriter{err: tt.writeErr}
-			u := usecase.NewBuildUsecase(reader, migrationReader, writer)
+			u := usecase.NewBuildUsecase(reader, usecase.MigrationReaders{Flyway: migrationReader}, writer)
 
 			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "conf/erv.yaml"})
 			if !errors.Is(err, tt.wantErr) {

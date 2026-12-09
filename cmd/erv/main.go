@@ -30,7 +30,11 @@ func run() int {
 	v := resolveVersion(version)
 	logger.DebugContext(ctx, "erv start", "version", v)
 
-	build := usecase.NewBuildUsecase(settingfile.NewReader(), flyway.NewReader(), sitefs.NewWriter())
+	build := usecase.NewBuildUsecase(
+		settingfile.NewReader(),
+		usecase.MigrationReaders{Flyway: flyway.NewReader()},
+		sitefs.NewWriter(),
+	)
 	code := cli.New(v, build, os.Stdout, os.Stderr).Run(ctx, os.Args[1:])
 
 	logger.DebugContext(ctx, "erv end", "exit_code", code)
