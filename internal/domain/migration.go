@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // MigrationVersion はマイグレーションの版。数を「.」か「_」で区切ったもの（1.0.15・1_0_15 など）。
@@ -156,11 +158,17 @@ func (m Migrations) Len() int {
 }
 
 // MigrationDescriptionFromSQL は SQL の先頭のコメントから版の説明を取る。
-// 先頭の空行を飛ばし、続けて「--」で始まる行を説明とする。各行は「--」と前後の空白を除き、
-// 中身の無い行を捨てて、改行（\n）でつなぐ。行のつなぎ方は表示する側が決める。
-// 「--」の行が無ければ空を返す。
-func MigrationDescriptionFromSQL(sql string) string {
+// 先頭の空行を飛ばし、続けて「--」で始まる行を説明とする。改行は \n・\r\n・\r のどれでもよい。
+// 各行は「--」と前後の空白を除き、中身の無い行と、同じ記号の繰り返しだけの罫線（===== など）の行を捨てて、
+// 改行（\n）でつなぐ。行のつなぎ方は表示する側が決める。「--」の行が無ければ空を返す。
+// SQL が UTF-8 でなければ ErrMigrationSQLNotUTF8 を返す。
+func MigrationDescriptionFromSQL(sql string) (string, error) {
+	if !utf8.ValidString(sql) {
+		return "", ErrMigrationSQLNotUTF8
+	}
+
 	sql = strings.TrimPrefix(sql, "\uFEFF")
+	sql = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(sql)
 
 	var lines []string
 
@@ -179,12 +187,22 @@ func MigrationDescriptionFromSQL(sql string) string {
 
 		started = true
 
-		if text = strings.TrimSpace(text); text != "" {
+		if text = strings.TrimSpace(text); text != "" && !isRule(text) {
 			lines = append(lines, text)
 		}
 	}
 
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), nil
+}
+
+// isRule は、text が文字でも数でもない同じ1つの記号の繰り返しだけか（=====・----- など）を返す。
+func isRule(text string) bool {
+	first, _ := utf8.DecodeRuneInString(text)
+	if unicode.IsLetter(first) || unicode.IsNumber(first) {
+		return false
+	}
+
+	return strings.Trim(text, string(first)) == ""
 }
 
 // MigrationFileError は、どのファイルのマイグレーションが誤りかを示すエラー。版の重なりでは重なったファイルを全部持つ。

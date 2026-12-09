@@ -207,11 +207,18 @@ func (s *scan) file(path, name string) {
 		return
 	}
 
+	sqlDescription, err := domain.MigrationDescriptionFromSQL(string(data))
+	if err != nil {
+		s.fail(path, err)
+
+		return
+	}
+
 	m, err := domain.NewMigration(domain.MigrationParams{
 		File:        path,
 		Version:     version,
 		Name:        description,
-		Description: domain.MigrationDescriptionFromSQL(string(data)),
+		Description: sqlDescription,
 	})
 	if err != nil {
 		s.fail(path, err)

@@ -162,6 +162,12 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantLines: []string{"V1.0.1__b.sql, V1_0_1__a.sql" + dupErr},
 		},
 		{
+			name:      "UTF-8 でないファイル",
+			files:     map[string]string{"V1__a.sql": "-- \x82\xa0\n", "V2__b.sql": "-- b\n"},
+			wantErrs:  []error{domain.ErrMigrationSQLNotUTF8},
+			wantLines: []string{"V1__a.sql: migration: sql must be UTF-8"},
+		},
+		{
 			name:     "形の誤りと重なりをまとめて返す",
 			files:    map[string]string{"V1__a.sql": "", "V01__b.sql": "", "bad.sql": "", "V2__c.sql": ""},
 			wantErrs: []error{ErrFileName, domain.ErrMigrationVersionDuplicate},

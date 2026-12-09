@@ -228,9 +228,10 @@ func TestMigrationDescriptionFromSQL(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		sql  string
-		want string
+		name    string
+		sql     string
+		want    string
+		wantErr error
 	}{
 		{name: "1行", sql: "-- 表を作る。\n\nCREATE TABLE a (id int);\n", want: "表を作る。"},
 		{name: "コメントだけで末尾に改行が無い", sql: "-- 何も変えない版です。", want: "何も変えない版です。"},
@@ -246,12 +247,26 @@ func TestMigrationDescriptionFromSQL(t *testing.T) {
 		{name: "CRLF", sql: "-- 1行目\r\n-- 2行目\r\nSELECT 1;\r\n", want: "1行目\n2行目"},
 		{name: "BOM", sql: "\uFEFF-- 説明\n", want: "説明"},
 		{name: "ブロックコメントは説明にしない", sql: "/* 説明 */\nSELECT 1;\n", want: ""},
+		{
+			name: "同じ記号の繰り返しだけの罫線の行を捨てる",
+			sql:  "-- =====\n-- 説明\n-- -----\n------------\n-- ＝＝＝\n-- 続き\n",
+			want: "説明\n続き",
+		},
+		{name: "文字や数の繰り返しは残す", sql: "-- aaa\n-- 111\n-- == 見出し ==\n", want: "aaa\n111\n== 見出し =="},
+		{name: "CR だけの改行", sql: "-- 1行目\r-- 2行目\rSELECT 1;\r", want: "1行目\n2行目"},
+		{name: "UTF-8 でない", sql: "-- \x82\xa0\nSELECT 1;\n", wantErr: domain.ErrMigrationSQLNotUTF8},
+		{name: "説明の後ろでも UTF-8 でなければ誤り", sql: "-- 説明\nSELECT '\xff';\n", wantErr: domain.ErrMigrationSQLNotUTF8},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := domain.MigrationDescriptionFromSQL(tt.sql); got != tt.want {
+			got, err := domain.MigrationDescriptionFromSQL(tt.sql)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+
+			if got != tt.want {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})

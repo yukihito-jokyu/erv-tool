@@ -22,4 +22,6 @@ var (
 	ErrMigrationVersionTooLarge = errors.New("migration: version part must be at most 18446744073709551615")
 	// ErrMigrationVersionDuplicate は、同じ版のマイグレーションが2つ以上あることを表す。
 	ErrMigrationVersionDuplicate = errors.New("migration: version is duplicated")
+	// ErrMigrationSQLNotUTF8 は、マイグレーションの SQL が UTF-8 でないことを表す。
+	ErrMigrationSQLNotUTF8 = errors.New("migration: sql must be UTF-8")
 )
