@@ -102,7 +102,6 @@ func (d Diagnostic) String() string {
 		desc = d.Err.Error()
 	}
 
-	// migrations.paths の項目は、設定ファイルでなく migrations.dir からの相対パス。
 	if errors.Is(d.Err, domain.ErrSettingPathNotRelative) && strings.HasPrefix(d.Field, domain.FieldMigrationsPaths) {
 		desc = "must be a path relative to " + domain.FieldMigrationsDir
 	}

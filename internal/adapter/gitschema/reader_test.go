@@ -236,9 +236,8 @@ func TestReaderReadError(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		git  string
-		// setup はリポジトリを組み、Read に渡すフォルダとパスを返す。
+		name      string
+		git       string
 		setup     func(t *testing.T, r *testRepo) (dir string, paths []string)
 		wantErrs  []error
 		wantField string

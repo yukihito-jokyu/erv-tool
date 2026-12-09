@@ -58,7 +58,6 @@ func NewReader(git string) *Reader {
 	return &Reader{git: git}
 }
 
-// commit は、版にするコミット。
 type commit struct {
 	hash  string
 	short string
@@ -207,7 +206,6 @@ func (r *Reader) commits(ctx context.Context, dir string, paths []string) ([]com
 	return commits, nil
 }
 
-// schemaFile は、版に入れる 1 つのファイル。
 type schemaFile struct {
 	path string
 	blob string
