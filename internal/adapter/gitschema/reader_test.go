@@ -493,7 +493,10 @@ func TestReaderReadGitCalls(t *testing.T) {
 
 			git, calls, stdin := recordingGit(t)
 
-			ms, err := NewReader(git, nil).Read(t.Context(), source(r.dir, tt.paths))
+			// スクリプトが、開発の環境の git と tee を見つけられるよう、PATH だけは渡す。
+			env := []string{"PATH=" + os.Getenv("PATH")}
+
+			ms, err := NewReader(git, env).Read(t.Context(), source(r.dir, tt.paths))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
