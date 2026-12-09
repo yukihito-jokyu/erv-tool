@@ -81,7 +81,6 @@ func parsePrismaName(name string) (fileName, bool, error) {
 	return fileName{name: name}, true, nil
 }
 
-// comparePrismaPaths は、2つの migration.sql のパスを、版のフォルダの名前の順で比べる。
 func comparePrismaPaths(a, b string) int {
 	return comparePrismaNames(filepath.Base(filepath.Dir(a)), filepath.Base(filepath.Dir(b)))
 }
@@ -115,7 +114,6 @@ func prismaPrimary(r rune) int {
 	return strings.IndexRune(prismaOrder, unicode.ToLower(r))
 }
 
-// withoutPrismaGeneratedLines は、Prisma が書く行を除いた SQL を返す。説明を取るのに使う。
 func withoutPrismaGeneratedLines(sql string) string {
 	var b strings.Builder
 
