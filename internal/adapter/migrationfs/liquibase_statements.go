@@ -353,20 +353,18 @@ func digitsLen(s string) int {
 
 // quotedLen は、s の先頭の文字列か引用した識別子の長さを返す。閉じていなければ 0。
 // 「'」と「"」の文字列は、同じ引用符2つと「\」の後の1文字を中身とし、行をまたいでもよい。
+// 「.」でつないだ名前（"a".b など）を続けられるのは、引用した識別子だけ。文字列（'a' など）には続けない。
 func quotedLen(s string) int {
-	n := quotedIdentLen(s)
+	n := 0
+	if m := quotedIdentLen(s); m > 0 {
+		n = complexIdentLen(s, m)
+	}
 
 	if q := s[0]; q == '\'' || q == '"' {
-		if m := stringLen(s, q); m > n {
-			n = m
-		}
+		n = max(n, stringLen(s, q))
 	}
 
-	if n > 0 {
-		return complexIdentLen(s, n)
-	}
-
-	return 0
+	return n
 }
 
 // stringLen は、s の先頭の q で囲んだ文字列の長さを返す。閉じていなければ 0。

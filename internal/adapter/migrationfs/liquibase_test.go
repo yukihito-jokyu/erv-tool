@@ -225,6 +225,11 @@ func TestLiquibaseReaderReadStatements(t *testing.T) {
 			sql:  "--changeset x:1\nSELECT [\n;] FROM t;\n",
 			want: []string{"SELECT [\n;] FROM t"},
 		},
+		{
+			name: "文字列の後の「.名前」は、Liquibase と同じく文字列とつなげない",
+			sql:  "--changeset x:1\nSELECT 'a'.\ngo\nSELECT \"a\".\ngo\n",
+			want: []string{"SELECT 'a'.", "SELECT \"a\".\ngo"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
