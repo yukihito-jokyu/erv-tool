@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -165,7 +164,7 @@ func (m Migrations) Len() int {
 
 // MigrationDescriptionFromSQL は SQL の先頭のコメントから版の説明を取る。
 // 先頭の空行を飛ばし、続けて「--」で始まる行を説明とする。改行は \n・\r\n・\r のどれでもよい。
-// 各行は「--」と前後の空白を除き、中身の無い行と、同じ記号の繰り返しだけの罫線（===== など）の行を捨てて、
+// 各行は「--」と前後の空白を除き、中身の無い行と、罫線の記号の3文字以上の繰り返しだけの行（===== など）を捨てて、
 // 改行（\n）でつなぐ。行のつなぎ方は表示する側が決める。「--」の行が無ければ空を返す。
 // SQL が UTF-8 でなければ ErrMigrationSQLNotUTF8 を返す。
 func MigrationDescriptionFromSQL(sql string) (string, error) {
@@ -201,14 +200,21 @@ func MigrationDescriptionFromSQL(sql string) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// isRule は、text が文字でも数でもない同じ1つの記号の繰り返しだけか（=====・----- など）を返す。
+// ruleRunes は、罫線に使う記号。
+const ruleRunes = "=-*#_~─━═―ー＝－＊＃＿～"
+
+// minRuleLen は、罫線とみなす記号の繰り返しの最短の長さ。
+const minRuleLen = 3
+
+// isRule は、「--」を除いた text が罫線（===== や ーーー など）かを返す。
+// 罫線は、ruleRunes の同じ1つの記号の3文字以上の繰り返し。「-」だけの行は「--」と合わせて3文字以上の罫線なので、短くても罫線とする。
 func isRule(text string) bool {
 	first, _ := utf8.DecodeRuneInString(text)
-	if unicode.IsLetter(first) || unicode.IsNumber(first) {
+	if !strings.ContainsRune(ruleRunes, first) || strings.Trim(text, string(first)) != "" {
 		return false
 	}
 
-	return strings.Trim(text, string(first)) == ""
+	return first == '-' || utf8.RuneCountInString(text) >= minRuleLen
 }
 
 // MigrationFileError は、どのファイルのマイグレーションが誤りかを示すエラー。版の重なりでは重なったファイルを全部持つ。
