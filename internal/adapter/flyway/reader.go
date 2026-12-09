@@ -151,7 +151,7 @@ func (s *scan) dir(ctx context.Context, path string) error {
 		return fmt.Errorf("canceled: %w", err)
 	}
 
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := realDir(path)
 	if err != nil {
 		s.unreadable(path, err)
 
@@ -247,6 +247,22 @@ func (s *scan) file(path, name string) {
 	}
 
 	s.ms = append(s.ms, m)
+}
+
+// realDir は、path の実体の絶対パスを返す。相対パスと絶対パスのリンクで同じフォルダに着いても、同じ値になる。
+// 先に絶対パスにするのは、今いるフォルダがリンク（macOS の /tmp など）でも実体まで解くため。
+func realDir(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("abs: %w", err)
+	}
+
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve: %w", err)
+	}
+
+	return resolved, nil
 }
 
 // unreadable は、読めなかった理由を path の誤りとしてためる。理由に入っているパスは誤りの頭と重なるので除く。

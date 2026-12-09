@@ -205,6 +205,38 @@ func TestReaderReadInvalid(t *testing.T) {
 	}
 }
 
+func TestReaderReadRelativeRootAndAbsoluteLink(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	writeFilesIn(t, base, map[string]string{"m/V1__a.sql": "", "other/V2__b.sql": ""})
+	writeLinksIn(t, base, map[string]string{
+		"m/loop": filepath.Join(base, "m"),
+		"m/abs":  filepath.Join(base, "other"),
+		"m/rel":  "../other",
+	})
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := filepath.Rel(cwd, filepath.Join(base, "m"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ms, err := NewReader().Read(t.Context(), dir)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+
+	want := []string{migrationLine("V1__a.sql", "1", "a", ""), migrationLine("abs/V2__b.sql", "2", "b", "")}
+	if got := migrationLines(t, dir, ms); !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestReaderReadUnreadable(t *testing.T) {
 	t.Parallel()
 
