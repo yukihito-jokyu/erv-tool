@@ -149,11 +149,13 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 		wantFlywayDirs    []string
 		wantGolangMigrate []string
 		wantGoose         []string
+		wantLiquibase     []string
 		wantVersionCount  int
 	}{
 		{format: "flyway", wantFlywayDirs: []string{"/repo/db"}, wantVersionCount: 1},
 		{format: "golang-migrate", wantGolangMigrate: []string{"/repo/db"}, wantVersionCount: 2},
 		{format: "goose", wantGoose: []string{"/repo/db"}, wantVersionCount: 3},
+		{format: "liquibase", wantLiquibase: []string{"/repo/db"}, wantVersionCount: 4},
 	}
 	for _, tt := range tests {
 		t.Run(tt.format, func(t *testing.T) {
@@ -173,9 +175,15 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 			flyway := &fakeMigrationReader{migrations: newMigrations(t, "1")}
 			golangMigrate := &fakeMigrationReader{migrations: newMigrations(t, "1", "2")}
 			goose := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3")}
+			liquibase := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3", "4")}
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
-				usecase.MigrationReaders{Flyway: flyway, GolangMigrate: golangMigrate, Goose: goose},
+				usecase.MigrationReaders{
+					Flyway:        flyway,
+					GolangMigrate: golangMigrate,
+					Goose:         goose,
+					Liquibase:     liquibase,
+				},
 				&fakeWriter{},
 			)
 
@@ -191,6 +199,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 			assertCalls(t, "flyway dirs", flyway.gotDirs, tt.wantFlywayDirs)
 			assertCalls(t, "golang-migrate dirs", golangMigrate.gotDirs, tt.wantGolangMigrate)
 			assertCalls(t, "goose dirs", goose.gotDirs, tt.wantGoose)
+			assertCalls(t, "liquibase dirs", liquibase.gotDirs, tt.wantLiquibase)
 		})
 	}
 }
