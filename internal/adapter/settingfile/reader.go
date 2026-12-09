@@ -2,10 +2,12 @@
 package settingfile
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +24,8 @@ import (
 var (
 	// ErrSyntax は、YAML として読めないことを表す。
 	ErrSyntax = errors.New("invalid YAML")
+	// ErrMultipleDocuments は、YAML の文書が2つ以上あることを表す。
+	ErrMultipleDocuments = errors.New("must contain a single document")
 	// ErrUnknownField は、知らない項目があることを表す。
 	ErrUnknownField = errors.New("unknown field")
 	// ErrDuplicateField は、同じ項目が2回以上あることを表す。
@@ -151,9 +155,9 @@ type walker struct {
 }
 
 func parse(path string, data []byte) (domain.BuildSetting, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return domain.BuildSetting{}, &InvalidSettingError{Diagnostics: []Diagnostic{syntaxDiagnostic(path, err)}}
+	doc, d, ok := decodeSingleDocument(path, data)
+	if !ok {
+		return domain.BuildSetting{}, &InvalidSettingError{Diagnostics: []Diagnostic{d}}
 	}
 
 	w := &walker{
@@ -162,7 +166,7 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 		positions: map[string]position{},
 		reported:  map[string]bool{},
 	}
-	w.walkRoot(&doc)
+	w.walkRoot(doc)
 
 	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
 		BaseDir:          filepath.Dir(path),
@@ -183,6 +187,32 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 	}
 
 	return setting, nil
+}
+
+func decodeSingleDocument(path string, data []byte) (*yaml.Node, Diagnostic, bool) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+		return nil, syntaxDiagnostic(path, err), false
+	}
+
+	var next yaml.Node
+
+	switch err := dec.Decode(&next); {
+	case errors.Is(err, io.EOF):
+		return &doc, Diagnostic{}, true
+	case err != nil:
+		return nil, syntaxDiagnostic(path, err), false
+	default:
+		return nil, Diagnostic{
+			Path:   path,
+			Line:   next.Line,
+			Column: next.Column,
+			Field:  rootField,
+			Err:    ErrMultipleDocuments,
+		}, false
+	}
 }
 
 func syntaxDiagnostic(path string, err error) Diagnostic {

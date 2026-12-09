@@ -45,6 +45,8 @@ func TestReaderReadValid(t *testing.T) {
 			wantDialect:    domain.DialectPostgres,
 			wantUsesDocker: false,
 		},
+		{name: "先頭に文書の始まりの印がある", yaml: "---\n" + validYAML, wantDialect: domain.DialectPostgres, wantUsesDocker: true},
+		{name: "末尾に文書の終わりの印がある", yaml: validYAML + "...\n", wantDialect: domain.DialectPostgres, wantUsesDocker: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -157,6 +159,24 @@ func TestReaderReadInvalid(t *testing.T) {
 			name:      "YAML として読めない",
 			yaml:      "migrations:\n\tdir: x\n",
 			wantLines: []string{"erv.yaml:2:1: (root): invalid YAML: found character that cannot start any token"},
+			wantErrs:  []error{ErrSyntax},
+		},
+		{
+			name:      "文書が2つ以上ある",
+			yaml:      validYAML + "---\nmigrations:\n  dir: other\n",
+			wantLines: []string{"erv.yaml:9:1: (root): must contain a single document"},
+			wantErrs:  []error{ErrMultipleDocuments},
+		},
+		{
+			name:      "2つ目の文書が空でも誤りにする",
+			yaml:      validYAML + "---\n",
+			wantLines: []string{"erv.yaml:9:1: (root): must contain a single document"},
+			wantErrs:  []error{ErrMultipleDocuments},
+		},
+		{
+			name:      "2つ目の文書の構文の誤りを返す",
+			yaml:      validYAML + "---\nmigrations:\n\tdir: x\n",
+			wantLines: []string{"erv.yaml:11:1: (root): invalid YAML: found character that cannot start any token"},
 			wantErrs:  []error{ErrSyntax},
 		},
 	}
