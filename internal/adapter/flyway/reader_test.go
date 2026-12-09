@@ -251,10 +251,18 @@ func TestReaderReadUnreadable(t *testing.T) {
 		"V2__b.sql":        "",
 		"locked/V3__c.sql": "",
 		"bad.sql":          "",
+		"listonly/README":  "",
+		"listonly/V4.sql":  "",
+		"listonly/sub/x":   "",
 	})
-	writeLinksIn(t, dir, map[string]string{"V9__broken.sql": "nowhere", "gone": "nowhere"})
+	writeLinksIn(t, dir, map[string]string{
+		"V9__broken.sql": "nowhere",
+		"gone":           "nowhere",
+		"V8__denied.sql": "locked/V3__c.sql",
+	})
 	chmod(t, filepath.Join(dir, "V2__b.sql"), 0o000)
 	chmod(t, filepath.Join(dir, "locked"), 0o000)
+	chmod(t, filepath.Join(dir, "listonly"), 0o400)
 
 	_, err := NewReader().Read(t.Context(), dir)
 	if !errors.Is(err, ErrUnreadable) || !errors.Is(err, ErrFileName) {
@@ -263,9 +271,11 @@ func TestReaderReadUnreadable(t *testing.T) {
 
 	want := []string{
 		"V2__b.sql" + unreadable + "permission denied",
+		"V8__denied.sql" + unreadable + "permission denied",
 		"V9__broken.sql" + unreadable + "no such file or directory",
 		"bad.sql: migration: file name must be V<version>__<name>.sql or R__<name>.sql",
 		"gone" + unreadable + "no such file or directory",
+		"listonly" + unreadable + "permission denied",
 		"locked" + unreadable + "permission denied",
 	}
 	if got := relativeLines(t, dir, err); !slices.Equal(got, want) {

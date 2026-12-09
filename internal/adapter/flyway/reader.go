@@ -174,6 +174,16 @@ func (s *scan) dir(ctx context.Context, path string) error {
 		return nil
 	}
 
+	// 中の名前は読めても辿れない（x の無い）フォルダは、子ごとでなくフォルダの誤り1つにする。
+	// lstat は子そのものの権限を見ないので、権限で断られるのはフォルダを辿れないときだけ。
+	if len(entries) > 0 {
+		if _, err := os.Lstat(filepath.Join(path, entries[0].Name())); errors.Is(err, fs.ErrPermission) {
+			s.unreadable(path, err)
+
+			return nil
+		}
+	}
+
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".") {
 			continue
