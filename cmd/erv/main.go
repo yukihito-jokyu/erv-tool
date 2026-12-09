@@ -13,6 +13,7 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/migrationfs"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/settingfile"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/sitefs"
+	"github.com/yukihito-jokyu/erv-tool/internal/infra/config"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
@@ -39,7 +40,7 @@ func run() int {
 			Goose:         migrationfs.NewGooseReader(),
 			Liquibase:     migrationfs.NewLiquibaseReader(),
 			Prisma:        migrationfs.NewPrismaReader(),
-			Declarative:   gitschema.NewReader("git"),
+			Declarative:   gitschema.NewReader("git", config.Environ()),
 		},
 		sitefs.NewWriter(),
 	)

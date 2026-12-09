@@ -57,11 +57,13 @@ var _ usecase.MigrationReader = (*Reader)(nil)
 // Reader は、git の履歴から宣言型のスキーマの版を読む。
 type Reader struct {
 	git string
+	env []string
 }
 
-// NewReader は Reader を作る。git は git の命令の名前かパス。
-func NewReader(git string) *Reader {
-	return &Reader{git: git}
+// NewReader は Reader を作る。git は git の命令の名前かパス。env は git に渡す環境（「名前=値」の列）で、
+// リポジトリと pathspec を決める変数は、Read が除いてから渡す。
+func NewReader(git string, env []string) *Reader {
+	return &Reader{git: git, env: env}
 }
 
 type commit struct {
@@ -139,7 +141,6 @@ var pathspecEnvVars = []string{
 type repo struct {
 	git string
 	dir string
-	// env は git に渡す環境。nil なら、この道具の環境をそのまま渡す。
 	env []string
 }
 
@@ -147,7 +148,8 @@ type repo struct {
 // リポジトリに結び付いた変数（GIT_DIR・GIT_WORK_TREE・GIT_INDEX_FILE など）と、pathspecEnvVars を除く。
 // 変数の一覧は、動かす git の版に合わせるため、その git に聞く（git submodule が別のリポジトリで git を動かすときと同じ）。
 func (r *Reader) open(ctx context.Context, dir string) (*repo, error) {
-	g := &repo{git: r.git, dir: dir}
+	// env が nil だと、exec.Cmd はこの道具の環境を渡すので、空の列にする。
+	g := &repo{git: r.git, dir: dir, env: append([]string{}, r.env...)}
 
 	out, err := g.run(ctx, nil, "rev-parse", "--local-env-vars")
 	if err != nil {
@@ -157,7 +159,7 @@ func (r *Reader) open(ctx context.Context, dir string) (*repo, error) {
 	drop := append(strings.Fields(string(out)), pathspecEnvVars...)
 	env := []string{}
 
-	for _, kv := range g.command(ctx).Environ() {
+	for _, kv := range r.env {
 		name, _, _ := strings.Cut(kv, "=")
 		if !slices.Contains(drop, name) {
 			env = append(env, kv)

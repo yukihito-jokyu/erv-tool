@@ -231,7 +231,7 @@ func TestReaderRead(t *testing.T) {
 			r := newTestRepo(t)
 			dir, paths, want := tt.setup(r)
 
-			ms, err := NewReader("git").Read(t.Context(), source(filepath.Join(r.dir, dir), paths))
+			ms, err := NewReader("git", nil).Read(t.Context(), source(filepath.Join(r.dir, dir), paths))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -336,7 +336,7 @@ func TestReaderReadDescription(t *testing.T) {
 			r := newTestRepo(t)
 			tt.setup(r)
 
-			ms, err := NewReader("git").Read(t.Context(), source(r.dir, []string{"schema.sql"}))
+			ms, err := NewReader("git", nil).Read(t.Context(), source(r.dir, []string{"schema.sql"}))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -377,7 +377,7 @@ func TestReaderReadGitCalls(t *testing.T) {
 
 			git, calls, stdin := recordingGit(t)
 
-			ms, err := NewReader(git).Read(t.Context(), source(r.dir, tt.paths))
+			ms, err := NewReader(git, nil).Read(t.Context(), source(r.dir, tt.paths))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -391,9 +391,11 @@ func TestReaderReadGitCalls(t *testing.T) {
 	}
 }
 
-// TestReaderReadGitEnv は、git の命令の環境変数（フックの中で git が渡すものなど）に依らず、src.Dir のリポジトリを読むことを確かめる。
-// t.Setenv を使うので、並べて動かさない。
+// TestReaderReadGitEnv は、渡した環境に、リポジトリを決める変数（フックの中で git が渡すものなど）があっても、
+// src.Dir のリポジトリを読むことを確かめる。
 func TestReaderReadGitEnv(t *testing.T) {
+	t.Parallel()
+
 	r := newTestRepo(t)
 	r.write("app/db/a.sql", "CREATE TABLE a (id int);\n")
 
@@ -427,15 +429,50 @@ func TestReaderReadGitEnv(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(tt.key, tt.value)
+			t.Parallel()
 
-			ms, err := NewReader("git").Read(t.Context(), source(filepath.Join(r.dir, "app"), []string{"db"}))
+			env := []string{tt.key + "=" + tt.value}
+
+			ms, err := NewReader("git", env).Read(t.Context(), source(filepath.Join(r.dir, "app"), []string{"db"}))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
 
 			if got := versions(ms); !slices.EqualFunc(got, want, equalVersion) {
 				t.Errorf("versions =\n%q\nwant\n%q", got, want)
+			}
+		})
+	}
+}
+
+// TestReaderReadEnvSource は、git に渡す環境を、この道具の環境からでなく、NewReader に渡したものから取ることを確かめる。
+// 壊れた設定ファイルを GIT_CONFIG_GLOBAL で指すと、git は落ちる。t.Setenv を使うので、並べて動かさない。
+func TestReaderReadEnvSource(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("schema.sql", "CREATE TABLE a (id int);\n")
+	r.commit("表 a を作る")
+
+	broken := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(broken, []byte("[erv\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		processEnv string
+		readerEnv  []string
+		wantErr    error
+	}{
+		{"この道具の環境の GIT_CONFIG_GLOBAL は読まない", broken, nil, nil},
+		{"渡した環境の GIT_CONFIG_GLOBAL を git に渡す", "", []string{"GIT_CONFIG_GLOBAL=" + broken}, ErrGit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GIT_CONFIG_GLOBAL", tt.processEnv)
+
+			_, err := NewReader("git", tt.readerEnv).Read(t.Context(), source(r.dir, []string{"schema.sql"}))
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("err = %v, want %v", err, tt.wantErr)
 			}
 		})
 	}
@@ -582,7 +619,7 @@ func TestReaderReadError(t *testing.T) {
 				git = "git"
 			}
 
-			_, err := NewReader(git).Read(t.Context(), source(dir, paths))
+			_, err := NewReader(git, nil).Read(t.Context(), source(dir, paths))
 			assertError(t, err, tt.wantErrs, tt.wantFields, tt.wantText)
 		})
 	}
