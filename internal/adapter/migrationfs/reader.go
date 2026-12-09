@@ -1,4 +1,4 @@
-// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate）ごとの決まりで読む。
+// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate・goose）ごとの決まりで読む。
 package migrationfs
 
 import (
@@ -39,11 +39,23 @@ type format struct {
 	candidate func(name string) bool
 	// parseName は、候補の名前から版と名前を取る。版を持たないもの（Flyway の R__ など）は ok が偽。
 	parseName func(name string) (fn fileName, ok bool, err error)
+	// descriptionSQL は、ファイルの中身から、版の説明（先頭のコメント）を取る部分を返す。
+	descriptionSQL func(sql string) string
+	// statements は、ファイルの中身から、版を当てるときに流す文を取る。
+	statements func(sql string) ([]string, error)
 }
 
 type fileName struct {
 	version string
 	name    string
+}
+
+func wholeFile(sql string) string {
+	return sql
+}
+
+func wholeFileStatement(sql string) ([]string, error) {
+	return []string{sql}, nil
 }
 
 // Read は dir を読み、版のファイルを版の順に並べて返す。
@@ -201,7 +213,16 @@ func (s *scan) file(path, name string) {
 		return
 	}
 
-	description, err := domain.MigrationDescriptionFromSQL(string(data))
+	sql := string(data)
+
+	description, err := domain.MigrationDescriptionFromSQL(s.format.descriptionSQL(sql))
+	if err != nil {
+		s.fail(path, err)
+
+		return
+	}
+
+	statements, err := s.format.statements(sql)
 	if err != nil {
 		s.fail(path, err)
 
@@ -213,7 +234,7 @@ func (s *scan) file(path, name string) {
 		Version:     fn.version,
 		Name:        fn.name,
 		Description: description,
-		Statements:  []string{string(data)},
+		Statements:  statements,
 	})
 	if err != nil {
 		s.fail(path, err)

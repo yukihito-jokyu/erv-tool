@@ -71,9 +71,11 @@ var callbackEvents = map[string]bool{
 //   - Flyway のコールバック（afterMigrate.sql・beforeEachMigrate__<名前>.sql など）は版でないので並びに入れない
 func NewFlywayReader() *Reader {
 	return &Reader{format: format{
-		recursive: true,
-		candidate: func(name string) bool { return strings.EqualFold(filepath.Ext(name), ".sql") },
-		parseName: parseFlywayName,
+		recursive:      true,
+		candidate:      func(name string) bool { return strings.EqualFold(filepath.Ext(name), ".sql") },
+		parseName:      parseFlywayName,
+		descriptionSQL: wholeFile,
+		statements:     wholeFileStatement,
 	}}
 }
 
