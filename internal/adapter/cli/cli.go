@@ -1,0 +1,138 @@
+// Package cli は erv の命令の入口。引数を読み、usecase を呼び、結果を書く。
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
+)
+
+// 終了コード。
+const (
+	ExitOK    = 0
+	ExitError = 1
+	ExitUsage = 2
+)
+
+const defaultConfigPath = "erv.yaml"
+
+const usage = `usage:
+  erv build [--config <path>]   build the site from the setting file (default: erv.yaml)
+  erv --version                 print the version
+`
+
+// Builder は erv build を行う。
+type Builder interface {
+	Build(ctx context.Context, in usecase.BuildInput) (usecase.BuildOutput, error)
+}
+
+type diagnosticLiner interface {
+	DiagnosticLines() []string
+}
+
+// CLI は erv の命令を動かす。
+type CLI struct {
+	version string
+	builder Builder
+	stdout  io.Writer
+	stderr  io.Writer
+}
+
+// New は CLI を作る。
+func New(version string, builder Builder, stdout, stderr io.Writer) *CLI {
+	return &CLI{version: version, builder: builder, stdout: stdout, stderr: stderr}
+}
+
+// Run は args（命令の名前を除いた引数）を読んで動かし、終了コードを返す。
+func (c *CLI) Run(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("erv", flag.ContinueOnError)
+	fs.SetOutput(c.stderr)
+
+	fs.Usage = func() { c.printfIgnoringWriteError(c.stderr, "%s", usage) }
+	showVersion := fs.Bool("version", false, "print the version")
+
+	if err := fs.Parse(args); err != nil {
+		return parseExitCode(err)
+	}
+
+	if *showVersion {
+		c.printfIgnoringWriteError(c.stdout, "erv %s\n", c.version)
+
+		return ExitOK
+	}
+
+	if fs.NArg() == 0 {
+		fs.Usage()
+
+		return ExitUsage
+	}
+
+	switch fs.Arg(0) {
+	case "build":
+		return c.runBuild(ctx, fs.Args()[1:])
+	default:
+		c.printfIgnoringWriteError(c.stderr, "erv: unknown command %q\n", fs.Arg(0))
+		fs.Usage()
+
+		return ExitUsage
+	}
+}
+
+func (c *CLI) runBuild(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("erv build", flag.ContinueOnError)
+	fs.SetOutput(c.stderr)
+
+	fs.Usage = func() { c.printfIgnoringWriteError(c.stderr, "%s", usage) }
+	configPath := fs.String("config", defaultConfigPath, "path to the setting file")
+
+	if err := fs.Parse(args); err != nil {
+		return parseExitCode(err)
+	}
+
+	if fs.NArg() > 0 {
+		c.printfIgnoringWriteError(c.stderr, "erv build: unexpected argument %q\n", fs.Arg(0))
+		fs.Usage()
+
+		return ExitUsage
+	}
+
+	out, err := c.builder.Build(ctx, usecase.BuildInput{ConfigPath: *configPath})
+	if err != nil {
+		c.printError(err)
+
+		return ExitError
+	}
+
+	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", out.OutputPath)
+
+	return ExitOK
+}
+
+func (c *CLI) printError(err error) {
+	var dl diagnosticLiner
+	if errors.As(err, &dl) {
+		for _, line := range dl.DiagnosticLines() {
+			c.printfIgnoringWriteError(c.stderr, "%s\n", line)
+		}
+
+		return
+	}
+
+	c.printfIgnoringWriteError(c.stderr, "erv build: %v\n", err)
+}
+
+func (*CLI) printfIgnoringWriteError(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+func parseExitCode(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return ExitOK
+	}
+
+	return ExitUsage
+}
