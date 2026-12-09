@@ -26,11 +26,13 @@ var prismaProviders = map[domain.Dialect]string{
 	domain.DialectMySQL:    "mysql",
 }
 
-// prismaGeneratedLines は、Prisma が migration.sql に書く行。手順の見出し（schema engine の SqlMigrationStep::description）と、
-// 空のマイグレーションの行。
+// prismaGeneratedLines は、Prisma が migration.sql に書く行。手順の見出し（schema engine の SqlMigrationStep::description。
+// AlterIndex は Prisma 2.x だけが書いた見出し）、PostgreSQL で enum に値を 2 つ以上足すときの注意書き
+// （PostgreSQL の renderer.rs の render_postgres_alter_enum）と、空のマイグレーションの行。
 var prismaGeneratedLines = map[string]bool{
 	"-- AddForeignKey":               true,
 	"-- AlterEnum":                   true,
+	"-- AlterIndex":                  true,
 	"-- AlterPrimaryKey":             true,
 	"-- AlterSequence":               true,
 	"-- AlterTable":                  true,
@@ -52,6 +54,11 @@ var prismaGeneratedLines = map[string]bool{
 	"-- AlterExtension":              true,
 	"-- DropExtension":               true,
 	"-- This is an empty migration.": true,
+	"-- This migration adds more than one value to an enum.":           true,
+	"-- With PostgreSQL versions 11 and earlier, this is not possible": true,
+	"-- in a single migration. This can be worked around by creating":  true,
+	"-- multiple migrations, each migration adding only one value to":  true,
+	"-- the enum.": true,
 }
 
 // NewPrismaReader は、Prisma 形式のマイグレーションのフォルダ（prisma/migrations）を読む Reader を作る。

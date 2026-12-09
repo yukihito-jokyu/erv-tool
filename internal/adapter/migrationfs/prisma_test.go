@@ -88,6 +88,13 @@ func TestPrismaReaderRead(t *testing.T) {
 				"20240104000000_warnings/migration.sql": "/*\n  Warnings:\n\n  - You are about to drop.\n\n*/\n" +
 					"-- AlterTable\nALTER TABLE \"User\" DROP COLUMN \"name\";\n",
 				"20240105000000_crlf/migration.sql": "-- DropIndex\r\n-- 索引を消す。\r\nDROP INDEX \"a\";\r\n",
+				"20240106000000_enum/migration.sql": "-- AlterEnum\n" +
+					"-- This migration adds more than one value to an enum.\n" +
+					"-- With PostgreSQL versions 11 and earlier, this is not possible\n" +
+					"-- in a single migration. This can be worked around by creating\n" +
+					"-- multiple migrations, each migration adding only one value to\n" +
+					"-- the enum.\n\n\nALTER TYPE \"Role\" ADD VALUE 'B';\nALTER TYPE \"Role\" ADD VALUE 'C';\n",
+				"20240107000000_alter_index/migration.sql": "-- AlterIndex\nALTER INDEX \"a\" RENAME TO \"b\";\n",
 			},
 			dialect: domain.DialectPostgres,
 			want: []string{
@@ -96,6 +103,8 @@ func TestPrismaReaderRead(t *testing.T) {
 				migrationLine("20240103000000_empty/migration.sql", "3", "20240103000000_empty", ""),
 				migrationLine("20240104000000_warnings/migration.sql", "4", "20240104000000_warnings", ""),
 				migrationLine("20240105000000_crlf/migration.sql", "5", "20240105000000_crlf", "索引を消す。"),
+				migrationLine("20240106000000_enum/migration.sql", "6", "20240106000000_enum", ""),
+				migrationLine("20240107000000_alter_index/migration.sql", "7", "20240107000000_alter_index", ""),
 			},
 		},
 		{
