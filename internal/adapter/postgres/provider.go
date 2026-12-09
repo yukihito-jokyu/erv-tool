@@ -151,7 +151,6 @@ func (p *WorkDatabaseProvider) dropOrphans(ctx context.Context, conn *pgx.Conn) 
 }
 
 // drop は、名前の頭とコメントの持ち主の印が owner と合うときだけ DB を消す。無ければ何もしない。
-// 消す DB への接続が残っていても消す（WITH (FORCE)、PostgreSQL 13 から）。
 func drop(
 	ctx context.Context,
 	conn *pgx.Conn,
