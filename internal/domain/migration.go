@@ -95,7 +95,7 @@ func (m Migration) Version() MigrationVersion {
 	return m.version
 }
 
-// Name はファイル名の版の後ろにある名前を返す（V1__create_users.sql なら create_users）。
+// Name はファイル名の版の後ろにある名前を返す（V1__create_users.sql なら create_users）。V1.sql・V1__.sql なら空。
 func (m Migration) Name() string {
 	return m.name
 }

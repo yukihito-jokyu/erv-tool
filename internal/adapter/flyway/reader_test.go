@@ -75,6 +75,11 @@ func TestReaderRead(t *testing.T) {
 			want:  []string{migrationLine("V1__a.sql", "1", "a", "")},
 		},
 		{
+			name:  "名前の無い版と繰り返し",
+			files: map[string]string{"V2.sql": "", "V3__.sql": "", "R__.sql": "", "R.sql": ""},
+			want:  []string{migrationLine("V2.sql", "2", "", ""), migrationLine("V3__.sql", "3", "", "")},
+		},
+		{
 			name:  "名前の中の __ は名前に入れる",
 			files: map[string]string{"V1__a__b.sql": ""},
 			want:  []string{migrationLine("V1__a__b.sql", "1", "a__b", "")},
@@ -118,8 +123,7 @@ func TestReaderReadInvalid(t *testing.T) {
 				"V1__a.sql":          "",
 				"create.sql":         "",
 				"v2__lower.sql":      "",
-				"V3__.sql":           "",
-				"V4_a.sql":           "",
+				"Rx.sql":             "",
 				"U1__undo.sql":       "",
 				"V5__upper.SQL":      "",
 				"AfterClean.sql":     "",
@@ -130,9 +134,8 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantErrs: []error{ErrFileName},
 			wantLines: []string{
 				"AfterClean.sql" + nameErr,
+				"Rx.sql" + nameErr,
 				"U1__undo.sql" + nameErr,
-				"V3__.sql" + nameErr,
-				"V4_a.sql" + nameErr,
 				"V5__upper.SQL" + nameErr,
 				"afterMigrate.SQL" + nameErr,
 				"afterMigrateX.sql" + nameErr,
@@ -143,10 +146,12 @@ func TestReaderReadInvalid(t *testing.T) {
 		},
 		{
 			name:     "版が数でない",
-			files:    map[string]string{"V1a__a.sql": "", "V__b.sql": ""},
+			files:    map[string]string{"V1a__a.sql": "", "V__b.sql": "", "V4_a.sql": "", "V.sql": ""},
 			wantErrs: []error{domain.ErrMigrationVersionInvalid},
 			wantLines: []string{
+				"V.sql: migration: version must be numbers separated by . or _",
 				"V1a__a.sql: migration: version must be numbers separated by . or _",
+				"V4_a.sql: migration: version must be numbers separated by . or _",
 				"V__b.sql: migration: version must be numbers separated by . or _",
 			},
 		},

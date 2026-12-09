@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -20,11 +19,6 @@ var ErrFileName = errors.New("migration: file name must be V<version>__<name>.sq
 
 // ErrNotDirectory は、マイグレーションのフォルダの値がフォルダでないことを表す。
 var ErrNotDirectory = errors.New("migration: not a directory")
-
-var (
-	versioned  = regexp.MustCompile(`^V(.*?)__(.+)\.sql$`)
-	repeatable = regexp.MustCompile(`^R__.+\.sql$`)
-)
 
 // callbackEvents は、Flyway の SQL コールバックの名前（<イベント>.sql か <イベント>__<名前>.sql）に使うイベント。
 // Flyway の org.flywaydb.core.api.callback.Event の id と同じ（main 106acda1）。
@@ -90,6 +84,7 @@ func NewReader() *Reader {
 }
 
 // Read は dir の下を（フォルダの中のフォルダも）読み、V<版>__<名前>.sql を版の順に並べて返す。
+// 名前は Flyway と同じく、最初の __ で版と名前に分ける。名前は無くてもよい（V1.sql・V1__.sql・R__.sql）。
 //   - dir がフォルダでなければ、migrations.dir の *domain.FieldError を返す
 //   - シンボリックリンクはたどる。同じフォルダは、別のリンクから着いても1回だけ読む
 //   - 拡張子が .sql でないファイル（README など）は読まない。拡張子の大文字と小文字は区別しない
@@ -201,14 +196,21 @@ func (s *scan) entry(path, name string) error {
 }
 
 func readMigration(path, name string) (domain.Migration, bool, error) {
-	if repeatable.MatchString(name) || isCallback(name) {
+	base, ok := strings.CutSuffix(name, ".sql")
+	if !ok {
+		return domain.Migration{}, false, &domain.MigrationFileError{Files: []string{path}, Err: ErrFileName}
+	}
+
+	if isCallback(base) || isRepeatable(base) {
 		return domain.Migration{}, false, nil
 	}
 
-	match := versioned.FindStringSubmatch(name)
-	if match == nil {
+	rest, ok := strings.CutPrefix(base, "V")
+	if !ok {
 		return domain.Migration{}, false, &domain.MigrationFileError{Files: []string{path}, Err: ErrFileName}
 	}
+
+	version, description, _ := strings.Cut(rest, "__")
 
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -217,8 +219,8 @@ func readMigration(path, name string) (domain.Migration, bool, error) {
 
 	m, err := domain.NewMigration(domain.MigrationParams{
 		File:        path,
-		Version:     match[1],
-		Name:        match[2],
+		Version:     version,
+		Name:        description,
 		Description: domain.MigrationDescriptionFromSQL(string(data)),
 	})
 	if err != nil {
@@ -228,9 +230,16 @@ func readMigration(path, name string) (domain.Migration, bool, error) {
 	return m, true, nil
 }
 
-func isCallback(name string) bool {
-	base, ok := strings.CutSuffix(name, ".sql")
+// isCallback は、拡張子を除いた名前が Flyway の SQL コールバック（<イベント> か <イベント>__<名前>）かを返す。
+func isCallback(base string) bool {
 	event, _, _ := strings.Cut(base, "__")
 
-	return ok && callbackEvents[event]
+	return callbackEvents[event]
+}
+
+// isRepeatable は、拡張子を除いた名前が R__<名前> か R（Flyway の繰り返しのマイグレーション）かを返す。
+func isRepeatable(base string) bool {
+	rest, ok := strings.CutPrefix(base, "R")
+
+	return ok && (rest == "" || strings.HasPrefix(rest, "__"))
 }
