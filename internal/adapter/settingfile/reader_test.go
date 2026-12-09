@@ -138,7 +138,7 @@ func TestReaderReadInvalid(t *testing.T) {
 				"database:\n  dialect: oracle\n  port: 5432\noutput:\n  dir: 3\nextra: true\n",
 			wantLines: []string{
 				"erv.yaml:2:8: migrations.dir: must be a path relative to the setting file",
-				"erv.yaml:3:11: migrations.format: must be flyway, golang-migrate, goose or liquibase",
+				"erv.yaml:3:11: migrations.format: must be flyway, golang-migrate, goose, liquibase or prisma",
 				"erv.yaml:5:12: database.dialect: must be postgres or mysql",
 				"erv.yaml:6:3: database.port: unknown field",
 				"erv.yaml:8:8: output.dir: must be a string",
@@ -167,7 +167,7 @@ func TestReaderReadInvalid(t *testing.T) {
 			yaml: "migrations:\n  dir: db\n  format: rails\n  format: flyway\n" +
 				"database:\n  dialect: postgres\noutput:\n  dir: out\n",
 			wantLines: []string{
-				"erv.yaml:3:11: migrations.format: must be flyway, golang-migrate, goose or liquibase",
+				"erv.yaml:3:11: migrations.format: must be flyway, golang-migrate, goose, liquibase or prisma",
 				"erv.yaml:4:3: migrations.format: duplicate field",
 			},
 			wantErrs: []error{domain.ErrUnsupportedMigrationFormat, ErrDuplicateField},

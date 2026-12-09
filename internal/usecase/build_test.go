@@ -152,6 +152,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 		wantGolangMigrate []string
 		wantGoose         []string
 		wantLiquibase     []string
+		wantPrisma        []string
 		wantVersionCount  int
 	}{
 		{format: "flyway", dialect: "postgres", wantFlywayDirs: []string{"/repo/db postgres"}, wantVersionCount: 1},
@@ -161,6 +162,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 		},
 		{format: "goose", dialect: "postgres", wantGoose: []string{"/repo/db postgres"}, wantVersionCount: 3},
 		{format: "liquibase", dialect: "mysql", wantLiquibase: []string{"/repo/db mysql"}, wantVersionCount: 4},
+		{format: "prisma", dialect: "postgres", wantPrisma: []string{"/repo/db postgres"}, wantVersionCount: 5},
 	}
 	for _, tt := range tests {
 		t.Run(tt.format, func(t *testing.T) {
@@ -181,6 +183,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 			golangMigrate := &fakeMigrationReader{migrations: newMigrations(t, "1", "2")}
 			goose := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3")}
 			liquibase := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3", "4")}
+			prisma := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3", "4", "5")}
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
 				usecase.MigrationReaders{
@@ -188,6 +191,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 					GolangMigrate: golangMigrate,
 					Goose:         goose,
 					Liquibase:     liquibase,
+					Prisma:        prisma,
 				},
 				&fakeWriter{},
 			)
@@ -205,6 +209,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 			assertCalls(t, "golang-migrate calls", golangMigrate.gotCalls, tt.wantGolangMigrate)
 			assertCalls(t, "goose calls", goose.gotCalls, tt.wantGoose)
 			assertCalls(t, "liquibase calls", liquibase.gotCalls, tt.wantLiquibase)
+			assertCalls(t, "prisma calls", prisma.gotCalls, tt.wantPrisma)
 		})
 	}
 }

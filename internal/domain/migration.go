@@ -101,12 +101,13 @@ func (m Migration) File() string {
 }
 
 // Version は版を返す。Liquibase では、changeset をファイルのパスの順と中の順に並べて 1 から振った数。
+// Prisma では、版のフォルダを名前の順（Prisma が流す順）に並べて 1 から振った数。
 func (m Migration) Version() MigrationVersion {
 	return m.version
 }
 
 // Name はファイル名の版の後ろにある名前を返す（V1__create_users.sql なら create_users）。V1.sql・V1__.sql なら空。
-// Liquibase では changeset の <作者>:<id>。
+// Liquibase では changeset の <作者>:<id>。Prisma では版のフォルダの名前（20240101000000_init など）。
 func (m Migration) Name() string {
 	return m.name
 }
@@ -117,7 +118,7 @@ func (m Migration) Description() string {
 }
 
 // Statements は、この版を当てるときに流す SQL を、流す順に返す。1つずつ DB に送る。
-// 1つに複数の文が入っていてもよい。Flyway・golang-migrate は、中身に依らずファイルの全体を1つにする（空のファイルなら空文字列が1つ）。
+// 1つに複数の文が入っていてもよい。Flyway・golang-migrate・Prisma は、中身に依らずファイルの全体を1つにする（空のファイルなら空文字列が1つ）。
 // goose は Up の文を1つずつにし、Up に文が無ければ空。Liquibase は rollback を除いた changeset の SQL を、Liquibase と同じ規則で分ける。
 func (m Migration) Statements() []string {
 	return slices.Clone(m.statements)

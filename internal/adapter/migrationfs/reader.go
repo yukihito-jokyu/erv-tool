@@ -1,4 +1,4 @@
-// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate・goose・Liquibase）ごとの決まりで読む。
+// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate・goose・Liquibase・Prisma）ごとの決まりで読む。
 package migrationfs
 
 import (
@@ -25,6 +25,9 @@ var ErrUnreadable = errors.New("migration: cannot read")
 // ErrNotRegularFile は、読む候補の名前のものが普通のファイルでない（FIFO など）ことを表す。
 var ErrNotRegularFile = errors.New("migration: not a regular file")
 
+// ErrVersionDirLink は、版のフォルダ（Prisma の migrations/<名前>）がシンボリックリンクであることを表す。
+var ErrVersionDirLink = errors.New("migration: a version folder must not be a symbolic link")
+
 var _ usecase.MigrationReader = (*Reader)(nil)
 
 // Reader は、1つの形式のマイグレーションのフォルダを読む。形式ごとのコンストラクタで作る。
@@ -43,8 +46,20 @@ type format struct {
 	// versions は、ファイルの中身から版を取る。1つのファイルが複数の版を持ってもよい。
 	// dialect は流す先の DB の種類で、DB ごとに流すものを選ぶ形式（Liquibase）だけが使う。
 	versions func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error)
-	// ordinal なら、版はファイルの名前から取らず、ファイルのパスの順とファイルの中の順に 1 から振る。
-	ordinal bool
+	// ordinal があれば、版はファイルの名前から取らず、ファイルのパスを ordinal で比べた順とファイルの中の順に 1 から振る。
+	ordinal func(a, b string) int
+	// versionDir があれば、dir の直下のフォルダを1つの版とし、中の versionDir の名前のファイルを読む。
+	// candidate と parseName はフォルダの名前に当て、直下のファイルは読まない。版のフォルダへのリンクは誤りにする。
+	versionDir string
+	// lock があれば、フォルダの中の lock.name の名前のファイルを、Read の dialect と食い違わないか確かめる。
+	// ファイルが無ければ確かめない。フォルダの中を読む形式（recursive）には使わない。
+	lock *lockFile
+}
+
+// lockFile は、dir の直下にある、形式の設定のファイル（Prisma の migration_lock.toml）。
+type lockFile struct {
+	name  string
+	check func(content string, dialect domain.Dialect) error
 }
 
 type fileName struct {
@@ -204,6 +219,12 @@ func (s *scan) dir(ctx context.Context, path string, info os.FileInfo) error {
 // entry は、フォルダの中の1つを読む。中のフォルダを読む形式では、候補でない名前も、フォルダかを見るため stat する。
 // そのため切れたリンクは、フォルダだったかもしれないので名前に依らず誤りになる。
 func (s *scan) entry(ctx context.Context, path, name string) error {
+	if s.format.lock != nil && name == s.format.lock.name {
+		s.lockFile(path)
+
+		return nil
+	}
+
 	candidate := s.format.candidate(name)
 	if !candidate && !s.format.recursive {
 		return nil
@@ -219,15 +240,88 @@ func (s *scan) entry(ctx context.Context, path, name string) error {
 			return s.dir(ctx, path, info)
 		}
 
-	case !candidate:
-	case !info.Mode().IsRegular():
-		// FIFO などは開くと止まることがあるので、開かずに誤りにする。
-		s.fail(path, ErrNotRegularFile)
+		if candidate && s.format.versionDir != "" {
+			s.versionDir(path, name)
+		}
+
+	case !candidate || s.format.versionDir != "":
 	default:
-		s.file(path, name)
+		s.regularFile(path, name, info)
 	}
 
 	return nil
+}
+
+// regularFile は、info を os.Stat で得た path が普通のファイルなら読む。
+func (s *scan) regularFile(path, name string, info os.FileInfo) {
+	if !info.Mode().IsRegular() {
+		// FIFO などは開くと止まることがあるので、開かずに誤りにする。
+		s.fail(path, ErrNotRegularFile)
+
+		return
+	}
+
+	s.file(path, name)
+}
+
+// versionDir は、版のフォルダ path の中の、versionDir の名前のファイルを読む。版と名前はフォルダの名前 name から取る。
+func (s *scan) versionDir(path, name string) {
+	if _, _, err := s.format.parseName(name); err != nil {
+		s.fail(path, err)
+
+		return
+	}
+
+	link, err := os.Lstat(path)
+	if err != nil {
+		s.unreadable(path, err)
+
+		return
+	}
+
+	if link.Mode()&fs.ModeSymlink != 0 {
+		s.fail(path, ErrVersionDirLink)
+
+		return
+	}
+
+	file := filepath.Join(path, s.format.versionDir)
+
+	info, err := os.Stat(file)
+	if err != nil {
+		s.unreadable(file, err)
+
+		return
+	}
+
+	s.regularFile(file, name, info)
+}
+
+// lockFile は、設定のファイル path を読み、lock.check で確かめる。切れたリンクは誤りにする。
+func (s *scan) lockFile(path string) {
+	info, err := os.Stat(path)
+	if err != nil {
+		s.unreadable(path, err)
+
+		return
+	}
+
+	if !info.Mode().IsRegular() {
+		s.fail(path, ErrNotRegularFile)
+
+		return
+	}
+
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		s.unreadable(path, err)
+
+		return
+	}
+
+	if err := s.format.lock.check(string(data), s.dialect); err != nil {
+		s.fail(path, err)
+	}
 }
 
 func (s *scan) file(path, name string) {
@@ -261,8 +355,8 @@ func (s *scan) file(path, name string) {
 
 // migrations は、読めたファイルの版から Migration を作る。版の誤りは、ファイルごとに1つ s.errs にためる。
 func (s *scan) migrations() []domain.Migration {
-	if s.format.ordinal {
-		slices.SortStableFunc(s.files, func(a, b readFile) int { return strings.Compare(a.path, b.path) })
+	if s.format.ordinal != nil {
+		slices.SortStableFunc(s.files, func(a, b readFile) int { return s.format.ordinal(a.path, b.path) })
 	}
 
 	var ms []domain.Migration
@@ -274,7 +368,7 @@ func (s *scan) migrations() []domain.Migration {
 			n++
 
 			version := v.version
-			if s.format.ordinal {
+			if s.format.ordinal != nil {
 				version = strconv.Itoa(n)
 			}
 

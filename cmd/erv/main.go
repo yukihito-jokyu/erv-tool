@@ -37,6 +37,7 @@ func run() int {
 			GolangMigrate: migrationfs.NewGolangMigrateReader(),
 			Goose:         migrationfs.NewGooseReader(),
 			Liquibase:     migrationfs.NewLiquibaseReader(),
+			Prisma:        migrationfs.NewPrismaReader(),
 		},
 		sitefs.NewWriter(),
 	)

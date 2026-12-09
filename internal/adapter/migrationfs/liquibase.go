@@ -48,7 +48,7 @@ func NewLiquibaseReader() *Reader {
 		candidate: isLiquibaseCandidate,
 		parseName: parseLiquibaseName,
 		versions:  liquibaseVersions,
-		ordinal:   true,
+		ordinal:   strings.Compare,
 	}}
 }
 
