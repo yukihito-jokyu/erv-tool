@@ -1,0 +1,449 @@
+package gitschema
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
+)
+
+// version は、読んだ版のうち、確かめるところ。
+type version struct {
+	version     string
+	name        string
+	file        string
+	description string
+	statements  []string
+}
+
+func TestReaderRead(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// setup はリポジトリを組み、Read に渡すフォルダ（リポジトリからの相対）とパス、読めるはずの版を返す。
+		setup func(r *testRepo) (dir string, paths []string, want []version)
+	}{
+		{
+			name: "パスを変えたコミットだけを、古い順に版にする",
+			setup: func(r *testRepo) (string, []string, []version) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+
+				h1 := r.commit("表 a を作る")
+				r.write("seeds/a.sql", "INSERT INTO a VALUES (1);\n")
+				r.commit("a の初めのデータを入れる")
+				r.write("schema.sql", "CREATE TABLE a (id bigint);\n")
+
+				h2 := r.commit("a の id を bigint にする\n\n本文は説明にしない。")
+
+				return ".", []string{"schema.sql"}, []version{
+					{"1", h1, h1 + ":schema.sql", "表 a を作る", []string{"CREATE TABLE a (id int);\n"}},
+					{"2", h2, h2 + ":schema.sql", "a の id を bigint にする", []string{"CREATE TABLE a (id bigint);\n"}},
+				}
+			},
+		},
+		{
+			name: "枝の上のコミットは版にせず、マージを版にする。本文のあるマージは本文の 1 行目を説明にする",
+			setup: func(r *testRepo) (string, []string, []version) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+
+				h1 := r.commit("表 a を作る")
+				r.git("switch", "-q", "-c", "feature")
+				r.write("schema.sql", "CREATE TABLE a (id int);\nCREATE TABLE b (\n")
+				r.commit("WIP 書きかけ")
+				r.write("schema.sql", "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n")
+				r.commit("表 b を作る")
+				r.git("switch", "-q", "main")
+				r.write("other.txt", "x\n")
+				r.commit("スキーマを変えない")
+
+				h2 := r.merge("feature", "Merge pull request #7 from me/feature\n\n表 b を足す\n\n詳しい説明。")
+				r.git("switch", "-q", "-c", "feature2")
+				r.write("schema.sql", "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\nCREATE TABLE c (id int);\n")
+				r.commit("表 c を作る")
+				r.git("switch", "-q", "main")
+
+				h3 := r.merge("feature2", "Merge branch 'feature2'")
+
+				ab := "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n"
+
+				return ".", []string{"schema.sql"}, []version{
+					{"1", h1, h1 + ":schema.sql", "表 a を作る", []string{"CREATE TABLE a (id int);\n"}},
+					{"2", h2, h2 + ":schema.sql", "表 b を足す", []string{ab}},
+					{
+						"3",
+						h3,
+						h3 + ":schema.sql",
+						"Merge branch 'feature2'",
+						[]string{ab + "CREATE TABLE c (id int);\n"},
+					},
+				}
+			},
+		},
+		{
+			name: "名前の変更と分割をまたいで、複数のパスを読む。中身が同じ版も残す",
+			setup: func(r *testRepo) (string, []string, []version) {
+				r.write("schema.sql", "CREATE FUNCTION f() ...;\nCREATE TABLE a (id int);\n")
+
+				h1 := r.commit("表 a を作る")
+				r.write("db/README.md", "スキーマを置く\n")
+				r.git("mv", "schema.sql", "db/schema.sql")
+
+				h2 := r.commit("schema.sql を db/ へ移す")
+				r.git("rm", "-q", "db/schema.sql")
+				r.write("db/schema/10_tables.sql", "CREATE TABLE a (id int);\n")
+				r.write("db/schema/00_functions.sql", "CREATE FUNCTION f() ...;\n")
+				r.write("db/schema/README.md", "SQL でないファイルは読まない\n")
+
+				h3 := r.commit("関数と表のファイルに分ける")
+
+				whole := "CREATE FUNCTION f() ...;\nCREATE TABLE a (id int);\n"
+
+				return ".", []string{"schema.sql", "db"}, []version{
+					{"1", h1, h1 + ":schema.sql", "表 a を作る", []string{whole}},
+					{"2", h2, h2 + ":db/schema.sql", "schema.sql を db/ へ移す", []string{whole}},
+					{
+						"3", h3, h3 + ":db/schema/00_functions.sql, db/schema/10_tables.sql",
+						"関数と表のファイルに分ける",
+						[]string{whole},
+					},
+				}
+			},
+		},
+		{
+			name: "パスの順につなぎ、同じパスの下は名前の順にする。2 つのパスに当たるファイルは 1 回だけ。間に改行を入れる",
+			setup: func(r *testRepo) (string, []string, []version) {
+				r.write("db/a.sql", "CREATE TABLE a (id int); -- 改行で終わらない")
+				r.write("db/b.sql", "CREATE TABLE b (id int);\n")
+				r.write("db/z_types.sql", "CREATE TYPE t AS ENUM ('x');")
+
+				h1 := r.commit("型と表を作る")
+
+				return ".", []string{"db/z_types.sql", "db"}, []version{
+					{
+						"1",
+						h1,
+						h1 + ":db/z_types.sql, db/a.sql, db/b.sql",
+						"型と表を作る",
+						[]string{
+							"CREATE TYPE t AS ENUM ('x');\n" +
+								"CREATE TABLE a (id int); -- 改行で終わらない\n" +
+								"CREATE TABLE b (id int);\n",
+						},
+					},
+				}
+			},
+		},
+		{
+			name: "コミットしていない変更は読まない",
+			setup: func(r *testRepo) (string, []string, []version) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+
+				h1 := r.commit("表 a を作る")
+				r.write("schema.sql", "CREATE TABLE a (id bigint);\n")
+				r.git("add", "schema.sql")
+				r.write("schema.sql", "CREATE TABLE a (id text);\n")
+				r.write("new.sql", "CREATE TABLE n (id int);\n")
+
+				return ".", []string{"schema.sql"}, []version{
+					{"1", h1, h1 + ":schema.sql", "表 a を作る", []string{"CREATE TABLE a (id int);\n"}},
+				}
+			},
+		},
+		{
+			name: "パスはフォルダからの相対。: や * で始まるパスも、パターンでなく書いたとおりの名前として読む",
+			setup: func(r *testRepo) (string, []string, []version) {
+				r.write("app/db/schema.sql", "CREATE TABLE a (id int);\n")
+				r.write("app/db/*.sql", "CREATE TABLE star (id int);\n")
+				r.write("app/db/:(exclude)x.sql", "CREATE TABLE colon (id int);\n")
+				r.write("app/schema.sql", "CREATE TABLE other (id int);\n")
+
+				h1 := r.commit("表を作る")
+
+				return "app/db", []string{":(exclude)x.sql", "*.sql"}, []version{{
+					"1", h1, h1 + ":app/db/:(exclude)x.sql, app/db/*.sql", "表を作る",
+					[]string{"CREATE TABLE colon (id int);\nCREATE TABLE star (id int);\n"},
+				}}
+			},
+		},
+		{
+			name: "パスを消したコミットは、中身の無い版にする",
+			setup: func(r *testRepo) (string, []string, []version) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+
+				h1 := r.commit("表 a を作る")
+				r.git("rm", "-q", "schema.sql")
+				r.write("keep.txt", "x\n")
+
+				h2 := r.commit("スキーマを消す")
+
+				return ".", []string{"schema.sql"}, []version{
+					{"1", h1, h1 + ":schema.sql", "表 a を作る", []string{"CREATE TABLE a (id int);\n"}},
+					{"2", h2, h2, "スキーマを消す", []string{""}},
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newTestRepo(t)
+			dir, paths, want := tt.setup(r)
+
+			ms, err := NewReader("git").Read(t.Context(), source(filepath.Join(r.dir, dir), paths))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			got := make([]version, 0, ms.Len())
+			for _, m := range ms.All() {
+				got = append(got, version{
+					m.Version().String(), m.Name(), m.File(), m.Description(), m.Statements(),
+				})
+			}
+
+			if !slices.EqualFunc(got, want, equalVersion) {
+				t.Errorf("versions =\n%q\nwant\n%q", got, want)
+			}
+		})
+	}
+}
+
+func TestReaderReadError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		git  string
+		// setup はリポジトリを組み、Read に渡すフォルダとパスを返す。
+		setup     func(t *testing.T, r *testRepo) (dir string, paths []string)
+		wantErrs  []error
+		wantField string
+		wantText  string
+	}{
+		{
+			name: "git の命令が無い",
+			git:  "erv-test-no-such-git",
+			setup: func(_ *testing.T, r *testRepo) (string, []string) {
+				return r.dir, []string{"schema.sql"}
+			},
+			wantErrs: []error{ErrGitNotFound, exec.ErrNotFound},
+		},
+		{
+			name: "フォルダが無い",
+			setup: func(_ *testing.T, r *testRepo) (string, []string) {
+				return filepath.Join(r.dir, "nope"), []string{"schema.sql"}
+			},
+			wantErrs:  []error{ErrUnreadable, fs.ErrNotExist},
+			wantField: domain.FieldMigrationsDir,
+		},
+		{
+			name: "フォルダでない",
+			setup: func(_ *testing.T, r *testRepo) (string, []string) {
+				r.write("schema.sql", "x\n")
+
+				return filepath.Join(r.dir, "schema.sql"), []string{"schema.sql"}
+			},
+			wantErrs:  []error{ErrNotDirectory},
+			wantField: domain.FieldMigrationsDir,
+		},
+		{
+			name: "リポジトリの中にない",
+			setup: func(t *testing.T, _ *testRepo) (string, []string) {
+				t.Helper()
+
+				return t.TempDir(), []string{"schema.sql"}
+			},
+			wantErrs:  []error{ErrNotGitRepository, ErrGit},
+			wantField: domain.FieldMigrationsDir,
+		},
+		{
+			name: "浅い clone は fetch-depth: 0 を勧める",
+			setup: func(t *testing.T, r *testRepo) (string, []string) {
+				t.Helper()
+
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+				r.commit("表 a を作る")
+				r.write("other.txt", "x\n")
+				r.commit("スキーマを変えない")
+
+				clone := filepath.Join(t.TempDir(), "clone")
+				r.git("clone", "-q", "--depth", "1", "file://"+r.dir, clone)
+
+				return clone, []string{"schema.sql"}
+			},
+			wantErrs: []error{ErrShallowRepository},
+			wantText: "fetch-depth: 0",
+		},
+		{
+			name: "パスを変えたコミットが無いパスは、パスごとに返す",
+			setup: func(_ *testing.T, r *testRepo) (string, []string) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+				r.commit("表 a を作る")
+
+				return r.dir, []string{"schema.sql", "shcema.sql"}
+			},
+			wantErrs:  []error{ErrPathNotInHistory},
+			wantField: "migrations.paths[1]",
+			wantText:  "shcema.sql",
+		},
+		{
+			name: "コミットの無いリポジトリでは、どのパスも無い",
+			setup: func(_ *testing.T, r *testRepo) (string, []string) {
+				return r.dir, []string{"schema.sql"}
+			},
+			wantErrs:  []error{ErrPathNotInHistory},
+			wantField: "migrations.paths[0]",
+		},
+		{
+			name: "UTF-8 でないファイルは、コミットとファイルの誤りにする",
+			setup: func(_ *testing.T, r *testRepo) (string, []string) {
+				r.write("schema.sql", "-- \xff\n")
+				r.commit("壊れた文字")
+
+				return r.dir, []string{"schema.sql"}
+			},
+			wantErrs: []error{domain.ErrMigrationSQLNotUTF8},
+			wantText: ":schema.sql: migration: sql must be UTF-8",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newTestRepo(t)
+			dir, paths := tt.setup(t, r)
+
+			git := tt.git
+			if git == "" {
+				git = "git"
+			}
+
+			_, err := NewReader(git).Read(t.Context(), source(dir, paths))
+			assertError(t, err, tt.wantErrs, tt.wantField, tt.wantText)
+		})
+	}
+}
+
+// assertError は、err が wantErrs のどれにも当たり、wantText を含むかを確かめる。wantField が空でなければ、その項目の誤りかも確かめる。
+func assertError(t *testing.T, err error, wantErrs []error, wantField, wantText string) {
+	t.Helper()
+
+	if err == nil {
+		t.Fatal("err = nil")
+	}
+
+	for _, want := range wantErrs {
+		if !errors.Is(err, want) {
+			t.Errorf("err = %v, want %v", err, want)
+		}
+	}
+
+	fe, ok := errors.AsType[*domain.FieldError](err)
+	if wantField != "" && (!ok || fe.Field != wantField) {
+		t.Errorf("err = %v, want field %s", err, wantField)
+	}
+
+	if !strings.Contains(err.Error(), wantText) {
+		t.Errorf("err = %v, want to contain %q", err, wantText)
+	}
+}
+
+func equalVersion(a, b version) bool {
+	return a.version == b.version && a.name == b.name && a.file == b.file && a.description == b.description &&
+		slices.Equal(a.statements, b.statements)
+}
+
+func source(dir string, paths []string) usecase.MigrationSource {
+	return usecase.MigrationSource{Dir: dir, Paths: paths, Dialect: domain.DialectPostgres}
+}
+
+// testRepo は、テストのための git のリポジトリ。利用者の git の設定は読まない。
+type testRepo struct {
+	t   *testing.T
+	dir string
+}
+
+func newTestRepo(t *testing.T) *testRepo {
+	t.Helper()
+
+	r := &testRepo{t: t, dir: t.TempDir()}
+	r.git("init", "-q", "-b", "main")
+
+	return r
+}
+
+// git は、リポジトリで git を動かし、標準出力を返す。git が無ければテストを落とす（飛ばさない）。
+func (r *testRepo) git(args ...string) string {
+	r.t.Helper()
+
+	//nolint:gosec // G204: テストのリポジトリを組むために、テストが決めた引数で git を動かすだけ
+	cmd := exec.CommandContext(r.t.Context(), "git", append([]string{"-C", r.dir}, args...)...)
+	cmd.Env = []string{
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=erv",
+		"GIT_AUTHOR_EMAIL=erv@example.invalid",
+		"GIT_COMMITTER_NAME=erv",
+		"GIT_COMMITTER_EMAIL=erv@example.invalid",
+	}
+
+	out, err := cmd.Output()
+	if err != nil {
+		var stderr []byte
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+			stderr = ee.Stderr
+		}
+
+		r.t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, stderr)
+	}
+
+	return string(out)
+}
+
+func (r *testRepo) write(path, content string) {
+	r.t.Helper()
+
+	full := filepath.Join(r.dir, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+		r.t.Fatalf("mkdir: %v", err)
+	}
+
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		r.t.Fatalf("write: %v", err)
+	}
+}
+
+// commit は、作業ツリーの変更を全部コミットし、短いハッシュを返す。
+func (r *testRepo) commit(message string) string {
+	r.t.Helper()
+
+	r.git("add", "-A")
+	r.git("commit", "-q", "--no-verify", "-m", message)
+
+	return r.head()
+}
+
+// merge は、branch を --no-ff でマージし、短いハッシュを返す。
+func (r *testRepo) merge(branch, message string) string {
+	r.t.Helper()
+
+	r.git("merge", "-q", "--no-ff", "--no-commit", branch)
+	r.git("commit", "-q", "--no-verify", "-m", message)
+
+	return r.head()
+}
+
+func (r *testRepo) head() string {
+	r.t.Helper()
+
+	return strings.TrimSpace(r.git("rev-parse", "--short", "HEAD"))
+}
