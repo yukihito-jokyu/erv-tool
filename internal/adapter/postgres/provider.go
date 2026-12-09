@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +18,8 @@ import (
 const (
 	// NamePrefix は、erv が作る作業用の DB の名前の頭。
 	NamePrefix = "erv_"
+	// cleanupTimeout は、印を付けられなかった DB を消すのを待つ時間の上限。
+	cleanupTimeout = 30 * time.Second
 	// OwnerMarker は、作業用の DB のコメントの頭。後ろに持ち主（domain.DatabaseOwner）が続く。
 	OwnerMarker = "erv.owner="
 )
@@ -95,7 +98,10 @@ func (p *WorkDatabaseProvider) create(ctx context.Context, conn *pgx.Conn, name 
 
 	// COMMENT は値を引数で受けないので、文字列のリテラルにする。持ち主のホスト名は引用符を含まない（domain で確かめる）。
 	if _, err := conn.Exec(ctx, "COMMENT ON DATABASE "+ident+" IS '"+OwnerMarker+p.owner.String()+"'"); err != nil {
-		_, dropErr := conn.Exec(context.WithoutCancel(ctx), dropStatement(name))
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+
+		_, dropErr := conn.Exec(cleanupCtx, dropStatement(name))
 
 		return errors.Join(fmt.Errorf("comment: %w", err), dropErr)
 	}

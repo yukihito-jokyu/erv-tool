@@ -29,6 +29,8 @@ const (
 	postgresUser  = "postgres"
 	// readyTimeout は、立てた DB が接続を受けるまで待つ時間の上限。
 	readyTimeout = 2 * time.Minute
+	// cleanupTimeout は、立てかけたコンテナを消すのを待つ時間の上限。
+	cleanupTimeout = 30 * time.Second
 	// readyInterval は、接続を受けるかを確かめる間隔。
 	readyInterval = 100 * time.Millisecond
 )
@@ -75,7 +77,10 @@ func (p *Provider) Provide(ctx context.Context, req usecase.DatabaseRequest) (us
 
 	db, err := p.start(ctx, name, req.Version)
 	if err != nil {
-		if rerr := release(context.WithoutCancel(ctx)); rerr != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+
+		if rerr := release(cleanupCtx); rerr != nil {
 			return usecase.Database{}, errors.Join(err, rerr)
 		}
 

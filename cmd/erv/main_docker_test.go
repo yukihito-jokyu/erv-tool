@@ -40,12 +40,12 @@ func TestBuildLeavesNoContainer(t *testing.T) {
 		wantOut  string
 	}{
 		{name: "正常に終わる", wantCode: 0, wantOut: "wrote erv-site"},
-		{name: "SIGINT（docker run の間）", signal: os.Interrupt, wantCode: 1, wantOut: "docker run"},
-		{name: "SIGTERM（docker run の間）", signal: syscall.SIGTERM, wantCode: 1, wantOut: "docker run"},
-		{name: "SIGINT（DB の用意を待つ間）", signal: os.Interrupt, running: true, wantCode: 1, wantOut: "did not become ready"},
+		{name: "SIGINT（docker run の間）", signal: os.Interrupt, wantCode: 1, wantOut: "provide database"},
+		{name: "SIGTERM（docker run の間）", signal: syscall.SIGTERM, wantCode: 1, wantOut: "provide database"},
+		{name: "SIGINT（DB の用意を待つ間）", signal: os.Interrupt, running: true, wantCode: 1, wantOut: "provide database"},
 		{
 			name: "SIGTERM（DB の用意を待つ間）", signal: syscall.SIGTERM, running: true, wantCode: 1,
-			wantOut: "did not become ready",
+			wantOut: "provide database",
 		},
 	}
 	for _, tt := range tests {
