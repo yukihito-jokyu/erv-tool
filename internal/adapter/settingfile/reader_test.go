@@ -230,9 +230,9 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantErrs: []error{ErrUnknownField},
 		},
 		{
-			name:      "定義されていない別名は構文の誤りとして返す",
+			name:      "行の無い構文の誤りは、説明に yaml: を重ねない",
 			yaml:      "migrations:\n  dir: *nope\n",
-			wantLines: []string{"erv.yaml:1:1: (root): invalid YAML: yaml: unknown anchor 'nope' referenced"},
+			wantLines: []string{"erv.yaml:1:1: (root): invalid YAML: unknown anchor 'nope' referenced"},
 			wantErrs:  []error{ErrSyntax},
 		},
 		{

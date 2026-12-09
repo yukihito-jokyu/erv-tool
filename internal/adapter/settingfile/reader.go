@@ -223,7 +223,9 @@ func decodeSingleDocument(path string, data []byte) (*yaml.Node, Diagnostic, boo
 }
 
 func syntaxDiagnostic(path string, err error) Diagnostic {
-	d := Diagnostic{Path: path, Line: 1, Column: 1, Field: rootField, Err: fmt.Errorf("%w: %w", ErrSyntax, err)}
+	msg := strings.TrimPrefix(err.Error(), "yaml: ")
+	d := Diagnostic{Path: path, Line: 1, Column: 1, Field: rootField, Err: fmt.Errorf("%w: %s", ErrSyntax, msg)}
+
 	if m := syntaxLine.FindStringSubmatch(err.Error()); m != nil {
 		if line, convErr := strconv.Atoi(m[1]); convErr == nil {
 			d.Line = line
