@@ -56,7 +56,8 @@ var prismaGeneratedLines = map[string]bool{
 
 // NewPrismaReader は、Prisma 形式のマイグレーションのフォルダ（prisma/migrations）を読む Reader を作る。
 // Read は dir の直下のフォルダを1つの版とし、中の migration.sql を読む。
-//   - 版は、フォルダの名前を Prisma と同じ順（JavaScript の localeCompare）に並べ、1 から振った数。名前はフォルダの名前
+//   - 版は、フォルダの名前を Prisma と同じ順（JavaScript の localeCompare）に並べ、1 から振った数。名前はフォルダの名前。
+//     順は ICU の既定の照合順（en・ja など）。英字の順を変える言語（da・cs など）で Prisma を動かすときとは違うことがある
 //   - フォルダの名前は ASCII の英字・数字・_・- だけにする。ほかの文字は、Prisma の順を決められないので誤りにする
 //   - migration.sql の無いフォルダは誤りにする。dir の直下のファイルと、版のフォルダの中のほかのものは読まない
 //   - dir の直下の migration_lock.toml の provider が Read の dialect に合わなければ、誤りにする。ファイルが無ければ確かめない
@@ -86,7 +87,7 @@ func comparePrismaPaths(a, b string) int {
 }
 
 // comparePrismaNames は、ASCII の英字・数字・_・- だけの名前を、Prisma の listMigrations と同じ順で比べる。
-// Prisma は localeCompare で並べる。ICU の照合順では、これらの文字は _ < - < 数字 < 英字 で、英字の大文字と小文字は、
+// Prisma は localeCompare で並べる。ICU の既定の照合順では、これらの文字は _ < - < 数字 < 英字 で、英字の大文字と小文字は、
 // 名前の全体をこの順で比べて同じときにだけ、前から小文字を先にする。
 func comparePrismaNames(a, b string) int {
 	for i := range min(len(a), len(b)) {
@@ -102,10 +103,10 @@ func comparePrismaNames(a, b string) int {
 	return -strings.Compare(a, b)
 }
 
-// prismaOrder は、ICU の照合順に並べた、ASCII の英字（小文字）・数字・_・-。
+// prismaOrder は、ICU の既定の照合順に並べた、ASCII の英字（小文字）・数字・_・-。
 const prismaOrder = "_-0123456789abcdefghijklmnopqrstuvwxyz"
 
-// prismaPrimary は、ICU の照合順の、大文字と小文字を区別しない重み。ASCII の英字・数字・_・- でなければ -1 を返す。
+// prismaPrimary は、ICU の既定の照合順の、大文字と小文字を区別しない重み。ASCII の英字・数字・_・- でなければ -1 を返す。
 func prismaPrimary(r rune) int {
 	if r >= utf8.RuneSelf {
 		return -1

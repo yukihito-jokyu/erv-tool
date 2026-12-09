@@ -146,7 +146,7 @@ func TestPrismaReaderRead(t *testing.T) {
 func TestComparePrismaNames(t *testing.T) {
 	t.Parallel()
 
-	// want は、Node.js 24 の sort((a, b) => a.localeCompare(b)) で並べた順。
+	// want は、Node.js 24 の sort((a, b) => a.localeCompare(b)) で並べた順（en-US と ja-JP で同じ）。
 	want := []string{
 		"0_init",
 		"1_a",
