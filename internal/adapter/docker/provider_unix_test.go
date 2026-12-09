@@ -91,6 +91,25 @@ func TestProviderFailsWhenContainerStops(t *testing.T) {
 	}
 }
 
+func TestProviderFailsWhenPortIsUnreachable(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t)
+	p := NewProvider(f.docker, []string{"FAKE_LOG=" + f.log, "FAKE_PORT=" + closedPort(t)},
+		testUnitOwner(t), func(int) bool { return true })
+	p.portTimeout = 300 * time.Millisecond
+
+	_, err := p.Provide(t.Context(), usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
+	if !errors.Is(err, ErrPortUnreachable) || !strings.Contains(err.Error(), "database.url") {
+		t.Fatalf("err = %v, want %v that suggests database.url", err, ErrPortUnreachable)
+	}
+
+	// 届かなければ、立てたコンテナを消してから返る。
+	if calls := f.calls(t); calls[len(calls)-1] != "rm" {
+		t.Errorf("calls = %v, want rm at the end", calls)
+	}
+}
+
 // fake は、fakeDocker を置いたパスと、命令の記録を書くファイルを持つ。
 type fake struct {
 	docker string
@@ -154,4 +173,22 @@ func testUnitOwner(t *testing.T) domain.DatabaseOwner {
 	}
 
 	return owner
+}
+
+// closedPort は、接続を断られるポートを返す。開いてすぐ閉じたポートは、しばらく誰も使わない。
+func closedPort(t *testing.T) string {
+	t.Helper()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, port, _ := strings.Cut(l.Addr().String(), ":")
+
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return port
 }

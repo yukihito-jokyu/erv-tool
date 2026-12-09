@@ -31,6 +31,9 @@ const (
 	readyTimeout = 2 * time.Minute
 	// cleanupTimeout は、立てかけたコンテナを消すのを待つ時間の上限。
 	cleanupTimeout = 30 * time.Second
+	// portTimeout は、コンテナの中で DB が接続を受けるようになってから、ホストに出したポートにつながるまで待つ時間の上限。
+	// colima では転送が始まるまで 2 秒ほどかかった。届かないまま 2 分待たせないよう、それより十分長い程度にする。
+	portTimeout = 15 * time.Second
 	// readyInterval は、接続を受けるかを確かめる間隔。
 	readyInterval = 100 * time.Millisecond
 )
@@ -42,6 +45,8 @@ var (
 	ErrNotReady = errors.New("docker: database did not become ready")
 	// ErrCommand は、docker の命令が失敗したことを表す。
 	ErrCommand = errors.New("docker: command failed")
+	// ErrPortUnreachable は、コンテナの DB は接続を受けているのに、ホストに出したポートに erv から届かないことを表す。
+	ErrPortUnreachable = errors.New("docker: cannot reach the port published on the docker host")
 	// ErrContainerStopped は、DB が接続を受けるのを待つ間に、コンテナが止まったか無くなったことを表す。
 	ErrContainerStopped = errors.New("docker: container stopped before the database became ready")
 )
@@ -51,16 +56,17 @@ var _ usecase.DatabaseProvider = (*Provider)(nil)
 // Provider は、DB を docker の命令でコンテナとして立て、後片付けで消す。
 // 立てる前に、同じ PID 名前空間で持ち主のプロセスがもういない erv のコンテナ（SIGKILL で残ったもの）を消す。
 type Provider struct {
-	docker string
-	env    []string
-	owner  domain.DatabaseOwner
-	alive  func(pid int) bool
+	docker      string
+	env         []string
+	owner       domain.DatabaseOwner
+	alive       func(pid int) bool
+	portTimeout time.Duration
 }
 
 // NewProvider は Provider を作る。docker は docker の命令の名前かパス、env は docker の命令に渡す環境変数。
 // owner は今のプロセス、alive はプロセスがいるかを返す関数。
 func NewProvider(docker string, env []string, owner domain.DatabaseOwner, alive func(pid int) bool) *Provider {
-	return &Provider{docker: docker, env: env, owner: owner, alive: alive}
+	return &Provider{docker: docker, env: env, owner: owner, alive: alive, portTimeout: portTimeout}
 }
 
 // Provide は、req.Version の版の PostgreSQL のコンテナを立て、接続を受けるまで待って接続先を返す。
@@ -192,8 +198,12 @@ func (p *Provider) checkRunning(ctx context.Context, name string) error {
 
 // waitPort は、ホストに出したポートに TCP でつながるまで待つ。
 // colima などでは、コンテナの中で接続を受けるようになっても、ホストへの転送が少し遅れて始まる。
+// portTimeout の間つながらなければ ErrPortUnreachable を返す。docker.sock を渡したコンテナの中で erv を動かすと、
+// ポートは Docker のホストに出るので、コンテナの 127.0.0.1 からは届かない。
 func (p *Provider) waitPort(ctx context.Context, name, hostPort string) error {
-	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
+	parent := ctx
+
+	ctx, cancel := context.WithTimeout(ctx, p.portTimeout)
 	defer cancel()
 
 	var dialer net.Dialer
@@ -214,7 +224,15 @@ func (p *Provider) waitPort(ctx context.Context, name, hostPort string) error {
 
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%w: %s: %w", ErrNotReady, name, errors.Join(err, ctx.Err()))
+			if parent.Err() != nil {
+				return fmt.Errorf("%w: %s: %w", ErrNotReady, name, errors.Join(err, parent.Err()))
+			}
+
+			return fmt.Errorf(
+				"%w: %s at %s: %w (if erv runs in a container, the port is published on the docker host, "+
+					"not in the container; set database.url to a database erv can reach)",
+				ErrPortUnreachable, name, hostPort, err)
+
 		case <-time.After(readyInterval):
 		}
 	}
