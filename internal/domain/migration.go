@@ -62,6 +62,7 @@ type MigrationParams struct {
 	Version     string
 	Name        string
 	Description string
+	Statements  []string
 }
 
 // Migration は1つの版のマイグレーション。
@@ -70,6 +71,7 @@ type Migration struct {
 	version     MigrationVersion
 	name        string
 	description string
+	statements  []string
 }
 
 // NewMigration は値を検証して Migration を作る。
@@ -84,7 +86,13 @@ func NewMigration(p MigrationParams) (Migration, error) {
 		return Migration{}, &MigrationFileError{Files: []string{p.File}, Err: err}
 	}
 
-	return Migration{file: p.File, version: v, name: p.Name, description: p.Description}, nil
+	return Migration{
+		file:        p.File,
+		version:     v,
+		name:        p.Name,
+		description: p.Description,
+		statements:  slices.Clone(p.Statements),
+	}, nil
 }
 
 // File はマイグレーションのファイルのパスを返す。
@@ -105,6 +113,13 @@ func (m Migration) Name() string {
 // Description は版の説明（SQL の先頭のコメント）を返す。無ければ空。
 func (m Migration) Description() string {
 	return m.description
+}
+
+// Statements は、この版を当てるときに流す SQL を、流す順に返す。1つずつ DB に送る。
+// 1つに複数の文が入っていてもよい（Flyway・golang-migrate はファイルの全体を1つにする）。
+// 何もしない版なら空。
+func (m Migration) Statements() []string {
+	return slices.Clone(m.statements)
 }
 
 // Migrations は版の順に並んだマイグレーション。同じ版は2つ無い。

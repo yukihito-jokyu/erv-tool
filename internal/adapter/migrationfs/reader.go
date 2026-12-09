@@ -213,6 +213,7 @@ func (s *scan) file(path, name string) {
 		Version:     fn.version,
 		Name:        fn.name,
 		Description: description,
+		Statements:  []string{string(data)},
 	})
 	if err != nil {
 		s.fail(path, err)

@@ -5,11 +5,43 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
+
+func TestReaderReadWholeFileAsOneStatement(t *testing.T) {
+	t.Parallel()
+
+	const sql = "-- a を足す。\nCREATE TABLE a (id int);\nCREATE INDEX a_id ON a (id);\n"
+
+	tests := []struct {
+		name   string
+		reader *Reader
+		file   string
+	}{
+		{name: "Flyway", reader: NewFlywayReader(), file: "V1__a.sql"},
+		{name: "golang-migrate", reader: NewGolangMigrateReader(), file: "1_a.up.sql"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeFiles(t, map[string]string{tt.file: sql})
+
+			ms, err := tt.reader.Read(t.Context(), dir)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if got := ms.All()[0].Statements(); !slices.Equal(got, []string{sql}) {
+				t.Errorf("Statements() = %q, want [%q]", got, sql)
+			}
+		})
+	}
+}
 
 func migrationLines(t *testing.T, dir string, ms domain.Migrations) []string {
 	t.Helper()
