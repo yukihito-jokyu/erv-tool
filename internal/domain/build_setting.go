@@ -3,6 +3,8 @@ package domain
 import (
 	"errors"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -11,6 +13,7 @@ import (
 const (
 	FieldMigrationsDir    = "migrations.dir"
 	FieldMigrationsFormat = "migrations.format"
+	FieldMigrationsPaths  = "migrations.paths"
 	FieldDatabaseDialect  = "database.dialect"
 	FieldDatabaseURL      = "database.url"
 	FieldOutputDir        = "output.dir"
@@ -26,6 +29,8 @@ const (
 	MigrationFormatGoose         MigrationFormat = "goose"
 	MigrationFormatLiquibase     MigrationFormat = "liquibase"
 	MigrationFormatPrisma        MigrationFormat = "prisma"
+	// MigrationFormatDeclarative は、完成形のスキーマを git のリポジトリに置く宣言型。版は git の履歴から作る。
+	MigrationFormatDeclarative MigrationFormat = "declarative"
 )
 
 // Dialect は DB の種類。
@@ -36,6 +41,11 @@ const (
 	DialectPostgres Dialect = "postgres"
 	DialectMySQL    Dialect = "mysql"
 )
+
+// FieldMigrationsPath は、migrations.paths の i 番目（0 から数える）の項目名を返す。
+func FieldMigrationsPath(i int) string {
+	return FieldMigrationsPaths + "[" + strconv.Itoa(i) + "]"
+}
 
 // FieldError は、設定のどの項目が誤りかを示すエラー。
 type FieldError struct {
@@ -58,6 +68,7 @@ type BuildSettingParams struct {
 	BaseDir          string
 	MigrationsDir    string
 	MigrationsFormat string
+	MigrationsPaths  []string
 	Dialect          string
 	DatabaseURL      string
 	OutputDir        string
@@ -68,6 +79,7 @@ type BuildSetting struct {
 	baseDir          string
 	migrationsDir    string
 	migrationsFormat MigrationFormat
+	migrationsPaths  []string
 	dialect          Dialect
 	databaseURL      string
 	outputDir        string
@@ -79,9 +91,13 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 	errs := []error{
 		validateRelativeDir(FieldMigrationsDir, p.MigrationsDir),
 		validateMigrationFormat(p.MigrationsFormat),
+	}
+	errs = append(errs, validateMigrationsPaths(MigrationFormat(p.MigrationsFormat), p.MigrationsPaths)...)
+	errs = append(errs,
 		validateDialect(p.Dialect),
 		validateRelativeDir(FieldOutputDir, p.OutputDir),
-	}
+	)
+
 	if err := errors.Join(errs...); err != nil {
 		return BuildSetting{}, err
 	}
@@ -90,6 +106,7 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 		baseDir:          p.BaseDir,
 		migrationsDir:    p.MigrationsDir,
 		migrationsFormat: MigrationFormat(p.MigrationsFormat),
+		migrationsPaths:  slices.Clone(p.MigrationsPaths),
 		dialect:          Dialect(p.Dialect),
 		databaseURL:      p.DatabaseURL,
 		outputDir:        p.OutputDir,
@@ -104,6 +121,12 @@ func (s BuildSetting) MigrationsPath() string {
 // MigrationsFormat はマイグレーションの形式を返す。
 func (s BuildSetting) MigrationsFormat() MigrationFormat {
 	return s.migrationsFormat
+}
+
+// MigrationsPaths は、宣言型（declarative）のスキーマのパスを返す。MigrationsPath のフォルダからの相対パス。
+// ほかの形式では空。
+func (s BuildSetting) MigrationsPaths() []string {
+	return slices.Clone(s.migrationsPaths)
 }
 
 // Dialect は DB の種類を返す。
@@ -148,7 +171,7 @@ func isInvisible(r rune) bool {
 func validateMigrationFormat(format string) error {
 	switch MigrationFormat(format) {
 	case MigrationFormatFlyway, MigrationFormatGolangMigrate, MigrationFormatGoose, MigrationFormatLiquibase,
-		MigrationFormatPrisma:
+		MigrationFormatPrisma, MigrationFormatDeclarative:
 		return nil
 	default:
 		if format == "" {
@@ -157,6 +180,28 @@ func validateMigrationFormat(format string) error {
 
 		return &FieldError{Field: FieldMigrationsFormat, Err: ErrUnsupportedMigrationFormat}
 	}
+}
+
+// validateMigrationsPaths は、宣言型のスキーマのパスを確かめる。宣言型では1つ以上要り、どれも相対パス。
+// ほかの形式では書けない。形式が誤りなら、どちらか決められないので確かめない。パスが今の作業ツリーにあるかは見ない（名前を変える前のパスも、履歴を読むのに要る）。
+func validateMigrationsPaths(format MigrationFormat, paths []string) []error {
+	switch {
+	case validateMigrationFormat(string(format)) != nil:
+		return nil
+	case format != MigrationFormatDeclarative && len(paths) > 0:
+		return []error{&FieldError{Field: FieldMigrationsPaths, Err: ErrSettingPathsNotDeclarative}}
+	case format != MigrationFormatDeclarative:
+		return nil
+	case len(paths) == 0:
+		return []error{&FieldError{Field: FieldMigrationsPaths, Err: ErrSettingValueRequired}}
+	}
+
+	errs := make([]error, 0, len(paths))
+	for i, p := range paths {
+		errs = append(errs, validateRelativeDir(FieldMigrationsPath(i), p))
+	}
+
+	return errs
 }
 
 func validateDialect(dialect string) error {
