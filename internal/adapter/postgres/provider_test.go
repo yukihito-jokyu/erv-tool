@@ -15,11 +15,6 @@ const password = "s3cret-pw"
 func TestWorkDatabaseProviderProvideFails(t *testing.T) {
 	t.Parallel()
 
-	owner, err := domain.NewDatabaseOwner("host", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	// 127.0.0.1 の 1 番のポートは、接続を断られる。
 	refused, err := domain.NewDatabaseURL(domain.DialectPostgres,
 		"postgres://erv:"+password+"@127.0.0.1:1/app?sslmode=disable&connect_timeout=5")
@@ -60,7 +55,7 @@ func TestWorkDatabaseProviderProvideFails(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			p := NewWorkDatabaseProvider(owner, func(int) bool { return true })
+			p := NewWorkDatabaseProvider()
 
 			_, err := p.Provide(t.Context(), tt.req)
 			if err == nil || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) ||

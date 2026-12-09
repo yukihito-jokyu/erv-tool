@@ -18,11 +18,6 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
-const (
-	deadPID  = 999999
-	ownerPID = 4242
-)
-
 // TestWorkDatabaseProviderOnServer は、名前を付けて立てた PostgreSQL を「渡された接続先」として使う。
 // erv のラベルは付けず、テストの終わりに名前で消す。
 func TestWorkDatabaseProviderOnServer(t *testing.T) {
@@ -34,13 +29,9 @@ func TestWorkDatabaseProviderOnServer(t *testing.T) {
 		t.Parallel()
 		testCreatesAndDrops(t, server)
 	})
-	t.Run("持ち主のいない作業用の DB だけを、作る前に消す", func(t *testing.T) {
+	t.Run("持ち主の接続が切れた作業用の DB だけを消す", func(t *testing.T) {
 		t.Parallel()
 		testDropsOrphans(t, server)
-	})
-	t.Run("印が替わった DB は消さない", func(t *testing.T) {
-		t.Parallel()
-		testKeepsForeign(t, server)
 	})
 	t.Run("パスワードが違う誤りにパスワードを出さない", func(t *testing.T) {
 		t.Parallel()
@@ -48,18 +39,76 @@ func TestWorkDatabaseProviderOnServer(t *testing.T) {
 	})
 }
 
+// TestWorkDatabaseProviderCanceledDuringCreate は、CREATE DATABASE の最中に ctx が切れても（SIGINT）、
+// 作業用の DB を残さないことを確かめる。CREATE DATABASE が長くかかるよう、template1 に大きな表を入れた別のサーバーを使う。
+func TestWorkDatabaseProviderCanceledDuringCreate(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+	// template1 につないだままだと CREATE DATABASE が断られるので、表を作ったら閉じる。
+	template, connErr := pgx.Connect(t.Context(), server.WithDatabase("template1").Reveal())
+	if connErr != nil {
+		t.Fatal(connErr)
+	}
+
+	execSQL(t, template, "CREATE TABLE big AS SELECT g, repeat('x', 100) AS pad FROM generate_series(1, 3000000) AS g")
+
+	if closeErr := template.Close(t.Context()); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	watcher := connectT(t, server)
+
+	go func() {
+		defer cancel()
+
+		for ctx.Err() == nil {
+			var creating bool
+
+			err := watcher.QueryRow(ctx, `SELECT count(*) > 0 FROM pg_stat_activity
+				WHERE state = 'active' AND query LIKE 'CREATE DATABASE%'`).Scan(&creating)
+			if err != nil || creating {
+				return
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	req := usecase.DatabaseRequest{Dialect: domain.DialectPostgres, URL: server}
+
+	start := time.Now()
+	_, err := NewWorkDatabaseProvider().Provide(ctx, req)
+	t.Logf("Provide returned after %v: %v", time.Since(start), err)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want %v", err, context.Canceled)
+	}
+
+	if names := workDatabases(t, server); len(names) != 0 {
+		t.Errorf("work databases after cancel = %v, want none", names)
+	}
+}
+
 func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
 	t.Helper()
 
-	owner := testOwner(t)
-	db := provide(t, owner, server)
+	db := provide(t, server)
 	name := db.URL.DatabaseName()
 
 	t.Cleanup(func() { dropDatabase(t, server, name) })
-	t.Logf("work database %s at %s, comment %q", name, db.URL, comment(t, server, name))
+	t.Logf("work database %s at %s", name, db.URL)
 
-	if got := comment(t, server, name); !strings.HasPrefix(name, NamePrefix) || got != OwnerMarker+owner.String() {
-		t.Errorf("work database %s has comment %q", name, got)
+	if !workName.MatchString(name) {
+		t.Errorf("work database %s does not match %s", name, workName)
+	}
+
+	// 生きている間は、名前から決まる鍵の advisory lock を持ち続ける。
+	if !locked(t, server, name) {
+		t.Errorf("no advisory lock for %s while in use", name)
 	}
 
 	var current string
@@ -74,8 +123,8 @@ func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
 		t.Fatalf("Release: %v", err)
 	}
 
-	if exists(t, server, name) {
-		t.Errorf("work database %s remains after Release", name)
+	if exists(t, server, name) || locked(t, server, name) {
+		t.Errorf("work database %s or its lock remains after Release", name)
 	}
 
 	if !exists(t, server, server.DatabaseName()) {
@@ -90,58 +139,50 @@ func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
 func testDropsOrphans(t *testing.T, server domain.DatabaseURL) {
 	t.Helper()
 
-	owner := testOwner(t)
-	host, _, _ := strings.Cut(owner.String(), ":")
-	suffix := strings.ToLower(rand.Text())
-
+	// live は、別の機械で生きている erv が作業用の DB を持つときを模す。erv と同じ鍵の advisory lock を持ち続ける。
+	// connected は、ロックは無いが誰かがつないでいる DB。FORCE を使わないので消さない。
 	tests := []struct {
 		name        string
-		comment     string
+		live        bool
+		connected   bool
 		wantDropped bool
 	}{
-		{name: "erv_dead_" + suffix, comment: "erv.owner=" + host + ":999999", wantDropped: true},
-		{name: "erv_live_" + suffix, comment: "erv.owner=" + host + ":4243"},
-		{name: "erv_other_" + suffix, comment: "erv.owner=other-host:999999"},
-		{name: "erv_nocomment_" + suffix},
-		{name: "app_" + suffix, comment: "erv.owner=" + host + ":999999"},
+		{name: NamePrefix + randomName(), wantDropped: true},
+		{name: NamePrefix + randomName(), live: true},
+		{name: NamePrefix + "userdata"},
+		{name: "app_" + randomName()},
 	}
 
 	admin := connectT(t, server)
+
 	for _, tt := range tests {
+		if tt.live {
+			_, err := connectT(
+				t,
+				server,
+			).Exec(t.Context(), "SELECT pg_advisory_lock($1, $2)", lockClass, lockKey(tt.name))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
 		execSQL(t, admin, "CREATE DATABASE "+tt.name)
 		t.Cleanup(func() { dropDatabase(t, server, tt.name) })
 
-		if tt.comment != "" {
-			execSQL(t, admin, "COMMENT ON DATABASE "+tt.name+" IS '"+tt.comment+"'")
+		if tt.connected {
+			connectT(t, server.WithDatabase(tt.name))
 		}
 	}
 
-	if err := provide(t, owner, server).Release(t.Context()); err != nil {
+	if err := provide(t, server).Release(t.Context()); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
 	for _, tt := range tests {
 		if exists(t, server, tt.name) == tt.wantDropped {
-			t.Errorf("%s (comment %q): dropped = %v, want %v", tt.name, tt.comment, !tt.wantDropped, tt.wantDropped)
+			t.Errorf("%s (live %v, connected %v): dropped = %v, want %v",
+				tt.name, tt.live, tt.connected, !tt.wantDropped, tt.wantDropped)
 		}
-	}
-}
-
-func testKeepsForeign(t *testing.T, server domain.DatabaseURL) {
-	t.Helper()
-
-	db := provide(t, testOwner(t), server)
-	name := db.URL.DatabaseName()
-
-	t.Cleanup(func() { dropDatabase(t, server, name) })
-	execSQL(t, connectT(t, server), "COMMENT ON DATABASE "+name+" IS 'someone else'")
-
-	if err := db.Release(t.Context()); !errors.Is(err, ErrNotOwned) {
-		t.Errorf("Release: err = %v, want %v", err, ErrNotOwned)
-	}
-
-	if !exists(t, server, name) {
-		t.Errorf("%s was dropped", name)
 	}
 }
 
@@ -157,7 +198,7 @@ func testHidesPassword(t *testing.T, server domain.DatabaseURL) {
 
 	wrong := mustURL(t, "postgres://postgres:"+password+"@"+addr+"/postgres?sslmode=disable")
 
-	_, err := NewWorkDatabaseProvider(testOwner(t), alive).Provide(t.Context(),
+	_, err := NewWorkDatabaseProvider().Provide(t.Context(),
 		usecase.DatabaseRequest{Dialect: domain.DialectPostgres, URL: wrong})
 	if err == nil {
 		t.Fatal("Provide succeeded with a wrong password")
@@ -170,12 +211,10 @@ func testHidesPassword(t *testing.T, server domain.DatabaseURL) {
 	}
 }
 
-func alive(pid int) bool { return pid != deadPID }
-
-func provide(t *testing.T, owner domain.DatabaseOwner, server domain.DatabaseURL) usecase.Database {
+func provide(t *testing.T, server domain.DatabaseURL) usecase.Database {
 	t.Helper()
 
-	db, err := NewWorkDatabaseProvider(owner, alive).Provide(t.Context(),
+	db, err := NewWorkDatabaseProvider().Provide(t.Context(),
 		usecase.DatabaseRequest{Dialect: domain.DialectPostgres, URL: server})
 	if err != nil {
 		t.Fatalf("Provide: %v", err)
@@ -235,17 +274,6 @@ func waitServer(t *testing.T, url domain.DatabaseURL) {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-}
-
-func testOwner(t *testing.T) domain.DatabaseOwner {
-	t.Helper()
-
-	owner, err := domain.NewDatabaseOwner("erv-it-"+strings.ToLower(rand.Text()), ownerPID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return owner
 }
 
 func mustURL(t *testing.T, raw string) domain.DatabaseURL {
@@ -315,20 +343,43 @@ func exists(t *testing.T, server domain.DatabaseURL, name string) bool {
 	return n == 1
 }
 
-func comment(t *testing.T, server domain.DatabaseURL, name string) string {
+// locked は、作業用の DB の名前から決まる鍵の advisory lock を、誰かが持っているかを返す。
+func locked(t *testing.T, server domain.DatabaseURL, name string) bool {
 	t.Helper()
 
-	var c *string
+	var held bool
 
-	err := connectT(t, server).QueryRow(t.Context(),
-		"SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1", name).Scan(&c)
+	err := connectT(t, server).QueryRow(t.Context(), `SELECT count(*) > 0 FROM pg_locks
+		WHERE locktype = 'advisory' AND objsubid = 2 AND classid::bigint = $1 AND objid::bigint = $2`,
+		lockClass, lockKey(name)).Scan(&held)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if c == nil {
-		return ""
+	return held
+}
+
+// workDatabases は、erv の作業用の DB の名前の形に合う DB を返す。
+func workDatabases(t *testing.T, server domain.DatabaseURL) []string {
+	t.Helper()
+
+	rows, err := connectT(t, server).Query(t.Context(), "SELECT datname FROM pg_database")
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	return *c
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var work []string
+
+	for _, n := range names {
+		if workName.MatchString(n) {
+			work = append(work, n)
+		}
+	}
+
+	return work
 }

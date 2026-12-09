@@ -58,7 +58,7 @@ func run() int {
 		},
 		usecase.DatabaseProviders{
 			Docker: docker.NewProvider("docker", config.Environ(), owner, process.Alive),
-			Server: postgres.NewWorkDatabaseProvider(owner, process.Alive),
+			Server: postgres.NewWorkDatabaseProvider(),
 		},
 		sitefs.NewWriter(),
 	)

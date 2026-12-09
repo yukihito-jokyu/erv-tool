@@ -6,6 +6,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,71 +19,83 @@ import (
 )
 
 const (
-	// NamePrefix は、erv が作る作業用の DB の名前の頭。
+	// NamePrefix は、erv が作る作業用の DB の名前の頭。後ろに randomName の 26 文字が続く。
 	NamePrefix = "erv_"
-	// cleanupTimeout は、印を付けられなかった DB を消すのを待つ時間の上限。
+	// cleanupTimeout は、作業用の DB を作り終えるのと、作りかけを消すのを待つ時間の上限。
 	cleanupTimeout = 30 * time.Second
-	// OwnerMarker は、作業用の DB のコメントの頭。後ろに持ち主（domain.DatabaseOwner）が続く。
-	OwnerMarker = "erv.owner="
+	// lockClass は、作業用の DB の持ち主が持つ advisory lock の 1 つ目の鍵。2 つ目は名前から決める（lockKey）。
+	lockClass int32 = 0x65727600 // "erv\0"
+	// maxNameTries は、ロックの鍵が他と重なったときに名前を選び直す回数の上限。
+	maxNameTries = 3
 )
+
+// workName は、erv が作る作業用の DB の名前の形。この形の名前を、erv が作ったものの印にする。
+var workName = regexp.MustCompile(`^` + NamePrefix + `[a-z2-7]{26}$`)
 
 var (
 	// ErrUnsupportedDialect は、PostgreSQL でない接続先を渡されたことを表す。
 	ErrUnsupportedDialect = errors.New("postgres: unsupported dialect")
-	// ErrNotOwned は、消そうとした DB に、今のプロセスの持ち主の印が無いことを表す。
-	ErrNotOwned = errors.New("postgres: database is not owned by this process")
+	// ErrLockTaken は、作業用の DB の名前から決まるロックが、何度選び直しても他に取られていたことを表す。
+	ErrLockTaken = errors.New("postgres: advisory lock for a new work database is taken")
 )
 
 var _ usecase.DatabaseProvider = (*WorkDatabaseProvider)(nil)
 
 // WorkDatabaseProvider は、渡された接続先のサーバーに作業用の DB を作り、後片付けで消す。
 //
-// 消してよい DB の決まり：名前が NamePrefix で始まり、コメントが OwnerMarker と持ち主のものだけを消す。
-// そのうえで、今のプロセスが作ったもの（後片付け）か、同じホストで持ち主のプロセスがもういないもの
-// （SIGKILL で残ったもの。作る前に消す）に限る。渡された接続先の DB そのものには何も作らず、消さない。
-type WorkDatabaseProvider struct {
-	owner domain.DatabaseOwner
-	alive func(pid int) bool
+// 持ち主の印はリース（借りている間だけ有効な印）にする。erv は、作業用の DB を作る前に、その名前から決まる鍵の
+// advisory lock を取り、後片付けまで接続ごと持ち続ける。持ち主が SIGKILL で死んだり機械ごと落ちたりすると、
+// サーバーが接続を切り、ロックが外れる。ロックはサーバーの上にあるので、どの機械のどの名前空間の erv から見ても、
+// 生きている持ち主の DB を見分けられる。
+//
+// 消してよい DB：名前が workName の形で、その鍵のロックを誰も持っていないものだけ。作る前にこれを消す。
+// 消すときは FORCE を付けず、誰かがつないでいれば消さない（誤りになる）。渡された接続先の DB そのものには何も作らず、消さない。
+type WorkDatabaseProvider struct{}
+
+// NewWorkDatabaseProvider は WorkDatabaseProvider を作る。
+func NewWorkDatabaseProvider() *WorkDatabaseProvider {
+	return &WorkDatabaseProvider{}
 }
 
-// NewWorkDatabaseProvider は WorkDatabaseProvider を作る。owner は今のプロセス、alive はプロセスがいるかを返す関数。
-func NewWorkDatabaseProvider(owner domain.DatabaseOwner, alive func(pid int) bool) *WorkDatabaseProvider {
-	return &WorkDatabaseProvider{owner: owner, alive: alive}
-}
-
-// Provide は、req.URL につなぎ、持ち主の印を付けた作業用の DB を作って、その DB への接続先を返す。
+// Provide は、req.URL につなぎ、ロックを取ってから作業用の DB を作り、その DB への接続先を返す。
+// ロックを持つ接続は、返した Release が DB を消すまで開いたままにする。
 // 誤りには、パスワードを除いた接続先だけを出す。
-func (p *WorkDatabaseProvider) Provide(ctx context.Context, req usecase.DatabaseRequest) (usecase.Database, error) {
+func (*WorkDatabaseProvider) Provide(ctx context.Context, req usecase.DatabaseRequest) (usecase.Database, error) {
 	if req.Dialect != domain.DialectPostgres {
 		return usecase.Database{}, fmt.Errorf("%w: %s", ErrUnsupportedDialect, req.Dialect)
 	}
 
-	conn, err := connect(ctx, req.URL)
+	lease, err := connect(ctx, req.URL)
 	if err != nil {
 		return usecase.Database{}, err
 	}
-	defer conn.Close(context.WithoutCancel(ctx))
 
-	if err := p.dropOrphans(ctx, conn); err != nil {
-		return usecase.Database{}, fmt.Errorf("postgres: %s: drop orphaned work databases: %w", req.URL, err)
-	}
+	name, err := create(ctx, lease)
+	if err != nil {
+		_ = lease.Close(context.WithoutCancel(ctx))
 
-	name := NamePrefix + randomName()
-	if err := p.create(ctx, conn, name); err != nil {
 		return usecase.Database{}, fmt.Errorf("postgres: %s: create work database: %w", req.URL, err)
 	}
+
+	released := false
 
 	return usecase.Database{
 		URL: req.URL.WithDatabase(name),
 		Release: func(ctx context.Context) error {
-			conn, err := connect(ctx, req.URL)
-			if err != nil {
-				return err
+			if released {
+				return nil
 			}
-			defer conn.Close(ctx)
 
-			if err := drop(ctx, conn, name, p.owner); err != nil {
-				return fmt.Errorf("postgres: %s: drop work database %s: %w", req.URL, name, err)
+			released = true
+
+			// 自分の DB は、残った接続（マイグレーションを流した接続など）があっても消す。消してからロックを手放す。
+			_, dropErr := lease.Exec(ctx, dropStatement(name, true))
+			if closeErr := lease.Close(ctx); dropErr == nil && closeErr != nil {
+				dropErr = closeErr
+			}
+
+			if dropErr != nil {
+				return fmt.Errorf("postgres: %s: drop work database %s: %w", req.URL, name, dropErr)
 			}
 
 			return nil
@@ -88,105 +103,120 @@ func (p *WorkDatabaseProvider) Provide(ctx context.Context, req usecase.Database
 	}, nil
 }
 
-// create は、作業用の DB を作り、持ち主の印をコメントに付ける。印を付けられなければ作った DB を消す。
-func (p *WorkDatabaseProvider) create(ctx context.Context, conn *pgx.Conn, name string) error {
-	ident := pgx.Identifier{name}.Sanitize()
-
-	if _, err := conn.Exec(ctx, "CREATE DATABASE "+ident); err != nil {
-		return fmt.Errorf("create: %w", err)
+// create は、持ち主のいない残りを消してから、ロックを取って作業用の DB を作り、その名前を返す。
+// CREATE DATABASE は ctx が切れても最後まで走らせ、作り終えてから ctx を見る。切れていれば作った DB を消す。
+// 途中で止めると、サーバーでは作り終えたのに erv は知らない DB が残りうる。
+func create(ctx context.Context, lease *pgx.Conn) (string, error) {
+	if err := dropOrphans(ctx, lease); err != nil {
+		return "", err
 	}
 
-	// COMMENT は値を引数で受けないので、文字列のリテラルにする。持ち主のホスト名は引用符を含まない（domain で確かめる）。
-	if _, err := conn.Exec(ctx, "COMMENT ON DATABASE "+ident+" IS '"+OwnerMarker+p.owner.String()+"'"); err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-		defer cancel()
-
-		_, dropErr := conn.Exec(cleanupCtx, dropStatement(name))
-
-		return errors.Join(fmt.Errorf("comment: %w", err), dropErr)
+	name, err := lockNewName(ctx, lease)
+	if err != nil {
+		return "", err
 	}
 
-	return nil
+	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+
+	if _, err := lease.Exec(createCtx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
+		return "", fmt.Errorf("create: %w", err)
+	}
+
+	if ctx.Err() != nil {
+		_, dropErr := lease.Exec(createCtx, dropStatement(name, true))
+
+		return "", errors.Join(ctx.Err(), dropErr)
+	}
+
+	return name, nil
 }
 
-// dropOrphans は、erv の印のある作業用の DB のうち、同じホストで持ち主のプロセスがもういないものを消す。
-func (p *WorkDatabaseProvider) dropOrphans(ctx context.Context, conn *pgx.Conn) error {
-	rows, err := conn.Query(ctx,
-		`SELECT datname, shobj_description(oid, 'pg_database') FROM pg_database
-		 WHERE starts_with(datname, $1) AND starts_with(shobj_description(oid, 'pg_database'), $2)`,
-		NamePrefix, OwnerMarker)
+// lockNewName は、新しい名前を選び、その鍵の advisory lock を lease の接続で取る。ロックは接続が閉じるまで持つ。
+// 鍵が他と重なってロックを取れなければ、名前を選び直す。
+func lockNewName(ctx context.Context, lease *pgx.Conn) (string, error) {
+	for range maxNameTries {
+		name := NamePrefix + randomName()
+
+		var locked bool
+
+		err := lease.QueryRow(ctx, "SELECT pg_try_advisory_lock($1, $2)", lockClass, lockKey(name)).Scan(&locked)
+		if err != nil {
+			return "", fmt.Errorf("lock: %w", err)
+		}
+
+		if locked {
+			return name, nil
+		}
+	}
+
+	return "", ErrLockTaken
+}
+
+// dropOrphans は、作業用の DB の形の名前で、その鍵のロックを誰も持っていないもの（持ち主の接続が切れたもの）を消す。
+//
+// 先に DB の一覧を読み、後でロックを読む。持ち主はロックを取ってから DB を作るので、一覧に見えた DB の持ち主が
+// 生きていれば、後で読むロックの一覧に必ず入っている。逆の順で読むと、間に作られた DB を持ち主のいないものと見誤る。
+func dropOrphans(ctx context.Context, conn *pgx.Conn) error {
+	rows, err := conn.Query(ctx, "SELECT datname FROM pg_database WHERE starts_with(datname, $1)", NamePrefix)
 	if err != nil {
-		return fmt.Errorf("list: %w", err)
+		return fmt.Errorf("list work databases: %w", err)
 	}
 
-	type found struct {
-		name  string
-		owner domain.DatabaseOwner
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("list work databases: %w", err)
 	}
 
-	var orphans []found
+	rows, err = conn.Query(ctx, `SELECT objid::bigint FROM pg_locks
+		WHERE locktype = 'advisory' AND objsubid = 2 AND classid::bigint = $1`, lockClass)
+	if err != nil {
+		return fmt.Errorf("list locks: %w", err)
+	}
 
-	for rows.Next() {
-		var name, comment string
-		if err := rows.Scan(&name, &comment); err != nil {
-			return fmt.Errorf("list: %w", err)
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("list locks: %w", err)
+	}
+
+	held := make(map[int64]bool, len(keys))
+	for _, k := range keys {
+		held[k] = true
+	}
+
+	var errs []error
+
+	for _, name := range names {
+		if !workName.MatchString(name) || held[int64(lockKey(name))] {
+			continue
 		}
 
-		owner, err := domain.ParseDatabaseOwner(strings.TrimPrefix(comment, OwnerMarker))
-		if err == nil && p.owner.Reclaims(owner, p.alive) {
-			orphans = append(orphans, found{name: name, owner: owner})
+		// FORCE を付けないので、誰かがつないでいれば失敗する。
+		if _, err := conn.Exec(ctx, dropStatement(name, false)); err != nil {
+			errs = append(errs, fmt.Errorf("drop %s: %w", name, err))
 		}
-	}
-
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("list: %w", err)
-	}
-
-	errs := make([]error, 0, len(orphans))
-	for _, o := range orphans {
-		errs = append(errs, drop(ctx, conn, o.name, o.owner))
 	}
 
 	return errors.Join(errs...)
 }
 
-// drop は、名前の頭とコメントの持ち主の印が owner と合うときだけ DB を消す。無ければ何もしない。
-func drop(
-	ctx context.Context,
-	conn *pgx.Conn,
-	name string,
-	owner domain.DatabaseOwner,
-) error {
-	if !strings.HasPrefix(name, NamePrefix) {
-		return fmt.Errorf("%w: %s", ErrNotOwned, name)
+// dropStatement は、DB を消す SQL を返す。force なら、消す DB への接続が残っていても消す（WITH (FORCE)、PostgreSQL 13 から）。
+func dropStatement(name string, force bool) string {
+	stmt := "DROP DATABASE IF EXISTS " + pgx.Identifier{name}.Sanitize()
+	if force {
+		stmt += " WITH (FORCE)"
 	}
 
-	var comment *string
-
-	err := conn.QueryRow(ctx,
-		"SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1", name).Scan(&comment)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("read owner of %s: %w", name, err)
-	}
-
-	if comment == nil || *comment != OwnerMarker+owner.String() {
-		return fmt.Errorf("%w: %s", ErrNotOwned, name)
-	}
-
-	if _, err := conn.Exec(ctx, dropStatement(name)); err != nil {
-		return fmt.Errorf("drop %s: %w", name, err)
-	}
-
-	return nil
+	return stmt
 }
 
-// dropStatement は、DB を消す SQL を返す。消す DB への接続が残っていても消す（WITH (FORCE)、PostgreSQL 13 から）。
-func dropStatement(name string) string {
-	return "DROP DATABASE IF EXISTS " + pgx.Identifier{name}.Sanitize() + " WITH (FORCE)"
+// lockKey は、作業用の DB の名前から、advisory lock の 2 つ目の鍵を決める。pg_locks の objid（oid）と
+// そのまま比べられるよう、負でない int32 にする。
+func lockKey(name string) int32 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(name))
+
+	return int32(h.Sum32() & math.MaxInt32)
 }
 
 // connect は url につなぐ。pgx の誤りはパスワードを出さないが、念のため接続先は String（パスワードを除いたもの）で示す。
@@ -199,7 +229,7 @@ func connect(ctx context.Context, url domain.DatabaseURL) (*pgx.Conn, error) {
 	return conn, nil
 }
 
-// randomName は、作業用の DB の名前に使う、推測できない小文字の英数字を返す。
+// randomName は、作業用の DB の名前に使う、推測できない小文字の英数字（26 文字）を返す。
 func randomName() string {
 	return strings.ToLower(rand.Text())
 }
