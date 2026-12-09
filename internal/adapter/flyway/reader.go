@@ -24,6 +24,9 @@ var ErrNotDirectory = errors.New("migration: not a directory")
 // ErrUnreadable は、マイグレーションのフォルダの中のファイルやフォルダが読めないことを表す。
 var ErrUnreadable = errors.New("migration: cannot read")
 
+// ErrNotRegularFile は、.sql の名前のものが普通のファイルでない（FIFO など）ことを表す。
+var ErrNotRegularFile = errors.New("migration: not a regular file")
+
 // callbackEvents は、Flyway の SQL コールバックの名前（<イベント>.sql か <イベント>__<名前>.sql）に使うイベント。
 // Flyway の org.flywaydb.core.api.callback.Event の id と同じ（main 106acda1）。
 var callbackEvents = map[string]bool{
@@ -95,6 +98,7 @@ func NewReader() *Reader {
 //   - R__<名前>.sql（繰り返しのマイグレーション）は版を持たないので並びに入れない
 //   - Flyway のコールバック（afterMigrate.sql・beforeEachMigrate__<名前>.sql など）は版でないので並びに入れない
 //   - 「.」で始まる隠しファイル・隠しフォルダは読まない
+//   - 拡張子が .sql でも普通のファイルでないもの（FIFO など）は、開かずにそのファイルの誤りとして返す
 //
 // 形に合わない .sql のファイル、読めないファイルやフォルダ（切れたリンクも）、同じ版の重なりがあれば、
 // 全部を *domain.InvalidMigrationsError で返す。
@@ -205,7 +209,11 @@ func (s *scan) entry(ctx context.Context, path, name string) error {
 		s.unreadable(path, err)
 	case info.IsDir():
 		return s.dir(ctx, path)
-	case strings.EqualFold(filepath.Ext(name), ".sql"):
+	case !strings.EqualFold(filepath.Ext(name), ".sql"):
+	case !info.Mode().IsRegular():
+		// FIFO などは開くと止まることがあるので、開かずに誤りにする。
+		s.fail(path, ErrNotRegularFile)
+	default:
 		s.file(path, name)
 	}
 
