@@ -80,15 +80,7 @@ func TestReaderRead(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 
-			got := []string{}
-			for _, m := range ms.All() {
-				got = append(
-					got,
-					migrationLine(relPath(t, dir, m.File()), m.Version().String(), m.Name(), m.Description()),
-				)
-			}
-
-			if !slices.Equal(got, tt.want) {
+			if got := migrationLines(t, dir, ms); !slices.Equal(got, tt.want) {
 				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 			}
 		})
@@ -176,6 +168,68 @@ func TestReaderReadInvalid(t *testing.T) {
 	}
 }
 
+func TestReaderReadSymlink(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		files map[string]string
+		links map[string]string
+		want  []string
+	}{
+		{
+			name:  "フォルダへのリンクをたどる",
+			files: map[string]string{"m/V1__a.sql": "", "other/V2__b.sql": ""},
+			links: map[string]string{"m/linked": "../other"},
+			want:  []string{migrationLine("V1__a.sql", "1", "a", ""), migrationLine("linked/V2__b.sql", "2", "b", "")},
+		},
+		{
+			name:  "ファイルへのリンクを読む",
+			files: map[string]string{"other/V1__a.sql": "-- a\n"},
+			links: map[string]string{"m/V1__a.sql": "../other/V1__a.sql"},
+			want:  []string{migrationLine("V1__a.sql", "1", "a", "a")},
+		},
+		{
+			name:  "同じフォルダへのリンクは1回だけ読む",
+			files: map[string]string{"m/V1__a.sql": "", "other/V2__b.sql": ""},
+			links: map[string]string{"m/l1": "../other", "m/l2": "../other"},
+			want:  []string{migrationLine("V1__a.sql", "1", "a", ""), migrationLine("l1/V2__b.sql", "2", "b", "")},
+		},
+		{
+			name:  "上のフォルダへのリンクで回り続けない",
+			files: map[string]string{"m/sub/V1__a.sql": ""},
+			links: map[string]string{"m/sub/up": "..", "m/self": "."},
+			want:  []string{migrationLine("sub/V1__a.sql", "1", "a", "")},
+		},
+		{
+			name:  "隠しフォルダへのリンクは読まない",
+			files: map[string]string{"m/V1__a.sql": "", "other/V2__b.sql": ""},
+			links: map[string]string{"m/.linked": "../other"},
+			want:  []string{migrationLine("V1__a.sql", "1", "a", "")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := t.TempDir()
+			writeFilesIn(t, base, tt.files)
+			writeLinksIn(t, base, tt.links)
+
+			dir := filepath.Join(base, "m")
+
+			ms, err := NewReader().Read(t.Context(), dir)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if got := migrationLines(t, dir, ms); !slices.Equal(got, tt.want) {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
 func TestReaderReadRoot(t *testing.T) {
 	t.Parallel()
 
@@ -246,6 +300,20 @@ func TestReaderReadMissingDir(t *testing.T) {
 	}
 }
 
+func migrationLines(t *testing.T, dir string, ms domain.Migrations) []string {
+	t.Helper()
+
+	lines := []string{}
+	for _, m := range ms.All() {
+		lines = append(
+			lines,
+			migrationLine(relPath(t, dir, m.File()), m.Version().String(), m.Name(), m.Description()),
+		)
+	}
+
+	return lines
+}
+
 func migrationLine(file, version, name, description string) string {
 	return fmt.Sprintf("%s %s %s %q", file, version, name, description)
 }
@@ -287,6 +355,19 @@ func writeFilesIn(t *testing.T, dir string, files map[string]string) {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func writeLinksIn(t *testing.T, dir string, links map[string]string) {
+	t.Helper()
+
+	for link, target := range links {
+		path := filepath.Join(dir, filepath.FromSlash(link))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		symlink(t, filepath.FromSlash(target), path)
 	}
 }
 

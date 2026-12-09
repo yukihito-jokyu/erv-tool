@@ -37,7 +37,8 @@ func NewReader() *Reader {
 }
 
 // Read は dir の下を（フォルダの中のフォルダも）読み、V<版>__<名前>.sql を版の順に並べて返す。
-//   - dir がフォルダでなければ（シンボリックリンクはたどる）、migrations.dir の *domain.FieldError を返す
+//   - dir がフォルダでなければ、migrations.dir の *domain.FieldError を返す
+//   - シンボリックリンクはたどる。同じフォルダは、別のリンクから着いても1回だけ読む
 //   - 拡張子が .sql でないファイル（README など）は読まない。拡張子の大文字と小文字は区別しない
 //   - R__<名前>.sql（繰り返しのマイグレーション）は版を持たないので並びに入れない
 //   - 「.」で始まる隠しファイル・隠しフォルダは読まない
@@ -56,7 +57,7 @@ func (*Reader) Read(_ context.Context, dir string) (domain.Migrations, error) {
 		}
 	}
 
-	s := &scan{}
+	s := &scan{visited: map[string]bool{}}
 	if err = s.dir(dir); err != nil {
 		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
 	}
@@ -80,11 +81,23 @@ func (*Reader) Read(_ context.Context, dir string) (domain.Migrations, error) {
 
 // scan は、フォルダをたどって読めた版と誤りをためる。
 type scan struct {
-	ms   []domain.Migration
-	errs []*domain.MigrationFileError
+	visited map[string]bool
+	ms      []domain.Migration
+	errs    []*domain.MigrationFileError
 }
 
 func (s *scan) dir(path string) error {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("resolve dir: %w", err)
+	}
+
+	if s.visited[resolved] {
+		return nil
+	}
+
+	s.visited[resolved] = true
+
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		return fmt.Errorf("read dir: %w", err)
@@ -95,32 +108,39 @@ func (s *scan) dir(path string) error {
 			continue
 		}
 
-		child := filepath.Join(path, e.Name())
-
-		if e.IsDir() {
-			if err := s.dir(child); err != nil {
-				return err
-			}
-
-			continue
-		}
-
-		if !strings.EqualFold(filepath.Ext(e.Name()), ".sql") {
-			continue
-		}
-
-		m, ok, err := readMigration(child, e.Name())
-
-		var fe *domain.MigrationFileError
-
-		switch {
-		case errors.As(err, &fe):
-			s.errs = append(s.errs, fe)
-		case err != nil:
+		if err := s.entry(filepath.Join(path, e.Name()), e.Name()); err != nil {
 			return err
-		case ok:
-			s.ms = append(s.ms, m)
 		}
+	}
+
+	return nil
+}
+
+func (s *scan) entry(path, name string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat: %w", err)
+	}
+
+	if info.IsDir() {
+		return s.dir(path)
+	}
+
+	if !strings.EqualFold(filepath.Ext(name), ".sql") {
+		return nil
+	}
+
+	m, ok, err := readMigration(path, name)
+
+	var fe *domain.MigrationFileError
+
+	switch {
+	case errors.As(err, &fe):
+		s.errs = append(s.errs, fe)
+	case err != nil:
+		return err
+	case ok:
+		s.ms = append(s.ms, m)
 	}
 
 	return nil
