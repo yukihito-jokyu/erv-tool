@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -187,6 +188,18 @@ func TestReaderRead(t *testing.T) {
 					"1", h1, h1 + ":schema.sql, db/b.sql", "表を作る",
 					[]string{"CREATE TABLE a (id int);\n", "CREATE TABLE b (id int);\n"},
 				}}
+			},
+		},
+		{
+			name: "フォルダが .git の中（作業ツリーの外）なら、パスはリポジトリの一番上からの相対",
+			setup: func(r *testRepo) (string, []string, []version) {
+				r.write("db/a.sql", "CREATE TABLE a (id int);\n")
+
+				h1 := r.commit("表 a を作る")
+
+				return ".git", []string{"db"}, []version{
+					{"1", h1, h1 + ":db/a.sql", "表 a を作る", []string{"CREATE TABLE a (id int);\n"}},
+				}
 			},
 		},
 		{
@@ -384,6 +397,60 @@ func TestReaderReadDescription(t *testing.T) {
 			got := versions(ms)
 			if len(got) == 0 || got[len(got)-1].description != tt.want {
 				t.Errorf("versions = %q, want the last description %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestReaderReadPrecomposedPath は、git がパスの綴りを変えて当てても（macOS の core.precomposeUnicode）、
+// ファイルを、git が当てたパスに振り分けることを確かめる。git が綴りを変えるのは macOS だけなので、
+// ほかの OS と、設定を切った macOS では、git と同じく、NFD で書いたパスは履歴に無い。
+func TestReaderReadPrecomposedPath(t *testing.T) {
+	t.Parallel()
+
+	const (
+		nfc = "\u30ac"       // ガ（1 文字）
+		nfd = "\u30ab\u3099" // カと濁点（2 文字）
+	)
+
+	tests := []struct {
+		name       string
+		precompose string
+		paths      []string
+		// wantFile は、git が NFD のパスを NFC に直して当てるときの File の、短いハッシュの後ろ。
+		wantFile string
+	}{
+		{"NFD のフォルダと . の順", "true", []string{nfd, "."}, nfc + "/x.sql, a.sql, z.sql"},
+		{"NFD のフォルダだけ", "true", []string{nfd}, nfc + "/x.sql"},
+		{"NFD のファイル", "true", []string{"z.sql", nfd + "/x.sql", "."}, "z.sql, " + nfc + "/x.sql, a.sql"},
+		{"設定を切ると、NFD のパスは履歴に無い", "false", []string{nfd, "."}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newTestRepo(t)
+			r.git("config", "core.precomposeUnicode", tt.precompose)
+			r.write(nfc+"/x.sql", "CREATE TABLE x (id int);\n")
+			r.write("a.sql", "CREATE TABLE a (id int);\n")
+			r.write("z.sql", "CREATE TABLE z (id int);\n")
+
+			h1 := r.commit("表を作る")
+
+			ms, err := NewReader("git", nil).Read(t.Context(), source(r.dir, tt.paths))
+			if runtime.GOOS != "darwin" || tt.wantFile == "" {
+				i := slices.IndexFunc(tt.paths, func(p string) bool { return strings.HasPrefix(p, nfd) })
+				assertError(t, err, []error{ErrPathNotInHistory}, []string{domain.FieldMigrationsPath(i)}, nfd)
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if got := versions(ms); len(got) != 1 || got[0].file != h1+":"+tt.wantFile {
+				t.Errorf("versions = %q, want the file %q", got, h1+":"+tt.wantFile)
 			}
 		})
 	}

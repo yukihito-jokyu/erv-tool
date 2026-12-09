@@ -46,6 +46,9 @@ var (
 // catFileHeaderFields は、git cat-file --batch の、オブジェクトごとの見出しの行の欄の数（<オブジェクト> <type> <大きさ>）。
 const catFileHeaderFields = 3
 
+// checkAttrFields は、git check-attr -z が、パスごとに \0 で区切って出す欄の数（パス・属性・値）。
+const checkAttrFields = 3
+
 // revListFields は、git rev-list の --format で、コミットごとに \0 で区切って出す欄の数（短いハッシュ・親・メッセージ）。
 const revListFields = 3
 
@@ -97,12 +100,12 @@ func (r *Reader) Read(ctx context.Context, src usecase.MigrationSource) (domain.
 		return domain.Migrations{}, err
 	}
 
-	prefix, err := g.checkRepository(ctx)
+	prefix, gitDir, err := g.checkRepository(ctx)
 	if err != nil {
 		return domain.Migrations{}, err
 	}
 
-	specs, err := g.checkPaths(ctx, prefix, src.Paths)
+	specs, err := g.checkPaths(ctx, prefix, gitDir, src.Paths)
 	if err != nil {
 		return domain.Migrations{}, err
 	}
@@ -173,33 +176,36 @@ func (r *Reader) open(ctx context.Context, dir string) (*repo, error) {
 }
 
 // checkRepository は、フォルダが git のリポジトリの中にあり、浅い clone でないことを確かめ、
-// リポジトリの一番上からフォルダへのパス（「app/db/」の形。一番上や、作業ツリーの無いリポジトリでは空）を返す。
-func (g *repo) checkRepository(ctx context.Context) (string, error) {
-	out, err := g.run(ctx, nil, "rev-parse", "--is-shallow-repository", "--show-prefix")
+// リポジトリの一番上からフォルダへのパス（「app/db/」の形。一番上や、作業ツリーの無いリポジトリでは空）と、
+// git のフォルダ（.git など）の絶対パスを返す。
+func (g *repo) checkRepository(ctx context.Context) (string, string, error) {
+	out, err := g.run(ctx, nil, "rev-parse", "--is-shallow-repository", "--absolute-git-dir", "--show-prefix")
 	if errors.Is(err, ErrGit) {
-		return "", &domain.FieldError{
+		return "", "", &domain.FieldError{
 			Field: domain.FieldMigrationsDir,
 			Err:   fmt.Errorf("%s: %w: %w", g.dir, ErrNotGitRepository, err),
 		}
 	}
 
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	shallow, prefix, _ := strings.Cut(string(out), "\n")
+	shallow, rest, _ := strings.Cut(string(out), "\n")
 	if shallow == "true" {
-		return "", fmt.Errorf("%s: %w", g.dir, ErrShallowRepository)
+		return "", "", fmt.Errorf("%s: %w", g.dir, ErrShallowRepository)
 	}
 
-	return strings.TrimSuffix(prefix, "\n"), nil
+	gitDir, prefix, _ := strings.Cut(rest, "\n")
+
+	return strings.TrimSuffix(prefix, "\n"), gitDir, nil
 }
 
 // checkPaths は、どのパスもリポジトリの中を指し、そのパスを変えたコミットが HEAD の first-parent の履歴にあることを確かめる。
 // 1 つのパスの綴りの誤りで、そのパスのファイルが黙って抜けないよう、パスごとに確かめ、誤りを全部返す。
-// コミットが 1 つも無ければ、どのパスも誤り。prefix は、リポジトリの一番上からフォルダへのパス。
-// 誤りが無ければ、各パスを、リポジトリの一番上からのパス（repoPath）にして返す。
-func (g *repo) checkPaths(ctx context.Context, prefix string, paths []string) ([]string, error) {
+// コミットが 1 つも無ければ、どのパスも誤り。prefix は、リポジトリの一番上からフォルダへのパス。gitDir は git のフォルダ。
+// 誤りが無ければ、各パスを、リポジトリの一番上からのパス（repoPath）の、git が当てる綴りにして返す。
+func (g *repo) checkPaths(ctx context.Context, prefix, gitDir string, paths []string) ([]string, error) {
 	hasHead, err := g.hasHead(ctx)
 	if err != nil {
 		return nil, err
@@ -224,9 +230,9 @@ func (g *repo) checkPaths(ctx context.Context, prefix string, paths []string) ([
 		found := false
 
 		if hasHead {
-			out, err := g.run(ctx, nil, "rev-list", "--first-parent", "--max-count=1", "HEAD", "--", p)
-			if err != nil {
-				return nil, err
+			out, runErr := g.run(ctx, nil, "rev-list", "--first-parent", "--max-count=1", "HEAD", "--", p)
+			if runErr != nil {
+				return nil, runErr
 			}
 
 			found = len(bytes.TrimSpace(out)) > 0
@@ -244,7 +250,35 @@ func (g *repo) checkPaths(ctx context.Context, prefix string, paths []string) ([
 		return nil, &InvalidPathsError{Errors: errs}
 	}
 
-	return specs, nil
+	return g.matchedPaths(ctx, gitDir, specs)
+}
+
+// matchedPaths は、リポジトリの一番上からのパス specs を、git が pathspec として当てる綴りにして返す。
+// macOS で core.precomposeUnicode が真なら、git は引数のパスを NFC に直してから当てる。
+// ls-tree が出すパスとバイトで比べられるよう、直すのは git に任せる。git check-attr は、引数を同じく直し、
+// 直したパスを、属性（ここでは誰も使わない erv）と一緒にそのまま出す。
+// check-attr は作業ツリーが要り、フォルダが .git の中にあるときや、core.worktree が無いフォルダを指すときに落ちる。
+// そのため、git のフォルダ gitDir を作業ツリーとして渡す。パスは「..」で始まらないので、作業ツリーの外に出ない。
+func (g *repo) matchedPaths(ctx context.Context, gitDir string, specs []string) ([]string, error) {
+	args := append([]string{"--git-dir=" + gitDir, "--work-tree=" + gitDir, "check-attr", "-z", "erv", "--"}, specs...)
+
+	out, err := g.run(ctx, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	// 出力は、パスごとに「<パス>\0<属性>\0<値>\0」。
+	parts := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(parts) != len(specs)*checkAttrFields {
+		return nil, fmt.Errorf("%w: unexpected check-attr output %q", ErrGit, out)
+	}
+
+	matched := make([]string, len(specs))
+	for i := range matched {
+		matched[i] = parts[i*checkAttrFields]
+	}
+
+	return matched, nil
 }
 
 // repoPath は、フォルダからのパス p を、リポジトリの一番上からのパスにする（一番上は「.」）。
