@@ -1,0 +1,237 @@
+package flyway
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+func TestReaderRead(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		files map[string]string // dir からの相対パス → 中身
+		want  []string
+	}{
+		{name: "空のフォルダ", files: map[string]string{}, want: []string{}},
+		{
+			name: "版の数の順に並べ、説明を取る",
+			files: map[string]string{
+				"V1_0_10__add_b.sql":   "-- b を足す。\nCREATE TABLE b (id int);\n",
+				"V1_0_9__add_a.sql":    "-- a を足す。\n-- 2行目\nCREATE TABLE a (id int);\n",
+				"V1_1__no_comment.sql": "SELECT 1;\n",
+			},
+			want: []string{
+				migrationLine("V1_0_9__add_a.sql", "1.0.9", "add_a", "a を足す。\n2行目"),
+				migrationLine("V1_0_10__add_b.sql", "1.0.10", "add_b", "b を足す。"),
+				migrationLine("V1_1__no_comment.sql", "1.1", "no_comment", ""),
+			},
+		},
+		{
+			name: ".sql でないファイルは読まない",
+			files: map[string]string{
+				"V1__a.sql":     "-- a\n",
+				"README.md":     "# migrations\n",
+				"V2__b.sql.bak": "-- old\n",
+				"notes":         "x",
+			},
+			want: []string{migrationLine("V1__a.sql", "1", "a", "a")},
+		},
+		{
+			name:  "繰り返しの R__ は並びに入れない",
+			files: map[string]string{"V1__a.sql": "", "R__views.sql": "-- view\n"},
+			want:  []string{migrationLine("V1__a.sql", "1", "a", "")},
+		},
+		{
+			name:  "フォルダの中のフォルダも読む",
+			files: map[string]string{"V2__b.sql": "", "sub/V1__a.sql": ""},
+			want: []string{
+				migrationLine("sub/V1__a.sql", "1", "a", ""),
+				migrationLine("V2__b.sql", "2", "b", ""),
+			},
+		},
+		{
+			name:  "隠しファイルと隠しフォルダは読まない",
+			files: map[string]string{"V1__a.sql": "", ".V2__b.sql": "", ".git/V3__c.sql": "", ".hidden/x.sql": ""},
+			want:  []string{migrationLine("V1__a.sql", "1", "a", "")},
+		},
+		{
+			name:  "名前の中の __ は名前に入れる",
+			files: map[string]string{"V1__a__b.sql": ""},
+			want:  []string{migrationLine("V1__a__b.sql", "1", "a__b", "")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeFiles(t, tt.files)
+
+			ms, err := NewReader().Read(t.Context(), dir)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			got := []string{}
+			for _, m := range ms.All() {
+				got = append(
+					got,
+					migrationLine(relPath(t, dir, m.File()), m.Version().String(), m.Name(), m.Description()),
+				)
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
+func TestReaderReadInvalid(t *testing.T) {
+	t.Parallel()
+
+	const (
+		nameErr = ": migration: file name must be V<version>__<name>.sql or R__<name>.sql"
+		dupErr  = ": migration: version is duplicated"
+	)
+
+	tests := []struct {
+		name      string
+		files     map[string]string
+		wantErrs  []error
+		wantLines []string
+	}{
+		{
+			name: "形に合わない .sql",
+			files: map[string]string{
+				"V1__a.sql":     "",
+				"create.sql":    "",
+				"v2__lower.sql": "",
+				"V3__.sql":      "",
+				"V4_a.sql":      "",
+				"U1__undo.sql":  "",
+				"V5__upper.SQL": "",
+			},
+			wantErrs: []error{ErrFileName},
+			wantLines: []string{
+				"U1__undo.sql" + nameErr,
+				"V3__.sql" + nameErr,
+				"V4_a.sql" + nameErr,
+				"V5__upper.SQL" + nameErr,
+				"create.sql" + nameErr,
+				"v2__lower.sql" + nameErr,
+			},
+		},
+		{
+			name:     "版が数でない",
+			files:    map[string]string{"V1a__a.sql": "", "V__b.sql": ""},
+			wantErrs: []error{domain.ErrMigrationVersionInvalid},
+			wantLines: []string{
+				"V1a__a.sql: migration: version must be numbers separated by . or _",
+				"V__b.sql: migration: version must be numbers separated by . or _",
+			},
+		},
+		{
+			name:      "数として同じ版の重なり",
+			files:     map[string]string{"V1_0_1__a.sql": "", "V1.0.1__b.sql": ""},
+			wantErrs:  []error{domain.ErrMigrationVersionDuplicate},
+			wantLines: []string{"V1.0.1__b.sql, V1_0_1__a.sql" + dupErr},
+		},
+		{
+			name:     "形の誤りと重なりをまとめて返す",
+			files:    map[string]string{"V1__a.sql": "", "V01__b.sql": "", "bad.sql": "", "V2__c.sql": ""},
+			wantErrs: []error{ErrFileName, domain.ErrMigrationVersionDuplicate},
+			wantLines: []string{
+				"V01__b.sql, V1__a.sql" + dupErr,
+				"bad.sql" + nameErr,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeFiles(t, tt.files)
+
+			_, err := NewReader().Read(t.Context(), dir)
+			for _, want := range tt.wantErrs {
+				if !errors.Is(err, want) {
+					t.Errorf("err = %v, want %v", err, want)
+				}
+			}
+
+			got := relativeLines(t, dir, err)
+			if !slices.Equal(got, tt.wantLines) {
+				t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.wantLines, "\n"))
+			}
+		})
+	}
+}
+
+func TestReaderReadMissingDir(t *testing.T) {
+	t.Parallel()
+
+	_, err := NewReader().Read(t.Context(), filepath.Join(t.TempDir(), "none"))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("err = %v, want fs.ErrNotExist", err)
+	}
+}
+
+func migrationLine(file, version, name, description string) string {
+	return fmt.Sprintf("%s %s %s %q", file, version, name, description)
+}
+
+// relativeLines は、err の誤りの行から dir の部分を除いて返す。
+func relativeLines(t *testing.T, dir string, err error) []string {
+	t.Helper()
+
+	ie, ok := errors.AsType[*domain.InvalidMigrationsError](err)
+	if !ok {
+		t.Fatalf("err = %v, want *domain.InvalidMigrationsError", err)
+	}
+
+	lines := make([]string, 0, len(ie.Errors))
+	for _, line := range ie.DiagnosticLines() {
+		lines = append(lines, strings.ReplaceAll(line, dir+string(filepath.Separator), ""))
+	}
+
+	return lines
+}
+
+func writeFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return dir
+}
+
+func relPath(t *testing.T, dir, path string) string {
+	t.Helper()
+
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return filepath.ToSlash(rel)
+}

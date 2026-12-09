@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/cli"
+	"github.com/yukihito-jokyu/erv-tool/internal/adapter/flyway"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/settingfile"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/sitefs"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -29,7 +30,7 @@ func run() int {
 	v := resolveVersion(version)
 	logger.DebugContext(ctx, "erv start", "version", v)
 
-	build := usecase.NewBuildUsecase(settingfile.NewReader(), sitefs.NewWriter())
+	build := usecase.NewBuildUsecase(settingfile.NewReader(), flyway.NewReader(), sitefs.NewWriter())
 	code := cli.New(v, build, os.Stdout, os.Stderr).Run(ctx, os.Args[1:])
 
 	logger.DebugContext(ctx, "erv end", "exit_code", code)

@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	errRead  = errors.New("read failed")
-	errWrite = errors.New("write failed")
+	errRead           = errors.New("read failed")
+	errReadMigrations = errors.New("read migrations failed")
+	errWrite          = errors.New("write failed")
 )
 
 type fakeReader struct {
@@ -25,6 +26,18 @@ func (f *fakeReader) Read(_ context.Context, path string) (domain.BuildSetting, 
 	f.gotPaths = append(f.gotPaths, path)
 
 	return f.setting, f.err
+}
+
+type fakeMigrationReader struct {
+	migrations domain.Migrations
+	err        error
+	gotDirs    []string
+}
+
+func (f *fakeMigrationReader) Read(_ context.Context, dir string) (domain.Migrations, error) {
+	f.gotDirs = append(f.gotDirs, dir)
+
+	return f.migrations, f.err
 }
 
 type fakeWriter struct {
@@ -52,29 +65,45 @@ func TestBuildUsecaseBuild(t *testing.T) {
 		t.Fatalf("NewBuildSetting: %v", err)
 	}
 
+	migrations := newMigrations(t, "1", "2")
+
 	tests := []struct {
-		name           string
-		readErr        error
-		writeErr       error
-		want           usecase.BuildOutput
-		wantErr        error
-		wantWriteCalls []string
+		name               string
+		readErr            error
+		readMigrationsErr  error
+		writeErr           error
+		want               usecase.BuildOutput
+		wantErr            error
+		wantMigrationCalls []string
+		wantWriteCalls     []string
 	}{
 		{
-			name:           "設定を読んで書き出す",
-			want:           usecase.BuildOutput{OutputPath: "/repo/erv-site"},
-			wantWriteCalls: []string{"/repo/erv-site"},
+			name: "設定とマイグレーションを読んで書き出す",
+			want: usecase.BuildOutput{
+				MigrationsPath: "/repo/db/migration",
+				VersionCount:   2,
+				OutputPath:     "/repo/erv-site",
+			},
+			wantMigrationCalls: []string{"/repo/db/migration"},
+			wantWriteCalls:     []string{"/repo/erv-site"},
 		},
 		{
-			name:    "設定を読めないと書き出さない",
+			name:    "設定を読めないとマイグレーションを読まず書き出さない",
 			readErr: errRead,
 			wantErr: errRead,
 		},
 		{
-			name:           "書き出しの誤りを返す",
-			writeErr:       errWrite,
-			wantErr:        errWrite,
-			wantWriteCalls: []string{"/repo/erv-site"},
+			name:               "マイグレーションを読めないと書き出さない",
+			readMigrationsErr:  errReadMigrations,
+			wantErr:            errReadMigrations,
+			wantMigrationCalls: []string{"/repo/db/migration"},
+		},
+		{
+			name:               "書き出しの誤りを返す",
+			writeErr:           errWrite,
+			wantErr:            errWrite,
+			wantMigrationCalls: []string{"/repo/db/migration"},
+			wantWriteCalls:     []string{"/repo/erv-site"},
 		},
 	}
 	for _, tt := range tests {
@@ -82,8 +111,9 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			t.Parallel()
 
 			reader := &fakeReader{setting: setting, err: tt.readErr}
+			migrationReader := &fakeMigrationReader{migrations: migrations, err: tt.readMigrationsErr}
 			writer := &fakeWriter{err: tt.writeErr}
-			u := usecase.NewBuildUsecase(reader, writer)
+			u := usecase.NewBuildUsecase(reader, migrationReader, writer)
 
 			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "conf/erv.yaml"})
 			if !errors.Is(err, tt.wantErr) {
@@ -94,13 +124,38 @@ func TestBuildUsecaseBuild(t *testing.T) {
 				t.Errorf("output = %+v, want %+v", got, tt.want)
 			}
 
-			if !slices.Equal(reader.gotPaths, []string{"conf/erv.yaml"}) {
-				t.Errorf("read paths = %v, want [conf/erv.yaml]", reader.gotPaths)
-			}
-
-			if !slices.Equal(writer.gotPaths, tt.wantWriteCalls) {
-				t.Errorf("write paths = %v, want %v", writer.gotPaths, tt.wantWriteCalls)
-			}
+			assertCalls(t, "read paths", reader.gotPaths, []string{"conf/erv.yaml"})
+			assertCalls(t, "migration dirs", migrationReader.gotDirs, tt.wantMigrationCalls)
+			assertCalls(t, "write paths", writer.gotPaths, tt.wantWriteCalls)
 		})
+	}
+}
+
+func newMigrations(t *testing.T, versions ...string) domain.Migrations {
+	t.Helper()
+
+	ms := make([]domain.Migration, 0, len(versions))
+	for _, v := range versions {
+		m, err := domain.NewMigration(domain.MigrationParams{File: "V" + v + "__x.sql", Version: v})
+		if err != nil {
+			t.Fatalf("NewMigration: %v", err)
+		}
+
+		ms = append(ms, m)
+	}
+
+	migrations, err := domain.NewMigrations(ms)
+	if err != nil {
+		t.Fatalf("NewMigrations: %v", err)
+	}
+
+	return migrations
+}
+
+func assertCalls(t *testing.T, name string, got, want []string) {
+	t.Helper()
+
+	if !slices.Equal(got, want) {
+		t.Errorf("%s = %v, want %v", name, got, want)
 	}
 }
