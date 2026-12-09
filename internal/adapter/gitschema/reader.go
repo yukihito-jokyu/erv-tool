@@ -84,7 +84,7 @@ type commit struct {
 //     そのため、どこから動かしても src.Dir から見つかるリポジトリを読む
 //
 // git が無い、フォルダがリポジトリの中にない、浅い clone、パスがリポジトリの外を指す、パスを変えたコミットが無い、
-// のどれかなら誤りを返す。パスの誤りは、パスごとに全部返す。
+// のどれかなら誤りを返す。パスの誤りは、パスごとに全部 *InvalidPathsError で返す。
 // UTF-8 でないファイルがあれば、全部を *domain.InvalidMigrationsError で返す。
 func (r *Reader) Read(ctx context.Context, src usecase.MigrationSource) (domain.Migrations, error) {
 	if err := checkDir(src.Dir); err != nil {
@@ -204,7 +204,7 @@ func (g *repo) checkPaths(ctx context.Context, prefix string, paths []string) ([
 		return nil, err
 	}
 
-	var errs []error
+	var errs []*domain.FieldError
 
 	specs := make([]string, len(paths))
 
@@ -240,7 +240,7 @@ func (g *repo) checkPaths(ctx context.Context, prefix string, paths []string) ([
 	}
 
 	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+		return nil, &InvalidPathsError{Errors: errs}
 	}
 
 	return specs, nil
@@ -617,6 +617,36 @@ func gitErr(args []string, err error, stderr *bytes.Buffer) error {
 	}
 
 	return fmt.Errorf("git %s: %w", args[0], err)
+}
+
+// InvalidPathsError は、スキーマのパス（migrations.paths）の誤りを全部持つ。
+type InvalidPathsError struct {
+	Errors []*domain.FieldError
+}
+
+// Error は誤りを1行に1つずつ並べて返す。
+func (e *InvalidPathsError) Error() string {
+	return strings.Join(e.DiagnosticLines(), "\n")
+}
+
+// DiagnosticLines は誤りを1つずつ文字列にして返す。
+func (e *InvalidPathsError) DiagnosticLines() []string {
+	lines := make([]string, 0, len(e.Errors))
+	for _, fe := range e.Errors {
+		lines = append(lines, fe.Error())
+	}
+
+	return lines
+}
+
+// Unwrap は誤りを返す。errors.Is で ErrXxx を判定できる。
+func (e *InvalidPathsError) Unwrap() []error {
+	errs := make([]error, 0, len(e.Errors))
+	for _, fe := range e.Errors {
+		errs = append(errs, fe)
+	}
+
+	return errs
 }
 
 // gitError は、git の命令が 0 でない終了コードで終わったことを表す。

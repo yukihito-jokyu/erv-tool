@@ -625,6 +625,53 @@ func TestReaderReadError(t *testing.T) {
 	}
 }
 
+// TestReaderReadPathErrorLines は、パスの誤りを、CLI が 1 行に 1 つずつ同じ形で出せるよう、DiagnosticLines で返すことを確かめる。
+func TestReaderReadPathErrorLines(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		paths []string
+		want  []string
+	}{
+		{
+			name:  "誤りが 1 つ",
+			paths: []string{"schema.sql", "shcema.sql"},
+			want: []string{
+				"migrations.paths[1]: shcema.sql: migration: path is not in the first-parent history of HEAD",
+			},
+		},
+		{
+			name:  "誤りが 2 つ",
+			paths: []string{"schema.sql", "../..", "shcema.sql"},
+			want: []string{
+				"migrations.paths[1]: ../..: migration: path is outside the git repository",
+				"migrations.paths[2]: shcema.sql: migration: path is not in the first-parent history of HEAD",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newTestRepo(t)
+			r.write("schema.sql", "CREATE TABLE a (id int);\n")
+			r.commit("表 a を作る")
+
+			_, err := NewReader("git", nil).Read(t.Context(), source(r.dir, tt.paths))
+
+			var dl interface{ DiagnosticLines() []string }
+			if !errors.As(err, &dl) {
+				t.Fatalf("err = %v, want DiagnosticLines", err)
+			}
+
+			if got := dl.DiagnosticLines(); !slices.Equal(got, tt.want) {
+				t.Errorf("lines =\n%q\nwant\n%q", got, tt.want)
+			}
+		})
+	}
+}
+
 // mergeSchema は、枝で schema.sql を変え、main へ message で --no-ff のマージをする setup を返す。
 func mergeSchema(message string) func(r *testRepo) {
 	return func(r *testRepo) {
