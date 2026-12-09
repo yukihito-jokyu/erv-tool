@@ -82,6 +82,7 @@ var domainDescriptions = map[error]string{
 	domain.ErrUnsupportedMigrationFormat: "must be flyway, golang-migrate, goose, liquibase, prisma or declarative",
 	domain.ErrUnsupportedDialect:         "must be postgres or mysql",
 	domain.ErrDatabaseURLInvalid:         "must be a URL with a host and the scheme of database.dialect",
+	domain.ErrDatabaseURLNameInQuery:     "must name the database in the path, not in the dbname or database query",
 	domain.ErrSettingVersionInvalid:      "must be a tag of the official image (e.g. 18.7-alpine3.24)",
 	domain.ErrSettingVersionWithURL:      "is only used without database.url",
 }

@@ -27,11 +27,16 @@ type DatabaseURL struct {
 }
 
 // NewDatabaseURL は、dialect の scheme を持ち、ホストのある URL かを確かめて DatabaseURL を作る。
+// DB 名はパスでだけ受ける。問い合わせの dbname・database は、String に出ないうえ WithDatabase で替えられないので誤りにする。
 // url.Parse の誤りは元の文字列（パスワードを含む）を持つので、包まずに ErrDatabaseURLInvalid を返す。
 func NewDatabaseURL(dialect Dialect, raw string) (DatabaseURL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || !hasScheme(dialect, u.Scheme) {
 		return DatabaseURL{}, ErrDatabaseURLInvalid
+	}
+
+	if q := u.Query(); q.Has("dbname") || q.Has("database") {
+		return DatabaseURL{}, ErrDatabaseURLNameInQuery
 	}
 
 	return DatabaseURL{u: u}, nil

@@ -63,6 +63,18 @@ func TestNewDatabaseURL(t *testing.T) {
 			wantErr: domain.ErrDatabaseURLInvalid,
 		},
 		{name: "DB の種類が対応外", dialect: "oracle", raw: "oracle://localhost/app", wantErr: domain.ErrDatabaseURLInvalid},
+		{
+			name:    "問い合わせの dbname で DB を選ぶ",
+			dialect: domain.DialectPostgres,
+			raw:     "postgres://erv:" + password + "@localhost/app?dbname=prod",
+			wantErr: domain.ErrDatabaseURLNameInQuery,
+		},
+		{
+			name:    "問い合わせの database で DB を選ぶ",
+			dialect: domain.DialectPostgres,
+			raw:     "postgres://localhost/app?sslmode=disable&database=prod",
+			wantErr: domain.ErrDatabaseURLNameInQuery,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

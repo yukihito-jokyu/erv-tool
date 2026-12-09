@@ -23,6 +23,9 @@ var (
 
 	// ErrDatabaseURLInvalid は、接続先が DB の種類の scheme を持つ URL でないことを表す。
 	ErrDatabaseURLInvalid = errors.New("database url: must be a URL with the scheme of the dialect and a host")
+	// ErrDatabaseURLNameInQuery は、接続先の DB 名を問い合わせの dbname・database で選んでいることを表す。
+	// pgx はパスより問い合わせの DB 名を優先するので、作業用の DB の名前に替えた接続先が別の DB を指してしまう。
+	ErrDatabaseURLNameInQuery = errors.New("database url: the database name must be in the path, not in the query")
 	// ErrDatabaseOwnerHostInvalid は、持ち主のホスト名が空か、長すぎるか、使えない文字を含むことを表す。
 	ErrDatabaseOwnerHostInvalid = errors.New(
 		"database owner: host must be 1 to 253 characters without ':', quotes or spaces",

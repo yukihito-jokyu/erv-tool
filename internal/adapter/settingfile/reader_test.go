@@ -213,6 +213,16 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantErrs: []error{domain.ErrDatabaseURLInvalid, domain.ErrSettingVersionWithURL},
 		},
 		{
+			name: "接続先の DB 名を問い合わせで選ぶと、パスに書くよう返す",
+			yaml: "migrations:\n  dir: db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\n  url: postgres://erv:s3cret@localhost/app?dbname=prod\n" +
+				"output:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:6:8: database.url: must name the database in the path, not in the dbname or database query",
+			},
+			wantErrs: []error{domain.ErrDatabaseURLNameInQuery},
+		},
+		{
 			name: "版を数で書くと、元の書き方のまま引用符で囲むよう添える",
 			yaml: "migrations:\n  dir: db\n  format: flyway\n" +
 				"database:\n  dialect: postgres\n  version: 18.10\noutput:\n  dir: out\n",
