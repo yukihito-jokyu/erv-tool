@@ -120,6 +120,12 @@ func TestNewMigrationInvalid(t *testing.T) {
 			wantErr: domain.ErrMigrationVersionInvalid,
 			want:    "m/V1x__a.sql: migration: version must be numbers separated by . or _",
 		},
+		{
+			name:    "改行などの見えない文字を含むファイルの名前は引用符で囲む",
+			params:  domain.MigrationParams{File: "m/V1x\nV2__b.sql\u200b", Version: "1x", Name: "a"},
+			wantErr: domain.ErrMigrationVersionInvalid,
+			want:    `"m/V1x\nV2__b.sql\u200b": migration: version must be numbers separated by . or _`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

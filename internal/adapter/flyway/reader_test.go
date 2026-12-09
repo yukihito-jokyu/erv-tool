@@ -162,6 +162,12 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantLines: []string{"V1.0.1__b.sql, V1_0_1__a.sql" + dupErr},
 		},
 		{
+			name:      "ファイルの名前の改行で誤りの行が割れない",
+			files:     map[string]string{"V1a__x\nV2__looks_fine.sql": ""},
+			wantErrs:  []error{domain.ErrMigrationVersionInvalid},
+			wantLines: []string{`"V1a__x\nV2__looks_fine.sql": migration: version must be numbers separated by . or _`},
+		},
+		{
 			name:      "UTF-8 でないファイル",
 			files:     map[string]string{"V1__a.sql": "-- \x82\xa0\n", "V2__b.sql": "-- b\n"},
 			wantErrs:  []error{domain.ErrMigrationSQLNotUTF8},

@@ -217,9 +217,18 @@ type MigrationFileError struct {
 	Err   error
 }
 
-// Error はファイルと誤りを返す。
+// Error はファイルと誤りを返す。改行などの見えない文字を含むファイルの名前は、1行に収まるよう strconv.Quote で囲む。
 func (e *MigrationFileError) Error() string {
-	return strings.Join(e.Files, ", ") + ": " + e.Err.Error()
+	files := make([]string, 0, len(e.Files))
+	for _, f := range e.Files {
+		if strings.ContainsFunc(f, isInvisible) {
+			f = strconv.Quote(f)
+		}
+
+		files = append(files, f)
+	}
+
+	return strings.Join(files, ", ") + ": " + e.Err.Error()
 }
 
 // Unwrap は誤りの種類を返す。
