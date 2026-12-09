@@ -98,7 +98,7 @@ func NewReader() *Reader {
 //
 // 形に合わない .sql のファイル、読めないファイルやフォルダ（切れたリンクも）、同じ版の重なりがあれば、
 // 全部を *domain.InvalidMigrationsError で返す。
-func (*Reader) Read(_ context.Context, dir string) (domain.Migrations, error) {
+func (*Reader) Read(ctx context.Context, dir string) (domain.Migrations, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
@@ -112,7 +112,9 @@ func (*Reader) Read(_ context.Context, dir string) (domain.Migrations, error) {
 	}
 
 	s := &scan{visited: map[string]bool{}}
-	s.dir(dir)
+	if err = s.dir(ctx, dir); err != nil {
+		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
+	}
 
 	migrations, err := domain.NewMigrations(s.ms)
 
@@ -143,16 +145,21 @@ type scan struct {
 	errs    []*domain.MigrationFileError
 }
 
-func (s *scan) dir(path string) {
+// dir は path の中を読む。止めるよう ctx で求められたときだけ誤りを返す。読めないものは s.errs にためる。
+func (s *scan) dir(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled: %w", err)
+	}
+
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		s.unreadable(path, err)
 
-		return
+		return nil
 	}
 
 	if s.visited[resolved] {
-		return
+		return nil
 	}
 
 	s.visited[resolved] = true
@@ -161,27 +168,35 @@ func (s *scan) dir(path string) {
 	if err != nil {
 		s.unreadable(path, err)
 
-		return
+		return nil
 	}
 
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), ".") {
-			s.entry(filepath.Join(path, e.Name()), e.Name())
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+
+		if err := s.entry(ctx, filepath.Join(path, e.Name()), e.Name()); err != nil {
+			return err
 		}
 	}
+
+	return nil
 }
 
-func (s *scan) entry(path, name string) {
+func (s *scan) entry(ctx context.Context, path, name string) error {
 	info, err := os.Stat(path)
 
 	switch {
 	case err != nil:
 		s.unreadable(path, err)
 	case info.IsDir():
-		s.dir(path)
+		return s.dir(ctx, path)
 	case strings.EqualFold(filepath.Ext(name), ".sql"):
 		s.file(path, name)
 	}
+
+	return nil
 }
 
 func (s *scan) file(path, name string) {

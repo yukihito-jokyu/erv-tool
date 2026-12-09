@@ -1,6 +1,7 @@
 package flyway
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -360,6 +361,24 @@ func TestReaderReadRoot(t *testing.T) {
 				t.Errorf("Len() = %d, want %d", ms.Len(), tt.want)
 			}
 		})
+	}
+}
+
+func TestReaderReadCanceled(t *testing.T) {
+	t.Parallel()
+
+	dir := writeFiles(t, map[string]string{"V1__a.sql": "", "sub/V2__b.sql": ""})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	ms, err := NewReader().Read(ctx, dir)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+
+	if ms.Len() != 0 {
+		t.Errorf("Len() = %d, want 0", ms.Len())
 	}
 }
 
