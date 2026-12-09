@@ -177,7 +177,7 @@ func TestReaderReadInvalid(t *testing.T) {
 			yaml: "migrations.dir: db\nmigrations:\n  format: flyway\n" +
 				"database:\n  dialect: postgres\noutput:\n  dir: out\n",
 			wantLines: []string{
-				"erv.yaml:1:1: migrations.dir: unknown field",
+				"erv.yaml:1:1: \"migrations.dir\": unknown field",
 				"erv.yaml:2:1: migrations.dir: is required",
 			},
 			wantErrs: []error{ErrUnknownField, domain.ErrSettingValueRequired},
@@ -186,7 +186,7 @@ func TestReaderReadInvalid(t *testing.T) {
 			name: "直下の点で区切った項目名と、節が無いことによる必須の欠けが同じ場所に並ぶ",
 			yaml: "migrations.dir: db\ndatabase:\n  dialect: postgres\noutput:\n  dir: out\n",
 			wantLines: []string{
-				"erv.yaml:1:1: migrations.dir: unknown field",
+				"erv.yaml:1:1: \"migrations.dir\": unknown field",
 				"erv.yaml:1:1: migrations.dir: is required",
 				"erv.yaml:1:1: migrations.format: is required",
 			},
@@ -238,9 +238,31 @@ func TestReaderReadInvalid(t *testing.T) {
 			name: "引用符で囲んだ << は知らない項目として返す",
 			yaml: strings.Replace(validYAML, "  format: flyway\n", "  format: flyway\n  \"<<\": x\n", 1),
 			wantLines: []string{
-				"erv.yaml:4:3: migrations.<<: unknown field",
+				"erv.yaml:4:3: migrations.\"<<\": unknown field",
 			},
 			wantErrs: []error{ErrUnknownField},
+		},
+		{
+			name: "英数字・_・- 以外を含むキーは、引用符付きのエスケープした形で返す",
+			yaml: "a_b-1: x\nmigrations:\n  dir: db\n  format: flyway\n  \"\": y\n" +
+				"database:\n  dialect: postgres\n  \"a b\": v\noutput:\n  dir: out\n  \"a\\nb\": z\n  \"a\\tb\": w\n",
+			wantLines: []string{
+				"erv.yaml:1:1: a_b-1: unknown field",
+				"erv.yaml:5:3: migrations.\"\": unknown field",
+				"erv.yaml:8:3: database.\"a b\": unknown field",
+				"erv.yaml:11:3: output.\"a\\nb\": unknown field",
+				"erv.yaml:12:3: output.\"a\\tb\": unknown field",
+			},
+			wantErrs: []error{ErrUnknownField},
+		},
+		{
+			name: "重複した項目も、キーをエスケープした形で返す",
+			yaml: validYAML + "\"a\\rb\": x\n\"a\\rb\": y\n",
+			wantLines: []string{
+				"erv.yaml:9:1: \"a\\rb\": unknown field",
+				"erv.yaml:10:1: \"a\\rb\": duplicate field",
+			},
+			wantErrs: []error{ErrUnknownField, ErrDuplicateField},
 		},
 		{
 			name:      "行の無い構文の誤りは、説明に yaml: を重ねない",
@@ -339,6 +361,10 @@ func TestReaderReadInvalid(t *testing.T) {
 
 			if got := diagnosticLines(t, err, dir); !slices.Equal(got, tt.wantLines) {
 				t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.wantLines, "\n"))
+			}
+
+			if got := strings.Count(err.Error(), "\n"); got != len(tt.wantLines)-1 {
+				t.Errorf("newlines in Error() = %d, want %d", got, len(tt.wantLines)-1)
 			}
 
 			for _, want := range tt.wantErrs {

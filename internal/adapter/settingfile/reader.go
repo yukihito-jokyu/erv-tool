@@ -78,6 +78,8 @@ var domainDescriptions = map[error]string{
 
 var syntaxLine = regexp.MustCompile(`^yaml: line (\d+): (.*)$`)
 
+var plainKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
 // Diagnostic は設定ファイルの誤りの1つ。
 type Diagnostic struct {
 	Path   string
@@ -393,7 +395,13 @@ func keyError(k *yaml.Node) error {
 	}
 }
 
+// childField は、誤りに出す項目名を作る。英数字・_・- だけのキーはそのまま、
+// それ以外のキーは、本物の項目と見分けられて1行に収まるよう、引用符付きのエスケープした形にする。
 func childField(parent, key string) string {
+	if !plainKey.MatchString(key) {
+		key = strconv.Quote(key)
+	}
+
 	if parent == rootField {
 		return key
 	}
