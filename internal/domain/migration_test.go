@@ -178,6 +178,37 @@ func TestNewMigrations(t *testing.T) {
 	}
 }
 
+func TestNewMigrationsZeroValue(t *testing.T) {
+	t.Parallel()
+
+	valid, err := domain.NewMigration(domain.MigrationParams{File: "V1__a.sql", Version: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name string
+		ms   []domain.Migration
+	}{
+		{name: "ゼロ値だけ", ms: []domain.Migration{{}}},
+		{name: "正しい版に混ざったゼロ値", ms: []domain.Migration{valid, {}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := domain.NewMigrations(tt.ms)
+			if !errors.Is(err, domain.ErrMigrationFileRequired) {
+				t.Errorf("err = %v, want ErrMigrationFileRequired", err)
+			}
+
+			if got.Len() != 0 {
+				t.Errorf("Len() = %d, want 0", got.Len())
+			}
+		})
+	}
+}
+
 func TestNewMigrationsDuplicate(t *testing.T) {
 	t.Parallel()
 

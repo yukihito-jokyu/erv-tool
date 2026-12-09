@@ -116,8 +116,13 @@ func (*Reader) Read(_ context.Context, dir string) (domain.Migrations, error) {
 
 	migrations, err := domain.NewMigrations(s.ms)
 
-	if ie, ok := errors.AsType[*domain.InvalidMigrationsError](err); ok {
+	ie, ok := errors.AsType[*domain.InvalidMigrationsError](err)
+
+	switch {
+	case ok:
 		s.errs = append(s.errs, ie.Errors...)
+	case err != nil:
+		return domain.Migrations{}, fmt.Errorf("new migrations: %w", err)
 	}
 
 	if len(s.errs) > 0 {

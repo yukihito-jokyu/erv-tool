@@ -73,7 +73,8 @@ type Migration struct {
 	description string
 }
 
-// NewMigration は値を検証して Migration を作る。誤りは *MigrationFileError で返す。
+// NewMigration は値を検証して Migration を作る。
+// File が空なら ErrMigrationFileRequired を返す。版の誤りは、ファイルを付けた *MigrationFileError で返す。
 func NewMigration(p MigrationParams) (Migration, error) {
 	if p.File == "" {
 		return Migration{}, ErrMigrationFileRequired
@@ -113,8 +114,13 @@ type Migrations struct {
 }
 
 // NewMigrations は ms を版の順に並べる。
+// NewMigration で作っていない Migration（ゼロ値）があれば ErrMigrationFileRequired を返す。
 // 同じ版が2つ以上あれば、版ごとに *MigrationFileError を作り、*InvalidMigrationsError でまとめて返す。
 func NewMigrations(ms []Migration) (Migrations, error) {
+	if slices.ContainsFunc(ms, func(m Migration) bool { return m.file == "" }) {
+		return Migrations{}, ErrMigrationFileRequired
+	}
+
 	items := slices.Clone(ms)
 	slices.SortStableFunc(items, func(a, b Migration) int {
 		return cmp.Or(a.version.Compare(b.version), cmp.Compare(a.file, b.file))
