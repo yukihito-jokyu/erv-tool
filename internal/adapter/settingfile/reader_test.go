@@ -150,6 +150,36 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantErrs: []error{ErrNotMapping, ErrNotString, ErrDuplicateField},
 		},
 		{
+			name: "重複した項目は、1つ目の値の誤りと重複の誤りを両方返す",
+			yaml: "migrations:\n  dir: db\n  format: goose\n  format: flyway\n" +
+				"database:\n  dialect: postgres\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:3:11: migrations.format: must be flyway",
+				"erv.yaml:4:3: migrations.format: duplicate field",
+			},
+			wantErrs: []error{domain.ErrUnsupportedMigrationFormat, ErrDuplicateField},
+		},
+		{
+			name: "直下に点で区切った項目名を書くと、知らない項目と必須の欠けを両方返す",
+			yaml: "migrations.dir: db\nmigrations:\n  format: flyway\n" +
+				"database:\n  dialect: postgres\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:1:1: migrations.dir: unknown field",
+				"erv.yaml:2:1: migrations.dir: is required",
+			},
+			wantErrs: []error{ErrUnknownField, domain.ErrSettingValueRequired},
+		},
+		{
+			name: "直下の点で区切った項目名と、節が無いことによる必須の欠けが同じ場所に並ぶ",
+			yaml: "migrations.dir: db\ndatabase:\n  dialect: postgres\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:1:1: migrations.dir: unknown field",
+				"erv.yaml:1:1: migrations.dir: is required",
+				"erv.yaml:1:1: migrations.format: is required",
+			},
+			wantErrs: []error{ErrUnknownField, domain.ErrSettingValueRequired},
+		},
+		{
 			name:      "最上位が mapping でない",
 			yaml:      "- a\n",
 			wantLines: []string{"erv.yaml:1:1: (root): must be a mapping"},

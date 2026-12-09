@@ -150,7 +150,7 @@ type walker struct {
 	path        string
 	values      map[string]string
 	positions   map[string]position
-	reported    map[string]bool
+	typeErrored map[string]bool
 	diagnostics []Diagnostic
 }
 
@@ -161,10 +161,10 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 	}
 
 	w := &walker{
-		path:      path,
-		values:    map[string]string{},
-		positions: map[string]position{},
-		reported:  map[string]bool{},
+		path:        path,
+		values:      map[string]string{},
+		positions:   map[string]position{},
+		typeErrored: map[string]bool{},
 	}
 	w.walkRoot(doc)
 
@@ -176,7 +176,7 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 		DatabaseURL:      w.values[domain.FieldDatabaseURL],
 		OutputDir:        w.values[domain.FieldOutputDir],
 	})
-	w.addDomainErrors(err)
+	w.addDomainErrorsSkippingRequiredOnTypeError(err)
 
 	if len(w.diagnostics) > 0 {
 		slices.SortStableFunc(w.diagnostics, func(a, b Diagnostic) int {
@@ -241,7 +241,7 @@ func (w *walker) walkRoot(doc *yaml.Node) {
 		root = nil
 	case root.Kind != yaml.MappingNode:
 		w.add(position{line: root.Line, column: root.Column}, rootField, ErrNotMapping)
-		w.markReported(schema...)
+		w.markTypeErrored(schema...)
 
 		root = nil
 	}
@@ -283,7 +283,7 @@ func (w *walker) walkSection(s section, node *yaml.Node, parentPos position) {
 
 	if node.Kind != yaml.MappingNode {
 		w.add(position{line: node.Line, column: node.Column}, s.key, ErrNotMapping)
-		w.markReported(s)
+		w.markTypeErrored(s)
 
 		return
 	}
@@ -309,6 +309,8 @@ func (w *walker) walkLeaf(field string, k, v *yaml.Node) {
 		w.values[field] = v.Value
 	default:
 		w.add(position{line: v.Line, column: v.Column}, field, ErrNotString)
+
+		w.typeErrored[field] = true
 	}
 }
 
@@ -330,7 +332,7 @@ func (w *walker) eachPair(m *yaml.Node, prefix string, known func(key string, k,
 	}
 }
 
-func (w *walker) addDomainErrors(err error) {
+func (w *walker) addDomainErrorsSkippingRequiredOnTypeError(err error) {
 	if err == nil {
 		return
 	}
@@ -350,7 +352,7 @@ func (w *walker) addDomainErrors(err error) {
 			continue
 		}
 
-		if w.reported[fe.Field] {
+		if w.typeErrored[fe.Field] && errors.Is(fe.Err, domain.ErrSettingValueRequired) {
 			continue
 		}
 
@@ -358,16 +360,15 @@ func (w *walker) addDomainErrors(err error) {
 	}
 }
 
-func (w *walker) markReported(sections ...section) {
+func (w *walker) markTypeErrored(sections ...section) {
 	for _, s := range sections {
 		for _, l := range s.leaves {
-			w.reported[l.field] = true
+			w.typeErrored[l.field] = true
 		}
 	}
 }
 
 func (w *walker) add(pos position, field string, err error) {
-	w.reported[field] = true
 	w.diagnostics = append(w.diagnostics, Diagnostic{
 		Path:   w.path,
 		Line:   pos.line,
