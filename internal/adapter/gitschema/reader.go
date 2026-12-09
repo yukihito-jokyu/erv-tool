@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,7 +76,7 @@ type commit struct {
 // Read は、src.Dir のフォルダのある git のリポジトリで、HEAD の first-parent の履歴のうち、
 // src.Paths のどれかを変えたコミット（git rev-list --first-parent HEAD -- <パス>...）を、古い順に版にする。
 //   - 版は古い順に 1 から振った数。名前はコミットの短いハッシュ
-//   - 説明はコミットのメッセージの 1 行目（題）。題が「Merge pull request 」で始まるマージコミットで本文があれば、本文の 1 行目
+//   - 説明はコミットのメッセージの 1 行目（題）。GitHub・GitLab・Bitbucket の既定の形のマージコミットで本文があれば、本文の 1 行目
 //   - 流す文は、そのコミットの src.Paths の下の *.sql の中身を、ファイルごとに 1 つずつ（psql にファイルを 1 つずつ渡すのと同じ）。
 //     src.Paths の順に、同じパスの下は名前の順に並べる。2 つ目のパスにも当たるファイルは 1 回だけ入れる。各ファイルの先頭の BOM は除く
 //   - src.Paths は src.Dir からの相対パス。作業ツリーとインデックスは見ないので、コミットしていない変更は入らない
@@ -442,10 +443,21 @@ func newMigration(
 	return m, errs
 }
 
+// gitLabMergeSubject は、GitLab の既定のマージの題（Merge branch '<元>' into '<先>'）。
+// git merge の既定の題（Merge branch 'x' into y）は、先に引用符が無いので当たらない。
+var gitLabMergeSubject = regexp.MustCompile(`^Merge branch '.+' into '.+'$`)
+
+// bitbucketMergeSubject は、Bitbucket Cloud の既定のマージの題（Merged in <元> (pull request #<番号>)）。
+var bitbucketMergeSubject = regexp.MustCompile(`^Merged in \S+ \(pull request #\d+\)$`)
+
 // description は、親の数が parents のコミットのメッセージ message から、版の説明を取る。
-// メッセージの 1 行目（題）。ただし、マージコミット（親が 2 つ以上）で、題が「Merge pull request 」で始まり、本文があれば、
-// 本文の 1 行目にする（GitHub の PR のマージでは、本文の 1 行目が PR の題になる）。ほかのマージの本文は、
-// Co-Authored-By・Signed-off-by・git merge --log の一覧・衝突のファイルなどで、説明にならない。
+// メッセージの 1 行目（題）。ただし、マージコミット（親が 2 つ以上）で本文があり、題がホスティングの既定の形なら、
+// 本文の 1 行目にする。既定の形では、本文の 1 行目が PR（マージリクエスト）の題になる。
+//   - GitHub：題が「Merge pull request 」で始まる
+//   - GitLab：題が「Merge branch '<元>' into '<先>'」で、最後の段落が「See merge request 」で始まる
+//   - Bitbucket：題が「Merged in <元> (pull request #<番号>)」
+//
+// ほかのマージの本文は、Co-Authored-By・Signed-off-by・git merge --log の一覧・衝突のファイルなどで、説明にならない。
 // UTF-8 でないバイト（git がコミットの encoding から変えられなかったもの）は U+FFFD にする。
 func description(parents int, message string) string {
 	var paragraphs [][]string
@@ -470,13 +482,31 @@ func description(parents int, message string) string {
 
 	switch {
 	case len(paragraphs) == 0:
-	case parents > 1 && len(paragraphs) > 1 && strings.HasPrefix(paragraphs[0][0], "Merge pull request "):
+	case parents > 1 && hostedMerge(paragraphs):
 		desc = paragraphs[1][0]
 	default:
 		desc = paragraphs[0][0]
 	}
 
 	return strings.ToValidUTF8(desc, "�")
+}
+
+// hostedMerge は、段落に分けたメッセージ paragraphs（1 つ以上）が、本文のある、ホスティングの既定の形のマージのメッセージかを返す。
+func hostedMerge(paragraphs [][]string) bool {
+	subject, body := paragraphs[0][0], paragraphs[1:]
+	if len(body) == 0 {
+		return false
+	}
+
+	switch {
+	case strings.HasPrefix(subject, "Merge pull request "), bitbucketMergeSubject.MatchString(subject):
+		return true
+	case gitLabMergeSubject.MatchString(subject):
+		// GitLab は、本文の 1 行目（マージリクエストの題）の後に、See merge request の段落を置く。
+		return len(body) > 1 && strings.HasPrefix(body[len(body)-1][0], "See merge request ")
+	default:
+		return false
+	}
 }
 
 type blob struct {

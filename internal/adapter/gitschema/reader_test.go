@@ -271,6 +271,46 @@ func TestReaderReadDescription(t *testing.T) {
 			want: "Merge pull request #12 from me/b4",
 		},
 		{
+			name: "GitLab の既定のマージは、本文の 1 行目（マージリクエストの題）",
+			setup: mergeSchema(
+				"Merge branch 'feat-x' into 'main'\n\nAdd tags table\n\nCloses #3\n\nSee merge request grp/proj!3",
+			),
+			want: "Add tags table",
+		},
+		{
+			name:  "GitLab の題でも、最後の段落が See merge request でなければ題",
+			setup: mergeSchema("Merge branch 'feat-x' into 'main'\n\nCo-authored-by: a <a@example.invalid>"),
+			want:  "Merge branch 'feat-x' into 'main'",
+		},
+		{
+			name:  "本文が See merge request だけの GitLab のマージは題",
+			setup: mergeSchema("Merge branch 'feat-x' into 'main'\n\nSee merge request grp/proj!3"),
+			want:  "Merge branch 'feat-x' into 'main'",
+		},
+		{
+			name:  "git merge の Merge branch 'x' into y（y に引用符が無い）は題",
+			setup: mergeSchema("Merge branch 'feat-x' into main\n\n* feat-x:\n  work\n\nSee merge request grp/proj!3"),
+			want:  "Merge branch 'feat-x' into main",
+		},
+		{
+			name:  "Bitbucket の既定のマージは、本文の 1 行目（プルリクエストの題）",
+			setup: mergeSchema("Merged in feat-y (pull request #5)\n\nAdd notes table\n\nApproved-by: someone"),
+			want:  "Add notes table",
+		},
+		{
+			name:  "本文の無い Bitbucket のマージは題",
+			setup: mergeSchema("Merged in feat-y (pull request #5)"),
+			want:  "Merged in feat-y (pull request #5)",
+		},
+		{
+			name: "マージでないコミットは、題が Merged in で始まっても題",
+			setup: func(r *testRepo) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+				r.commit("Merged in feat-y (pull request #5)\n\nAdd notes table")
+			},
+			want: "Merged in feat-y (pull request #5)",
+		},
+		{
 			name:  "Co-Authored-By の付いたマージは題",
 			setup: mergeSchema("Merge branch 'b1'\n\nCo-Authored-By: Someone <s@example.invalid>"),
 			want:  "Merge branch 'b1'",
