@@ -25,6 +25,28 @@ func TestNewBuildSetting(t *testing.T) {
 			want:   []domain.FieldError{{Field: domain.FieldMigrationsDir, Err: domain.ErrSettingValueRequired}},
 		},
 		{
+			name:   "出力先が空白だけ",
+			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "  " },
+			want:   []domain.FieldError{{Field: domain.FieldOutputDir, Err: domain.ErrSettingValueRequired}},
+		},
+		{
+			name:   "マイグレーションのフォルダが改行だけ",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsDir = "\n" },
+			want:   []domain.FieldError{{Field: domain.FieldMigrationsDir, Err: domain.ErrSettingValueRequired}},
+		},
+		{
+			name:   "出力先が改行を含む",
+			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "a\nb" },
+			want:   []domain.FieldError{{Field: domain.FieldOutputDir, Err: domain.ErrSettingPathHasControlChar}},
+		},
+		{
+			name:   "マイグレーションのフォルダが制御文字を含む",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsDir = "db\tmigration" },
+			want: []domain.FieldError{
+				{Field: domain.FieldMigrationsDir, Err: domain.ErrSettingPathHasControlChar},
+			},
+		},
+		{
 			name:   "出力先が絶対パス",
 			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "/tmp/site" },
 			want:   []domain.FieldError{{Field: domain.FieldOutputDir, Err: domain.ErrSettingPathNotRelative}},

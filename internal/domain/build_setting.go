@@ -3,6 +3,8 @@ package domain
 import (
 	"errors"
 	"path/filepath"
+	"strings"
+	"unicode"
 )
 
 // 設定の項目名。誤りがどの項目にあるかを示すのに使う。
@@ -122,8 +124,10 @@ func (s BuildSetting) OutputPath() string {
 
 func validateRelativeDir(field, dir string) error {
 	switch {
-	case dir == "":
+	case strings.TrimSpace(dir) == "":
 		return &FieldError{Field: field, Err: ErrSettingValueRequired}
+	case strings.ContainsFunc(dir, unicode.IsControl):
+		return &FieldError{Field: field, Err: ErrSettingPathHasControlChar}
 	case filepath.IsAbs(dir):
 		return &FieldError{Field: field, Err: ErrSettingPathNotRelative}
 	default:

@@ -252,6 +252,16 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantErrs:  []error{ErrKeyNotString},
 		},
 		{
+			name: "空白だけのフォルダは必須の欠け、改行を含むフォルダは誤りにする",
+			yaml: "migrations:\n  dir: \"a\\nb\"\n  format: flyway\n" +
+				"database:\n  dialect: postgres\noutput:\n  dir: \"  \"\n",
+			wantLines: []string{
+				"erv.yaml:2:8: migrations.dir: must not contain control characters",
+				"erv.yaml:7:8: output.dir: is required",
+			},
+			wantErrs: []error{domain.ErrSettingPathHasControlChar, domain.ErrSettingValueRequired},
+		},
+		{
 			name:      "最上位が mapping でない",
 			yaml:      "- a\n",
 			wantLines: []string{"erv.yaml:1:1: (root): must be a mapping"},
