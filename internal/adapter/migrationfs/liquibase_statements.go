@@ -369,13 +369,15 @@ func quotedLen(s string) int {
 	return 0
 }
 
+// stringLen は、s の先頭の q で囲んだ文字列の長さを返す。閉じていなければ 0。
+// SimpleSqlGrammar の S_QUOTED_STRING と同じく、閉じる所の候補（「\'」の後と、引用符2つの1つ目を含めた引用符の後）の
+// うち、いちばん後ろの所までを文字列にする。JavaCC は、いちばん長く当たる字句を選ぶため。
 func stringLen(s string, q byte) int {
 	end := 0
 
 	for i := 1; i < len(s); i++ {
 		switch s[i] {
 		case '\\':
-			// Liquibase は「\'」でも文字列を閉じられる。閉じる引用符が後に無いときのため、覚えておく。
 			if i+1 < len(s) && s[i+1] == q {
 				end = i + len(`\'`)
 			}
@@ -383,13 +385,15 @@ func stringLen(s string, q byte) int {
 			i++
 
 		case q:
+			end = i + 1
+
 			if i+1 < len(s) && s[i+1] == q {
 				i++
 
 				continue
 			}
 
-			return i + 1
+			return end
 		}
 	}
 

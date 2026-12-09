@@ -215,6 +215,11 @@ func TestLiquibaseReaderReadStatements(t *testing.T) {
 			sql:  "CREATE TABLE before (id int);\n--changeset x:1\nSELECT 1;\n",
 			want: []string{"SELECT 1"},
 		},
+		{
+			name: "閉じない文字列の中に '' があれば、Liquibase と同じく、いちばん後ろで閉じられる所まで文字列にする",
+			sql:  "--changeset x:1\nSELECT ';''\n",
+			want: []string{"SELECT ';''"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
