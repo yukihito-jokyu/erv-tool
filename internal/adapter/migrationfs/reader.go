@@ -51,7 +51,6 @@ type fileName struct {
 	name    string
 }
 
-// fileVersion は、ファイルから読んだ1つの版。
 type fileVersion struct {
 	version     string
 	name        string
@@ -146,7 +145,6 @@ type scan struct {
 	errs    []*domain.MigrationFileError
 }
 
-// readFile は、読めたファイルと、その中の版。
 type readFile struct {
 	path     string
 	versions []fileVersion

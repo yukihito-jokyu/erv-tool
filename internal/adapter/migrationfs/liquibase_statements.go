@@ -42,11 +42,10 @@ func liquibaseStatements(sql string, strip, split bool, endDelimiter *string) ([
 
 // statementSplitter は、字句を1つずつ受け取り、Liquibase と同じく文に分ける。
 type statementSplitter struct {
-	split     bool
-	delimiter liquibaseDelimiter
-	stmts     []string
-	cur       strings.Builder
-	// prev は1つ前の字句で、無ければ nil。
+	split         bool
+	delimiter     liquibaseDelimiter
+	stmts         []string
+	cur           strings.Builder
 	prev          *string
 	prevDelimiter bool
 	// depth は、閉じていない BEGIN の数。

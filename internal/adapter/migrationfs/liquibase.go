@@ -121,9 +121,8 @@ func liquibaseRawVersion(sql string) ([]fileVersion, error) {
 // liquibaseParser は、Liquibase の AbstractFormattedChangeLogParser.parse（main 5fbc433）を写したもの。
 type liquibaseParser struct {
 	lines []string
-	// next は、次に読む行の添え字。
-	next int
-	cur  *liquibaseChangeset
+	next  int
+	cur   *liquibaseChangeset
 	// seen は、<作者>:<id> ごとの、changeset の行。
 	seen     map[string]int
 	versions []fileVersion
