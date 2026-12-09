@@ -1,0 +1,188 @@
+package domain_test
+
+import (
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+func TestNewBuildSetting(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		modify func(p *domain.BuildSettingParams)
+		want   []domain.FieldError
+	}{
+		{name: "正しい値", modify: func(*domain.BuildSettingParams) {}},
+		{name: "mysql", modify: func(p *domain.BuildSettingParams) { p.Dialect = "mysql" }},
+		{name: "接続先あり", modify: func(p *domain.BuildSettingParams) { p.DatabaseURL = "postgres://localhost/db" }},
+		{
+			name:   "マイグレーションのフォルダが空",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsDir = "" },
+			want:   []domain.FieldError{{Field: domain.FieldMigrationsDir, Err: domain.ErrSettingValueRequired}},
+		},
+		{
+			name:   "出力先が絶対パス",
+			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "/tmp/site" },
+			want:   []domain.FieldError{{Field: domain.FieldOutputDir, Err: domain.ErrSettingPathNotRelative}},
+		},
+		{
+			name:   "形式が対応外",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "goose" },
+			want: []domain.FieldError{
+				{Field: domain.FieldMigrationsFormat, Err: domain.ErrUnsupportedMigrationFormat},
+			},
+		},
+		{
+			name:   "形式が空",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "" },
+			want:   []domain.FieldError{{Field: domain.FieldMigrationsFormat, Err: domain.ErrSettingValueRequired}},
+		},
+		{
+			name:   "DB の種類が対応外",
+			modify: func(p *domain.BuildSettingParams) { p.Dialect = "oracle" },
+			want:   []domain.FieldError{{Field: domain.FieldDatabaseDialect, Err: domain.ErrUnsupportedDialect}},
+		},
+		{
+			name:   "誤りを全部返す",
+			modify: func(p *domain.BuildSettingParams) { *p = domain.BuildSettingParams{BaseDir: "/repo"} },
+			want: []domain.FieldError{
+				{Field: domain.FieldMigrationsDir, Err: domain.ErrSettingValueRequired},
+				{Field: domain.FieldMigrationsFormat, Err: domain.ErrSettingValueRequired},
+				{Field: domain.FieldDatabaseDialect, Err: domain.ErrSettingValueRequired},
+				{Field: domain.FieldOutputDir, Err: domain.ErrSettingValueRequired},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := validParams()
+			tt.modify(&p)
+
+			_, err := domain.NewBuildSetting(p)
+			if got := fieldErrors(t, err); !slices.Equal(got, tt.want) {
+				t.Errorf("errors = %v, want %v", got, tt.want)
+			}
+
+			for _, w := range tt.want {
+				if !errors.Is(err, w.Err) {
+					t.Errorf("errors.Is(err, %v) = false", w.Err)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildSettingAccessors(t *testing.T) {
+	t.Parallel()
+
+	type view struct {
+		MigrationsPath string
+		Format         domain.MigrationFormat
+		Dialect        domain.Dialect
+		DatabaseURL    string
+		UsesDocker     bool
+		OutputPath     string
+	}
+
+	tests := []struct {
+		name   string
+		modify func(p *domain.BuildSettingParams)
+		want   view
+	}{
+		{
+			name:   "接続先なし",
+			modify: func(*domain.BuildSettingParams) {},
+			want: view{
+				MigrationsPath: "/repo/db/migration",
+				Format:         domain.MigrationFormatFlyway,
+				Dialect:        domain.DialectPostgres,
+				UsesDocker:     true,
+				OutputPath:     "/repo/erv-site",
+			},
+		},
+		{
+			name: "接続先あり・mysql",
+			modify: func(p *domain.BuildSettingParams) {
+				p.Dialect = "mysql"
+				p.DatabaseURL = "mysql://localhost/db"
+			},
+			want: view{
+				MigrationsPath: "/repo/db/migration",
+				Format:         domain.MigrationFormatFlyway,
+				Dialect:        domain.DialectMySQL,
+				DatabaseURL:    "mysql://localhost/db",
+				UsesDocker:     false,
+				OutputPath:     "/repo/erv-site",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := validParams()
+			tt.modify(&p)
+
+			s, err := domain.NewBuildSetting(p)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			got := view{
+				MigrationsPath: s.MigrationsPath(),
+				Format:         s.MigrationsFormat(),
+				Dialect:        s.Dialect(),
+				DatabaseURL:    s.DatabaseURL(),
+				UsesDocker:     s.UsesDocker(),
+				OutputPath:     s.OutputPath(),
+			}
+			if got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func validParams() domain.BuildSettingParams {
+	return domain.BuildSettingParams{
+		BaseDir:          "/repo",
+		MigrationsDir:    "db/migration",
+		MigrationsFormat: "flyway",
+		Dialect:          "postgres",
+		DatabaseURL:      "",
+		OutputDir:        "erv-site",
+	}
+}
+
+// fieldErrors は err に含まれる *domain.FieldError を順に取り出す。err が nil なら nil を返す。
+func fieldErrors(t *testing.T, err error) []domain.FieldError {
+	t.Helper()
+
+	if err == nil {
+		return nil
+	}
+
+	var joined interface{ Unwrap() []error }
+	if !errors.As(err, &joined) {
+		t.Fatalf("err = %v, want joined errors", err)
+	}
+
+	var got []domain.FieldError
+
+	for _, e := range joined.Unwrap() {
+		var fe *domain.FieldError
+		if !errors.As(e, &fe) {
+			t.Fatalf("err = %v, want *domain.FieldError", e)
+		}
+
+		got = append(got, *fe)
+	}
+
+	return got
+}
