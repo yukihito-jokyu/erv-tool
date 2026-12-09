@@ -61,7 +61,6 @@ func TestReaderReadNotRegularFile(t *testing.T) {
 	}
 }
 
-// readWithin は dir を読み、limit を過ぎても終わらなければテストを落とす。
 func readWithin(t *testing.T, dir string, limit time.Duration) error {
 	t.Helper()
 

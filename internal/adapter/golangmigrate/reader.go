@@ -96,13 +96,11 @@ func (*Reader) Read(ctx context.Context, dir string) (domain.Migrations, error) 
 	return migrations, nil
 }
 
-// scan は、読めた版と誤りをためる。
 type scan struct {
 	ms   []domain.Migration
 	errs []*domain.MigrationFileError
 }
 
-// dir は、フォルダ path の直下を読む。止めるよう ctx で求められたときだけ誤りを返す。読めないものは s.errs にためる。
 func (s *scan) dir(ctx context.Context, path string) error {
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -136,7 +134,6 @@ func (s *scan) dir(ctx context.Context, path string) error {
 	return nil
 }
 
-// entry は、名前で読むものを決めてから、読むものだけを stat する。
 func (s *scan) entry(path, name string) {
 	fn, ok := parseFileName(name)
 
@@ -193,7 +190,7 @@ func (s *scan) file(path, version, name string) {
 	s.ms = append(s.ms, m)
 }
 
-// unreadable は、読めなかった理由を path の誤りとしてためる。理由に入っているパスは誤りの頭と重なるので除く。
+// 理由に入っているパスは誤りの頭と重なるので除く。
 func (s *scan) unreadable(path string, err error) {
 	s.fail(path, fmt.Errorf("%w: %w", ErrUnreadable, withoutPath(err)))
 }
@@ -208,7 +205,6 @@ func (s *scan) fail(path string, err error) {
 	s.errs = append(s.errs, &domain.MigrationFileError{Files: []string{path}, Err: err})
 }
 
-// withoutPath は、*fs.PathError ならパスを除いた理由だけを返す。
 func withoutPath(err error) error {
 	if pe, ok := errors.AsType[*fs.PathError](err); ok {
 		return pe.Err
@@ -217,7 +213,6 @@ func withoutPath(err error) error {
 	return err
 }
 
-// fileName は、golang-migrate の形に合うファイルの名前を分けたもの。
 type fileName struct {
 	version   string
 	name      string
@@ -225,7 +220,6 @@ type fileName struct {
 	ext       string
 }
 
-// parseFileName は name を golang-migrate の形で分ける。形に合わなければ ok は偽。
 func parseFileName(name string) (fileName, bool) {
 	m := fileNamePattern.FindStringSubmatch(name)
 	if len(m) != fileNamePattern.NumSubexp()+1 {

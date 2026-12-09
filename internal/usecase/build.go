@@ -60,7 +60,6 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 	}, nil
 }
 
-// readMigrations は、設定の形式に合う読み手でマイグレーションを読む。
 func (u *BuildUsecase) readMigrations(ctx context.Context, setting domain.BuildSetting) (domain.Migrations, error) {
 	var reader MigrationReader
 
