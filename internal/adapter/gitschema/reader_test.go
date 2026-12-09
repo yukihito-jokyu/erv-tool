@@ -538,6 +538,18 @@ func TestReaderReadError(t *testing.T) {
 			wantText:   "../..",
 		},
 		{
+			name: "git が出したファイルを、どのパスにも振り分けられなければ、黙って落とさず誤りにする",
+			setup: func(_ *testing.T, r *testRepo) (string, []string) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+				r.commit("表 a を作る")
+
+				// 設定は絶対パスを誤りにするので、ここでは読み手に直に渡す。
+				return r.dir, []string{filepath.Join(r.dir, "schema.sql")}
+			},
+			wantErrs: []error{ErrGit},
+			wantText: "schema.sql",
+		},
+		{
 			name: "コミットの無いリポジトリでは、どのパスも無い",
 			setup: func(_ *testing.T, r *testRepo) (string, []string) {
 				return r.dir, []string{"schema.sql"}

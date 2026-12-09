@@ -380,9 +380,12 @@ func (g *repo) schemaFiles(ctx context.Context, hash string, paths, specs []stri
 		i := slices.IndexFunc(specs, func(spec string) bool {
 			return spec == "." || name == spec || strings.HasPrefix(name, spec+"/")
 		})
-		if i >= 0 {
-			groups[i] = append(groups[i], schemaFile{path: name, blob: fields[2]})
+		if i < 0 {
+			// git と、repoPath のパスの読み方がずれている。ファイルを黙って落とさない。
+			return nil, fmt.Errorf("%w: ls-tree output %q matches none of %q", ErrGit, name, specs)
 		}
+
+		groups[i] = append(groups[i], schemaFile{path: name, blob: fields[2]})
 	}
 
 	return slices.Concat(groups...), nil
