@@ -488,7 +488,7 @@ var bitbucketMergeSubject = regexp.MustCompile(`^Merged in \S+ \(pull request #\
 // メッセージの 1 行目（題）。ただし、マージコミット（親が 2 つ以上）で本文があり、題がホスティングの既定の形なら、
 // 本文の 1 行目にする。既定の形では、本文の 1 行目が PR（マージリクエスト）の題になる。
 //   - GitHub：題が「Merge pull request 」で始まる
-//   - GitLab：題が「Merge branch '<元>' into '<先>'」で、最後の段落が「See merge request 」で始まる
+//   - GitLab：題が「Merge branch '<元>' into '<先>'」で、本文の 2 つ目以降の段落が「See merge request 」で始まる
 //   - Bitbucket：題が「Merged in <元> (pull request #<番号>)」
 //
 // ほかのマージの本文は、Co-Authored-By・Signed-off-by・git merge --log の一覧・衝突のファイルなどで、説明にならない。
@@ -536,8 +536,12 @@ func hostedMerge(paragraphs [][]string) bool {
 	case strings.HasPrefix(subject, "Merge pull request "), bitbucketMergeSubject.MatchString(subject):
 		return true
 	case gitLabMergeSubject.MatchString(subject):
-		// GitLab は、本文の 1 行目（マージリクエストの題）の後に、See merge request の段落を置く。
-		return len(body) > 1 && strings.HasPrefix(body[len(body)-1][0], "See merge request ")
+		// GitLab は、本文の 1 行目（マージリクエストの題）の後の段落に、See merge request を置く。
+		// その後に、Merged-by・Approved-by などの段落が続くこともある。
+		return slices.ContainsFunc(body[1:], func(p []string) bool {
+			return strings.HasPrefix(p[0], "See merge request ")
+		})
+
 	default:
 		return false
 	}

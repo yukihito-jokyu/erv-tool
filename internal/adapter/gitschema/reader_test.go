@@ -291,7 +291,16 @@ func TestReaderReadDescription(t *testing.T) {
 			want: "Add tags table",
 		},
 		{
-			name:  "GitLab の題でも、最後の段落が See merge request でなければ題",
+			name: "GitLab の既定のマージで、See merge request の後に Approved-by などの段落があっても、本文の 1 行目",
+			setup: mergeSchema(
+				"Merge branch 'feat-x' into 'main'\n\nAdd tags table\n\n" +
+					"See merge request https://gitlab.example.invalid/grp/proj/-/merge_requests/3\n\n" +
+					"Merged-by: a <a@example.invalid>\nApproved-by: a <a@example.invalid>",
+			),
+			want: "Add tags table",
+		},
+		{
+			name:  "GitLab の題でも、See merge request の段落が無ければ題",
 			setup: mergeSchema("Merge branch 'feat-x' into 'main'\n\nCo-authored-by: a <a@example.invalid>"),
 			want:  "Merge branch 'feat-x' into 'main'",
 		},
