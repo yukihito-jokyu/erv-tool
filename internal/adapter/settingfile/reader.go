@@ -71,7 +71,7 @@ var schema = []section{
 var domainDescriptions = map[error]string{
 	domain.ErrSettingValueRequired:       "is required",
 	domain.ErrSettingPathNotRelative:     "must be a path relative to the setting file",
-	domain.ErrSettingPathHasControlChar:  "must not contain control characters",
+	domain.ErrSettingPathHasControlChar:  "must not contain control or invisible characters",
 	domain.ErrUnsupportedMigrationFormat: "must be flyway",
 	domain.ErrUnsupportedDialect:         "must be postgres or mysql",
 }

@@ -47,6 +47,39 @@ func TestNewBuildSetting(t *testing.T) {
 			},
 		},
 		{
+			name:   "出力先が行の区切り（U+2028）を含む",
+			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "a\u2028b" },
+			want:   []domain.FieldError{{Field: domain.FieldOutputDir, Err: domain.ErrSettingPathHasControlChar}},
+		},
+		{
+			name:   "出力先が段落の区切り（U+2029）を含む",
+			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "a\u2029b" },
+			want:   []domain.FieldError{{Field: domain.FieldOutputDir, Err: domain.ErrSettingPathHasControlChar}},
+		},
+		{
+			name:   "マイグレーションのフォルダがゼロ幅空白を含む",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsDir = "db\u200bmigration" },
+			want: []domain.FieldError{
+				{Field: domain.FieldMigrationsDir, Err: domain.ErrSettingPathHasControlChar},
+			},
+		},
+		{
+			name:   "マイグレーションのフォルダがゼロ幅空白だけ",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsDir = "\u200b" },
+			want: []domain.FieldError{
+				{Field: domain.FieldMigrationsDir, Err: domain.ErrSettingPathHasControlChar},
+			},
+		},
+		{
+			name:   "出力先が行の区切りだけ",
+			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "\u2028" },
+			want:   []domain.FieldError{{Field: domain.FieldOutputDir, Err: domain.ErrSettingValueRequired}},
+		},
+		{
+			name:   "出力先が日本語を含む",
+			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "出力 先" },
+		},
+		{
 			name:   "出力先が絶対パス",
 			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "/tmp/site" },
 			want:   []domain.FieldError{{Field: domain.FieldOutputDir, Err: domain.ErrSettingPathNotRelative}},

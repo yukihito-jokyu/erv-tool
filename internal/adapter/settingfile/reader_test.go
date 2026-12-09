@@ -291,10 +291,20 @@ func TestReaderReadInvalid(t *testing.T) {
 			yaml: "migrations:\n  dir: \"a\\nb\"\n  format: flyway\n" +
 				"database:\n  dialect: postgres\noutput:\n  dir: \"  \"\n",
 			wantLines: []string{
-				"erv.yaml:2:8: migrations.dir: must not contain control characters",
+				"erv.yaml:2:8: migrations.dir: must not contain control or invisible characters",
 				"erv.yaml:7:8: output.dir: is required",
 			},
 			wantErrs: []error{domain.ErrSettingPathHasControlChar, domain.ErrSettingValueRequired},
+		},
+		{
+			name: "ゼロ幅空白や行の区切りを含むフォルダは誤りにする",
+			yaml: "migrations:\n  dir: \"db\\u200bm\"\n  format: flyway\n" +
+				"database:\n  dialect: postgres\noutput:\n  dir: \"a\\u2028b\"\n",
+			wantLines: []string{
+				"erv.yaml:2:8: migrations.dir: must not contain control or invisible characters",
+				"erv.yaml:7:8: output.dir: must not contain control or invisible characters",
+			},
+			wantErrs: []error{domain.ErrSettingPathHasControlChar},
 		},
 		{
 			name:      "最上位が mapping でない",

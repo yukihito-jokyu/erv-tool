@@ -126,13 +126,19 @@ func validateRelativeDir(field, dir string) error {
 	switch {
 	case strings.TrimSpace(dir) == "":
 		return &FieldError{Field: field, Err: ErrSettingValueRequired}
-	case strings.ContainsFunc(dir, unicode.IsControl):
+	case strings.ContainsFunc(dir, isInvisible):
 		return &FieldError{Field: field, Err: ErrSettingPathHasControlChar}
 	case filepath.IsAbs(dir):
 		return &FieldError{Field: field, Err: ErrSettingPathNotRelative}
 	default:
 		return nil
 	}
+}
+
+// isInvisible は、制御文字（Cc）・ゼロ幅空白などの書式文字（Cf）・行と段落の区切り（Zl・Zp）かを返す。
+// どれも画面では見えないか改行に見え、パスに入ると出力やフォルダの名前が読めなくなる。
+func isInvisible(r rune) bool {
+	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
 func validateMigrationFormat(format string) error {
