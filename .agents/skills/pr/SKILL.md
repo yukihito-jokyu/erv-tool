@@ -1,12 +1,12 @@
 ---
 name: pr
-description: 枝の作業から PR を作って出す。erv-mode の手順書の最後に呼ぶ。
+description: 枝の作業から PR を作って出す。
 disable-model-invocation: true
 ---
 
 # pr
 
-枝のコミットから PR を作り、develop へ出す。手順の全体は [opening-a-pr](../erv-mode/playbooks/opening-a-pr.md) に従う。PR の作成は erv-mode の任せる範囲のとおり、人に聞かずに進める。
+枝のコミットから PR を作り、develop へ出す。PR の作成は人に聞かずに進める。
 
 ## 決まり
 
@@ -20,7 +20,6 @@ disable-model-invocation: true
   5. `## 影響範囲`
   6. `## 確かめたこと`：コマンドと結果、実物で確かめたこと
 - 中身の無い見出しは消す。本文は40行以内にする
-- 画面を変えたときは、画面の証跡（赤枠と連番を描いた画像と、操作の動画）を `## 確かめたこと` に置く。撮り方と置き場所は [見直す](../erv-mode/playbooks/review.md) の「画面の画像と動画」に従う。証跡の行は40行に数えない
 - 長い証拠（ログ・長い表）は PR のコメントに置き、本文からそのコメントを参照する
 - 下書き（draft）にしない。出す先は develop
 
