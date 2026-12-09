@@ -102,6 +102,14 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantErrs: []error{domain.ErrSettingValueRequired},
 		},
 		{
+			name: "欠けた項目は、下の行にある親の項目の場所で返す",
+			yaml: "migrations:\n  dir: db\n  format: flyway\ndatabase:\n  url: \"\"\noutput:\n  dir: erv-site\n",
+			wantLines: []string{
+				"erv.yaml:4:1: database.dialect: is required",
+			},
+			wantErrs: []error{domain.ErrSettingValueRequired},
+		},
+		{
 			name: "null の値は項目名の場所で返す",
 			yaml: strings.Replace(validYAML, "dir: erv-site", "dir:", 1),
 			wantLines: []string{
