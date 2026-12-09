@@ -74,6 +74,7 @@ AI コーディングエージェント（Claude Code・Codex）向けの作業�
 
 ## スキル
 
+- 次の issue を選び、実装・セルフレビュー・develop への merge まで続けるときは [issue-flow](.agents/skills/issue-flow/SKILL.md)（`/issue-flow`）を使う
 - CI のワークフローを作る・直すときは gha-workflow、見直すときは gha-review を使う。直した後は `uv run --locked --script .gha/gha.py check` を通す
 - 日本語の文章を書く・直すときは japanese-writing を使う
 
