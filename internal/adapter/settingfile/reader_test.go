@@ -236,6 +236,22 @@ func TestReaderReadInvalid(t *testing.T) {
 			wantErrs:  []error{ErrSyntax},
 		},
 		{
+			name: "文字列でないキーは、親の項目名で返す",
+			yaml: "migrations:\n  dir: db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\n  [a]: x\n  1: y\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:6:3: database: keys must be strings",
+				"erv.yaml:7:3: database: keys must be strings",
+			},
+			wantErrs: []error{ErrKeyNotString},
+		},
+		{
+			name:      "直下の文字列でないキーは (root) で返す",
+			yaml:      validYAML + "1: x\n",
+			wantLines: []string{"erv.yaml:9:1: (root): keys must be strings"},
+			wantErrs:  []error{ErrKeyNotString},
+		},
+		{
 			name:      "最上位が mapping でない",
 			yaml:      "- a\n",
 			wantLines: []string{"erv.yaml:1:1: (root): must be a mapping"},

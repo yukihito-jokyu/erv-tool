@@ -38,6 +38,8 @@ var (
 	ErrAlias = errors.New("aliases are not allowed")
 	// ErrMergeKey は、マージキー（<<）を使っていることを表す。
 	ErrMergeKey = errors.New("merge keys are not allowed")
+	// ErrKeyNotString は、項目名が文字列でないことを表す。
+	ErrKeyNotString = errors.New("keys must be strings")
 )
 
 const rootField = "(root)"
@@ -358,6 +360,8 @@ func keyError(k *yaml.Node) error {
 		return ErrAlias
 	case k.ShortTag() == "!!merge":
 		return ErrMergeKey
+	case k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str":
+		return ErrKeyNotString
 	default:
 		return nil
 	}
