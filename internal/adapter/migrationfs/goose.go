@@ -329,17 +329,17 @@ func (p *gooseParser) flush() {
 	p.sqlLine = 0
 }
 
-// gooseSyntaxError は、goose の SQL マイグレーションの書き方の誤りと、その行。line が 0 なら行を示さない。
-type gooseSyntaxError struct {
+// syntaxError は、SQL マイグレーションの注釈の書き方の誤りと、その行。line が 0 なら行を示さない。
+type syntaxError struct {
 	line   int
 	reason string
 }
 
-func lineError(line int, format string, args ...any) *gooseSyntaxError {
-	return &gooseSyntaxError{line: line, reason: fmt.Sprintf(format, args...)}
+func lineError(line int, format string, args ...any) *syntaxError {
+	return &syntaxError{line: line, reason: fmt.Sprintf(format, args...)}
 }
 
-func (e *gooseSyntaxError) Error() string {
+func (e *syntaxError) Error() string {
 	if e.line == 0 {
 		return e.reason
 	}
@@ -372,7 +372,7 @@ var gooseAnnotations = []string{
 
 // gooseAnnotation は、注釈の行から注釈の名前を取る。goose の extractAnnotation と同じく、
 // 行頭の空白を断り、-- を全部と最初の +goose を除いた残りを、大文字と小文字を区別せずに当てる。
-func gooseAnnotation(line string) (string, *gooseSyntaxError) {
+func gooseAnnotation(line string) (string, *syntaxError) {
 	if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
 		return "", lineError(0, "annotation %q starts with a space", line)
 	}

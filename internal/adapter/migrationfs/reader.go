@@ -1,4 +1,4 @@
-// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate・goose）ごとの決まりで読む。
+// Package migrationfs は、マイグレーションのフォルダを、形式（Flyway・golang-migrate・goose・Liquibase）ごとの決まりで読む。
 package migrationfs
 
 import (
@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -41,6 +42,8 @@ type format struct {
 	parseName func(name string) (fn fileName, ok bool, err error)
 	// versions は、ファイルの中身から版を取る。1つのファイルが複数の版を持ってもよい。
 	versions func(fn fileName, sql string) ([]fileVersion, error)
+	// ordinal なら、版はファイルの名前から取らず、ファイルのパスの順とファイルの中の順に 1 から振る。
+	ordinal bool
 }
 
 type fileName struct {
@@ -113,7 +116,7 @@ func (r *Reader) Read(ctx context.Context, dir string) (domain.Migrations, error
 		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
 	}
 
-	migrations, err := domain.NewMigrations(s.ms)
+	migrations, err := domain.NewMigrations(s.migrations())
 
 	ie, ok := errors.AsType[*domain.InvalidMigrationsError](err)
 
@@ -139,8 +142,14 @@ func (r *Reader) Read(ctx context.Context, dir string) (domain.Migrations, error
 type scan struct {
 	format  format
 	visited []os.FileInfo
-	ms      []domain.Migration
+	files   []readFile
 	errs    []*domain.MigrationFileError
+}
+
+// readFile は、読めたファイルと、その中の版。
+type readFile struct {
+	path     string
+	versions []fileVersion
 }
 
 // dir は、info を os.Stat で得たフォルダ path の中を読む。止めるよう ctx で求められたときだけ誤りを返す。
@@ -247,22 +256,46 @@ func (s *scan) file(path, name string) {
 		return
 	}
 
-	for _, v := range versions {
-		m, err := domain.NewMigration(domain.MigrationParams{
-			File:        path,
-			Version:     v.version,
-			Name:        v.name,
-			Description: v.description,
-			Statements:  v.statements,
-		})
-		if err != nil {
-			s.fail(path, err)
+	s.files = append(s.files, readFile{path: path, versions: versions})
+}
 
-			return
-		}
-
-		s.ms = append(s.ms, m)
+// migrations は、読めたファイルの版から Migration を作る。版の誤りは、ファイルごとに1つ s.errs にためる。
+func (s *scan) migrations() []domain.Migration {
+	if s.format.ordinal {
+		slices.SortStableFunc(s.files, func(a, b readFile) int { return strings.Compare(a.path, b.path) })
 	}
+
+	var ms []domain.Migration
+
+	n := 0
+
+	for _, f := range s.files {
+		for _, v := range f.versions {
+			n++
+
+			version := v.version
+			if s.format.ordinal {
+				version = strconv.Itoa(n)
+			}
+
+			m, err := domain.NewMigration(domain.MigrationParams{
+				File:        f.path,
+				Version:     version,
+				Name:        v.name,
+				Description: v.description,
+				Statements:  v.statements,
+			})
+			if err != nil {
+				s.fail(f.path, err)
+
+				break
+			}
+
+			ms = append(ms, m)
+		}
+	}
+
+	return ms
 }
 
 // unreadable は、読めなかった理由を path の誤りとしてためる。理由に入っているパスは誤りの頭と重なるので除く。
