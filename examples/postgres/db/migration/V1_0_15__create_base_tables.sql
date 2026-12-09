@@ -28,7 +28,7 @@ COMMENT ON TABLE contacts IS '取引先の担当者';
 
 CREATE TABLE orders (
     id bigint PRIMARY KEY,
-    customer_id bigint NOT NULL,
+    customer_id bigint NOT NULL CONSTRAINT fk_orders_customer_id REFERENCES customers (id),
     status text NOT NULL,
     amount integer NOT NULL,
     billing_ref text,
@@ -72,6 +72,9 @@ CREATE TABLE categories (
     sort_order integer NOT NULL
 );
 COMMENT ON TABLE categories IS '商品の分類';
+
+ALTER TABLE products ADD CONSTRAINT fk_products_category_id
+    FOREIGN KEY (category_id) REFERENCES categories (id);
 
 CREATE TABLE tmp_imports (
     id bigint PRIMARY KEY,
