@@ -109,19 +109,18 @@ func gooseDescriptionSQL(sql string) string {
 	return b.String()
 }
 
-// gooseState は、goose のファイルのどこを読んでいるか。
-type gooseState int
+// gooseSection は、goose のファイルのどの部分を読んでいるか。
+type gooseSection int
 
 const (
-	gooseStart gooseState = iota // -- +goose Up の前
+	gooseStart gooseSection = iota // -- +goose Up の前
 	gooseUp
-	gooseUpBlock // Up の StatementBegin〜StatementEnd の中
 	gooseDown
-	gooseDownBlock // Down の StatementBegin〜StatementEnd の中
 )
 
 // gooseUpStatements は、goose の SQL マイグレーションの Up の文を、流す順に返す。
-// goose の sqlparser.ParseSQLMigration（main c2c0d0c）を、向きを Up に決めて写したもの。
+// goose の sqlparser.ParseSQLMigration（main c2c0d0c）を写したもの。goose は Up と Down の両方を解くので、
+// Down の部分も Up と同じ規則で確かめる。Down の文は持たない。
 //   - 文は、行の末尾の「;」（行の中の -- の前で最後の語が「;」で終わる）で区切る
 //   - StatementBegin〜StatementEnd の間は「;」で区切らず、1つの文にする（関数の本体など）
 //   - 文の前のコメントとまったく空の行は文に入れない。空白だけの行と、文の途中のコメントは文に入れる
@@ -161,15 +160,16 @@ func gooseLines(sql string) []string {
 	return lines
 }
 
+// gooseParser は、Up と Down を同じ処理で読む。違うのは、閉じた文を stmts に入れるのが Up だけという点。
 type gooseParser struct {
-	state gooseState
-	// buf は、まだ「;」や StatementEnd で閉じていない Up の文。
+	section gooseSection
+	// blockLine は、開いている StatementBegin の行。開いていなければ 0。
+	blockLine int
+	// buf は、まだ「;」や StatementEnd で閉じていない文。
 	buf strings.Builder
 	// bufLine は、buf の中で、空白だけでない最初の行。まだ無ければ 0。
 	bufLine int
-	// blockLine は、開いている StatementBegin の行。
-	blockLine int
-	stmts     []string
+	stmts   []string
 }
 
 func (p *gooseParser) line(n int, line string) error {
@@ -189,17 +189,12 @@ func (p *gooseParser) line(n int, line string) error {
 		return nil
 	}
 
-	switch p.state {
-	case gooseStart:
+	if p.section == gooseStart {
 		if strings.TrimSpace(line) == "" {
 			return nil
 		}
 
 		return lineError(n, "SQL comes before -- +goose Up")
-
-	case gooseDown, gooseDownBlock:
-		return nil
-	case gooseUp, gooseUpBlock:
 	}
 
 	if p.bufLine == 0 && strings.TrimSpace(line) != "" {
@@ -209,7 +204,7 @@ func (p *gooseParser) line(n int, line string) error {
 	p.buf.WriteString(line)
 	p.buf.WriteByte('\n')
 
-	if p.state == gooseUp && endsWithSemicolon(line) {
+	if p.blockLine == 0 && endsWithSemicolon(line) {
 		p.flush()
 	}
 
@@ -232,45 +227,42 @@ func (p *gooseParser) annotation(n int, a string) error {
 }
 
 func (p *gooseParser) up(n int) error {
-	if p.state != gooseStart {
+	if p.section != gooseStart {
 		return lineError(n, "-- +goose Up appears twice")
 	}
 
-	p.state = gooseUp
+	p.section = gooseUp
 
 	return nil
 }
 
 func (p *gooseParser) down(n int) error {
-	switch p.state {
-	case gooseUp:
-		if err := p.unfinished(); err != nil {
-			return err
-		}
-
-		p.state = gooseDown
-
-		return nil
-
-	case gooseStart:
+	switch {
+	case p.section == gooseStart:
 		return lineError(n, "-- +goose Down comes before -- +goose Up")
-	case gooseUpBlock:
+	case p.section == gooseDown:
+		return lineError(n, "-- +goose Down appears twice")
+	case p.blockLine != 0:
 		return lineError(n, "-- +goose StatementEnd is missing for line %d", p.blockLine)
-	case gooseDown, gooseDownBlock:
 	}
 
-	return lineError(n, "-- +goose Down appears twice")
+	if err := p.unfinished(); err != nil {
+		return err
+	}
+
+	// goose の Down の向きの解析では、Up の行は buf に残らない。空白だけの行を Down の文に持ち込まない。
+	p.flush()
+
+	p.section = gooseDown
+
+	return nil
 }
 
 func (p *gooseParser) statementBegin(n int) error {
-	switch p.state {
-	case gooseUp:
-		p.state = gooseUpBlock
-	case gooseDown:
-		p.state = gooseDownBlock
-	case gooseStart:
+	switch {
+	case p.section == gooseStart:
 		return lineError(n, "-- +goose StatementBegin comes before -- +goose Up")
-	case gooseUpBlock, gooseDownBlock:
+	case p.blockLine != 0:
 		return lineError(n, "-- +goose StatementEnd is missing for line %d", p.blockLine)
 	}
 
@@ -280,34 +272,29 @@ func (p *gooseParser) statementBegin(n int) error {
 }
 
 func (p *gooseParser) statementEnd(n int) error {
-	switch p.state {
-	case gooseUpBlock:
-		p.flush()
-
-		p.state = gooseUp
-
-	case gooseDownBlock:
-		p.state = gooseDown
-	case gooseStart, gooseUp, gooseDown:
+	if p.blockLine == 0 {
 		return lineError(n, "-- +goose StatementEnd has no StatementBegin")
 	}
+
+	p.flush()
+
+	p.blockLine = 0
 
 	return nil
 }
 
 func (p *gooseParser) end() error {
-	switch p.state {
-	case gooseStart:
+	switch {
+	case p.section == gooseStart:
 		return lineError(0, "-- +goose Up is missing")
-	case gooseUpBlock, gooseDownBlock:
+	case p.blockLine != 0:
 		return lineError(0, "-- +goose StatementEnd is missing for line %d", p.blockLine)
-	case gooseUp, gooseDown:
 	}
 
 	return p.unfinished()
 }
 
-// unfinished は、「;」で閉じていない Up の文があれば誤りを返す。
+// unfinished は、「;」で閉じていない文があれば誤りを返す。
 func (p *gooseParser) unfinished() error {
 	if strings.TrimSpace(p.buf.String()) != "" {
 		return lineError(p.bufLine, "statement does not end with ;")
@@ -316,8 +303,9 @@ func (p *gooseParser) unfinished() error {
 	return nil
 }
 
+// flush は buf の文を閉じる。Up の文だけを stmts に入れる。
 func (p *gooseParser) flush() {
-	if s := strings.TrimSpace(p.buf.String()); s != "" {
+	if s := strings.TrimSpace(p.buf.String()); s != "" && p.section == gooseUp {
 		p.stmts = append(p.stmts, s)
 	}
 

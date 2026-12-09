@@ -164,7 +164,7 @@ func TestGooseReaderReadStatements(t *testing.T) {
 		},
 		{
 			name: "文の前の空白だけの行は文に入れても、文の前後の空白は除く",
-			sql:  "-- +goose Up\n  \nSELECT 1;\n\t\n-- +goose Down\n  \n",
+			sql:  "-- +goose Up\n  \nSELECT 1;\n\t\n-- +goose Down\n-- Up の空白だけの行は Down の文に入れない\n  \n",
 			want: []string{"SELECT 1;"},
 		},
 		{
@@ -291,6 +291,10 @@ func TestGooseReaderReadInvalid(t *testing.T) {
 				"16_begin_first.sql":   "-- +goose StatementBegin\n",
 				"17_comment.sql":       "-- +goose Up\n-- see +goose docs\n",
 				"18_blank_comment.sql": "-- +goose Up\n  \n-- コメントだけ\n",
+				"19_down_no_semi.sql":  "-- +goose Up\nSELECT 1;\n-- +goose Down\nSELECT\n 2\n",
+				"20_down_after_end.sql": "-- +goose Up\n-- +goose Down\n-- +goose StatementBegin\nSELECT 1;\n" +
+					"-- +goose StatementEnd\nSELECT 2\n",
+				"21_down_no_end.sql": "-- +goose Up\n-- +goose Down\n-- +goose StatementBegin\nSELECT 1;\n",
 			},
 			wantErrs: []error{ErrGooseSQL},
 			wantLines: []string{
@@ -312,6 +316,9 @@ func TestGooseReaderReadInvalid(t *testing.T) {
 				"16_begin_first.sql" + sqlErr + "line 1: -- +goose StatementBegin comes before -- +goose Up",
 				"17_comment.sql" + sqlErr + `line 2: unknown annotation "-- see +goose docs"`,
 				"18_blank_comment.sql" + sqlErr + "line 3: statement does not end with ;",
+				"19_down_no_semi.sql" + sqlErr + "line 4: statement does not end with ;",
+				"20_down_after_end.sql" + sqlErr + "line 6: statement does not end with ;",
+				"21_down_no_end.sql" + sqlErr + "-- +goose StatementEnd is missing for line 3",
 			},
 		},
 	}
