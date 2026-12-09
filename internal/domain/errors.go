@@ -15,6 +15,22 @@ var (
 	ErrSettingPathsNotDeclarative = errors.New("build setting: paths are only for the declarative format")
 	// ErrUnsupportedDialect は、DB の種類が対応していないことを表す。
 	ErrUnsupportedDialect = errors.New("build setting: unsupported dialect")
+	// ErrSettingVersionInvalid は、DB の版が Docker のイメージの tag の形でないことを表す。
+	ErrSettingVersionInvalid = errors.New("build setting: version must be an image tag")
+	// ErrSettingVersionWithURL は、接続先（database.url）と版（database.version）を両方書いたことを表す。
+	// 版は Docker で立てるときにだけ使う。
+	ErrSettingVersionWithURL = errors.New("build setting: version is only used without url")
+
+	// ErrDatabaseURLInvalid は、接続先が DB の種類の scheme を持つ URL でないことを表す。
+	ErrDatabaseURLInvalid = errors.New("database url: must be a URL with the scheme of the dialect and a host")
+	// ErrDatabaseOwnerHostInvalid は、持ち主のホスト名が空か、長すぎるか、使えない文字を含むことを表す。
+	ErrDatabaseOwnerHostInvalid = errors.New(
+		"database owner: host must be 1 to 253 characters without ':', quotes or spaces",
+	)
+	// ErrDatabaseOwnerPIDOutOfRange は、持ち主のプロセス番号が 1 から 2147483647 の外にあることを表す。
+	ErrDatabaseOwnerPIDOutOfRange = errors.New("database owner: pid must be between 1 and 2147483647")
+	// ErrDatabaseOwnerInvalid は、持ち主が「<ホスト名>:<プロセス番号>」の形でないことを表す。
+	ErrDatabaseOwnerInvalid = errors.New("database owner: must be <host>:<pid>")
 
 	// ErrMigrationFileRequired は、マイグレーションのファイルのパスが無いことを表す。
 	ErrMigrationFileRequired = errors.New("migration: file is required")

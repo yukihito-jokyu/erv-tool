@@ -67,6 +67,7 @@ var schema = []section{
 	{key: "database", leaves: []leaf{
 		{key: "dialect", field: domain.FieldDatabaseDialect},
 		{key: "url", field: domain.FieldDatabaseURL},
+		{key: "version", field: domain.FieldDatabaseVersion},
 	}},
 	{key: "output", leaves: []leaf{
 		{key: "dir", field: domain.FieldOutputDir},
@@ -80,6 +81,9 @@ var domainDescriptions = map[error]string{
 	domain.ErrSettingPathsNotDeclarative: "is only used with format declarative",
 	domain.ErrUnsupportedMigrationFormat: "must be flyway, golang-migrate, goose, liquibase, prisma or declarative",
 	domain.ErrUnsupportedDialect:         "must be postgres or mysql",
+	domain.ErrDatabaseURLInvalid:         "must be a URL with a host and the scheme of database.dialect",
+	domain.ErrSettingVersionInvalid:      "must be a tag of the official image (e.g. 18.7-alpine3.24)",
+	domain.ErrSettingVersionWithURL:      "is only used without database.url",
 }
 
 var syntaxLine = regexp.MustCompile(`^yaml: line (\d+): (.*)$`)
@@ -196,6 +200,7 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 		MigrationsPaths:  w.lists[domain.FieldMigrationsPaths],
 		Dialect:          w.values[domain.FieldDatabaseDialect],
 		DatabaseURL:      w.values[domain.FieldDatabaseURL],
+		DatabaseVersion:  w.values[domain.FieldDatabaseVersion],
 		OutputDir:        w.values[domain.FieldOutputDir],
 	})
 	w.addDomainErrorsSkippingRequiredOnTypeError(err)

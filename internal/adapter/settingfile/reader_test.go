@@ -47,6 +47,12 @@ func TestReaderReadValid(t *testing.T) {
 			wantDialect:    domain.DialectPostgres,
 			wantUsesDocker: false,
 		},
+		{
+			name:           "版がある",
+			yaml:           strings.Replace(validYAML, `url: ""`, "version: 17.12-alpine3.24", 1),
+			wantDialect:    domain.DialectPostgres,
+			wantUsesDocker: true,
+		},
 		{name: "先頭に文書の始まりの印がある", yaml: "---\n" + validYAML, wantDialect: domain.DialectPostgres, wantUsesDocker: true},
 		{name: "末尾に文書の終わりの印がある", yaml: validYAML + "...\n", wantDialect: domain.DialectPostgres, wantUsesDocker: true},
 		{name: "末尾の中身の無い文書は数えない", yaml: validYAML + "---\n", wantDialect: domain.DialectPostgres, wantUsesDocker: true},
@@ -194,6 +200,26 @@ func TestReaderReadInvalid(t *testing.T) {
 				ErrUnknownField,
 				ErrNotString,
 			},
+		},
+		{
+			name: "接続先と版の誤りを、パスワードを出さずに返す",
+			yaml: "migrations:\n  dir: db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\n  url: mysql://erv:s3cret@localhost/db\n  version: 'a:b'\n" +
+				"output:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:6:8: database.url: must be a URL with a host and the scheme of database.dialect",
+				"erv.yaml:7:12: database.version: is only used without database.url",
+			},
+			wantErrs: []error{domain.ErrDatabaseURLInvalid, domain.ErrSettingVersionWithURL},
+		},
+		{
+			name: "版が tag の文法に合わない",
+			yaml: "migrations:\n  dir: db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\n  version: 'a:b'\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:6:12: database.version: must be a tag of the official image (e.g. 18.7-alpine3.24)",
+			},
+			wantErrs: []error{domain.ErrSettingVersionInvalid},
 		},
 		{
 			name: "節の型の誤りは、その中の欠けた項目を重ねない",
