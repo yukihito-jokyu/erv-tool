@@ -417,9 +417,20 @@ func TestReaderReadCanceled(t *testing.T) {
 func TestReaderReadMissingDir(t *testing.T) {
 	t.Parallel()
 
-	_, err := NewReader().Read(t.Context(), filepath.Join(t.TempDir(), "none"))
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("err = %v, want fs.ErrNotExist", err)
+	dir := filepath.Join(t.TempDir(), "none")
+
+	_, err := NewReader().Read(t.Context(), dir)
+	if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, ErrUnreadable) {
+		t.Errorf("err = %v, want fs.ErrNotExist and ErrUnreadable", err)
+	}
+
+	fe, ok := errors.AsType[*domain.FieldError](err)
+	if !ok || fe.Field != domain.FieldMigrationsDir {
+		t.Fatalf("err = %v, want *domain.FieldError of %s", err, domain.FieldMigrationsDir)
+	}
+
+	if want := "migrations.dir: " + dir + ": migration: cannot read: no such file or directory"; fe.Error() != want {
+		t.Errorf("Error() = %q, want %q", fe.Error(), want)
 	}
 }
 

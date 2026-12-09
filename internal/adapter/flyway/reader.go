@@ -89,7 +89,7 @@ func NewReader() *Reader {
 
 // Read は dir の下を（フォルダの中のフォルダも）読み、V<版>__<名前>.sql を版の順に並べて返す。
 // 名前は Flyway と同じく、最初の __ で版と名前に分ける。名前は無くてもよい（V1.sql・V1__.sql・R__.sql）。
-//   - dir がフォルダでなければ、migrations.dir の *domain.FieldError を返す
+//   - dir が無い・読めない・フォルダでなければ、migrations.dir の *domain.FieldError を返す
 //   - シンボリックリンクはたどる。同じフォルダは、別のリンクから着いても1回だけ読む
 //   - 拡張子が .sql でないファイル（README など）は読まない。.SQL など大文字を含む拡張子のファイルは、読まずに名前の誤りとして返す
 //   - R__<名前>.sql（繰り返しのマイグレーション）は版を持たないので並びに入れない
@@ -101,7 +101,10 @@ func NewReader() *Reader {
 func (*Reader) Read(ctx context.Context, dir string) (domain.Migrations, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
-		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
+		return domain.Migrations{}, &domain.FieldError{
+			Field: domain.FieldMigrationsDir,
+			Err:   fmt.Errorf("%s: %w: %w", dir, ErrUnreadable, withoutPath(err)),
+		}
 	}
 
 	if !info.IsDir() {
@@ -267,11 +270,16 @@ func realDir(path string) (string, error) {
 
 // unreadable は、読めなかった理由を path の誤りとしてためる。理由に入っているパスは誤りの頭と重なるので除く。
 func (s *scan) unreadable(path string, err error) {
+	s.fail(path, fmt.Errorf("%w: %w", ErrUnreadable, withoutPath(err)))
+}
+
+// withoutPath は、*fs.PathError ならパスを除いた理由だけを返す。
+func withoutPath(err error) error {
 	if pe, ok := errors.AsType[*fs.PathError](err); ok {
-		err = pe.Err
+		return pe.Err
 	}
 
-	s.fail(path, fmt.Errorf("%w: %w", ErrUnreadable, err))
+	return err
 }
 
 func (s *scan) fail(path string, err error) {
