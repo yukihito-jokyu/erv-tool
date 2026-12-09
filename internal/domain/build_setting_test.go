@@ -160,7 +160,6 @@ func validParams() domain.BuildSettingParams {
 	}
 }
 
-// fieldErrors は err に含まれる *domain.FieldError を順に取り出す。err が nil なら nil を返す。
 func fieldErrors(t *testing.T, err error) []domain.FieldError {
 	t.Helper()
 

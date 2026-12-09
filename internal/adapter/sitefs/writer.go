@@ -9,7 +9,6 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
-// dirPerm は作るフォルダの権限。
 const dirPerm = 0o750
 
 var _ usecase.SiteWriter = (*Writer)(nil)

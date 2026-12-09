@@ -37,7 +37,6 @@ func run() int {
 	return code
 }
 
-// resolveVersion は版を決める。-ldflags で入れた版、go install で入れたときの版、devel の順に使う。
 func resolveVersion(ldflagsVersion string) string {
 	if ldflagsVersion != "" {
 		return ldflagsVersion

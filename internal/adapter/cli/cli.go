@@ -18,7 +18,6 @@ const (
 	ExitUsage = 2
 )
 
-// defaultConfigPath は --config を省いたときの設定ファイル。作業フォルダからの相対パス。
 const defaultConfigPath = "erv.yaml"
 
 const usage = `usage:
@@ -31,7 +30,6 @@ type Builder interface {
 	Build(ctx context.Context, in usecase.BuildInput) (usecase.BuildOutput, error)
 }
 
-// diagnosticLiner は、誤りを1行ずつ返せるエラー。設定ファイルの誤りがこれを満たす。
 type diagnosticLiner interface {
 	DiagnosticLines() []string
 }
@@ -114,7 +112,6 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 	return ExitOK
 }
 
-// printError は誤りを書く。設定ファイルの誤りは、エディタが場所に飛べるように1行ずつそのまま書く。
 func (c *CLI) printError(err error) {
 	var dl diagnosticLiner
 	if errors.As(err, &dl) {
@@ -128,7 +125,6 @@ func (c *CLI) printError(err error) {
 	c.printf(c.stderr, "erv build: %v\n", err)
 }
 
-// printf は w に書く。端末への書き込みの失敗は、知らせる先が無いので捨てる。
 func (*CLI) printf(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, format, args...)
 }

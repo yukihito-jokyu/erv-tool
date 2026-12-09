@@ -32,7 +32,6 @@ var (
 	ErrNotString = errors.New("must be a string")
 )
 
-// rootField は、設定ファイルの最上位を指す項目名。
 const rootField = "(root)"
 
 type leaf struct {
@@ -45,7 +44,6 @@ type section struct {
 	leaves []leaf
 }
 
-// schema は設定ファイルの形。ここに無い項目は知らない項目として誤りにする。
 var schema = []section{
 	{key: "migrations", leaves: []leaf{
 		{key: "dir", field: domain.FieldMigrationsDir},
@@ -60,7 +58,6 @@ var schema = []section{
 	}},
 }
 
-// domainDescriptions は domain の誤りを、利用者に見せる説明に直す。
 var domainDescriptions = map[error]string{
 	domain.ErrSettingValueRequired:       "is required",
 	domain.ErrSettingPathNotRelative:     "must be a path relative to the setting file",
@@ -140,13 +137,11 @@ func (*Reader) Read(_ context.Context, path string) (domain.BuildSetting, error)
 	return parse(path, data)
 }
 
-// position は YAML の中の場所。
 type position struct {
 	line   int
 	column int
 }
 
-// walker は YAML を schema に沿ってたどり、値と場所と誤りを集める。
 type walker struct {
 	path        string
 	values      map[string]string
@@ -247,7 +242,6 @@ func (w *walker) walkRoot(doc *yaml.Node) {
 	}
 }
 
-// walkSection は1つの節をたどる。欠けた項目の場所は parentPos にする。
 func (w *walker) walkSection(s section, node *yaml.Node, parentPos position) {
 	for _, l := range s.leaves {
 		w.positions[l.field] = parentPos
@@ -276,7 +270,6 @@ func (w *walker) walkSection(s section, node *yaml.Node, parentPos position) {
 	})
 }
 
-// walkLeaf は1つの項目の値を読む。値が null なら、場所は項目名のところにする。
 func (w *walker) walkLeaf(field string, k, v *yaml.Node) {
 	switch {
 	case isNull(v):
@@ -289,7 +282,6 @@ func (w *walker) walkLeaf(field string, k, v *yaml.Node) {
 	}
 }
 
-// eachPair は mapping の組を順に渡す。同じ項目と、known が false を返した項目を誤りにする。
 func (w *walker) eachPair(m *yaml.Node, prefix string, known func(key string, k, v *yaml.Node) bool) {
 	seen := map[string]bool{}
 
@@ -308,7 +300,6 @@ func (w *walker) eachPair(m *yaml.Node, prefix string, known func(key string, k,
 	}
 }
 
-// addDomainErrors は domain の誤りを場所付きの誤りに直す。型の誤りなどで報告済みの項目は飛ばす。
 func (w *walker) addDomainErrors(err error) {
 	if err == nil {
 		return
@@ -337,7 +328,6 @@ func (w *walker) addDomainErrors(err error) {
 	}
 }
 
-// markReported は、節の項目を報告済みにする。上の階層の型の誤りを報告したときに、欠けた項目の誤りを重ねないために使う。
 func (w *walker) markReported(sections ...section) {
 	for _, s := range sections {
 		for _, l := range s.leaves {

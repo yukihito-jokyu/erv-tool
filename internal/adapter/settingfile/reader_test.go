@@ -191,7 +191,6 @@ func TestReaderReadMissingFile(t *testing.T) {
 	}
 }
 
-// diagnosticLines は err の誤りの行を、パスを dir からの相対にして返す。
 func diagnosticLines(t *testing.T, err error, dir string) []string {
 	t.Helper()
 
