@@ -178,7 +178,10 @@ func (r *Reader) hasHead(ctx context.Context, dir string) (bool, error) {
 // commits は、HEAD の first-parent の履歴のうち、paths のどれかを変えたコミットを古い順に返す。
 func (r *Reader) commits(ctx context.Context, dir string, paths []string) ([]commit, error) {
 	// --format は、コミットごとに「commit <ハッシュ>」の行と、短いハッシュの行を出す。
-	args := append([]string{"rev-list", "--first-parent", "--reverse", "--format=%h", "HEAD", "--"}, paths...)
+	// 短いハッシュは、利用者の core.abbrev やリポジトリの大きさに依らないよう 7 桁にする（重なるときだけ git が伸ばす）。
+	args := append(
+		[]string{"rev-list", "--first-parent", "--reverse", "--abbrev=7", "--format=%h", "HEAD", "--"},
+		paths...)
 
 	out, err := r.run(ctx, dir, nil, args...)
 	if err != nil {
