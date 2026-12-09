@@ -13,4 +13,13 @@ var (
 	ErrUnsupportedMigrationFormat = errors.New("build setting: unsupported migration format")
 	// ErrUnsupportedDialect は、DB の種類が対応していないことを表す。
 	ErrUnsupportedDialect = errors.New("build setting: unsupported dialect")
+
+	// ErrMigrationFileRequired は、マイグレーションのファイルのパスが無いことを表す。
+	ErrMigrationFileRequired = errors.New("migration: file is required")
+	// ErrMigrationVersionInvalid は、版が「.」か「_」で区切った数でないことを表す。
+	ErrMigrationVersionInvalid = errors.New("migration: version must be numbers separated by . or _")
+	// ErrMigrationVersionTooLarge は、版の部分の数が大きすぎることを表す。
+	ErrMigrationVersionTooLarge = errors.New("migration: version part must be at most 18446744073709551615")
+	// ErrMigrationVersionDuplicate は、同じ版のマイグレーションが2つ以上あることを表す。
+	ErrMigrationVersionDuplicate = errors.New("migration: version is duplicated")
 )

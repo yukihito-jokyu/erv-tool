@@ -1,0 +1,238 @@
+package domain
+
+import (
+	"cmp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// MigrationVersion はマイグレーションの版。数を「.」か「_」で区切ったもの（1.0.15・1_0_15 など）。
+// Flyway と同じく、各部分を数として比べ、末尾の 0 の部分は無いものとして扱う（1 と 1.0 は同じ版）。
+type MigrationVersion struct {
+	text  string
+	parts []uint64
+}
+
+// ParseMigrationVersion は text を版として読む。
+// 各部分は 0 から uint64 の最大値（18446744073709551615）まで。日時の 14 桁の版も入る。
+func ParseMigrationVersion(text string) (MigrationVersion, error) {
+	if text == "" {
+		return MigrationVersion{}, ErrMigrationVersionInvalid
+	}
+
+	normalized := strings.ReplaceAll(text, "_", ".")
+	fields := strings.Split(normalized, ".")
+	parts := make([]uint64, 0, len(fields))
+
+	for _, f := range fields {
+		if f == "" || strings.ContainsFunc(f, isNotDigit) {
+			return MigrationVersion{}, ErrMigrationVersionInvalid
+		}
+
+		n, err := strconv.ParseUint(f, 10, 64)
+		if err != nil {
+			return MigrationVersion{}, ErrMigrationVersionTooLarge
+		}
+
+		parts = append(parts, n)
+	}
+
+	for len(parts) > 1 && parts[len(parts)-1] == 0 {
+		parts = parts[:len(parts)-1]
+	}
+
+	return MigrationVersion{text: normalized, parts: parts}, nil
+}
+
+// String は版を「.」で区切って返す。書かれたとおりの桁で返す（1_0_15 なら 1.0.15）。
+func (v MigrationVersion) String() string {
+	return v.text
+}
+
+// Compare は v が o より前なら負、後なら正、同じ版なら 0 を返す。
+func (v MigrationVersion) Compare(o MigrationVersion) int {
+	return slices.Compare(v.parts, o.parts)
+}
+
+// MigrationParams は NewMigration に渡す値。
+type MigrationParams struct {
+	File        string
+	Version     string
+	Name        string
+	Description string
+}
+
+// Migration は1つの版のマイグレーション。
+type Migration struct {
+	file        string
+	version     MigrationVersion
+	name        string
+	description string
+}
+
+// NewMigration は値を検証して Migration を作る。誤りは *MigrationFileError で返す。
+func NewMigration(p MigrationParams) (Migration, error) {
+	if p.File == "" {
+		return Migration{}, ErrMigrationFileRequired
+	}
+
+	v, err := ParseMigrationVersion(p.Version)
+	if err != nil {
+		return Migration{}, &MigrationFileError{Files: []string{p.File}, Err: err}
+	}
+
+	return Migration{file: p.File, version: v, name: p.Name, description: p.Description}, nil
+}
+
+// File はマイグレーションのファイルのパスを返す。
+func (m Migration) File() string {
+	return m.file
+}
+
+// Version は版を返す。
+func (m Migration) Version() MigrationVersion {
+	return m.version
+}
+
+// Name はファイル名の版の後ろにある名前を返す（V1__create_users.sql なら create_users）。
+func (m Migration) Name() string {
+	return m.name
+}
+
+// Description は版の説明（SQL の先頭のコメント）を返す。無ければ空。
+func (m Migration) Description() string {
+	return m.description
+}
+
+// Migrations は版の順に並んだマイグレーション。同じ版は2つ無い。
+type Migrations struct {
+	items []Migration
+}
+
+// NewMigrations は ms を版の順に並べる。
+// 同じ版が2つ以上あれば、版ごとに *MigrationFileError を作り、*InvalidMigrationsError でまとめて返す。
+func NewMigrations(ms []Migration) (Migrations, error) {
+	items := slices.Clone(ms)
+	slices.SortStableFunc(items, func(a, b Migration) int {
+		return cmp.Or(a.version.Compare(b.version), cmp.Compare(a.file, b.file))
+	})
+
+	var errs []*MigrationFileError
+
+	for start := 0; start < len(items); {
+		end := start + 1
+		for end < len(items) && items[end].version.Compare(items[start].version) == 0 {
+			end++
+		}
+
+		if end-start > 1 {
+			files := make([]string, 0, end-start)
+			for _, m := range items[start:end] {
+				files = append(files, m.file)
+			}
+
+			errs = append(errs, &MigrationFileError{Files: files, Err: ErrMigrationVersionDuplicate})
+		}
+
+		start = end
+	}
+
+	if len(errs) > 0 {
+		return Migrations{}, &InvalidMigrationsError{Errors: errs}
+	}
+
+	return Migrations{items: items}, nil
+}
+
+// All は版の順に並んだマイグレーションを返す。
+func (m Migrations) All() []Migration {
+	return slices.Clone(m.items)
+}
+
+// Len は版の数を返す。
+func (m Migrations) Len() int {
+	return len(m.items)
+}
+
+// MigrationDescriptionFromSQL は SQL の先頭のコメントから版の説明を取る。
+// 先頭の空行を飛ばし、続けて「--」で始まる行を説明とする。各行は「--」と前後の空白を除き、
+// 中身の無い行を捨てて、改行（\n）でつなぐ。行のつなぎ方は表示する側が決める。
+// 「--」の行が無ければ空を返す。
+func MigrationDescriptionFromSQL(sql string) string {
+	sql = strings.TrimPrefix(sql, "\uFEFF")
+
+	var lines []string
+
+	started := false
+
+	for line := range strings.Lines(sql) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" && !started {
+			continue
+		}
+
+		text, ok := strings.CutPrefix(trimmed, "--")
+		if !ok {
+			break
+		}
+
+		started = true
+
+		if text = strings.TrimSpace(text); text != "" {
+			lines = append(lines, text)
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// MigrationFileError は、どのファイルのマイグレーションが誤りかを示すエラー。版の重なりでは重なったファイルを全部持つ。
+type MigrationFileError struct {
+	Files []string
+	Err   error
+}
+
+// Error はファイルと誤りを返す。
+func (e *MigrationFileError) Error() string {
+	return strings.Join(e.Files, ", ") + ": " + e.Err.Error()
+}
+
+// Unwrap は誤りの種類を返す。
+func (e *MigrationFileError) Unwrap() error {
+	return e.Err
+}
+
+// InvalidMigrationsError は、マイグレーションの誤りを全部持つ。
+type InvalidMigrationsError struct {
+	Errors []*MigrationFileError
+}
+
+// Error は誤りを1行に1つずつ並べて返す。
+func (e *InvalidMigrationsError) Error() string {
+	return strings.Join(e.DiagnosticLines(), "\n")
+}
+
+// DiagnosticLines は誤りを1つずつ文字列にして返す。
+func (e *InvalidMigrationsError) DiagnosticLines() []string {
+	lines := make([]string, 0, len(e.Errors))
+	for _, fe := range e.Errors {
+		lines = append(lines, fe.Error())
+	}
+
+	return lines
+}
+
+// Unwrap は誤りを返す。errors.Is で ErrXxx を判定できる。
+func (e *InvalidMigrationsError) Unwrap() []error {
+	errs := make([]error, 0, len(e.Errors))
+	for _, fe := range e.Errors {
+		errs = append(errs, fe)
+	}
+
+	return errs
+}
+
+func isNotDigit(r rune) bool {
+	return r < '0' || r > '9'
+}
