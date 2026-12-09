@@ -42,6 +42,8 @@ var (
 	ErrNotReady = errors.New("docker: database did not become ready")
 	// ErrCommand は、docker の命令が失敗したことを表す。
 	ErrCommand = errors.New("docker: command failed")
+	// ErrContainerStopped は、DB が接続を受けるのを待つ間に、コンテナが止まったか無くなったことを表す。
+	ErrContainerStopped = errors.New("docker: container stopped before the database became ready")
 )
 
 var _ usecase.DatabaseProvider = (*Provider)(nil)
@@ -121,9 +123,9 @@ func (p *Provider) start(ctx context.Context, name, version string) (usecase.Dat
 		return usecase.Database{}, fmt.Errorf("%w: docker port %s: unexpected output %q", ErrCommand, name, hostPort)
 	}
 
-	err = waitPort(ctx, hostPort)
+	err = p.waitPort(ctx, name, hostPort)
 	if err != nil {
-		return usecase.Database{}, fmt.Errorf("%w: %s: %w", ErrNotReady, name, err)
+		return usecase.Database{}, err
 	}
 
 	url, err := domain.NewDatabaseURL(domain.DialectPostgres,
@@ -158,6 +160,10 @@ func (p *Provider) waitReady(ctx context.Context, name string) error {
 			return nil
 		}
 
+		if stopErr := p.checkRunning(ctx, name); stopErr != nil {
+			return stopErr
+		}
+
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("%w: %s: %w", ErrNotReady, name, errors.Join(err, ctx.Err()))
@@ -166,9 +172,27 @@ func (p *Provider) waitReady(ctx context.Context, name string) error {
 	}
 }
 
+// checkRunning は、コンテナが動いているかを確かめ、止まったか無くなったなら ErrContainerStopped を返す。
+// 待つ間に誰かがコンテナを消したり、DB が起動に失敗して止まったりしたとき、上限まで待たずに返るために使う。
+// ctx が切れて確かめられなかったときは ErrNotReady を返す。
+func (p *Provider) checkRunning(ctx context.Context, name string) error {
+	out, err := p.run(ctx, nil, "inspect", "--format", "{{.State.Status}}", name)
+
+	switch {
+	case ctx.Err() != nil:
+		return fmt.Errorf("%w: %s: %w", ErrNotReady, name, ctx.Err())
+	case err != nil:
+		return fmt.Errorf("%w: %s: %w", ErrContainerStopped, name, err)
+	case strings.TrimSpace(out) != "running":
+		return fmt.Errorf("%w: %s is %s", ErrContainerStopped, name, strings.TrimSpace(out))
+	default:
+		return nil
+	}
+}
+
 // waitPort は、ホストに出したポートに TCP でつながるまで待つ。
 // colima などでは、コンテナの中で接続を受けるようになっても、ホストへの転送が少し遅れて始まる。
-func waitPort(ctx context.Context, hostPort string) error {
+func (p *Provider) waitPort(ctx context.Context, name, hostPort string) error {
 	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
 	defer cancel()
 
@@ -184,9 +208,13 @@ func waitPort(ctx context.Context, hostPort string) error {
 			return nil
 		}
 
+		if stopErr := p.checkRunning(ctx, name); stopErr != nil {
+			return stopErr
+		}
+
 		select {
 		case <-ctx.Done():
-			return errors.Join(err, ctx.Err())
+			return fmt.Errorf("%w: %s: %w", ErrNotReady, name, errors.Join(err, ctx.Err()))
 		case <-time.After(readyInterval):
 		}
 	}

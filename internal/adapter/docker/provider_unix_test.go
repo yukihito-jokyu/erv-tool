@@ -3,11 +3,13 @@
 package docker
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -27,7 +29,7 @@ rm)
 image) exit 0 ;;
 run) exit 0 ;;
 exec) [ -z "$FAKE_EXEC_FAILS" ] ;;
-inspect) [ -n "$FAKE_GONE" ] && { echo "Error: No such object: $4" >&2; exit 1; }; echo running ;;
+inspect) [ -n "$FAKE_GONE" ] && { echo "Error: No such object: $4" >&2; exit 1; }; echo "${FAKE_STATUS:-running}" ;;
 port) echo "127.0.0.1:$FAKE_PORT" ;;
 esac
 `
@@ -53,6 +55,39 @@ func TestProviderSkipsOrphanItCannotRemove(t *testing.T) {
 
 	if err := db.Release(t.Context()); err != nil {
 		t.Fatalf("Release: %v", err)
+	}
+}
+
+func TestProviderFailsWhenContainerStops(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		env  []string
+	}{
+		{name: "待つ間にコンテナが消えた", env: []string{"FAKE_GONE=1"}},
+		{name: "待つ間にコンテナが止まった", env: []string{"FAKE_STATUS=exited"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(t)
+			p := NewProvider(f.docker, append([]string{"FAKE_LOG=" + f.log, "FAKE_EXEC_FAILS=1"}, tt.env...),
+				testUnitOwner(t), func(int) bool { return true })
+
+			start := time.Now()
+
+			_, err := p.Provide(t.Context(), usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
+			if !errors.Is(err, ErrContainerStopped) {
+				t.Fatalf("err = %v, want %v", err, ErrContainerStopped)
+			}
+
+			// 待つ時間の上限（2 分）まで待たずに返る。
+			if elapsed := time.Since(start); elapsed > 10*time.Second {
+				t.Errorf("Provide took %v, want to fail at once", elapsed)
+			}
+		})
 	}
 }
 
