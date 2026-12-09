@@ -174,6 +174,21 @@ func TestReaderRead(t *testing.T) {
 			},
 		},
 		{
+			name: "パスに .. と . を使える",
+			setup: func(r *testRepo) (string, []string, []version) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+				r.write("db/b.sql", "CREATE TABLE b (id int);\n")
+				r.write("seeds/a.sql", "INSERT INTO a VALUES (1);\n")
+
+				h1 := r.commit("表を作る")
+
+				return "db", []string{"../schema.sql", "."}, []version{{
+					"1", h1, h1 + ":schema.sql, db/b.sql", "表を作る",
+					[]string{"CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n"},
+				}}
+			},
+		},
+		{
 			name: "パスを消したコミットは、中身の無い版にする",
 			setup: func(r *testRepo) (string, []string, []version) {
 				r.write("schema.sql", "CREATE TABLE a (id int);\n")
