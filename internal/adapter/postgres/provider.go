@@ -49,7 +49,7 @@ var _ usecase.DatabaseProvider = (*WorkDatabaseProvider)(nil)
 // 生きている持ち主の DB を見分けられる。
 //
 // 消してよい DB：名前が workName の形で、その鍵のロックを誰も持っていないものだけ。作る前にこれを消す。
-// 消すときは FORCE を付けず、誰かがつないでいれば消さない（誤りになる）。渡された接続先の DB そのものには何も作らず、消さない。
+// 消すときは FORCE を付けず、誰かがつないでいれば消さない。渡された接続先の DB そのものには何も作らず、消さない。
 type WorkDatabaseProvider struct{}
 
 // NewWorkDatabaseProvider は WorkDatabaseProvider を作る。
@@ -157,6 +157,8 @@ func lockNewName(ctx context.Context, lease *pgx.Conn) (string, error) {
 //
 // 先に DB の一覧を読み、後でロックを読む。持ち主はロックを取ってから DB を作るので、一覧に見えた DB の持ち主が
 // 生きていれば、後で読むロックの一覧に必ず入っている。逆の順で読むと、間に作られた DB を持ち主のいないものと見誤る。
+//
+// 消せない DB（別の利用者のもの、権限が無い、誰かがつないでいる）は飛ばす。自分の作業用の DB を作るのには差し支えない。
 func dropOrphans(ctx context.Context, conn *pgx.Conn) error {
 	rows, err := conn.Query(ctx, "SELECT datname FROM pg_database WHERE starts_with(datname, $1)", NamePrefix)
 	if err != nil {
@@ -184,20 +186,16 @@ func dropOrphans(ctx context.Context, conn *pgx.Conn) error {
 		held[k] = true
 	}
 
-	var errs []error
-
 	for _, name := range names {
 		if !workName.MatchString(name) || held[int64(lockKey(name))] {
 			continue
 		}
 
-		// FORCE を付けないので、誰かがつないでいれば失敗する。
-		if _, err := conn.Exec(ctx, dropStatement(name, false)); err != nil {
-			errs = append(errs, fmt.Errorf("drop %s: %w", name, err))
-		}
+		// FORCE を付けないので、誰かがつないでいれば失敗する。失敗は飛ばす（上の説明）。
+		_, _ = conn.Exec(ctx, dropStatement(name, false)) //nolint:errcheck // 消せない残りは飛ばす（上の説明）
 	}
 
-	return errors.Join(errs...)
+	return nil
 }
 
 // dropStatement は、DB を消す SQL を返す。force なら、消す DB への接続が残っていても消す（WITH (FORCE)、PostgreSQL 13 から）。

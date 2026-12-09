@@ -29,9 +29,11 @@ func TestWorkDatabaseProviderOnServer(t *testing.T) {
 		t.Parallel()
 		testCreatesAndDrops(t, server)
 	})
-	t.Run("持ち主の接続が切れた作業用の DB だけを消す", func(t *testing.T) {
+	// 残りを消す 2 つは並べずに続けて流す。片方の erv が、もう片方の仕込んだ残りを消してしまう。
+	t.Run("持ち主の接続が切れた作業用の DB だけを消し、消せない残りは飛ばす", func(t *testing.T) {
 		t.Parallel()
 		testDropsOrphans(t, server)
+		testSkipsUndroppable(t, server)
 	})
 	t.Run("パスワードが違う誤りにパスワードを出さない", func(t *testing.T) {
 		t.Parallel()
@@ -149,6 +151,7 @@ func testDropsOrphans(t *testing.T, server domain.DatabaseURL) {
 	}{
 		{name: NamePrefix + randomName(), wantDropped: true},
 		{name: NamePrefix + randomName(), live: true},
+		{name: NamePrefix + randomName(), connected: true},
 		{name: NamePrefix + "userdata"},
 		{name: "app_" + randomName()},
 	}
@@ -183,6 +186,35 @@ func testDropsOrphans(t *testing.T, server domain.DatabaseURL) {
 			t.Errorf("%s (live %v, connected %v): dropped = %v, want %v",
 				tt.name, tt.live, tt.connected, !tt.wantDropped, tt.wantDropped)
 		}
+	}
+}
+
+// testSkipsUndroppable は、権限の無い利用者で erv を動かし、別の利用者の残り（消せない DB）があっても、
+// 飛ばして自分の作業用の DB を作れることを確かめる。
+func testSkipsUndroppable(t *testing.T, server domain.DatabaseURL) {
+	t.Helper()
+
+	role := "erv_it_" + randomName()
+	rolePassword := randomName()
+	admin := connectT(t, server)
+	execSQL(t, admin, "CREATE ROLE "+role+" LOGIN CREATEDB PASSWORD '"+rolePassword+"'")
+	t.Cleanup(func() { dropRole(t, server, role) })
+
+	orphan := NamePrefix + randomName()
+	execSQL(t, admin, "CREATE DATABASE "+orphan)
+	t.Cleanup(func() { dropDatabase(t, server, orphan) })
+
+	addr := strings.TrimPrefix(server.String(), "postgres://")
+	addr, _, _ = strings.Cut(addr, "/")
+	asRole := mustURL(t, "postgres://"+role+":"+rolePassword+"@"+addr+"/postgres?sslmode=disable")
+
+	db := provide(t, asRole)
+	if err := db.Release(t.Context()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	if !exists(t, server, orphan) {
+		t.Errorf("%s owned by another role was dropped", orphan)
 	}
 }
 
@@ -382,4 +414,23 @@ func workDatabases(t *testing.T, server domain.DatabaseURL) []string {
 	}
 
 	return work
+}
+
+func dropRole(t *testing.T, server domain.DatabaseURL, role string) {
+	t.Helper()
+
+	ctx := context.WithoutCancel(t.Context())
+
+	conn, err := pgx.Connect(ctx, server.Reveal())
+	if err != nil {
+		t.Errorf("connect: %v", err)
+
+		return
+	}
+
+	defer func() { _ = conn.Close(ctx) }()
+
+	if _, err := conn.Exec(ctx, "DROP ROLE IF EXISTS "+role); err != nil {
+		t.Errorf("drop role %s: %v", role, err)
+	}
 }
