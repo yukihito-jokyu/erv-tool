@@ -49,7 +49,7 @@ COMMENT ON TABLE order_items IS '注文の明細';
 
 CREATE TABLE legacy_bills (
     id bigint PRIMARY KEY,
-    customer_id bigint NOT NULL,
+    customer_id bigint NOT NULL CONSTRAINT fk_legacy_bills_customer_id REFERENCES customers (id),
     amount integer NOT NULL
 );
 COMMENT ON TABLE legacy_bills IS '旧請求(廃止)';
