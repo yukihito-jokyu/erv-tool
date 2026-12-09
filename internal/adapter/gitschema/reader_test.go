@@ -423,6 +423,7 @@ func TestReaderReadGitEnv(t *testing.T) {
 		{"GIT_ICASE_PATHSPECS", "GIT_ICASE_PATHSPECS", "1"},
 		{"GIT_LITERAL_PATHSPECS", "GIT_LITERAL_PATHSPECS", "0"},
 		{"GIT_CEILING_DIRECTORIES", "GIT_CEILING_DIRECTORIES", r.dir},
+		{"GIT_REFERENCE_BACKEND", "GIT_REFERENCE_BACKEND", "files://" + filepath.Join(decoy.dir, ".git")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

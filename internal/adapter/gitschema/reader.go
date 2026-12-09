@@ -125,13 +125,14 @@ func checkDir(dir string) error {
 	return nil
 }
 
-// pathspecEnvVars は、git の --local-env-vars に入らないが、どのリポジトリを読むかと、パスの読み方を変える環境変数。
+// pathspecEnvVars は、git の --local-env-vars に入らないが、どのリポジトリや refs を読むかと、パスの読み方を変える環境変数。
 var pathspecEnvVars = []string{
 	"GIT_LITERAL_PATHSPECS",
 	"GIT_GLOB_PATHSPECS",
 	"GIT_NOGLOB_PATHSPECS",
 	"GIT_ICASE_PATHSPECS",
 	"GIT_CEILING_DIRECTORIES",
+	"GIT_REFERENCE_BACKEND",
 }
 
 // repo は、1 回の Read で git を動かすフォルダと、git に渡す環境。
