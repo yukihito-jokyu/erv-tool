@@ -42,10 +42,9 @@ var gooseNamePattern = regexp.MustCompile(`^(\d+)_(.*)\.sql$`)
 //   - 説明は、注釈の行を除いた先頭のコメント。-- +goose Down から後は見ない
 func NewGooseReader() *Reader {
 	return &Reader{format: format{
-		candidate:      isGooseCandidate,
-		parseName:      parseGooseName,
-		descriptionSQL: gooseDescriptionSQL,
-		statements:     gooseUpStatements,
+		candidate: isGooseCandidate,
+		parseName: parseGooseName,
+		versions:  oneVersion(gooseDescriptionSQL, gooseUpStatements),
 	}}
 }
 

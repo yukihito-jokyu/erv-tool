@@ -39,15 +39,42 @@ type format struct {
 	candidate func(name string) bool
 	// parseName は、候補の名前から版と名前を取る。版を持たないもの（Flyway の R__ など）は ok が偽。
 	parseName func(name string) (fn fileName, ok bool, err error)
-	// descriptionSQL は、ファイルの中身から、版の説明（先頭のコメント）を取る部分を返す。
-	descriptionSQL func(sql string) string
-	// statements は、ファイルの中身から、版を当てるときに流す文を取る。
-	statements func(sql string) ([]string, error)
+	// versions は、ファイルの中身から版を取る。1つのファイルが複数の版を持ってもよい。
+	versions func(fn fileName, sql string) ([]fileVersion, error)
 }
 
 type fileName struct {
 	version string
 	name    string
+}
+
+// fileVersion は、ファイルから読んだ1つの版。
+type fileVersion struct {
+	version     string
+	name        string
+	description string
+	statements  []string
+}
+
+// oneVersion は、ファイル全体を1つの版として読む versions を作る。版と名前はファイルの名前から取る。
+// descriptionSQL は中身から説明（先頭のコメント）を取る部分を返し、statements は中身から流す文を取る。
+func oneVersion(
+	descriptionSQL func(sql string) string,
+	statements func(sql string) ([]string, error),
+) func(fn fileName, sql string) ([]fileVersion, error) {
+	return func(fn fileName, sql string) ([]fileVersion, error) {
+		description, err := domain.MigrationDescriptionFromSQL(descriptionSQL(sql))
+		if err != nil {
+			return nil, err
+		}
+
+		stmts, err := statements(sql)
+		if err != nil {
+			return nil, err
+		}
+
+		return []fileVersion{{version: fn.version, name: fn.name, description: description, statements: stmts}}, nil
+	}
 }
 
 func wholeFile(sql string) string {
@@ -213,36 +240,29 @@ func (s *scan) file(path, name string) {
 		return
 	}
 
-	sql := string(data)
-
-	description, err := domain.MigrationDescriptionFromSQL(s.format.descriptionSQL(sql))
+	versions, err := s.format.versions(fn, string(data))
 	if err != nil {
 		s.fail(path, err)
 
 		return
 	}
 
-	statements, err := s.format.statements(sql)
-	if err != nil {
-		s.fail(path, err)
+	for _, v := range versions {
+		m, err := domain.NewMigration(domain.MigrationParams{
+			File:        path,
+			Version:     v.version,
+			Name:        v.name,
+			Description: v.description,
+			Statements:  v.statements,
+		})
+		if err != nil {
+			s.fail(path, err)
 
-		return
+			return
+		}
+
+		s.ms = append(s.ms, m)
 	}
-
-	m, err := domain.NewMigration(domain.MigrationParams{
-		File:        path,
-		Version:     fn.version,
-		Name:        fn.name,
-		Description: description,
-		Statements:  statements,
-	})
-	if err != nil {
-		s.fail(path, err)
-
-		return
-	}
-
-	s.ms = append(s.ms, m)
 }
 
 // unreadable は、読めなかった理由を path の誤りとしてためる。理由に入っているパスは誤りの頭と重なるので除く。
