@@ -134,7 +134,7 @@ func NewReader() *Reader {
 func (*Reader) Read(_ context.Context, path string) (domain.BuildSetting, error) {
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return domain.BuildSetting{}, fmt.Errorf("read setting file: %w", err)
+		return domain.BuildSetting{}, fmt.Errorf("read file: %w", err)
 	}
 
 	return parse(path, data)
