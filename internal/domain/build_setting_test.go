@@ -21,6 +21,7 @@ func TestNewBuildSetting(t *testing.T) {
 		{name: "golang-migrate", modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "golang-migrate" }},
 		{name: "goose", modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "goose" }},
 		{name: "liquibase", modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "liquibase" }},
+		{name: "prisma", modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "prisma" }},
 		{name: "接続先あり", modify: func(p *domain.BuildSettingParams) { p.DatabaseURL = "postgres://localhost/db" }},
 		{
 			name:   "マイグレーションのフォルダが空",
@@ -192,6 +193,17 @@ func TestBuildSettingAccessors(t *testing.T) {
 			want: view{
 				MigrationsPath: "/repo/db/migration",
 				Format:         domain.MigrationFormatLiquibase,
+				Dialect:        domain.DialectPostgres,
+				UsesDocker:     true,
+				OutputPath:     "/repo/erv-site",
+			},
+		},
+		{
+			name:   "prisma",
+			modify: func(p *domain.BuildSettingParams) { p.MigrationsFormat = "prisma" },
+			want: view{
+				MigrationsPath: "/repo/db/migration",
+				Format:         domain.MigrationFormatPrisma,
 				Dialect:        domain.DialectPostgres,
 				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",
