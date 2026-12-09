@@ -176,6 +176,67 @@ func TestReaderReadInvalid(t *testing.T) {
 	}
 }
 
+func TestReaderReadRoot(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		root    func(t *testing.T, dir string) string
+		want    int
+		wantErr error
+	}{
+		{
+			name: "フォルダへのシンボリックリンクはたどる",
+			root: func(t *testing.T, dir string) string {
+				t.Helper()
+
+				return symlink(t, dir, filepath.Join(filepath.Dir(dir), "link"))
+			},
+			want: 1,
+		},
+		{
+			name: "ファイルはフォルダでない",
+			root: func(t *testing.T, dir string) string {
+				t.Helper()
+
+				return filepath.Join(dir, "V1__a.sql")
+			},
+			wantErr: ErrNotDirectory,
+		},
+		{
+			name: "ファイルへのシンボリックリンクはフォルダでない",
+			root: func(t *testing.T, dir string) string {
+				t.Helper()
+
+				return symlink(t, filepath.Join(dir, "V1__a.sql"), filepath.Join(filepath.Dir(dir), "V1__link.sql"))
+			},
+			wantErr: ErrNotDirectory,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := filepath.Join(t.TempDir(), "m")
+			writeFilesIn(t, dir, map[string]string{"V1__a.sql": ""})
+
+			ms, err := NewReader().Read(t.Context(), tt.root(t, dir))
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+
+			if fe, ok := errors.AsType[*domain.FieldError](err); tt.wantErr != nil &&
+				(!ok || fe.Field != domain.FieldMigrationsDir) {
+				t.Errorf("err = %v, want *domain.FieldError of %s", err, domain.FieldMigrationsDir)
+			}
+
+			if ms.Len() != tt.want {
+				t.Errorf("Len() = %d, want %d", ms.Len(), tt.want)
+			}
+		})
+	}
+}
+
 func TestReaderReadMissingDir(t *testing.T) {
 	t.Parallel()
 
@@ -209,6 +270,13 @@ func writeFiles(t *testing.T, files map[string]string) string {
 	t.Helper()
 
 	dir := t.TempDir()
+	writeFilesIn(t, dir, files)
+
+	return dir
+}
+
+func writeFilesIn(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
 
 	for name, content := range files {
 		path := filepath.Join(dir, filepath.FromSlash(name))
@@ -220,8 +288,16 @@ func writeFiles(t *testing.T, files map[string]string) string {
 			t.Fatal(err)
 		}
 	}
+}
 
-	return dir
+func symlink(t *testing.T, target, link string) string {
+	t.Helper()
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	return link
 }
 
 func relPath(t *testing.T, dir, path string) string {

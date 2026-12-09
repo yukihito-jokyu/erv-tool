@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +17,9 @@ import (
 
 // ErrFileName は、.sql のファイルの名前が Flyway の形に合わないことを表す。
 var ErrFileName = errors.New("migration: file name must be V<version>__<name>.sql or R__<name>.sql")
+
+// ErrNotDirectory は、マイグレーションのフォルダの値がフォルダでないことを表す。
+var ErrNotDirectory = errors.New("migration: not a directory")
 
 var (
 	versioned  = regexp.MustCompile(`^V(.*?)__(.+)\.sql$`)
@@ -35,72 +37,93 @@ func NewReader() *Reader {
 }
 
 // Read は dir の下を（フォルダの中のフォルダも）読み、V<版>__<名前>.sql を版の順に並べて返す。
+//   - dir がフォルダでなければ（シンボリックリンクはたどる）、migrations.dir の *domain.FieldError を返す
 //   - 拡張子が .sql でないファイル（README など）は読まない。拡張子の大文字と小文字は区別しない
 //   - R__<名前>.sql（繰り返しのマイグレーション）は版を持たないので並びに入れない
 //   - 「.」で始まる隠しファイル・隠しフォルダは読まない
 //
 // 形に合わない .sql のファイルや、同じ版の重なりがあれば、全部を *domain.InvalidMigrationsError で返す。
 func (*Reader) Read(_ context.Context, dir string) (domain.Migrations, error) {
-	var (
-		ms   []domain.Migration
-		errs []*domain.MigrationFileError
-	)
-
-	walkErr := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-
-		if skip, ret := skipEntry(dir, path, d); skip {
-			return ret
-		}
-
-		m, ok, err := readMigration(path, d.Name())
-
-		var fe *domain.MigrationFileError
-
-		switch {
-		case errors.As(err, &fe):
-			errs = append(errs, fe)
-		case err != nil:
-			return err
-		case ok:
-			ms = append(ms, m)
-		}
-
-		return nil
-	})
-	if walkErr != nil {
-		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", walkErr)
+	info, err := os.Stat(dir)
+	if err != nil {
+		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
 	}
 
-	migrations, err := domain.NewMigrations(ms)
+	if !info.IsDir() {
+		return domain.Migrations{}, &domain.FieldError{
+			Field: domain.FieldMigrationsDir,
+			Err:   fmt.Errorf("%s: %w", dir, ErrNotDirectory),
+		}
+	}
+
+	s := &scan{}
+	if err = s.dir(dir); err != nil {
+		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
+	}
+
+	migrations, err := domain.NewMigrations(s.ms)
 
 	if ie, ok := errors.AsType[*domain.InvalidMigrationsError](err); ok {
-		errs = append(errs, ie.Errors...)
+		s.errs = append(s.errs, ie.Errors...)
 	}
 
-	if len(errs) > 0 {
-		slices.SortStableFunc(errs, func(a, b *domain.MigrationFileError) int {
+	if len(s.errs) > 0 {
+		slices.SortStableFunc(s.errs, func(a, b *domain.MigrationFileError) int {
 			return strings.Compare(a.Files[0], b.Files[0])
 		})
 
-		return domain.Migrations{}, &domain.InvalidMigrationsError{Errors: errs}
+		return domain.Migrations{}, &domain.InvalidMigrationsError{Errors: s.errs}
 	}
 
 	return migrations, nil
 }
 
-func skipEntry(root, path string, d fs.DirEntry) (bool, error) {
-	if path != root && strings.HasPrefix(d.Name(), ".") {
-		if d.IsDir() {
-			return true, fs.SkipDir
-		}
+// scan は、フォルダをたどって読めた版と誤りをためる。
+type scan struct {
+	ms   []domain.Migration
+	errs []*domain.MigrationFileError
+}
 
-		return true, nil
+func (s *scan) dir(path string) error {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return fmt.Errorf("read dir: %w", err)
 	}
 
-	return d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".sql"), nil
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+
+		child := filepath.Join(path, e.Name())
+
+		if e.IsDir() {
+			if err := s.dir(child); err != nil {
+				return err
+			}
+
+			continue
+		}
+
+		if !strings.EqualFold(filepath.Ext(e.Name()), ".sql") {
+			continue
+		}
+
+		m, ok, err := readMigration(child, e.Name())
+
+		var fe *domain.MigrationFileError
+
+		switch {
+		case errors.As(err, &fe):
+			s.errs = append(s.errs, fe)
+		case err != nil:
+			return err
+		case ok:
+			s.ms = append(s.ms, m)
+		}
+	}
+
+	return nil
 }
 
 func readMigration(path, name string) (domain.Migration, bool, error) {
