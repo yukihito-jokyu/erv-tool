@@ -2,6 +2,7 @@ package gitschema
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -348,6 +349,48 @@ func TestReaderReadDescription(t *testing.T) {
 	}
 }
 
+// TestReaderReadGitCalls は、git の呼び方を、git を包むスクリプトの記録で確かめる。
+// ls-tree はコミットごとに 1 回にし、版をまたいで同じファイルの中身は cat-file に 1 回だけ頼む。
+func TestReaderReadGitCalls(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		paths []string
+	}{
+		{"パスが 1 つ", []string{"db"}},
+		{"パスが 3 つで、重なる", []string{"db/small.sql", "db", "schema.sql"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newTestRepo(t)
+			r.write("db/big.sql", "CREATE TABLE big (id int);\n")
+			r.write("schema.sql", "CREATE TABLE s (id int);\n")
+
+			const commits = 3
+			for i := range commits {
+				r.write("db/small.sql", fmt.Sprintf("CREATE TABLE t%d (id int);\n", i))
+				r.commit(fmt.Sprintf("表 t%d を作る", i))
+			}
+
+			git, calls, stdin := recordingGit(t)
+
+			ms, err := NewReader(git).Read(t.Context(), source(r.dir, tt.paths))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if ms.Len() != commits {
+				t.Fatalf("versions = %d, want %d", ms.Len(), commits)
+			}
+
+			assertGitCalls(t, calls, stdin, commits)
+		})
+	}
+}
+
 // TestReaderReadGitEnv は、git の命令の環境変数（フックの中で git が渡すものなど）に依らず、src.Dir のリポジトリを読むことを確かめる。
 // t.Setenv を使うので、並べて動かさない。
 func TestReaderReadGitEnv(t *testing.T) {
@@ -543,6 +586,55 @@ func mergeSchema(message string) func(r *testRepo) {
 		r.git("switch", "-q", "main")
 		r.merge("side", message)
 	}
+}
+
+// assertGitCalls は、記録から、ls-tree を commits 回動かし、cat-file に同じ id を重ねて頼んでいないことを確かめる。
+func assertGitCalls(t *testing.T, calls, stdin string, commits int) {
+	t.Helper()
+
+	if got := strings.Count(readFile(t, calls), " ls-tree "); got != commits {
+		t.Errorf("ls-tree calls = %d, want %d", got, commits)
+	}
+
+	ids := strings.Fields(readFile(t, stdin))
+	if unique := slices.Compact(slices.Sorted(slices.Values(ids))); len(unique) != len(ids) {
+		t.Errorf("cat-file ids = %q, want no repeats", ids)
+	}
+}
+
+// recordingGit は、引数を calls に、cat-file の標準入力を stdin に書き足してから git を動かすスクリプトを作り、そのパスを返す。
+func recordingGit(t *testing.T) (string, string, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	git := filepath.Join(dir, "git")
+	calls := filepath.Join(dir, "calls")
+	stdin := filepath.Join(dir, "stdin")
+
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \" $*\" >> '" + calls + "'\n" +
+		"case \" $* \" in\n" +
+		"*' cat-file '*) tee -a '" + stdin + "' | git \"$@\" ;;\n" +
+		"*) exec git \"$@\" ;;\n" +
+		"esac\n"
+
+	//nolint:gosec // G306: git の代わりに動かすので、実行できる権限が要る
+	if err := os.WriteFile(git, []byte(script), 0o700); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	return git, calls, stdin
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	return string(b)
 }
 
 // assertError は、err が wantErrs のどれにも当たり、wantText を含むかを確かめる。

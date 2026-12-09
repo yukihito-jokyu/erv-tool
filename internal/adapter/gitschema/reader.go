@@ -98,7 +98,8 @@ func (r *Reader) Read(ctx context.Context, src usecase.MigrationSource) (domain.
 		return domain.Migrations{}, err
 	}
 
-	if err = g.checkPaths(ctx, prefix, src.Paths); err != nil {
+	specs, err := g.checkPaths(ctx, prefix, src.Paths)
+	if err != nil {
 		return domain.Migrations{}, err
 	}
 
@@ -107,7 +108,7 @@ func (r *Reader) Read(ctx context.Context, src usecase.MigrationSource) (domain.
 		return domain.Migrations{}, err
 	}
 
-	return g.migrations(ctx, src.Paths, commits)
+	return g.migrations(ctx, src.Paths, specs, commits)
 }
 
 func checkDir(dir string) error {
@@ -192,16 +193,20 @@ func (g *repo) checkRepository(ctx context.Context) (string, error) {
 // checkPaths は、どのパスもリポジトリの中を指し、そのパスを変えたコミットが HEAD の first-parent の履歴にあることを確かめる。
 // 1 つのパスの綴りの誤りで、そのパスのファイルが黙って抜けないよう、パスごとに確かめ、誤りを全部返す。
 // コミットが 1 つも無ければ、どのパスも誤り。prefix は、リポジトリの一番上からフォルダへのパス。
-func (g *repo) checkPaths(ctx context.Context, prefix string, paths []string) error {
+// 誤りが無ければ、各パスを、リポジトリの一番上からのパス（repoPath）にして返す。
+func (g *repo) checkPaths(ctx context.Context, prefix string, paths []string) ([]string, error) {
 	hasHead, err := g.hasHead(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var errs []error
 
+	specs := make([]string, len(paths))
+
 	for i, p := range paths {
-		if _, ok := repoPath(prefix, p); !ok {
+		spec, ok := repoPath(prefix, p)
+		if !ok {
 			errs = append(errs, &domain.FieldError{
 				Field: domain.FieldMigrationsPath(i),
 				Err:   fmt.Errorf("%s: %w", p, ErrPathOutsideRepository),
@@ -210,12 +215,13 @@ func (g *repo) checkPaths(ctx context.Context, prefix string, paths []string) er
 			continue
 		}
 
+		specs[i] = spec
 		found := false
 
 		if hasHead {
 			out, err := g.run(ctx, nil, "rev-list", "--first-parent", "--max-count=1", "HEAD", "--", p)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
 			found = len(bytes.TrimSpace(out)) > 0
@@ -229,7 +235,11 @@ func (g *repo) checkPaths(ctx context.Context, prefix string, paths []string) er
 		}
 	}
 
-	return errors.Join(errs...)
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+
+	return specs, nil
 }
 
 // repoPath は、フォルダからのパス p を、リポジトリの一番上からのパスにする（一番上は「.」）。
@@ -296,14 +306,16 @@ type schemaFile struct {
 	blob string
 }
 
-// migrations は、コミットごとにスキーマのファイルを読み、版にする。
-func (g *repo) migrations(ctx context.Context, paths []string, commits []commit) (domain.Migrations, error) {
+// migrations は、コミットごとにスキーマのファイルを読み、版にする。specs は、paths をリポジトリの一番上からのパスにしたもの。
+func (g *repo) migrations(
+	ctx context.Context, paths, specs []string, commits []commit,
+) (domain.Migrations, error) {
 	files := make([][]schemaFile, len(commits))
 
 	var blobs []string
 
 	for i, c := range commits {
-		fs, err := g.schemaFiles(ctx, c.hash, paths)
+		fs, err := g.schemaFiles(ctx, c.hash, paths, specs)
 		if err != nil {
 			return domain.Migrations{}, err
 		}
@@ -315,7 +327,7 @@ func (g *repo) migrations(ctx context.Context, paths []string, commits []commit)
 		}
 	}
 
-	objects, err := g.objects(ctx, blobs)
+	contents, err := g.blobs(ctx, blobs)
 	if err != nil {
 		return domain.Migrations{}, err
 	}
@@ -325,7 +337,7 @@ func (g *repo) migrations(ctx context.Context, paths []string, commits []commit)
 	var errs []*domain.MigrationFileError
 
 	for i, c := range commits {
-		m, fileErrs := newMigration(i+1, c, files[i], objects)
+		m, fileErrs := newMigration(i+1, c, files[i], contents)
 		errs = append(errs, fileErrs...)
 		ms = append(ms, m)
 	}
@@ -343,34 +355,36 @@ func (g *repo) migrations(ctx context.Context, paths []string, commits []commit)
 }
 
 // schemaFiles は、コミット hash の paths の下の *.sql を、paths の順に、同じパスの下は名前の順に返す。
-func (g *repo) schemaFiles(ctx context.Context, hash string, paths []string) ([]schemaFile, error) {
-	var files []schemaFile
+// ls-tree は全部のパスを渡して 1 回だけ動かし、出た項目を、specs（paths をリポジトリの一番上からのパスにしたもの）の
+// 最初に当たるものに振り分ける。ls-tree は、2 つのパスに当たるファイルも 1 回だけ出す。
+func (g *repo) schemaFiles(ctx context.Context, hash string, paths, specs []string) ([]schemaFile, error) {
+	out, err := g.run(ctx, nil, append([]string{"ls-tree", "-r", "-z", "--full-name", hash, "--"}, paths...)...)
+	if err != nil {
+		return nil, err
+	}
 
-	seen := map[string]bool{}
+	groups := make([][]schemaFile, len(specs))
 
-	for _, p := range paths {
-		out, err := g.run(ctx, nil, "ls-tree", "-r", "-z", "--full-name", hash, "--", p)
-		if err != nil {
-			return nil, err
+	// ls-tree は、パスのバイトの順に並べて出す。
+	for entry := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		// 1 つの項目は「<mode> <type> <オブジェクト>\t<パス>」。
+		meta, name, ok := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+
+		if !ok || len(fields) != 3 || !slices.Contains(regularFileModes, fields[0]) ||
+			!strings.HasSuffix(name, ".sql") {
+			continue
 		}
 
-		// ls-tree は、パスのバイトの順に並べて出す。
-		for entry := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
-			// 1 つの項目は「<mode> <type> <オブジェクト>\t<パス>」。
-			meta, name, ok := strings.Cut(entry, "\t")
-			fields := strings.Fields(meta)
-
-			if !ok || len(fields) != 3 || !slices.Contains(regularFileModes, fields[0]) ||
-				!strings.HasSuffix(name, ".sql") || seen[name] {
-				continue
-			}
-
-			seen[name] = true
-			files = append(files, schemaFile{path: name, blob: fields[2]})
+		i := slices.IndexFunc(specs, func(spec string) bool {
+			return spec == "." || name == spec || strings.HasPrefix(name, spec+"/")
+		})
+		if i >= 0 {
+			groups[i] = append(groups[i], schemaFile{path: name, blob: fields[2]})
 		}
 	}
 
-	return files, nil
+	return slices.Concat(groups...), nil
 }
 
 // newMigration は、n 番目の版を作る。UTF-8 でないファイルは、ファイルごとの誤りにする。
@@ -378,7 +392,7 @@ func newMigration(
 	n int,
 	c commit,
 	files []schemaFile,
-	objects map[string][]byte,
+	contents map[string]blob,
 ) (domain.Migration, []*domain.MigrationFileError) {
 	var (
 		statements []string
@@ -387,10 +401,10 @@ func newMigration(
 	)
 
 	for _, f := range files {
-		content := objects[f.blob]
+		content := contents[f.blob]
 		names = append(names, f.path)
 
-		if !utf8.Valid(content) {
+		if !content.utf8 {
 			errs = append(errs, &domain.MigrationFileError{
 				Files: []string{c.short + ":" + f.path},
 				Err:   domain.ErrMigrationSQLNotUTF8,
@@ -399,8 +413,7 @@ func newMigration(
 			continue
 		}
 
-		// goose・Liquibase の読み手と同じく、先頭の BOM を除く。
-		statements = append(statements, strings.TrimPrefix(string(content), "\uFEFF"))
+		statements = append(statements, content.sql)
 	}
 
 	file := c.short
@@ -459,46 +472,104 @@ func description(parents int, message string) string {
 	return strings.ToValidUTF8(desc, "�")
 }
 
-// objects は、git のオブジェクト（ファイルの中身）を、git cat-file --batch でまとめて読む。
-func (g *repo) objects(ctx context.Context, ids []string) (map[string][]byte, error) {
-	objects := make(map[string][]byte, len(ids))
-	if len(ids) == 0 {
-		return objects, nil
+// blob は、ファイルの中身。
+type blob struct {
+	// utf8 は、中身が UTF-8 かどうか。
+	utf8 bool
+	// sql は、UTF-8 の中身から先頭の BOM を除いたもの（goose・Liquibase の読み手と同じ）。UTF-8 でなければ空。
+	sql string
+}
+
+// blobs は、ファイルの中身 ids を git cat-file --batch で読む。同じ id は 1 回だけ読み、版をまたいで同じ文字列を使う。
+// 出力は 1 つずつ読み、全部を 1 つのバッファに持たない。
+func (g *repo) blobs(ctx context.Context, ids []string) (map[string]blob, error) {
+	blobs := make(map[string]blob, len(ids))
+
+	var unique []string
+
+	for _, id := range ids {
+		if _, ok := blobs[id]; !ok {
+			blobs[id] = blob{}
+			unique = append(unique, id)
+		}
 	}
 
-	out, err := g.run(ctx, strings.NewReader(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch")
+	if len(unique) == 0 {
+		return blobs, nil
+	}
+
+	args := []string{"cat-file", "--batch"}
+
+	var stderr bytes.Buffer
+
+	cmd := g.command(ctx, args...)
+	cmd.Stdin = strings.NewReader(strings.Join(unique, "\n") + "\n")
+	cmd.Stderr = &stderr
+
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("git cat-file: %w", err)
 	}
 
-	br := bufio.NewReader(bytes.NewReader(out))
+	if err := cmd.Start(); err != nil {
+		return nil, gitErr(args, err, &stderr)
+	}
 
+	readErr := readBlobs(bufio.NewReader(stdout), unique, blobs)
+	if readErr != nil {
+		// git が書き終えて終われるよう、残りを読み捨てる。
+		_, drainErr := io.Copy(io.Discard, stdout)
+		readErr = errors.Join(readErr, drainErr)
+	}
+
+	if err := cmd.Wait(); err != nil {
+		return nil, gitErr(args, err, &stderr)
+	}
+
+	if readErr != nil {
+		return nil, readErr
+	}
+
+	return blobs, nil
+}
+
+// readBlobs は、git cat-file --batch の出力 br から、ids の順に中身を読み、blobs に入れる。
+func readBlobs(br *bufio.Reader, ids []string, blobs map[string]blob) error {
 	for _, id := range ids {
 		// 1 つのオブジェクトは「<オブジェクト> <type> <大きさ>\n<中身>\n」。
 		header, err := br.ReadString('\n')
 		if err != nil {
-			return nil, fmt.Errorf("%w: read cat-file output: %w", ErrGit, err)
+			return fmt.Errorf("%w: read cat-file output: %w", ErrGit, err)
 		}
 
 		fields := strings.Fields(header)
 		if len(fields) != catFileHeaderFields {
-			return nil, fmt.Errorf("%w: unexpected cat-file output %q", ErrGit, header)
+			return fmt.Errorf("%w: unexpected cat-file output %q", ErrGit, header)
 		}
 
-		size, err := strconv.Atoi(fields[2])
+		size, err := strconv.ParseInt(fields[2], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("%w: unexpected cat-file output %q: %w", ErrGit, header, err)
+			return fmt.Errorf("%w: unexpected cat-file output %q: %w", ErrGit, header, err)
 		}
 
-		content := make([]byte, size+1)
-		if _, err := io.ReadFull(br, content); err != nil {
-			return nil, fmt.Errorf("%w: read cat-file output: %w", ErrGit, err)
+		var content strings.Builder
+
+		content.Grow(int(size))
+
+		if _, err := io.CopyN(&content, br, size); err != nil {
+			return fmt.Errorf("%w: read cat-file output: %w", ErrGit, err)
 		}
 
-		objects[id] = content[:size]
+		if _, err := br.Discard(1); err != nil {
+			return fmt.Errorf("%w: read cat-file output: %w", ErrGit, err)
+		}
+
+		if sql := content.String(); utf8.ValidString(sql) {
+			blobs[id] = blob{utf8: true, sql: strings.TrimPrefix(sql, "\uFEFF")}
+		}
 	}
 
-	return objects, nil
+	return nil
 }
 
 // command は、フォルダで git を動かす命令を作る。パスは書いたとおりの綴りで読み（--literal-pathspecs）、
@@ -523,19 +594,25 @@ func (g *repo) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte
 	cmd.Stderr = &stderr
 
 	out, err := cmd.Output()
-	if errors.Is(err, exec.ErrNotFound) {
-		return nil, fmt.Errorf("%w: %w", ErrGitNotFound, err)
-	}
-
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		return nil, &gitError{args: args, exitErr: exitErr, stderr: strings.TrimSpace(stderr.String())}
-	}
-
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w", args[0], err)
+		return nil, gitErr(args, err, &stderr)
 	}
 
 	return out, nil
+}
+
+// gitErr は、git の命令 args の誤り err を包む。0 でない終了コードなら、git の誤りの出力 stderr を付けた ErrGit にし、
+// git が無ければ ErrGitNotFound にする。
+func gitErr(args []string, err error, stderr *bytes.Buffer) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("%w: %w", ErrGitNotFound, err)
+	}
+
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return &gitError{args: args, exitErr: exitErr, stderr: strings.TrimSpace(stderr.String())}
+	}
+
+	return fmt.Errorf("git %s: %w", args[0], err)
 }
 
 // gitError は、git の命令が 0 でない終了コードで終わったことを表す。
