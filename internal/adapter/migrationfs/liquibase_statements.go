@@ -16,13 +16,18 @@ import (
 //   - 区切りは、endDelimiter が無ければ「;」と、行頭の「/」か「go」。あればその文字列
 //   - BEGIN から END の間は区切らない（BEGIN TRANSACTION などは除く）
 //
-// endDelimiter が2文字以上なら、Liquibase は Java の正規表現として当てる。Go の正規表現で読めなければ誤りを返す。
+// endDelimiter が2文字以上なら、Liquibase は文を分けるときだけ Java の正規表現として当てる。
+// split なのに Go の正規表現で読めなければ誤りを返す。
 func liquibaseStatements(sql string, strip, split bool, endDelimiter *string) ([]string, error) {
 	tokens := liquibaseTokens(sql, !strip)
 
-	d, err := newLiquibaseDelimiter(endDelimiter)
-	if err != nil {
-		return nil, err
+	var d liquibaseDelimiter
+
+	if split {
+		var err error
+		if d, err = newLiquibaseDelimiter(endDelimiter); err != nil {
+			return nil, err
+		}
 	}
 
 	if endDelimiter != nil {

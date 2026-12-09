@@ -154,6 +154,12 @@ func TestLiquibaseReaderReadStatements(t *testing.T) {
 			want: []string{"CREATE FUNCTION f() RETURNS int AS $$ SELECT 1; $$ LANGUAGE sql;"},
 		},
 		{
+			name: "splitStatements:false なら、正規表現として読めない endDelimiter でも誤りにしない",
+			sql:  "--changeset x:1 (splitStatements:false endDelimiter:;)\nSELECT 1;\nSELECT 2;\n",
+			// Liquibase の mergeTokens と同じく、末尾で endDelimiter になりきらなかった「;」は捨てる。
+			want: []string{"SELECT 1;\nSELECT 2"},
+		},
+		{
 			name: "Liquibase と同じく、$$ の中でも BEGIN と END の間でなければ「;」で分ける",
 			sql:  "--changeset x:1\nCREATE FUNCTION f() RETURNS int AS $$ SELECT 1; $$ LANGUAGE sql;\n",
 			want: []string{"CREATE FUNCTION f() RETURNS int AS $$ SELECT 1", "$$ LANGUAGE sql"},
