@@ -28,7 +28,7 @@ COMMENT ON TABLE contacts IS '取引先の担当者';
 
 CREATE TABLE orders (
     id bigint PRIMARY KEY,
-    customer_id bigint NOT NULL CONSTRAINT fk_orders_customer_id REFERENCES customers (id),
+    customer_id bigint CONSTRAINT fk_orders_customer_id REFERENCES customers (id),
     status text NOT NULL,
     amount integer NOT NULL,
     ordered_at timestamptz NOT NULL,
