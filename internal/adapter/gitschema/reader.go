@@ -71,6 +71,8 @@ type commit struct {
 //     つなぐ。2 つ目のパスにも当たるファイルは 1 回だけ入れる。ファイルの間には改行を入れる
 //   - src.Paths は src.Dir からの相対パス。作業ツリーとインデックスは見ないので、コミットしていない変更は入らない
 //   - 中身が同じ版（コメントの変更の revert、名前の変更）も残す
+//   - git には、リポジトリと pathspec を決める環境変数（フックの中で git が渡す GIT_DIR など）を渡さない。
+//     そのため、どこから動かしても src.Dir から見つかるリポジトリを読む
 //
 // git が無い、フォルダがリポジトリの中にない、浅い clone、パスを変えたコミットが無い、のどれかなら誤りを返す。
 // UTF-8 でないファイルがあれば、全部を *domain.InvalidMigrationsError で返す。
@@ -79,20 +81,25 @@ func (r *Reader) Read(ctx context.Context, src usecase.MigrationSource) (domain.
 		return domain.Migrations{}, err
 	}
 
-	if err := r.checkRepository(ctx, src.Dir); err != nil {
-		return domain.Migrations{}, err
-	}
-
-	if err := r.checkPaths(ctx, src.Dir, src.Paths); err != nil {
-		return domain.Migrations{}, err
-	}
-
-	commits, err := r.commits(ctx, src.Dir, src.Paths)
+	g, err := r.open(ctx, src.Dir)
 	if err != nil {
 		return domain.Migrations{}, err
 	}
 
-	return r.migrations(ctx, src.Dir, src.Paths, commits)
+	if err = g.checkRepository(ctx); err != nil {
+		return domain.Migrations{}, err
+	}
+
+	if err = g.checkPaths(ctx, src.Paths); err != nil {
+		return domain.Migrations{}, err
+	}
+
+	commits, err := g.commits(ctx, src.Paths)
+	if err != nil {
+		return domain.Migrations{}, err
+	}
+
+	return g.migrations(ctx, src.Paths, commits)
 }
 
 func checkDir(dir string) error {
@@ -108,9 +115,54 @@ func checkDir(dir string) error {
 	return nil
 }
 
-// checkRepository は、dir が git のリポジトリの中にあり、浅い clone でないことを確かめる。
-func (r *Reader) checkRepository(ctx context.Context, dir string) error {
-	out, err := r.run(ctx, dir, nil, "rev-parse", "--is-shallow-repository")
+// pathspecEnvVars は、git の --local-env-vars に入らないが、どのリポジトリを読むかと、パスの読み方を変える環境変数。
+var pathspecEnvVars = []string{
+	"GIT_LITERAL_PATHSPECS",
+	"GIT_GLOB_PATHSPECS",
+	"GIT_NOGLOB_PATHSPECS",
+	"GIT_ICASE_PATHSPECS",
+	"GIT_CEILING_DIRECTORIES",
+}
+
+// repo は、1 回の Read で git を動かすフォルダと、git に渡す環境。
+type repo struct {
+	git string
+	dir string
+	// env は git に渡す環境。nil なら、この道具の環境をそのまま渡す。
+	env []string
+}
+
+// open は、dir で git を動かす repo を作る。git に渡す環境からは、git rev-parse --local-env-vars が返す、
+// リポジトリに結び付いた変数（GIT_DIR・GIT_WORK_TREE・GIT_INDEX_FILE など）と、pathspecEnvVars を除く。
+// 変数の一覧は、動かす git の版に合わせるため、その git に聞く（git submodule が別のリポジトリで git を動かすときと同じ）。
+func (r *Reader) open(ctx context.Context, dir string) (*repo, error) {
+	g := &repo{git: r.git, dir: dir}
+
+	out, err := g.run(ctx, nil, "rev-parse", "--local-env-vars")
+	if err != nil {
+		return nil, err
+	}
+
+	drop := append(strings.Fields(string(out)), pathspecEnvVars...)
+	env := []string{}
+
+	for _, kv := range g.command(ctx).Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(drop, name) {
+			env = append(env, kv)
+		}
+	}
+
+	g.env = env
+
+	return g, nil
+}
+
+// checkRepository は、フォルダが git のリポジトリの中にあり、浅い clone でないことを確かめる。
+func (g *repo) checkRepository(ctx context.Context) error {
+	dir := g.dir
+
+	out, err := g.run(ctx, nil, "rev-parse", "--is-shallow-repository")
 	if errors.Is(err, ErrGit) {
 		return &domain.FieldError{
 			Field: domain.FieldMigrationsDir,
@@ -131,8 +183,8 @@ func (r *Reader) checkRepository(ctx context.Context, dir string) error {
 
 // checkPaths は、どのパスにも、そのパスを変えたコミットが HEAD の first-parent の履歴にあることを確かめる。
 // 1 つのパスの綴りの誤りで、そのパスのファイルが黙って抜けないよう、パスごとに確かめる。コミットが 1 つも無ければ、どのパスも誤り。
-func (r *Reader) checkPaths(ctx context.Context, dir string, paths []string) error {
-	hasHead, err := r.hasHead(ctx, dir)
+func (g *repo) checkPaths(ctx context.Context, paths []string) error {
+	hasHead, err := g.hasHead(ctx)
 	if err != nil {
 		return err
 	}
@@ -143,7 +195,7 @@ func (r *Reader) checkPaths(ctx context.Context, dir string, paths []string) err
 		found := false
 
 		if hasHead {
-			out, err := r.run(ctx, dir, nil, "rev-list", "--first-parent", "--max-count=1", "HEAD", "--", p)
+			out, err := g.run(ctx, nil, "rev-list", "--first-parent", "--max-count=1", "HEAD", "--", p)
 			if err != nil {
 				return err
 			}
@@ -163,8 +215,8 @@ func (r *Reader) checkPaths(ctx context.Context, dir string, paths []string) err
 }
 
 // hasHead は、HEAD がコミットを指すかを返す。コミットの無いリポジトリでは偽。
-func (r *Reader) hasHead(ctx context.Context, dir string) (bool, error) {
-	_, err := r.run(ctx, dir, nil, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+func (g *repo) hasHead(ctx context.Context) (bool, error) {
+	_, err := g.run(ctx, nil, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
 
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
@@ -175,14 +227,14 @@ func (r *Reader) hasHead(ctx context.Context, dir string) (bool, error) {
 }
 
 // commits は、HEAD の first-parent の履歴のうち、paths のどれかを変えたコミットを古い順に返す。
-func (r *Reader) commits(ctx context.Context, dir string, paths []string) ([]commit, error) {
+func (g *repo) commits(ctx context.Context, paths []string) ([]commit, error) {
 	// --format は、コミットごとに「commit <ハッシュ>」の行と、短いハッシュの行を出す。
 	// 短いハッシュは、利用者の core.abbrev やリポジトリの大きさに依らないよう 7 桁にする（重なるときだけ git が伸ばす）。
 	args := append(
 		[]string{"rev-list", "--first-parent", "--reverse", "--abbrev=7", "--format=%h", "HEAD", "--"},
 		paths...)
 
-	out, err := r.run(ctx, dir, nil, args...)
+	out, err := g.run(ctx, nil, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -212,16 +264,14 @@ type schemaFile struct {
 }
 
 // migrations は、コミットごとにスキーマのファイルを読み、版にする。
-func (r *Reader) migrations(
-	ctx context.Context, dir string, paths []string, commits []commit,
-) (domain.Migrations, error) {
+func (g *repo) migrations(ctx context.Context, paths []string, commits []commit) (domain.Migrations, error) {
 	files := make([][]schemaFile, len(commits))
 	hashes := make([]string, 0, len(commits))
 
 	var blobs []string
 
 	for i, c := range commits {
-		fs, err := r.schemaFiles(ctx, dir, c.hash, paths)
+		fs, err := g.schemaFiles(ctx, c.hash, paths)
 		if err != nil {
 			return domain.Migrations{}, err
 		}
@@ -235,7 +285,7 @@ func (r *Reader) migrations(
 		}
 	}
 
-	objects, err := r.objects(ctx, dir, append(hashes, blobs...))
+	objects, err := g.objects(ctx, append(hashes, blobs...))
 	if err != nil {
 		return domain.Migrations{}, err
 	}
@@ -263,13 +313,13 @@ func (r *Reader) migrations(
 }
 
 // schemaFiles は、コミット hash の paths の下の *.sql を、paths の順に、同じパスの下は名前の順に返す。
-func (r *Reader) schemaFiles(ctx context.Context, dir, hash string, paths []string) ([]schemaFile, error) {
+func (g *repo) schemaFiles(ctx context.Context, hash string, paths []string) ([]schemaFile, error) {
 	var files []schemaFile
 
 	seen := map[string]bool{}
 
 	for _, p := range paths {
-		out, err := r.run(ctx, dir, nil, "ls-tree", "-r", "-z", "--full-name", hash, "--", p)
+		out, err := g.run(ctx, nil, "ls-tree", "-r", "-z", "--full-name", hash, "--", p)
 		if err != nil {
 			return nil, err
 		}
@@ -392,13 +442,13 @@ func description(raw []byte) string {
 }
 
 // objects は、git のオブジェクト（コミットとファイルの中身）を、git cat-file --batch でまとめて読む。
-func (r *Reader) objects(ctx context.Context, dir string, ids []string) (map[string][]byte, error) {
+func (g *repo) objects(ctx context.Context, ids []string) (map[string][]byte, error) {
 	objects := make(map[string][]byte, len(ids))
 	if len(ids) == 0 {
 		return objects, nil
 	}
 
-	out, err := r.run(ctx, dir, strings.NewReader(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch")
+	out, err := g.run(ctx, strings.NewReader(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch")
 	if err != nil {
 		return nil, err
 	}
@@ -433,14 +483,22 @@ func (r *Reader) objects(ctx context.Context, dir string, ids []string) (map[str
 	return objects, nil
 }
 
-// run は、dir で git を動かし、標準出力を返す。パスは書いたとおりの綴りで読み（--literal-pathspecs）、
+// command は、フォルダで git を動かす命令を作る。パスは書いたとおりの綴りで読み（--literal-pathspecs）、
 // * や : で始まるパスを、git のパターンや指定として読まない。
+func (g *repo) command(ctx context.Context, args ...string) *exec.Cmd {
+	//nolint:gosec // G204: 動かすのは main.go で決めた git だけで、パスは「--」の後に渡すので、命令の選択肢にならない
+	cmd := exec.CommandContext(ctx, g.git, append([]string{"-C", g.dir, "--literal-pathspecs"}, args...)...)
+	cmd.Env = g.env
+
+	return cmd
+}
+
+// run は git を動かし、標準出力を返す。
 // 失敗したら、git の誤りの出力を付けた ErrGit を返す。git が無ければ ErrGitNotFound を返す。
-func (r *Reader) run(ctx context.Context, dir string, stdin io.Reader, args ...string) ([]byte, error) {
+func (g *repo) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
 
-	//nolint:gosec // G204: 動かすのは main.go で決めた git だけで、パスは「--」の後に渡すので、命令の選択肢にならない
-	cmd := exec.CommandContext(ctx, r.git, append([]string{"-C", dir, "--literal-pathspecs"}, args...)...)
+	cmd := g.command(ctx, args...)
 	cmd.Stdin = stdin
 	cmd.Stderr = &stderr
 

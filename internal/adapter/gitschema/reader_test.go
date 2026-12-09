@@ -218,14 +218,56 @@ func TestReaderRead(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 
-			got := make([]version, 0, ms.Len())
-			for _, m := range ms.All() {
-				got = append(got, version{
-					m.Version().String(), m.Name(), m.File(), m.Description(), m.Statements(),
-				})
+			if got := versions(ms); !slices.EqualFunc(got, want, equalVersion) {
+				t.Errorf("versions =\n%q\nwant\n%q", got, want)
+			}
+		})
+	}
+}
+
+// TestReaderReadGitEnv は、git の命令の環境変数（フックの中で git が渡すものなど）に依らず、src.Dir のリポジトリを読むことを確かめる。
+// t.Setenv を使うので、並べて動かさない。
+func TestReaderReadGitEnv(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("app/db/a.sql", "CREATE TABLE a (id int);\n")
+
+	h1 := r.commit("表 a を作る")
+
+	decoy := newTestRepo(t)
+	decoy.write("db/a.sql", "CREATE TABLE decoy (id int);\n")
+	decoy.commit("別のリポジトリ")
+
+	want := []version{
+		{"1", h1, h1 + ":app/db/a.sql", "表 a を作る", []string{"CREATE TABLE a (id int);\n"}},
+	}
+
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		// リンクした worktree の pre-commit フックでは、git が GIT_DIR と GIT_INDEX_FILE を渡す。
+		{"GIT_DIR", "GIT_DIR", filepath.Join(decoy.dir, ".git")},
+		{"GIT_WORK_TREE", "GIT_WORK_TREE", decoy.dir},
+		{"GIT_INDEX_FILE", "GIT_INDEX_FILE", filepath.Join(decoy.dir, ".git", "index")},
+		{"GIT_OBJECT_DIRECTORY", "GIT_OBJECT_DIRECTORY", filepath.Join(decoy.dir, ".git", "objects")},
+		{"GIT_COMMON_DIR", "GIT_COMMON_DIR", filepath.Join(decoy.dir, ".git")},
+		{"GIT_GLOB_PATHSPECS", "GIT_GLOB_PATHSPECS", "1"},
+		{"GIT_NOGLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "1"},
+		{"GIT_ICASE_PATHSPECS", "GIT_ICASE_PATHSPECS", "1"},
+		{"GIT_LITERAL_PATHSPECS", "GIT_LITERAL_PATHSPECS", "0"},
+		{"GIT_CEILING_DIRECTORIES", "GIT_CEILING_DIRECTORIES", r.dir},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(tt.key, tt.value)
+
+			ms, err := NewReader("git").Read(t.Context(), source(filepath.Join(r.dir, "app"), []string{"db"}))
+			if err != nil {
+				t.Fatalf("err = %v", err)
 			}
 
-			if !slices.EqualFunc(got, want, equalVersion) {
+			if got := versions(ms); !slices.EqualFunc(got, want, equalVersion) {
 				t.Errorf("versions =\n%q\nwant\n%q", got, want)
 			}
 		})
@@ -369,6 +411,15 @@ func assertError(t *testing.T, err error, wantErrs []error, wantField, wantText 
 	if !strings.Contains(err.Error(), wantText) {
 		t.Errorf("err = %v, want to contain %q", err, wantText)
 	}
+}
+
+func versions(ms domain.Migrations) []version {
+	got := make([]version, 0, ms.Len())
+	for _, m := range ms.All() {
+		got = append(got, version{m.Version().String(), m.Name(), m.File(), m.Description(), m.Statements()})
+	}
+
+	return got
 }
 
 func equalVersion(a, b version) bool {
