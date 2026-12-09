@@ -225,6 +225,52 @@ func TestReaderRead(t *testing.T) {
 	}
 }
 
+func TestReaderReadDescription(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// setup は、schema.sql を変えるコミットを作る。読んだ最後の版の説明が want になる。
+		setup func(r *testRepo)
+		want  string
+	}{
+		{
+			name: "メッセージの encoding が UTF-8 でなくても、UTF-8 にして返す",
+			setup: func(r *testRepo) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+				r.commitEncoded("Shift_JIS", "\x97\xf1\x82\xf0\x91\xab\x82\xb7\n")
+			},
+			want: "列を足す",
+		},
+		{
+			name: "UTF-8 にできないバイトは U+FFFD にする",
+			setup: func(r *testRepo) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+				r.commitEncoded("x-erv-no-such-encoding", "a\xffb\n")
+			},
+			want: "a\uFFFDb",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newTestRepo(t)
+			tt.setup(r)
+
+			ms, err := NewReader("git").Read(t.Context(), source(r.dir, []string{"schema.sql"}))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			got := versions(ms)
+			if len(got) == 0 || got[len(got)-1].description != tt.want {
+				t.Errorf("versions = %q, want the last description %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestReaderReadGitEnv は、git の命令の環境変数（フックの中で git が渡すものなど）に依らず、src.Dir のリポジトリを読むことを確かめる。
 // t.Setenv を使うので、並べて動かさない。
 func TestReaderReadGitEnv(t *testing.T) {
@@ -533,6 +579,20 @@ func (r *testRepo) commit(message string) string {
 	r.git("commit", "-q", "--no-verify", "-m", message)
 
 	return r.head()
+}
+
+// commitEncoded は、作業ツリーの変更を全部コミットする。メッセージ message はそのままのバイトで書き、
+// コミットの encoding の見出しを encoding にする。
+func (r *testRepo) commitEncoded(encoding, message string) {
+	r.t.Helper()
+
+	msg := filepath.Join(r.dir, ".git", "erv-test-message")
+	if err := os.WriteFile(msg, []byte(message), 0o600); err != nil {
+		r.t.Fatalf("write: %v", err)
+	}
+
+	r.git("add", "-A")
+	r.git("-c", "i18n.commitEncoding="+encoding, "commit", "-q", "--no-verify", "-F", msg)
 }
 
 // merge は、branch を --no-ff でマージし、短いハッシュを返す。

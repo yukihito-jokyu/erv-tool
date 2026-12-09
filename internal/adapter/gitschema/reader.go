@@ -45,6 +45,9 @@ var (
 // catFileHeaderFields は、git cat-file --batch の、オブジェクトごとの見出しの行の欄の数（<オブジェクト> <type> <大きさ>）。
 const catFileHeaderFields = 3
 
+// revListFields は、git rev-list の --format で、コミットごとに \0 で区切って出す欄の数（短いハッシュ・親・メッセージ）。
+const revListFields = 3
+
 // regularFileModes は、読むファイルの git の mode（普通のファイルと、実行できるファイル）。
 // シンボリックリンク（120000）とサブモジュール（160000）は読まない。
 var regularFileModes = []string{"100644", "100755"}
@@ -62,8 +65,9 @@ func NewReader(git string) *Reader {
 }
 
 type commit struct {
-	hash  string
-	short string
+	hash        string
+	short       string
+	description string
 }
 
 // Read は、src.Dir のフォルダのある git のリポジトリで、HEAD の first-parent の履歴のうち、
@@ -250,10 +254,11 @@ func (g *repo) hasHead(ctx context.Context) (bool, error) {
 
 // commits は、HEAD の first-parent の履歴のうち、paths のどれかを変えたコミットを古い順に返す。
 func (g *repo) commits(ctx context.Context, paths []string) ([]commit, error) {
-	// --format は、コミットごとに「commit <ハッシュ>」の行と、短いハッシュの行を出す。
+	// --format は、コミットごとに「commit <ハッシュ>」の行に続けて、「<短いハッシュ>\0<親のハッシュ>\0<メッセージ>\0」と改行を出す。
 	// 短いハッシュは、利用者の core.abbrev やリポジトリの大きさに依らないよう 7 桁にする（重なるときだけ git が伸ばす）。
+	// メッセージは、command の i18n.logOutputEncoding で、コミットの encoding から UTF-8 に変えたもの。
 	args := append(
-		[]string{"rev-list", "--first-parent", "--reverse", "--abbrev=7", "--format=%h", "HEAD", "--"},
+		[]string{"rev-list", "--first-parent", "--reverse", "--abbrev=7", "--format=%h%x00%P%x00%B%x00", "HEAD", "--"},
 		paths...)
 
 	out, err := g.run(ctx, nil, args...)
@@ -261,20 +266,26 @@ func (g *repo) commits(ctx context.Context, paths []string) ([]commit, error) {
 		return nil, err
 	}
 
-	var (
-		commits []commit
-		hash    string
-	)
+	parts := strings.Split(string(out), "\x00")
+	if len(parts)%revListFields != 1 {
+		return nil, fmt.Errorf("%w: unexpected rev-list output", ErrGit)
+	}
 
-	for line := range strings.Lines(string(out)) {
-		line = strings.TrimSuffix(line, "\n")
-		if h, ok := strings.CutPrefix(line, "commit "); ok {
-			hash = h
+	commits := make([]commit, 0, len(parts)/revListFields)
 
-			continue
+	for i := 0; i+revListFields <= len(parts); i += revListFields {
+		line, short, _ := strings.Cut(strings.TrimPrefix(parts[i], "\n"), "\n")
+
+		hash, ok := strings.CutPrefix(line, "commit ")
+		if !ok {
+			return nil, fmt.Errorf("%w: unexpected rev-list output %q", ErrGit, line)
 		}
 
-		commits = append(commits, commit{hash: hash, short: line})
+		commits = append(commits, commit{
+			hash:        hash,
+			short:       short,
+			description: description(len(strings.Fields(parts[i+1])), parts[i+2]),
+		})
 	}
 
 	return commits, nil
@@ -288,7 +299,6 @@ type schemaFile struct {
 // migrations は、コミットごとにスキーマのファイルを読み、版にする。
 func (g *repo) migrations(ctx context.Context, paths []string, commits []commit) (domain.Migrations, error) {
 	files := make([][]schemaFile, len(commits))
-	hashes := make([]string, 0, len(commits))
 
 	var blobs []string
 
@@ -300,14 +310,12 @@ func (g *repo) migrations(ctx context.Context, paths []string, commits []commit)
 
 		files[i] = fs
 
-		hashes = append(hashes, c.hash)
-
 		for _, f := range fs {
 			blobs = append(blobs, f.blob)
 		}
 	}
 
-	objects, err := g.objects(ctx, append(hashes, blobs...))
+	objects, err := g.objects(ctx, blobs)
 	if err != nil {
 		return domain.Migrations{}, err
 	}
@@ -408,7 +416,7 @@ func newMigration(
 		File:        file,
 		Version:     strconv.Itoa(n),
 		Name:        c.short,
-		Description: description(objects[c.hash]),
+		Description: c.description,
 		Statements:  []string{sql.String()},
 	})
 	if fe, ok := errors.AsType[*domain.MigrationFileError](err); ok {
@@ -418,20 +426,11 @@ func newMigration(
 	return m, errs
 }
 
-// description は、コミットの中身 raw（git cat-file の形）から、版の説明を取る。
+// description は、親の数が parents のコミットのメッセージ message から、版の説明を取る。
 // メッセージの 1 行目。マージコミット（親が 2 つ以上）で本文があれば、本文の 1 行目
 // （GitHub の「Merge pull request #n from ...」では、本文の 1 行目が PR の題になる）。
-func description(raw []byte) string {
-	header, message, _ := strings.Cut(string(raw), "\n\n")
-
-	parents := 0
-
-	for line := range strings.Lines(header) {
-		if strings.HasPrefix(line, "parent ") {
-			parents++
-		}
-	}
-
+// UTF-8 でないバイト（git がコミットの encoding から変えられなかったもの）は U+FFFD にする。
+func description(parents int, message string) string {
 	var paragraphs [][]string
 
 	blank := true
@@ -463,7 +462,7 @@ func description(raw []byte) string {
 	return strings.ToValidUTF8(desc, "�")
 }
 
-// objects は、git のオブジェクト（コミットとファイルの中身）を、git cat-file --batch でまとめて読む。
+// objects は、git のオブジェクト（ファイルの中身）を、git cat-file --batch でまとめて読む。
 func (g *repo) objects(ctx context.Context, ids []string) (map[string][]byte, error) {
 	objects := make(map[string][]byte, len(ids))
 	if len(ids) == 0 {
@@ -506,10 +505,12 @@ func (g *repo) objects(ctx context.Context, ids []string) (map[string][]byte, er
 }
 
 // command は、フォルダで git を動かす命令を作る。パスは書いたとおりの綴りで読み（--literal-pathspecs）、
-// * や : で始まるパスを、git のパターンや指定として読まない。
+// * や : で始まるパスを、git のパターンや指定として読まない。コミットのメッセージは、利用者の設定に依らず UTF-8 で出させる。
 func (g *repo) command(ctx context.Context, args ...string) *exec.Cmd {
 	//nolint:gosec // G204: 動かすのは main.go で決めた git だけで、パスは「--」の後に渡すので、命令の選択肢にならない
-	cmd := exec.CommandContext(ctx, g.git, append([]string{"-C", g.dir, "--literal-pathspecs"}, args...)...)
+	cmd := exec.CommandContext(ctx, g.git, append([]string{
+		"-C", g.dir, "--literal-pathspecs", "-c", "i18n.logOutputEncoding=UTF-8",
+	}, args...)...)
 	cmd.Env = g.env
 
 	return cmd
