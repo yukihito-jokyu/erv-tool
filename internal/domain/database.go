@@ -11,8 +11,11 @@ import (
 // 18 は、マイナーの直しの版が出ていて手当ての期間（2030-11-14 まで）がある、いちばん新しいメジャー。
 const DefaultPostgresVersion = "18.7-alpine3.24"
 
-// maxHostLength は、ホスト名の長さの上限（DNS の名前の上限）。
-const maxHostLength = 253
+// maxNamespaceLength は、持ち主の名前空間の印の長さの上限。Docker のラベルの値に収まる長さにする。
+const maxNamespaceLength = 253
+
+// namespaceChars は、持ち主の名前空間の印に使える文字。
+const namespaceChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
 
 // databaseURLSchemes は、DB の種類ごとに受け付ける接続先の scheme。
 var databaseURLSchemes = map[Dialect][]string{
@@ -92,30 +95,31 @@ func (d DatabaseURL) WithDatabase(name string) DatabaseURL {
 	return DatabaseURL{u: &u}
 }
 
-// DatabaseOwner は、erv が作ったコンテナや作業用の DB の持ち主（ホスト名とプロセス番号）。
-// 持ち主のプロセスがもういないものだけを、次の起動で消す。
+// DatabaseOwner は、erv が立てたコンテナの持ち主。プロセス番号と、その番号でプロセスを引く範囲（PID 名前空間）の印を持つ。
+// 名前空間の印は、同じ OS の起動の同じ PID 名前空間でだけ同じ値になる（infra/process.PIDNamespace）。
+// ホスト名は別の機械や --hostname のコンテナでも重なるので、生き死にの判断に使わない。
 type DatabaseOwner struct {
-	host string
-	pid  int
+	namespace string
+	pid       int
 }
 
-// NewDatabaseOwner は、ホスト名とプロセス番号を確かめて DatabaseOwner を作る。
-func NewDatabaseOwner(host string, pid int) (DatabaseOwner, error) {
-	if host == "" || len(host) > maxHostLength ||
-		strings.ContainsFunc(host, func(r rune) bool { return r == ':' || r == '\'' || r <= ' ' || isInvisible(r) }) {
-		return DatabaseOwner{}, ErrDatabaseOwnerHostInvalid
+// NewDatabaseOwner は、名前空間の印とプロセス番号を確かめて DatabaseOwner を作る。
+// 印が空なのは、名前空間を確かめられない OS で、その持ち主は誰の持ち物も消さず、誰にも消されない。
+func NewDatabaseOwner(namespace string, pid int) (DatabaseOwner, error) {
+	if len(namespace) > maxNamespaceLength || strings.Trim(namespace, namespaceChars) != "" {
+		return DatabaseOwner{}, ErrDatabaseOwnerNamespaceInvalid
 	}
 
 	if pid < 1 || pid > math.MaxInt32 {
 		return DatabaseOwner{}, ErrDatabaseOwnerPIDOutOfRange
 	}
 
-	return DatabaseOwner{host: host, pid: pid}, nil
+	return DatabaseOwner{namespace: namespace, pid: pid}, nil
 }
 
-// ParseDatabaseOwner は、String が返す「<ホスト名>:<プロセス番号>」の形を読む。
+// ParseDatabaseOwner は、String が返す「<名前空間>:<プロセス番号>」の形を読む。
 func ParseDatabaseOwner(s string) (DatabaseOwner, error) {
-	host, pid, ok := strings.Cut(s, ":")
+	namespace, pid, ok := strings.Cut(s, ":")
 	if !ok {
 		return DatabaseOwner{}, ErrDatabaseOwnerInvalid
 	}
@@ -125,12 +129,12 @@ func ParseDatabaseOwner(s string) (DatabaseOwner, error) {
 		return DatabaseOwner{}, ErrDatabaseOwnerInvalid
 	}
 
-	return NewDatabaseOwner(host, n)
+	return NewDatabaseOwner(namespace, n)
 }
 
-// String は「<ホスト名>:<プロセス番号>」を返す。
+// String は「<名前空間>:<プロセス番号>」を返す。
 func (o DatabaseOwner) String() string {
-	return o.host + ":" + strconv.Itoa(o.pid)
+	return o.namespace + ":" + strconv.Itoa(o.pid)
 }
 
 // PID はプロセス番号を返す。
@@ -139,10 +143,11 @@ func (o DatabaseOwner) PID() int {
 }
 
 // Reclaims は、o（今のプロセス）が other の持ち物を消してよいかを返す。
-// 同じホストで、別のプロセスで、そのプロセスがもういない（alive が false）ときだけ消してよい。
-// 別のホストのプロセスの生き死には分からないので消さない。
+// 同じ名前空間で、別のプロセスで、そのプロセスがもういない（alive が false）ときだけ消してよい。
+// 別の名前空間（別の機械・別の起動・別の PID 名前空間のコンテナ）や、名前空間が分からない持ち主の pid は、
+// こちらで引いても生き死にが分からないので消さない。
 func (o DatabaseOwner) Reclaims(other DatabaseOwner, alive func(pid int) bool) bool {
-	return other.host == o.host && other.pid != o.pid && !alive(other.pid)
+	return o.namespace != "" && other.namespace == o.namespace && other.pid != o.pid && !alive(other.pid)
 }
 
 func hasScheme(dialect Dialect, scheme string) bool {

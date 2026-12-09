@@ -26,14 +26,14 @@ var (
 	// ErrDatabaseURLNameInQuery は、接続先の DB 名を問い合わせの dbname・database で選んでいることを表す。
 	// pgx はパスより問い合わせの DB 名を優先するので、作業用の DB の名前に替えた接続先が別の DB を指してしまう。
 	ErrDatabaseURLNameInQuery = errors.New("database url: the database name must be in the path, not in the query")
-	// ErrDatabaseOwnerHostInvalid は、持ち主のホスト名が空か、長すぎるか、使えない文字を含むことを表す。
-	ErrDatabaseOwnerHostInvalid = errors.New(
-		"database owner: host must be 1 to 253 characters without ':', quotes or spaces",
+	// ErrDatabaseOwnerNamespaceInvalid は、持ち主の名前空間の印が長すぎるか、英数字・-・_・. 以外の文字を含むことを表す。
+	ErrDatabaseOwnerNamespaceInvalid = errors.New(
+		"database owner: namespace must be up to 253 letters, digits, '-', '_' or '.'",
 	)
 	// ErrDatabaseOwnerPIDOutOfRange は、持ち主のプロセス番号が 1 から 2147483647 の外にあることを表す。
 	ErrDatabaseOwnerPIDOutOfRange = errors.New("database owner: pid must be between 1 and 2147483647")
-	// ErrDatabaseOwnerInvalid は、持ち主が「<ホスト名>:<プロセス番号>」の形でないことを表す。
-	ErrDatabaseOwnerInvalid = errors.New("database owner: must be <host>:<pid>")
+	// ErrDatabaseOwnerInvalid は、持ち主が「<名前空間>:<プロセス番号>」の形でないことを表す。
+	ErrDatabaseOwnerInvalid = errors.New("database owner: must be <namespace>:<pid>")
 
 	// ErrMigrationFileRequired は、マイグレーションのファイルのパスが無いことを表す。
 	ErrMigrationFileRequired = errors.New("migration: file is required")

@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/infra/process"
 )
 
 const ervYAML = `migrations:
@@ -24,7 +26,7 @@ output:
 `
 
 // TestBuildLeavesNoContainer は、build した erv を動かし、正常に終わっても、SIGINT・SIGTERM で止めても、
-// 持ち主（このホストと erv のプロセス番号）のラベルのコンテナが残らないことを確かめる。
+// 持ち主（この PID 名前空間と erv のプロセス番号）のラベルのコンテナが残らないことを確かめる。
 // 合図は、docker run がコンテナを作った直後か、コンテナが動き出して DB が接続を受けるのを待っている間に送る。
 func TestBuildLeavesNoContainer(t *testing.T) {
 	t.Parallel()
@@ -185,12 +187,7 @@ func startErv(t *testing.T, bin, dir string) (*exec.Cmd, *output) {
 func ownerOf(t *testing.T, cmd *exec.Cmd) string {
 	t.Helper()
 
-	host, err := os.Hostname()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return host + ":" + strconv.Itoa(cmd.Process.Pid)
+	return process.PIDNamespace() + ":" + strconv.Itoa(cmd.Process.Pid)
 }
 
 func waitContainer(t *testing.T, owner string) {

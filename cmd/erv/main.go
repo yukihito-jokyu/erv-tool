@@ -69,14 +69,14 @@ func run() int {
 	return code
 }
 
-// currentOwner は、使い捨ての DB に付ける持ち主（このホストとプロセス）を返す。
+// currentOwner は、使い捨ての DB に付ける持ち主（この PID 名前空間とプロセス）を返す。
 func currentOwner() (domain.DatabaseOwner, error) {
-	host, err := os.Hostname()
+	owner, err := domain.NewDatabaseOwner(process.PIDNamespace(), os.Getpid())
 	if err != nil {
-		return domain.DatabaseOwner{}, fmt.Errorf("hostname: %w", err)
+		return domain.DatabaseOwner{}, fmt.Errorf("owner: %w", err)
 	}
 
-	return domain.NewDatabaseOwner(host, os.Getpid())
+	return owner, nil
 }
 
 func resolveVersion(ldflagsVersion string) string {

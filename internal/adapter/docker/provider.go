@@ -47,7 +47,7 @@ var (
 var _ usecase.DatabaseProvider = (*Provider)(nil)
 
 // Provider は、DB を docker の命令でコンテナとして立て、後片付けで消す。
-// 立てる前に、同じホストで持ち主のプロセスがもういない erv のコンテナ（SIGKILL で残ったもの）を消す。
+// 立てる前に、同じ PID 名前空間で持ち主のプロセスがもういない erv のコンテナ（SIGKILL で残ったもの）を消す。
 type Provider struct {
 	docker string
 	env    []string
@@ -192,8 +192,8 @@ func waitPort(ctx context.Context, hostPort string) error {
 	}
 }
 
-// removeOrphans は、erv のコンテナのうち、同じホストで持ち主のプロセスがもういないものを消す。
-// 持ち主のラベルが読めないものと、別のホストのものは消さない。
+// removeOrphans は、erv のコンテナのうち、同じ PID 名前空間で持ち主のプロセスがもういないものを消す。
+// 持ち主のラベルが読めないものと、別の名前空間のもの（別の機械や、docker.sock を渡されたコンテナの erv）は消さない。
 func (p *Provider) removeOrphans(ctx context.Context) error {
 	out, err := p.run(ctx, nil, "ps", "--all", "--filter", "label="+LabelErv,
 		"--format", `{{.Names}}	{{.Label "`+LabelOwner+`"}}`)

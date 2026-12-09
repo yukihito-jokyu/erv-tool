@@ -84,16 +84,18 @@ func TestProviderRemovesOrphans(t *testing.T) {
 	t.Parallel()
 
 	owner := testOwner(t, 4242)
-	host, _, _ := strings.Cut(owner.String(), ":")
+	namespace, _, _ := strings.Cut(owner.String(), ":")
 
-	// 消すのは、同じホストで持ち主のプロセスがいないものだけ。
+	// 消すのは、同じ名前空間で持ち主のプロセスがいないものだけ。
+	// 別の名前空間（同じホスト名の別の機械や、--hostname・--network host のコンテナ）の pid は、ここで引いても生き死にが分からない。
 	tests := []struct {
 		label       string
 		wantRemoved bool
 	}{
-		{label: host + ":999999", wantRemoved: true},
-		{label: host + ":4243", wantRemoved: false},
-		{label: "other-host:999999", wantRemoved: false},
+		{label: namespace + ":999999", wantRemoved: true},
+		{label: namespace + ":4243", wantRemoved: false},
+		{label: namespace + "-other:999999", wantRemoved: false},
+		{label: ":999999", wantRemoved: false},
 		{label: "broken", wantRemoved: false},
 	}
 
@@ -147,7 +149,7 @@ func TestProviderRemovesContainerWhenNotReady(t *testing.T) {
 	}
 }
 
-// testOwner は、テストごとに別のホスト名の持ち主を作る。同時に動く他のテストのコンテナを消さないため。
+// testOwner は、テストごとに別の名前空間の持ち主を作る。同時に動く他のテストのコンテナを消さないため。
 func testOwner(t *testing.T, pid int) domain.DatabaseOwner {
 	t.Helper()
 

@@ -141,27 +141,32 @@ func TestNewDatabaseOwner(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		host    string
-		pid     int
-		wantErr error
+		name      string
+		namespace string
+		pid       int
+		wantErr   error
 	}{
-		{name: "正しい値", host: "mac.local", pid: 4242},
-		{name: "ホスト名が 253 文字", host: strings.Repeat("a", 253), pid: 1},
-		{name: "pid が上限", host: "h", pid: math.MaxInt32},
-		{name: "ホスト名が空", host: "", pid: 1, wantErr: domain.ErrDatabaseOwnerHostInvalid},
-		{name: "ホスト名が 254 文字", host: strings.Repeat("a", 254), pid: 1, wantErr: domain.ErrDatabaseOwnerHostInvalid},
-		{name: "ホスト名にコロン", host: "a:b", pid: 1, wantErr: domain.ErrDatabaseOwnerHostInvalid},
-		{name: "ホスト名に引用符", host: "a'b", pid: 1, wantErr: domain.ErrDatabaseOwnerHostInvalid},
-		{name: "ホスト名に空白", host: "a b", pid: 1, wantErr: domain.ErrDatabaseOwnerHostInvalid},
-		{name: "pid が 0", host: "h", pid: 0, wantErr: domain.ErrDatabaseOwnerPIDOutOfRange},
-		{name: "pid が上限を超える", host: "h", pid: math.MaxInt32 + 1, wantErr: domain.ErrDatabaseOwnerPIDOutOfRange},
+		{name: "正しい値", namespace: "linux-0f4c-4026531836", pid: 4242},
+		{name: "名前空間が分からない（空）", namespace: "", pid: 4242},
+		{name: "名前空間が 253 文字", namespace: strings.Repeat("a", 253), pid: 1},
+		{name: "pid が上限", namespace: "n", pid: math.MaxInt32},
+		{
+			name:      "名前空間が 254 文字",
+			namespace: strings.Repeat("a", 254),
+			pid:       1,
+			wantErr:   domain.ErrDatabaseOwnerNamespaceInvalid,
+		},
+		{name: "名前空間にコロン", namespace: "a:b", pid: 1, wantErr: domain.ErrDatabaseOwnerNamespaceInvalid},
+		{name: "名前空間に引用符", namespace: "a'b", pid: 1, wantErr: domain.ErrDatabaseOwnerNamespaceInvalid},
+		{name: "名前空間に空白", namespace: "a b", pid: 1, wantErr: domain.ErrDatabaseOwnerNamespaceInvalid},
+		{name: "pid が 0", namespace: "n", pid: 0, wantErr: domain.ErrDatabaseOwnerPIDOutOfRange},
+		{name: "pid が上限を超える", namespace: "n", pid: math.MaxInt32 + 1, wantErr: domain.ErrDatabaseOwnerPIDOutOfRange},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := domain.NewDatabaseOwner(tt.host, tt.pid)
+			got, err := domain.NewDatabaseOwner(tt.namespace, tt.pid)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -186,11 +191,11 @@ func TestParseDatabaseOwnerInvalid(t *testing.T) {
 		s       string
 		wantErr error
 	}{
-		{name: "コロンが無い", s: "host", wantErr: domain.ErrDatabaseOwnerInvalid},
-		{name: "pid が数でない", s: "host:abc", wantErr: domain.ErrDatabaseOwnerInvalid},
+		{name: "コロンが無い", s: "ns", wantErr: domain.ErrDatabaseOwnerInvalid},
+		{name: "pid が数でない", s: "ns:abc", wantErr: domain.ErrDatabaseOwnerInvalid},
 		{name: "空", s: "", wantErr: domain.ErrDatabaseOwnerInvalid},
-		{name: "pid が負", s: "host:-1", wantErr: domain.ErrDatabaseOwnerPIDOutOfRange},
-		{name: "ホスト名が空", s: ":1", wantErr: domain.ErrDatabaseOwnerHostInvalid},
+		{name: "pid が負", s: "ns:-1", wantErr: domain.ErrDatabaseOwnerPIDOutOfRange},
+		{name: "コロンが 2 つ", s: "a:b:1", wantErr: domain.ErrDatabaseOwnerInvalid},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -206,34 +211,37 @@ func TestParseDatabaseOwnerInvalid(t *testing.T) {
 func TestDatabaseOwnerReclaims(t *testing.T) {
 	t.Parallel()
 
-	self := mustOwner(t, "mac.local", 100)
 	alive := func(pid int) bool { return pid == 200 }
 
 	tests := []struct {
 		name  string
+		self  domain.DatabaseOwner
 		other domain.DatabaseOwner
 		want  bool
 	}{
-		{name: "同じホストのいないプロセス", other: mustOwner(t, "mac.local", 300), want: true},
-		{name: "同じホストの生きているプロセス", other: mustOwner(t, "mac.local", 200), want: false},
-		{name: "自分", other: mustOwner(t, "mac.local", 100), want: false},
-		{name: "別のホスト", other: mustOwner(t, "ci.local", 300), want: false},
+		{name: "同じ名前空間のいないプロセス", self: mustOwner(t, "ns-a", 100), other: mustOwner(t, "ns-a", 300), want: true},
+		{name: "同じ名前空間の生きているプロセス", self: mustOwner(t, "ns-a", 100), other: mustOwner(t, "ns-a", 200)},
+		{name: "自分", self: mustOwner(t, "ns-a", 100), other: mustOwner(t, "ns-a", 100)},
+		// 別の機械や別の PID 名前空間の pid は、こちらの表で引いても生き死にが分からない。
+		{name: "別の名前空間", self: mustOwner(t, "ns-a", 100), other: mustOwner(t, "ns-b", 300)},
+		{name: "自分の名前空間が分からない", self: mustOwner(t, "", 100), other: mustOwner(t, "", 300)},
+		{name: "相手の名前空間が分からない", self: mustOwner(t, "ns-a", 100), other: mustOwner(t, "", 300)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := self.Reclaims(tt.other, alive); got != tt.want {
-				t.Errorf("Reclaims(%v) = %v, want %v", tt.other, got, tt.want)
+			if got := tt.self.Reclaims(tt.other, alive); got != tt.want {
+				t.Errorf("%v.Reclaims(%v) = %v, want %v", tt.self, tt.other, got, tt.want)
 			}
 		})
 	}
 }
 
-func mustOwner(t *testing.T, host string, pid int) domain.DatabaseOwner {
+func mustOwner(t *testing.T, namespace string, pid int) domain.DatabaseOwner {
 	t.Helper()
 
-	o, err := domain.NewDatabaseOwner(host, pid)
+	o, err := domain.NewDatabaseOwner(namespace, pid)
 	if err != nil {
 		t.Fatal(err)
 	}
