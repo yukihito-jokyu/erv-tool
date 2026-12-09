@@ -26,6 +26,59 @@ var (
 	repeatable = regexp.MustCompile(`^R__.+\.sql$`)
 )
 
+// callbackEvents は、Flyway の SQL コールバックの名前（<イベント>.sql か <イベント>__<名前>.sql）に使うイベント。
+// Flyway の org.flywaydb.core.api.callback.Event の id と同じ（main 106acda1）。
+var callbackEvents = map[string]bool{
+	"beforeClean":                    true,
+	"afterClean":                     true,
+	"afterCleanError":                true,
+	"beforeMigrate":                  true,
+	"beforeEachMigrate":              true,
+	"beforeEachMigrateStatement":     true,
+	"afterEachMigrateStatement":      true,
+	"afterEachMigrateStatementError": true,
+	"afterEachMigrate":               true,
+	"afterEachMigrateError":          true,
+	"beforeRepeatables":              true,
+	"afterVersioned":                 true,
+	"afterMigrateApplied":            true,
+	"afterMigrate":                   true,
+	"afterMigrateError":              true,
+	"beforeUndo":                     true,
+	"beforeEachUndo":                 true,
+	"beforeEachUndoStatement":        true,
+	"afterEachUndoStatement":         true,
+	"afterEachUndoStatementError":    true,
+	"afterEachUndo":                  true,
+	"afterEachUndoError":             true,
+	"afterUndo":                      true,
+	"afterUndoError":                 true,
+	"beforeValidate":                 true,
+	"afterValidate":                  true,
+	"afterValidateError":             true,
+	"beforeBaseline":                 true,
+	"afterBaseline":                  true,
+	"afterBaselineError":             true,
+	"beforeRepair":                   true,
+	"afterRepair":                    true,
+	"afterRepairError":               true,
+	"beforeInfo":                     true,
+	"afterInfo":                      true,
+	"afterInfoError":                 true,
+	"afterMigrateOperationFinish":    true,
+	"afterInfoOperationFinish":       true,
+	"afterCleanOperationFinish":      true,
+	"afterValidateOperationFinish":   true,
+	"afterUndoOperationFinish":       true,
+	"afterRepairOperationFinish":     true,
+	"afterBaselineOperationFinish":   true,
+	"afterReportGenerated":           true,
+	"createSchema":                   true,
+	"beforeCreateSchema":             true,
+	"beforeConnect":                  true,
+	"afterConnect":                   true,
+}
+
 var _ usecase.MigrationReader = (*Reader)(nil)
 
 // Reader は Flyway 形式のマイグレーションのフォルダを読む。
@@ -41,6 +94,7 @@ func NewReader() *Reader {
 //   - シンボリックリンクはたどる。同じフォルダは、別のリンクから着いても1回だけ読む
 //   - 拡張子が .sql でないファイル（README など）は読まない。拡張子の大文字と小文字は区別しない
 //   - R__<名前>.sql（繰り返しのマイグレーション）は版を持たないので並びに入れない
+//   - Flyway のコールバック（afterMigrate.sql・beforeEachMigrate__<名前>.sql など）は版でないので並びに入れない
 //   - 「.」で始まる隠しファイル・隠しフォルダは読まない
 //
 // 形に合わない .sql のファイルや、同じ版の重なりがあれば、全部を *domain.InvalidMigrationsError で返す。
@@ -147,7 +201,7 @@ func (s *scan) entry(path, name string) error {
 }
 
 func readMigration(path, name string) (domain.Migration, bool, error) {
-	if repeatable.MatchString(name) {
+	if repeatable.MatchString(name) || isCallback(name) {
 		return domain.Migration{}, false, nil
 	}
 
@@ -172,4 +226,11 @@ func readMigration(path, name string) (domain.Migration, bool, error) {
 	}
 
 	return m, true, nil
+}
+
+func isCallback(name string) bool {
+	base, ok := strings.CutSuffix(name, ".sql")
+	event, _, _ := strings.Cut(base, "__")
+
+	return ok && callbackEvents[event]
 }
