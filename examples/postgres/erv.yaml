@@ -1,0 +1,7 @@
+migrations:
+  dir: db/migration
+  format: flyway
+database:
+  dialect: postgres
+output:
+  dir: erv-site
