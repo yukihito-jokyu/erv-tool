@@ -476,9 +476,7 @@ func description(parents int, message string) string {
 	return strings.ToValidUTF8(desc, "�")
 }
 
-// blob は、ファイルの中身。
 type blob struct {
-	// utf8 は、中身が UTF-8 かどうか。
 	utf8 bool
 	// sql は、UTF-8 の中身から先頭の BOM を除いたもの（goose・Liquibase の読み手と同じ）。UTF-8 でなければ空。
 	sql string
@@ -588,8 +586,7 @@ func (g *repo) command(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// run は git を動かし、標準出力を返す。
-// 失敗したら、git の誤りの出力を付けた ErrGit を返す。git が無ければ ErrGitNotFound を返す。
+// run は、失敗したら、git の誤りの出力を付けた ErrGit を返す。git が無ければ ErrGitNotFound を返す。
 func (g *repo) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
 
