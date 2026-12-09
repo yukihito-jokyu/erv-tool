@@ -52,7 +52,7 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("erv", flag.ContinueOnError)
 	fs.SetOutput(c.stderr)
 
-	fs.Usage = func() { c.printf(c.stderr, "%s", usage) }
+	fs.Usage = func() { c.printfIgnoringWriteError(c.stderr, "%s", usage) }
 	showVersion := fs.Bool("version", false, "print the version")
 
 	if err := fs.Parse(args); err != nil {
@@ -60,7 +60,7 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 	}
 
 	if *showVersion {
-		c.printf(c.stdout, "erv %s\n", c.version)
+		c.printfIgnoringWriteError(c.stdout, "erv %s\n", c.version)
 
 		return ExitOK
 	}
@@ -75,7 +75,7 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 	case "build":
 		return c.runBuild(ctx, fs.Args()[1:])
 	default:
-		c.printf(c.stderr, "erv: unknown command %q\n", fs.Arg(0))
+		c.printfIgnoringWriteError(c.stderr, "erv: unknown command %q\n", fs.Arg(0))
 		fs.Usage()
 
 		return ExitUsage
@@ -86,7 +86,7 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("erv build", flag.ContinueOnError)
 	fs.SetOutput(c.stderr)
 
-	fs.Usage = func() { c.printf(c.stderr, "%s", usage) }
+	fs.Usage = func() { c.printfIgnoringWriteError(c.stderr, "%s", usage) }
 	configPath := fs.String("config", defaultConfigPath, "path to the setting file")
 
 	if err := fs.Parse(args); err != nil {
@@ -94,7 +94,7 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 	}
 
 	if fs.NArg() > 0 {
-		c.printf(c.stderr, "erv build: unexpected argument %q\n", fs.Arg(0))
+		c.printfIgnoringWriteError(c.stderr, "erv build: unexpected argument %q\n", fs.Arg(0))
 		fs.Usage()
 
 		return ExitUsage
@@ -107,7 +107,7 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 		return ExitError
 	}
 
-	c.printf(c.stdout, "erv build: wrote %s\n", out.OutputPath)
+	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", out.OutputPath)
 
 	return ExitOK
 }
@@ -116,16 +116,16 @@ func (c *CLI) printError(err error) {
 	var dl diagnosticLiner
 	if errors.As(err, &dl) {
 		for _, line := range dl.DiagnosticLines() {
-			c.printf(c.stderr, "%s\n", line)
+			c.printfIgnoringWriteError(c.stderr, "%s\n", line)
 		}
 
 		return
 	}
 
-	c.printf(c.stderr, "erv build: %v\n", err)
+	c.printfIgnoringWriteError(c.stderr, "erv build: %v\n", err)
 }
 
-func (*CLI) printf(w io.Writer, format string, args ...any) {
+func (*CLI) printfIgnoringWriteError(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, format, args...)
 }
 

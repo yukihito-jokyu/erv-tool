@@ -277,11 +277,11 @@ func (w *walker) walkRoot(doc *yaml.Node) {
 			pos = rootPos
 		}
 
-		w.walkSection(s, found[s.key], pos)
+		w.walkSectionMissingAtParent(s, found[s.key], pos)
 	}
 }
 
-func (w *walker) walkSection(s section, node *yaml.Node, parentPos position) {
+func (w *walker) walkSectionMissingAtParent(s section, node *yaml.Node, parentPos position) {
 	for _, l := range s.leaves {
 		w.positions[l.field] = parentPos
 	}
@@ -308,13 +308,13 @@ func (w *walker) walkSection(s section, node *yaml.Node, parentPos position) {
 			return false
 		}
 
-		w.walkLeaf(s.leaves[i].field, k, v)
+		w.walkLeafNullAtKey(s.leaves[i].field, k, v)
 
 		return true
 	})
 }
 
-func (w *walker) walkLeaf(field string, k, v *yaml.Node) {
+func (w *walker) walkLeafNullAtKey(field string, k, v *yaml.Node) {
 	switch {
 	case isNull(v):
 		w.positions[field] = position{line: k.Line, column: k.Column}
