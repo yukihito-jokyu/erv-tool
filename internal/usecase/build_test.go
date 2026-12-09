@@ -35,8 +35,8 @@ type fakeMigrationReader struct {
 	gotCalls []string
 }
 
-func (f *fakeMigrationReader) Read(_ context.Context, dir string, dialect domain.Dialect) (domain.Migrations, error) {
-	f.gotCalls = append(f.gotCalls, dir+" "+string(dialect))
+func (f *fakeMigrationReader) Read(_ context.Context, src usecase.MigrationSource) (domain.Migrations, error) {
+	f.gotCalls = append(f.gotCalls, src.Dir+" "+string(src.Dialect))
 
 	return f.migrations, f.err
 }

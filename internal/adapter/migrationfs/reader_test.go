@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
 func TestReaderReadWholeFileAsOneStatement(t *testing.T) {
@@ -32,7 +33,7 @@ func TestReaderReadWholeFileAsOneStatement(t *testing.T) {
 
 			dir := writeFiles(t, map[string]string{tt.file: sql})
 
-			ms, err := tt.reader.Read(t.Context(), dir, domain.DialectPostgres)
+			ms, err := tt.reader.Read(t.Context(), source(dir, domain.DialectPostgres))
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}
@@ -153,4 +154,9 @@ func relPath(t *testing.T, dir, path string) string {
 	}
 
 	return filepath.ToSlash(rel)
+}
+
+// source は、Read に渡す読む元を作る。
+func source(dir string, dialect domain.Dialect) usecase.MigrationSource {
+	return usecase.MigrationSource{Dir: dir, Dialect: dialect}
 }

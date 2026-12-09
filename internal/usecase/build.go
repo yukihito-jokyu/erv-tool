@@ -82,7 +82,7 @@ func (u *BuildUsecase) readMigrations(ctx context.Context, setting domain.BuildS
 			domain.ErrUnsupportedMigrationFormat, setting.MigrationsFormat())
 	}
 
-	migrations, err := reader.Read(ctx, setting.MigrationsPath(), setting.Dialect())
+	migrations, err := reader.Read(ctx, MigrationSource{Dir: setting.MigrationsPath(), Dialect: setting.Dialect()})
 	if err != nil {
 		return domain.Migrations{}, fmt.Errorf("read migrations: %w", err)
 	}
