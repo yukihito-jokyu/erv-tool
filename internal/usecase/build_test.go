@@ -69,6 +69,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 
 	tests := []struct {
 		name               string
+		setting            *domain.BuildSetting
 		readErr            error
 		readMigrationsErr  error
 		writeErr           error
@@ -93,6 +94,11 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			wantErr: errRead,
 		},
 		{
+			name:    "形式に合う読み手が無ければ、マイグレーションを読まず書き出さない",
+			setting: &domain.BuildSetting{},
+			wantErr: domain.ErrUnsupportedMigrationFormat,
+		},
+		{
 			name:               "マイグレーションを読めないと書き出さない",
 			readMigrationsErr:  errReadMigrations,
 			wantErr:            errReadMigrations,
@@ -111,9 +117,13 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			t.Parallel()
 
 			reader := &fakeReader{setting: setting, err: tt.readErr}
+			if tt.setting != nil {
+				reader.setting = *tt.setting
+			}
+
 			migrationReader := &fakeMigrationReader{migrations: migrations, err: tt.readMigrationsErr}
 			writer := &fakeWriter{err: tt.writeErr}
-			u := usecase.NewBuildUsecase(reader, migrationReader, writer)
+			u := usecase.NewBuildUsecase(reader, usecase.MigrationReaders{Flyway: migrationReader}, writer)
 
 			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "conf/erv.yaml"})
 			if !errors.Is(err, tt.wantErr) {
@@ -127,6 +137,56 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			assertCalls(t, "read paths", reader.gotPaths, []string{"conf/erv.yaml"})
 			assertCalls(t, "migration dirs", migrationReader.gotDirs, tt.wantMigrationCalls)
 			assertCalls(t, "write paths", writer.gotPaths, tt.wantWriteCalls)
+		})
+	}
+}
+
+func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		format            string
+		wantFlywayDirs    []string
+		wantGolangMigrate []string
+		wantVersionCount  int
+	}{
+		{format: "flyway", wantFlywayDirs: []string{"/repo/db"}, wantVersionCount: 1},
+		{format: "golang-migrate", wantGolangMigrate: []string{"/repo/db"}, wantVersionCount: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.format, func(t *testing.T) {
+			t.Parallel()
+
+			setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+				BaseDir:          "/repo",
+				MigrationsDir:    "db",
+				MigrationsFormat: tt.format,
+				Dialect:          "postgres",
+				OutputDir:        "erv-site",
+			})
+			if err != nil {
+				t.Fatalf("NewBuildSetting: %v", err)
+			}
+
+			flyway := &fakeMigrationReader{migrations: newMigrations(t, "1")}
+			golangMigrate := &fakeMigrationReader{migrations: newMigrations(t, "1", "2")}
+			u := usecase.NewBuildUsecase(
+				&fakeReader{setting: setting},
+				usecase.MigrationReaders{Flyway: flyway, GolangMigrate: golangMigrate},
+				&fakeWriter{},
+			)
+
+			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if got.VersionCount != tt.wantVersionCount {
+				t.Errorf("VersionCount = %d, want %d", got.VersionCount, tt.wantVersionCount)
+			}
+
+			assertCalls(t, "flyway dirs", flyway.gotDirs, tt.wantFlywayDirs)
+			assertCalls(t, "golang-migrate dirs", golangMigrate.gotDirs, tt.wantGolangMigrate)
 		})
 	}
 }

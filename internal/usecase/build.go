@@ -3,6 +3,8 @@ package usecase
 import (
 	"context"
 	"fmt"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
 // BuildInput は erv build に渡す値。
@@ -17,15 +19,21 @@ type BuildOutput struct {
 	OutputPath     string
 }
 
+// MigrationReaders は、マイグレーションの形式ごとの読み手。
+type MigrationReaders struct {
+	Flyway        MigrationReader
+	GolangMigrate MigrationReader
+}
+
 // BuildUsecase は設定とマイグレーションを読み、サイトを書き出す。
 type BuildUsecase struct {
 	reader     SettingReader
-	migrations MigrationReader
+	migrations MigrationReaders
 	writer     SiteWriter
 }
 
 // NewBuildUsecase は BuildUsecase を作る。
-func NewBuildUsecase(reader SettingReader, migrations MigrationReader, writer SiteWriter) *BuildUsecase {
+func NewBuildUsecase(reader SettingReader, migrations MigrationReaders, writer SiteWriter) *BuildUsecase {
 	return &BuildUsecase{reader: reader, migrations: migrations, writer: writer}
 }
 
@@ -36,9 +44,9 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 		return BuildOutput{}, fmt.Errorf("read setting: %w", err)
 	}
 
-	migrations, err := u.migrations.Read(ctx, setting.MigrationsPath())
+	migrations, err := u.readMigrations(ctx, setting)
 	if err != nil {
-		return BuildOutput{}, fmt.Errorf("read migrations: %w", err)
+		return BuildOutput{}, err
 	}
 
 	if err := u.writer.Write(ctx, setting.OutputPath()); err != nil {
@@ -50,4 +58,25 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 		VersionCount:   migrations.Len(),
 		OutputPath:     setting.OutputPath(),
 	}, nil
+}
+
+func (u *BuildUsecase) readMigrations(ctx context.Context, setting domain.BuildSetting) (domain.Migrations, error) {
+	var reader MigrationReader
+
+	switch setting.MigrationsFormat() {
+	case domain.MigrationFormatFlyway:
+		reader = u.migrations.Flyway
+	case domain.MigrationFormatGolangMigrate:
+		reader = u.migrations.GolangMigrate
+	default:
+		return domain.Migrations{}, fmt.Errorf("read migrations: %w: %q",
+			domain.ErrUnsupportedMigrationFormat, setting.MigrationsFormat())
+	}
+
+	migrations, err := reader.Read(ctx, setting.MigrationsPath())
+	if err != nil {
+		return domain.Migrations{}, fmt.Errorf("read migrations: %w", err)
+	}
+
+	return migrations, nil
 }
