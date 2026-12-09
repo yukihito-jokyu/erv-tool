@@ -361,6 +361,58 @@ func TestPrismaReaderReadUnreadable(t *testing.T) {
 	}
 }
 
+func TestPrismaReaderReadUnreadableDir(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root は権限の無いフォルダも読める")
+	}
+
+	tests := []struct {
+		name  string
+		mode  os.FileMode
+		files map[string]string
+	}{
+		{name: "中を読めないフォルダ", mode: 0o000, files: map[string]string{"20240101000000_a/migration.sql": ""}},
+		{
+			name: "中を読めないフォルダの migration_lock.toml",
+			mode: 0o000,
+			files: map[string]string{
+				"migration_lock.toml":            prismaLockPostgres,
+				"20240101000000_a/migration.sql": "",
+			},
+		},
+		{
+			name: "名前は読めても辿れないフォルダの migration_lock.toml",
+			mode: 0o400,
+			files: map[string]string{
+				"migration_lock.toml":            prismaLockPostgres,
+				"20240101000000_a/migration.sql": "",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeFiles(t, tt.files)
+			chmod(t, dir, tt.mode)
+
+			_, err := NewPrismaReader().Read(t.Context(), dir, domain.DialectPostgres)
+
+			ie, ok := errors.AsType[*domain.InvalidMigrationsError](err)
+			if !ok {
+				t.Fatalf("err = %v, want *domain.InvalidMigrationsError", err)
+			}
+
+			want := []string{dir + ": migration: cannot read: permission denied"}
+			if got := ie.DiagnosticLines(); !slices.Equal(got, want) {
+				t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
 func TestPrismaReaderReadSymlink(t *testing.T) {
 	t.Parallel()
 

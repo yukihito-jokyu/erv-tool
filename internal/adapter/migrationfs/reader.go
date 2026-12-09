@@ -51,7 +51,8 @@ type format struct {
 	// versionDir があれば、dir の直下のフォルダを1つの版とし、中の versionDir の名前のファイルを読む。
 	// candidate と parseName はフォルダの名前に当て、直下のファイルは読まない。版のフォルダへのリンクは誤りにする。
 	versionDir string
-	// lock があれば、dir の直下の設定のファイルを、Read の dialect と食い違わないか確かめる。ファイルが無ければ確かめない。
+	// lock があれば、フォルダの中の lock.name の名前のファイルを、Read の dialect と食い違わないか確かめる。
+	// ファイルが無ければ確かめない。フォルダの中を読む形式（recursive）には使わない。
 	lock *lockFile
 }
 
@@ -128,10 +129,6 @@ func (r *Reader) Read(ctx context.Context, dir string, dialect domain.Dialect) (
 	s := &scan{format: r.format, dialect: dialect}
 	if err = s.dir(ctx, dir, info); err != nil {
 		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
-	}
-
-	if r.format.lock != nil {
-		s.lockFile(filepath.Join(dir, r.format.lock.name))
 	}
 
 	migrations, err := domain.NewMigrations(s.migrations())
@@ -222,6 +219,12 @@ func (s *scan) dir(ctx context.Context, path string, info os.FileInfo) error {
 // entry は、フォルダの中の1つを読む。中のフォルダを読む形式では、候補でない名前も、フォルダかを見るため stat する。
 // そのため切れたリンクは、フォルダだったかもしれないので名前に依らず誤りになる。
 func (s *scan) entry(ctx context.Context, path, name string) error {
+	if s.format.lock != nil && name == s.format.lock.name {
+		s.lockFile(path)
+
+		return nil
+	}
+
 	candidate := s.format.candidate(name)
 	if !candidate && !s.format.recursive {
 		return nil
@@ -294,15 +297,9 @@ func (s *scan) versionDir(path, name string) {
 	s.regularFile(file, name, info)
 }
 
-// lockFile は、設定のファイル path を読み、lock.check で確かめる。path が無ければ確かめない。切れたリンクは誤りにする。
+// lockFile は、設定のファイル path を読み、lock.check で確かめる。切れたリンクは誤りにする。
 func (s *scan) lockFile(path string) {
 	info, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		if _, lerr := os.Lstat(path); errors.Is(lerr, fs.ErrNotExist) {
-			return
-		}
-	}
-
 	if err != nil {
 		s.unreadable(path, err)
 

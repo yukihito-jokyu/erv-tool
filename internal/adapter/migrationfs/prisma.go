@@ -20,8 +20,6 @@ var ErrPrismaFolderName = errors.New(
 // ErrPrismaProvider は、migration_lock.toml の provider が、設定の database.dialect に合わないことを表す。
 var ErrPrismaProvider = errors.New("migration: provider in migration_lock.toml does not match database.dialect")
 
-const prismaLockFile = "migration_lock.toml"
-
 // prismaProviders は、erv の DB の種類ごとの、Prisma の provider（schema engine の connector_type）。
 var prismaProviders = map[domain.Dialect]string{
 	domain.DialectPostgres: "postgresql",
@@ -65,12 +63,12 @@ var prismaGeneratedLines = map[string]bool{
 //   - 説明は、Prisma が書く手順の見出し（-- CreateTable など）を除いた、先頭のコメント。流す文はファイル全体を 1 つ
 func NewPrismaReader() *Reader {
 	return &Reader{format: format{
-		candidate:  func(name string) bool { return name != prismaLockFile },
+		candidate:  func(string) bool { return true },
 		parseName:  parsePrismaName,
 		versions:   oneVersion(withoutPrismaGeneratedLines, wholeFileStatement),
 		ordinal:    comparePrismaPaths,
 		versionDir: "migration.sql",
-		lock:       &lockFile{name: prismaLockFile, check: checkPrismaProvider},
+		lock:       &lockFile{name: "migration_lock.toml", check: checkPrismaProvider},
 	}}
 }
 
