@@ -72,7 +72,7 @@ var domainDescriptions = map[error]string{
 	domain.ErrSettingValueRequired:       "is required",
 	domain.ErrSettingPathNotRelative:     "must be a path relative to the setting file",
 	domain.ErrSettingPathHasControlChar:  "must not contain control or invisible characters",
-	domain.ErrUnsupportedMigrationFormat: "must be flyway or golang-migrate",
+	domain.ErrUnsupportedMigrationFormat: "must be flyway, golang-migrate or goose",
 	domain.ErrUnsupportedDialect:         "must be postgres or mysql",
 }
 

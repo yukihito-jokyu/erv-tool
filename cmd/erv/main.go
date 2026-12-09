@@ -35,6 +35,7 @@ func run() int {
 		usecase.MigrationReaders{
 			Flyway:        migrationfs.NewFlywayReader(),
 			GolangMigrate: migrationfs.NewGolangMigrateReader(),
+			Goose:         migrationfs.NewGooseReader(),
 		},
 		sitefs.NewWriter(),
 	)

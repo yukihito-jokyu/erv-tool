@@ -116,7 +116,7 @@ func (m Migration) Description() string {
 }
 
 // Statements は、この版を当てるときに流す SQL を、流す順に返す。1つずつ DB に送る。
-// 1つに複数の文が入っていてもよい（Flyway・golang-migrate はファイルの全体を1つにする）。
+// 1つに複数の文が入っていてもよい（Flyway・golang-migrate はファイルの全体を1つにし、goose は Up の文を1つずつにする）。
 // 何もしない版なら空。
 func (m Migration) Statements() []string {
 	return slices.Clone(m.statements)
