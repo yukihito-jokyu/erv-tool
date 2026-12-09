@@ -192,6 +192,42 @@ func TestReaderReadInvalid(t *testing.T) {
 	}
 }
 
+func TestReaderReadUnreadable(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root は権限の無いファイルも読める")
+	}
+
+	const unreadable = ": migration: cannot read: "
+
+	dir := writeFiles(t, map[string]string{
+		"V1__a.sql":        "",
+		"V2__b.sql":        "",
+		"locked/V3__c.sql": "",
+		"bad.sql":          "",
+	})
+	writeLinksIn(t, dir, map[string]string{"V9__broken.sql": "nowhere", "gone": "nowhere"})
+	chmod(t, filepath.Join(dir, "V2__b.sql"), 0o000)
+	chmod(t, filepath.Join(dir, "locked"), 0o000)
+
+	_, err := NewReader().Read(t.Context(), dir)
+	if !errors.Is(err, ErrUnreadable) || !errors.Is(err, ErrFileName) {
+		t.Errorf("err = %v, want ErrUnreadable and ErrFileName", err)
+	}
+
+	want := []string{
+		"V2__b.sql" + unreadable + "permission denied",
+		"V9__broken.sql" + unreadable + "no such file or directory",
+		"bad.sql: migration: file name must be V<version>__<name>.sql or R__<name>.sql",
+		"gone" + unreadable + "no such file or directory",
+		"locked" + unreadable + "permission denied",
+	}
+	if got := relativeLines(t, dir, err); !slices.Equal(got, want) {
+		t.Errorf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestReaderReadSymlink(t *testing.T) {
 	t.Parallel()
 
@@ -393,6 +429,25 @@ func writeLinksIn(t *testing.T, dir string, links map[string]string) {
 
 		symlink(t, filepath.FromSlash(target), path)
 	}
+}
+
+func chmod(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(path, info.Mode().Perm()); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func symlink(t *testing.T, target, link string) string {

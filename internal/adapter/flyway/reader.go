@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,9 @@ var ErrFileName = errors.New("migration: file name must be V<version>__<name>.sq
 
 // ErrNotDirectory は、マイグレーションのフォルダの値がフォルダでないことを表す。
 var ErrNotDirectory = errors.New("migration: not a directory")
+
+// ErrUnreadable は、マイグレーションのフォルダの中のファイルやフォルダが読めないことを表す。
+var ErrUnreadable = errors.New("migration: cannot read")
 
 // callbackEvents は、Flyway の SQL コールバックの名前（<イベント>.sql か <イベント>__<名前>.sql）に使うイベント。
 // Flyway の org.flywaydb.core.api.callback.Event の id と同じ（main 106acda1）。
@@ -92,7 +96,8 @@ func NewReader() *Reader {
 //   - Flyway のコールバック（afterMigrate.sql・beforeEachMigrate__<名前>.sql など）は版でないので並びに入れない
 //   - 「.」で始まる隠しファイル・隠しフォルダは読まない
 //
-// 形に合わない .sql のファイルや、同じ版の重なりがあれば、全部を *domain.InvalidMigrationsError で返す。
+// 形に合わない .sql のファイル、読めないファイルやフォルダ（切れたリンクも）、同じ版の重なりがあれば、
+// 全部を *domain.InvalidMigrationsError で返す。
 func (*Reader) Read(_ context.Context, dir string) (domain.Migrations, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
@@ -107,9 +112,7 @@ func (*Reader) Read(_ context.Context, dir string) (domain.Migrations, error) {
 	}
 
 	s := &scan{visited: map[string]bool{}}
-	if err = s.dir(dir); err != nil {
-		return domain.Migrations{}, fmt.Errorf("read migrations dir: %w", err)
-	}
+	s.dir(dir)
 
 	migrations, err := domain.NewMigrations(s.ms)
 
@@ -135,86 +138,73 @@ type scan struct {
 	errs    []*domain.MigrationFileError
 }
 
-func (s *scan) dir(path string) error {
+func (s *scan) dir(path string) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return fmt.Errorf("resolve dir: %w", err)
+		s.unreadable(path, err)
+
+		return
 	}
 
 	if s.visited[resolved] {
-		return nil
+		return
 	}
 
 	s.visited[resolved] = true
 
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		return fmt.Errorf("read dir: %w", err)
+		s.unreadable(path, err)
+
+		return
 	}
 
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-
-		if err := s.entry(filepath.Join(path, e.Name()), e.Name()); err != nil {
-			return err
+		if !strings.HasPrefix(e.Name(), ".") {
+			s.entry(filepath.Join(path, e.Name()), e.Name())
 		}
 	}
-
-	return nil
 }
 
-func (s *scan) entry(path, name string) error {
+func (s *scan) entry(path, name string) {
 	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("stat: %w", err)
-	}
-
-	if info.IsDir() {
-		return s.dir(path)
-	}
-
-	if !strings.EqualFold(filepath.Ext(name), ".sql") {
-		return nil
-	}
-
-	m, ok, err := readMigration(path, name)
-
-	var fe *domain.MigrationFileError
 
 	switch {
-	case errors.As(err, &fe):
-		s.errs = append(s.errs, fe)
 	case err != nil:
-		return err
-	case ok:
-		s.ms = append(s.ms, m)
+		s.unreadable(path, err)
+	case info.IsDir():
+		s.dir(path)
+	case strings.EqualFold(filepath.Ext(name), ".sql"):
+		s.file(path, name)
 	}
-
-	return nil
 }
 
-func readMigration(path, name string) (domain.Migration, bool, error) {
+func (s *scan) file(path, name string) {
 	base, ok := strings.CutSuffix(name, ".sql")
 	if !ok {
-		return domain.Migration{}, false, &domain.MigrationFileError{Files: []string{path}, Err: ErrFileName}
+		s.fail(path, ErrFileName)
+
+		return
 	}
 
 	if isCallback(base) || isRepeatable(base) {
-		return domain.Migration{}, false, nil
+		return
 	}
 
 	rest, ok := strings.CutPrefix(base, "V")
 	if !ok {
-		return domain.Migration{}, false, &domain.MigrationFileError{Files: []string{path}, Err: ErrFileName}
+		s.fail(path, ErrFileName)
+
+		return
 	}
 
 	version, description, _ := strings.Cut(rest, "__")
 
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return domain.Migration{}, false, fmt.Errorf("read migration: %w", err)
+		s.unreadable(path, err)
+
+		return
 	}
 
 	m, err := domain.NewMigration(domain.MigrationParams{
@@ -224,10 +214,31 @@ func readMigration(path, name string) (domain.Migration, bool, error) {
 		Description: domain.MigrationDescriptionFromSQL(string(data)),
 	})
 	if err != nil {
-		return domain.Migration{}, false, fmt.Errorf("new migration: %w", err)
+		s.fail(path, err)
+
+		return
 	}
 
-	return m, true, nil
+	s.ms = append(s.ms, m)
+}
+
+// unreadable は、読めなかった理由を path の誤りとしてためる。理由に入っているパスは誤りの頭と重なるので除く。
+func (s *scan) unreadable(path string, err error) {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pe.Err
+	}
+
+	s.fail(path, fmt.Errorf("%w: %w", ErrUnreadable, err))
+}
+
+func (s *scan) fail(path string, err error) {
+	if fe, ok := errors.AsType[*domain.MigrationFileError](err); ok {
+		s.errs = append(s.errs, fe)
+
+		return
+	}
+
+	s.errs = append(s.errs, &domain.MigrationFileError{Files: []string{path}, Err: err})
 }
 
 // isCallback は、拡張子を除いた名前が Flyway の SQL コールバック（<イベント> か <イベント>__<名前>）かを返す。
