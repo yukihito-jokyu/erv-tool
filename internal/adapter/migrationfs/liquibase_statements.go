@@ -400,21 +400,30 @@ func stringLen(s string, q byte) int {
 	return end
 }
 
-// quotedIdentLen は、"x"・`x`・[x] の形の識別子の長さを返す。改行を含めず、中身は1文字以上。[ の次は数字でない。
+// quotedIdentLen は、"x"・`x`・[x] の形の識別子の長さを返す。当たらなければ 0。中身は1文字以上で、改行を含まない。
+// ただし [ の次の1文字は、数字と ] でなければ何でもよい（改行でもよい）。SimpleSqlGrammar の S_QUOTED_IDENTIFIER と同じ。
 func quotedIdentLen(s string) int {
 	closing := map[byte]byte{'"': '"', '`': '`', '[': ']'}[s[0]]
-	if closing == 0 || len(s) < 3 || (s[0] == '[' && s[1] >= '0' && s[1] <= '9') {
+	if closing == 0 || len(s) < 3 {
 		return 0
 	}
 
-	i := strings.IndexAny(s[1:], string(closing)+"\r\n")
-	if i <= 0 || s[1+i] != closing {
+	start := 1
+
+	if s[0] == '[' {
+		if s[1] >= '0' && s[1] <= '9' || s[1] == ']' {
+			return 0
+		}
+
+		start = 2
+	}
+
+	i := strings.IndexAny(s[start:], string(closing)+"\r\n")
+	if i < 0 || s[start+i] != closing || start+i == 1 {
 		return 0
 	}
 
-	end := 1 + i
-
-	return end + 1
+	return start + i + 1
 }
 
 // oracleQuoteLen は、Oracle の q'[...]' の形（N を前に付けてもよい）の文字列の長さを返す。当たらなければ 0。
