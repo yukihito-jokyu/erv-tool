@@ -29,16 +29,25 @@ func TestWorkDatabaseProviderOnServer(t *testing.T) {
 		t.Parallel()
 		testCreatesAndDrops(t, server)
 	})
-	// 残りを消す 2 つは並べずに続けて流す。片方の erv が、もう片方の仕込んだ残りを消してしまう。
-	t.Run("持ち主の接続が切れた作業用の DB だけを消し、消せない残りは飛ばす", func(t *testing.T) {
+	t.Run("別の DB につないだ erv の生きている作業用の DB を消さない", func(t *testing.T) {
 		t.Parallel()
-		testDropsOrphans(t, server)
-		testSkipsUndroppable(t, server)
+		testKeepsLiveAcrossDatabases(t, server)
 	})
 	t.Run("パスワードが違う誤りにパスワードを出さない", func(t *testing.T) {
 		t.Parallel()
 		testHidesPassword(t, server)
 	})
+}
+
+// TestWorkDatabaseProviderDropsOrphans は、残りを消す決まりを確かめる。ほかのテストの erv が仕込んだ残りを
+// 消さないよう、別のサーバーを使い、2 つを並べずに続けて流す。
+func TestWorkDatabaseProviderDropsOrphans(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+
+	testDropsOrphans(t, server)
+	testSkipsUndroppable(t, server)
 }
 
 // TestWorkDatabaseProviderCanceledDuringCreate は、CREATE DATABASE の最中に ctx が切れても（SIGINT）、
@@ -215,6 +224,32 @@ func testSkipsUndroppable(t *testing.T, server domain.DatabaseURL) {
 
 	if !exists(t, server, orphan) {
 		t.Errorf("%s owned by another role was dropped", orphan)
+	}
+}
+
+// testKeepsLiveAcrossDatabases は、渡された接続先の DB 名が違う 2 つの erv でも、生きている相手の作業用の DB を
+// 消さないことを確かめる。advisory lock はつないだ DB ごとに分かれるが、pg_locks にはどの DB のロックも見える。
+// 相手の作業用の DB には誰もつないでいないので、守るのはロックだけ。
+func testKeepsLiveAcrossDatabases(t *testing.T, server domain.DatabaseURL) {
+	t.Helper()
+
+	other := "app_" + randomName()
+	execSQL(t, connectT(t, server), "CREATE DATABASE "+other)
+	t.Cleanup(func() { dropDatabase(t, server, other) })
+
+	live := provide(t, server)
+	t.Cleanup(func() {
+		if err := live.Release(context.WithoutCancel(t.Context())); err != nil {
+			t.Errorf("Release: %v", err)
+		}
+	})
+
+	if err := provide(t, server.WithDatabase(other)).Release(t.Context()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	if name := live.URL.DatabaseName(); !exists(t, server, name) {
+		t.Errorf("live work database %s was dropped by an erv connected to %s", name, other)
 	}
 }
 
