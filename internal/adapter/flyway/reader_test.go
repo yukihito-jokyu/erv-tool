@@ -18,7 +18,7 @@ func TestReaderRead(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		files map[string]string // dir からの相対パス → 中身
+		files map[string]string
 		want  []string
 	}{
 		{name: "空のフォルダ", files: map[string]string{}, want: []string{}},
@@ -189,7 +189,6 @@ func migrationLine(file, version, name, description string) string {
 	return fmt.Sprintf("%s %s %s %q", file, version, name, description)
 }
 
-// relativeLines は、err の誤りの行から dir の部分を除いて返す。
 func relativeLines(t *testing.T, dir string, err error) []string {
 	t.Helper()
 

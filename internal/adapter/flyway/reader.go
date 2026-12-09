@@ -91,7 +91,6 @@ func (*Reader) Read(_ context.Context, dir string) (domain.Migrations, error) {
 	return migrations, nil
 }
 
-// skipEntry は、読まないものかを返す。読まないなら、WalkDir に返す値も返す。
 func skipEntry(root, path string, d fs.DirEntry) (bool, error) {
 	if path != root && strings.HasPrefix(d.Name(), ".") {
 		if d.IsDir() {
@@ -104,7 +103,6 @@ func skipEntry(root, path string, d fs.DirEntry) (bool, error) {
 	return d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".sql"), nil
 }
 
-// readMigration は .sql のファイルを読む。版の無い繰り返しのマイグレーションなら ok に false を返す。
 func readMigration(path, name string) (domain.Migration, bool, error) {
 	if repeatable.MatchString(name) {
 		return domain.Migration{}, false, nil

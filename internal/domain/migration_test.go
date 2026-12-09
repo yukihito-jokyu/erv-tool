@@ -142,7 +142,7 @@ func TestNewMigrations(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		files map[string]string // ファイル → 版
+		files map[string]string
 		want  []string
 	}{
 		{name: "空", files: map[string]string{}, want: []string{}},
@@ -183,7 +183,7 @@ func TestNewMigrationsDuplicate(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		files map[string]string // ファイル → 版
+		files map[string]string
 		want  []string
 	}{
 		{
