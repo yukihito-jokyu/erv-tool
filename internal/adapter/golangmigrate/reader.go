@@ -17,7 +17,7 @@ import (
 )
 
 // ErrFileName は、.sql のファイルの名前が golang-migrate の形に合わないか、up のファイルの拡張子が .sql でないことを表す。
-var ErrFileName = errors.New("migration: file name must be <version>_<name>.up.sql or <version>_<name>.down.sql")
+var ErrFileName = errors.New("migration: file name must be <version>_<name>.up.sql or <version>_<name>.down.<ext>")
 
 // ErrNotDirectory は、マイグレーションのフォルダの値がフォルダでないことを表す。
 var ErrNotDirectory = errors.New("migration: not a directory")
@@ -44,7 +44,7 @@ func NewReader() *Reader {
 
 // Read は dir の直下の <版>_<名前>.up.sql を読み、版の順に並べて返す。
 // 名前の分け方は golang-migrate と同じで、版は最初の「_」の前の数、名前は向きの前まで（空でもよい）。
-//   - dir が無い・読めない・フォルダでなければ、migrations.dir の *domain.FieldError を返す
+//   - dir が無い・フォルダでなければ、migrations.dir の *domain.FieldError を返す。権限で中を読めなければ、dir の誤りを一覧に入れて返す
 //   - golang-migrate と同じく、中のフォルダは読まない。シンボリックリンクはたどる
 //   - <版>_<名前>.down.<拡張子> は開かない。down だけで up の無い版は並びに入れない
 //   - 形に合わない .sql のファイル（.SQL など大文字を含む拡張子も）と、拡張子が .sql でない up のファイルは名前の誤りとして返す
@@ -102,6 +102,10 @@ type scan struct {
 }
 
 func (s *scan) dir(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled: %w", err)
+	}
+
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		s.unreadable(path, err)

@@ -17,7 +17,7 @@ import (
 // notUTF8 は UTF-8 でない SQL。down に置き、開けば誤りになることで、開いていないことを確かめる。
 const notUTF8 = "-- \x82\xa0\n"
 
-const nameErr = ": migration: file name must be <version>_<name>.up.sql or <version>_<name>.down.sql"
+const nameErr = ": migration: file name must be <version>_<name>.up.sql or <version>_<name>.down.<ext>"
 
 func TestReaderRead(t *testing.T) {
 	t.Parallel()
@@ -410,18 +410,32 @@ func TestReaderReadRelativeRoot(t *testing.T) {
 func TestReaderReadCanceled(t *testing.T) {
 	t.Parallel()
 
-	dir := writeFiles(t, map[string]string{"1_a.up.sql": "", "2_b.up.sql": ""})
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	ms, err := NewReader().Read(ctx, dir)
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("err = %v, want context.Canceled", err)
+	tests := []struct {
+		name  string
+		files map[string]string
+	}{
+		{name: "ファイルのあるフォルダ", files: map[string]string{"1_a.up.sql": "", "2_b.up.sql": ""}},
+		{name: "空のフォルダ", files: map[string]string{}},
 	}
 
-	if ms.Len() != 0 {
-		t.Errorf("Len() = %d, want 0", ms.Len())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeFiles(t, tt.files)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			ms, err := NewReader().Read(ctx, dir)
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want context.Canceled", err)
+			}
+
+			if ms.Len() != 0 {
+				t.Errorf("Len() = %d, want 0", ms.Len())
+			}
+		})
 	}
 }
 
