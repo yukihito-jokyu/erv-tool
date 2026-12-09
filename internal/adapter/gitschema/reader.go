@@ -81,7 +81,8 @@ type commit struct {
 //   - git には、リポジトリと pathspec を決める環境変数（フックの中で git が渡す GIT_DIR など）を渡さない。
 //     そのため、どこから動かしても src.Dir から見つかるリポジトリを読む
 //
-// git が無い、フォルダがリポジトリの中にない、浅い clone、パスを変えたコミットが無い、のどれかなら誤りを返す。
+// git が無い、フォルダがリポジトリの中にない、浅い clone、パスがリポジトリの外を指す、パスを変えたコミットが無い、
+// のどれかなら誤りを返す。パスの誤りは、パスごとに全部返す。
 // UTF-8 でないファイルがあれば、全部を *domain.InvalidMigrationsError で返す。
 func (r *Reader) Read(ctx context.Context, src usecase.MigrationSource) (domain.Migrations, error) {
 	if err := checkDir(src.Dir); err != nil {
