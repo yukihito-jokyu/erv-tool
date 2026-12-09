@@ -106,11 +106,11 @@ func gooseDescriptionSQL(sql string) string {
 type gooseState int
 
 const (
-	gooseStart     gooseState = iota // -- +goose Up の前
-	gooseUp                          // Up の中
-	gooseUpBlock                     // Up の StatementBegin〜StatementEnd の中
-	gooseDown                        // Down の中
-	gooseDownBlock                   // Down の StatementBegin〜StatementEnd の中
+	gooseStart gooseState = iota // -- +goose Up の前
+	gooseUp
+	gooseUpBlock // Up の StatementBegin〜StatementEnd の中
+	gooseDown
+	gooseDownBlock // Down の StatementBegin〜StatementEnd の中
 )
 
 // gooseUpStatements は、goose の SQL マイグレーションの Up の文を、流す順に返す。
@@ -334,7 +334,6 @@ func isGooseAnnotation(line string) bool {
 	return strings.HasPrefix(strings.TrimSpace(line), "--") && strings.Contains(line, "+goose")
 }
 
-// goose が受け付ける注釈。
 const (
 	annotationUp             = "Up"
 	annotationDown           = "Down"
