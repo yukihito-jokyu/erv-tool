@@ -115,7 +115,7 @@ func (m Migration) Name() string {
 }
 
 // Description は版の説明（SQL の先頭のコメント）を返す。無ければ空。
-// 宣言型では、コミットのメッセージの 1 行目（本文のあるマージコミットでは本文の 1 行目）。
+// 宣言型では、コミットのメッセージの 1 行目（題が「Merge pull request 」で始まり本文のあるマージコミットでは、本文の 1 行目）。
 func (m Migration) Description() string {
 	return m.description
 }

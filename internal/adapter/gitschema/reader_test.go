@@ -50,7 +50,7 @@ func TestReaderRead(t *testing.T) {
 			},
 		},
 		{
-			name: "枝の上のコミットは版にせず、マージを版にする。本文のあるマージは本文の 1 行目を説明にする",
+			name: "枝の上のコミットは版にせず、マージを版にする",
 			setup: func(r *testRepo) (string, []string, []version) {
 				r.write("schema.sql", "CREATE TABLE a (id int);\n")
 
@@ -234,6 +234,66 @@ func TestReaderReadDescription(t *testing.T) {
 		setup func(r *testRepo)
 		want  string
 	}{
+		{
+			name:  "マージの題が Merge pull request で始まり、本文があれば、本文の 1 行目",
+			setup: mergeSchema("Merge pull request #12 from me/b4\n\nAdd b4 column\n\nlong explanation"),
+			want:  "Add b4 column",
+		},
+		{
+			name:  "本文の無い Merge pull request のマージは題",
+			setup: mergeSchema("Merge pull request #12 from me/b4"),
+			want:  "Merge pull request #12 from me/b4",
+		},
+		{
+			name: "マージでないコミットは、題が Merge pull request で始まっても題",
+			setup: func(r *testRepo) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+				r.commit("Merge pull request #12 from me/b4\n\nAdd b4 column")
+			},
+			want: "Merge pull request #12 from me/b4",
+		},
+		{
+			name:  "Co-Authored-By の付いたマージは題",
+			setup: mergeSchema("Merge branch 'b1'\n\nCo-Authored-By: Someone <s@example.invalid>"),
+			want:  "Merge branch 'b1'",
+		},
+		{
+			name:  "git merge --log のマージは題",
+			setup: mergeSchema("Merge branch 'b2'\n\n* b2:\n  branch b2 work"),
+			want:  "Merge branch 'b2'",
+		},
+		{
+			name:  "git merge --signoff のマージは題",
+			setup: mergeSchema("Merge branch 'b3'\n\nSigned-off-by: t <t@example.invalid>"),
+			want:  "Merge branch 'b3'",
+		},
+		{
+			name:  "衝突を直したマージは題",
+			setup: mergeSchema("Merge branch 'b6'\n\n# Conflicts:\n#\tschema.sql"),
+			want:  "Merge branch 'b6'",
+		},
+		{
+			name:  "題を手で書いたマージは題",
+			setup: mergeSchema("Add b5 (merge with hand-written subject)\n\nThis merge adds b5."),
+			want:  "Add b5 (merge with hand-written subject)",
+		},
+		{
+			name: "題が 2 行にわたるときは 1 行目",
+			setup: func(r *testRepo) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+				r.commit("subject line one\ncontinues on line two\n\nbody")
+			},
+			want: "subject line one",
+		},
+		{
+			name: "メッセージが空なら空",
+			setup: func(r *testRepo) {
+				r.write("schema.sql", "CREATE TABLE a (id int);\n")
+				r.git("add", "-A")
+				r.git("commit", "-q", "--no-verify", "--allow-empty-message", "-m", "")
+			},
+			want: "",
+		},
 		{
 			name: "メッセージの encoding が UTF-8 でなくても、UTF-8 にして返す",
 			setup: func(r *testRepo) {
@@ -452,6 +512,19 @@ func TestReaderReadError(t *testing.T) {
 			_, err := NewReader(git).Read(t.Context(), source(dir, paths))
 			assertError(t, err, tt.wantErrs, tt.wantFields, tt.wantText)
 		})
+	}
+}
+
+// mergeSchema は、枝で schema.sql を変え、main へ message で --no-ff のマージをする setup を返す。
+func mergeSchema(message string) func(r *testRepo) {
+	return func(r *testRepo) {
+		r.write("schema.sql", "CREATE TABLE a (id int);\n")
+		r.commit("表 a を作る")
+		r.git("switch", "-q", "-c", "side")
+		r.write("schema.sql", "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n")
+		r.commit("表 b を作る")
+		r.git("switch", "-q", "main")
+		r.merge("side", message)
 	}
 }
 

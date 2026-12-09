@@ -73,7 +73,7 @@ type commit struct {
 // Read は、src.Dir のフォルダのある git のリポジトリで、HEAD の first-parent の履歴のうち、
 // src.Paths のどれかを変えたコミット（git rev-list --first-parent HEAD -- <パス>...）を、古い順に版にする。
 //   - 版は古い順に 1 から振った数。名前はコミットの短いハッシュ
-//   - 説明はコミットのメッセージの 1 行目。マージコミットで本文があれば、本文の 1 行目
+//   - 説明はコミットのメッセージの 1 行目（題）。題が「Merge pull request 」で始まるマージコミットで本文があれば、本文の 1 行目
 //   - 流す文は、そのコミットの src.Paths の下の *.sql を全部つないだもの 1 つ。src.Paths の順に、同じパスの下は名前の順に
 //     つなぐ。2 つ目のパスにも当たるファイルは 1 回だけ入れる。ファイルの間には改行を入れる
 //   - src.Paths は src.Dir からの相対パス。作業ツリーとインデックスは見ないので、コミットしていない変更は入らない
@@ -427,8 +427,9 @@ func newMigration(
 }
 
 // description は、親の数が parents のコミットのメッセージ message から、版の説明を取る。
-// メッセージの 1 行目。マージコミット（親が 2 つ以上）で本文があれば、本文の 1 行目
-// （GitHub の「Merge pull request #n from ...」では、本文の 1 行目が PR の題になる）。
+// メッセージの 1 行目（題）。ただし、マージコミット（親が 2 つ以上）で、題が「Merge pull request 」で始まり、本文があれば、
+// 本文の 1 行目にする（GitHub の PR のマージでは、本文の 1 行目が PR の題になる）。ほかのマージの本文は、
+// Co-Authored-By・Signed-off-by・git merge --log の一覧・衝突のファイルなどで、説明にならない。
 // UTF-8 でないバイト（git がコミットの encoding から変えられなかったもの）は U+FFFD にする。
 func description(parents int, message string) string {
 	var paragraphs [][]string
@@ -453,7 +454,7 @@ func description(parents int, message string) string {
 
 	switch {
 	case len(paragraphs) == 0:
-	case parents > 1 && len(paragraphs) > 1:
+	case parents > 1 && len(paragraphs) > 1 && strings.HasPrefix(paragraphs[0][0], "Merge pull request "):
 		desc = paragraphs[1][0]
 	default:
 		desc = paragraphs[0][0]
