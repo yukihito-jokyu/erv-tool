@@ -3,17 +3,23 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"syscall"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/cli"
+	"github.com/yukihito-jokyu/erv-tool/internal/adapter/docker"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/gitschema"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/migrationfs"
+	"github.com/yukihito-jokyu/erv-tool/internal/adapter/postgres"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/settingfile"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/sitefs"
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 	"github.com/yukihito-jokyu/erv-tool/internal/infra/config"
+	"github.com/yukihito-jokyu/erv-tool/internal/infra/process"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
@@ -25,12 +31,20 @@ func main() {
 }
 
 func run() int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// SIGINT・SIGTERM を受けたら ctx を切る。usecase は切れない ctx で使い捨ての DB を消してから返る。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	v := resolveVersion(version)
 	logger.DebugContext(ctx, "erv start", "version", v)
+
+	owner, err := currentOwner()
+	if err != nil {
+		logger.ErrorContext(ctx, "erv cannot identify this process", "error", err)
+
+		return 1
+	}
 
 	build := usecase.NewBuildUsecase(
 		settingfile.NewReader(),
@@ -42,6 +56,10 @@ func run() int {
 			Prisma:        migrationfs.NewPrismaReader(),
 			Declarative:   gitschema.NewReader("git", config.Environ()),
 		},
+		usecase.DatabaseProviders{
+			Docker: docker.NewProvider("docker", config.Environ(), owner, process.Alive),
+			Server: postgres.NewWorkDatabaseProvider(owner, process.Alive),
+		},
 		sitefs.NewWriter(),
 	)
 	code := cli.New(v, build, os.Stdout, os.Stderr).Run(ctx, os.Args[1:])
@@ -49,6 +67,16 @@ func run() int {
 	logger.DebugContext(ctx, "erv end", "exit_code", code)
 
 	return code
+}
+
+// currentOwner は、使い捨ての DB に付ける持ち主（このホストとプロセス）を返す。
+func currentOwner() (domain.DatabaseOwner, error) {
+	host, err := os.Hostname()
+	if err != nil {
+		return domain.DatabaseOwner{}, fmt.Errorf("hostname: %w", err)
+	}
+
+	return domain.NewDatabaseOwner(host, os.Getpid())
 }
 
 func resolveVersion(ldflagsVersion string) string {

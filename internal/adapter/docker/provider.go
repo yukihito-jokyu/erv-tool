@@ -1,0 +1,245 @@
+// Package docker は、使い捨ての DB を docker の命令で立てて消す。
+package docker
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
+)
+
+// コンテナに付けるラベル。erv が立てたものの印と、持ち主（domain.DatabaseOwner）。
+const (
+	LabelErv   = "erv"
+	LabelOwner = "erv.owner"
+)
+
+const (
+	postgresImage = "postgres"
+	postgresPort  = "5432/tcp"
+	postgresUser  = "postgres"
+	// readyTimeout は、立てた DB が接続を受けるまで待つ時間の上限。
+	readyTimeout = 2 * time.Minute
+	// readyInterval は、接続を受けるかを確かめる間隔。
+	readyInterval = 100 * time.Millisecond
+)
+
+var (
+	// ErrUnsupportedDialect は、Docker で立てられない DB の種類であることを表す。
+	ErrUnsupportedDialect = errors.New("docker: unsupported dialect")
+	// ErrNotReady は、立てた DB が時間内に接続を受けなかったことを表す。
+	ErrNotReady = errors.New("docker: database did not become ready")
+	// ErrCommand は、docker の命令が失敗したことを表す。
+	ErrCommand = errors.New("docker: command failed")
+)
+
+var _ usecase.DatabaseProvider = (*Provider)(nil)
+
+// Provider は、DB を docker の命令でコンテナとして立て、後片付けで消す。
+// 立てる前に、同じホストで持ち主のプロセスがもういない erv のコンテナ（SIGKILL で残ったもの）を消す。
+type Provider struct {
+	docker string
+	env    []string
+	owner  domain.DatabaseOwner
+	alive  func(pid int) bool
+}
+
+// NewProvider は Provider を作る。docker は docker の命令の名前かパス、env は docker の命令に渡す環境変数。
+// owner は今のプロセス、alive はプロセスがいるかを返す関数。
+func NewProvider(docker string, env []string, owner domain.DatabaseOwner, alive func(pid int) bool) *Provider {
+	return &Provider{docker: docker, env: env, owner: owner, alive: alive}
+}
+
+// Provide は、req.Version の版の PostgreSQL のコンテナを立て、接続を受けるまで待って接続先を返す。
+// 途中で失敗したり ctx が切れたりしたら、立てかけたコンテナを消してから返す。
+func (p *Provider) Provide(ctx context.Context, req usecase.DatabaseRequest) (usecase.Database, error) {
+	if req.Dialect != domain.DialectPostgres {
+		return usecase.Database{}, fmt.Errorf("%w: %s", ErrUnsupportedDialect, req.Dialect)
+	}
+
+	if err := p.removeOrphans(ctx); err != nil {
+		return usecase.Database{}, err
+	}
+
+	name := "erv-" + randomName()
+	release := func(ctx context.Context) error { return p.remove(ctx, name) }
+
+	db, err := p.start(ctx, name, req.Version)
+	if err != nil {
+		if rerr := release(context.WithoutCancel(ctx)); rerr != nil {
+			return usecase.Database{}, errors.Join(err, rerr)
+		}
+
+		return usecase.Database{}, err
+	}
+
+	db.Release = release
+
+	return db, nil
+}
+
+func (p *Provider) start(ctx context.Context, name, version string) (usecase.Database, error) {
+	password := randomName()
+
+	// パスワードは引数でなく環境変数で docker に渡し、プロセスの一覧に出さない。
+	_, err := p.run(ctx, []string{"POSTGRES_PASSWORD=" + password},
+		"run", "--detach", "--name", name,
+		"--label", LabelErv, "--label", LabelOwner+"="+p.owner.String(),
+		"--publish", "127.0.0.1::5432", "--env", "POSTGRES_PASSWORD",
+		postgresImage+":"+version,
+	)
+	if err != nil {
+		return usecase.Database{}, err
+	}
+
+	err = p.waitReady(ctx, name)
+	if err != nil {
+		return usecase.Database{}, err
+	}
+
+	out, err := p.run(ctx, nil, "port", name, postgresPort)
+	if err != nil {
+		return usecase.Database{}, err
+	}
+
+	hostPort, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	if _, _, splitErr := net.SplitHostPort(hostPort); splitErr != nil {
+		return usecase.Database{}, fmt.Errorf("%w: docker port %s: unexpected output %q", ErrCommand, name, hostPort)
+	}
+
+	err = waitPort(ctx, hostPort)
+	if err != nil {
+		return usecase.Database{}, fmt.Errorf("%w: %s: %w", ErrNotReady, name, err)
+	}
+
+	url, err := domain.NewDatabaseURL(domain.DialectPostgres,
+		"postgres://"+postgresUser+":"+password+"@"+hostPort+"/postgres?sslmode=disable")
+	if err != nil {
+		return usecase.Database{}, fmt.Errorf("docker: database url: %w", err)
+	}
+
+	return usecase.Database{URL: url}, nil
+}
+
+// waitReady は、コンテナの中で TCP 越しに pg_isready が通るまで待つ。
+// 初期化の途中の一時のサーバーは TCP を受けないので、早まって使い始めない。
+func (p *Provider) waitReady(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
+	defer cancel()
+
+	for {
+		_, err := p.run(
+			ctx,
+			nil,
+			"exec",
+			name,
+			"pg_isready",
+			"--quiet",
+			"--host",
+			"127.0.0.1",
+			"--username",
+			postgresUser,
+		)
+		if err == nil {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %s: %w", ErrNotReady, name, errors.Join(err, ctx.Err()))
+		case <-time.After(readyInterval):
+		}
+	}
+}
+
+// waitPort は、ホストに出したポートに TCP でつながるまで待つ。
+// colima などでは、コンテナの中で接続を受けるようになっても、ホストへの転送が少し遅れて始まる。
+func waitPort(ctx context.Context, hostPort string) error {
+	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
+	defer cancel()
+
+	var dialer net.Dialer
+
+	for {
+		conn, err := dialer.DialContext(ctx, "tcp", hostPort)
+		if err == nil {
+			if closeErr := conn.Close(); closeErr != nil {
+				return fmt.Errorf("close: %w", closeErr)
+			}
+
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(readyInterval):
+		}
+	}
+}
+
+// removeOrphans は、erv のコンテナのうち、同じホストで持ち主のプロセスがもういないものを消す。
+// 持ち主のラベルが読めないものと、別のホストのものは消さない。
+func (p *Provider) removeOrphans(ctx context.Context) error {
+	out, err := p.run(ctx, nil, "ps", "--all", "--filter", "label="+LabelErv,
+		"--format", `{{.Names}}	{{.Label "`+LabelOwner+`"}}`)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+
+	for line := range strings.Lines(out) {
+		name, label, _ := strings.Cut(strings.TrimSpace(line), "\t")
+
+		owner, err := domain.ParseDatabaseOwner(label)
+		if err != nil || !p.owner.Reclaims(owner, p.alive) {
+			continue
+		}
+
+		errs = append(errs, p.remove(ctx, name))
+	}
+
+	return errors.Join(errs...)
+}
+
+// remove は、コンテナと、イメージが宣言した無名のボリュームを消す。無いコンテナを消しても誤りにしない。
+func (p *Provider) remove(ctx context.Context, name string) error {
+	_, err := p.run(ctx, nil, "rm", "--force", "--volumes", name)
+
+	return err
+}
+
+func (p *Provider) run(ctx context.Context, extraEnv []string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, p.docker, args...) //nolint:gosec // 引数は erv が組み立てたもので、シェルを通さない
+	cmd.Env = slices.Concat(p.env, extraEnv)
+
+	var stdout, stderr bytes.Buffer
+
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return "", fmt.Errorf("%w: docker %s: %w: %s", ErrCommand, args[0], err, msg)
+		}
+
+		return "", fmt.Errorf("%w: docker %s: %w", ErrCommand, args[0], err)
+	}
+
+	return stdout.String(), nil
+}
+
+// randomName は、コンテナの名前とパスワードに使う、推測できない小文字の英数字を返す。
+func randomName() string {
+	return strings.ToLower(rand.Text())
+}

@@ -2,7 +2,9 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
@@ -29,16 +31,30 @@ type MigrationReaders struct {
 	Declarative   MigrationReader
 }
 
+// DatabaseProviders は、使い捨ての DB の用意のしかたごとの実装。
+type DatabaseProviders struct {
+	// Docker は、Docker でコンテナを立てる。設定に接続先が無いときに使う。
+	Docker DatabaseProvider
+	// Server は、渡された接続先に作業用の DB を作る。
+	Server DatabaseProvider
+}
+
+// releaseTimeout は、使い捨ての DB の後片付けを待つ時間の上限。
+const releaseTimeout = 30 * time.Second
+
 // BuildUsecase は設定とマイグレーションを読み、サイトを書き出す。
 type BuildUsecase struct {
 	reader     SettingReader
 	migrations MigrationReaders
+	databases  DatabaseProviders
 	writer     SiteWriter
 }
 
 // NewBuildUsecase は BuildUsecase を作る。
-func NewBuildUsecase(reader SettingReader, migrations MigrationReaders, writer SiteWriter) *BuildUsecase {
-	return &BuildUsecase{reader: reader, migrations: migrations, writer: writer}
+func NewBuildUsecase(
+	reader SettingReader, migrations MigrationReaders, databases DatabaseProviders, writer SiteWriter,
+) *BuildUsecase {
+	return &BuildUsecase{reader: reader, migrations: migrations, databases: databases, writer: writer}
 }
 
 // Build は設定とマイグレーションを読み、サイトを書き出す。
@@ -53,8 +69,16 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 		return BuildOutput{}, err
 	}
 
-	if err := u.writer.Write(ctx, setting.OutputPath()); err != nil {
-		return BuildOutput{}, fmt.Errorf("write site: %w", err)
+	// 使い捨ての DB は #10 でマイグレーションを流すのに使う。今は立てて消すだけ。
+	err = u.withDatabase(ctx, setting, func(Database) error {
+		if writeErr := u.writer.Write(ctx, setting.OutputPath()); writeErr != nil {
+			return fmt.Errorf("write site: %w", writeErr)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return BuildOutput{}, err
 	}
 
 	return BuildOutput{
@@ -95,4 +119,33 @@ func (u *BuildUsecase) readMigrations(ctx context.Context, setting domain.BuildS
 	}
 
 	return migrations, nil
+}
+
+// withDatabase は、使い捨ての DB を用意して use に渡し、use の後に必ず消す。
+// 後片付けは、ctx が切れていても（SIGINT・SIGTERM の後も）動くよう、切れない ctx に時間の上限を付けて呼ぶ。
+func (u *BuildUsecase) withDatabase(ctx context.Context, setting domain.BuildSetting, use func(Database) error) error {
+	provider := u.databases.Server
+	if setting.UsesDocker() {
+		provider = u.databases.Docker
+	}
+
+	db, err := provider.Provide(ctx, DatabaseRequest{
+		Dialect: setting.Dialect(),
+		Version: setting.DatabaseVersion(),
+		URL:     setting.DatabaseURL(),
+	})
+	if err != nil {
+		return fmt.Errorf("provide database: %w", err)
+	}
+
+	useErr := use(db)
+
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+
+	if err := db.Release(releaseCtx); err != nil {
+		return errors.Join(useErr, fmt.Errorf("release database: %w", err))
+	}
+
+	return useErr
 }

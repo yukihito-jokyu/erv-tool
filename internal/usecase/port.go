@@ -31,3 +31,24 @@ type MigrationSource struct {
 type MigrationReader interface {
 	Read(ctx context.Context, src MigrationSource) (domain.Migrations, error)
 }
+
+// DatabaseRequest は、DatabaseProvider に用意を頼む DB。
+type DatabaseRequest struct {
+	Dialect domain.Dialect
+	// Version は、Docker で立てるときの版（公式イメージの tag）。
+	Version string
+	// URL は、渡された接続先。Docker で立てるときは無い（IsZero）。
+	URL domain.DatabaseURL
+}
+
+// Database は、用意した DB の接続先と後片付け。
+type Database struct {
+	URL domain.DatabaseURL
+	// Release は、用意した DB を消す。呼び出し元の ctx が切れていても後片付けできるよう、切れない ctx で呼ぶ。
+	Release func(ctx context.Context) error
+}
+
+// DatabaseProvider は、マイグレーションを流す使い捨ての DB を用意する。
+type DatabaseProvider interface {
+	Provide(ctx context.Context, req DatabaseRequest) (Database, error)
+}
