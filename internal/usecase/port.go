@@ -15,3 +15,8 @@ type SettingReader interface {
 type SiteWriter interface {
 	Write(ctx context.Context, outputPath string) error
 }
+
+// MigrationReader はマイグレーションのフォルダを読み、版の順に並べて返す。
+type MigrationReader interface {
+	Read(ctx context.Context, dir string) (domain.Migrations, error)
+}

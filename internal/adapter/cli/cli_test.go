@@ -49,14 +49,14 @@ func TestCLIRun(t *testing.T) {
 			name:        "既定の設定ファイルで build する",
 			args:        []string{"build"},
 			wantCode:    ExitOK,
-			wantStdout:  "erv build: wrote out/site\n",
+			wantStdout:  "erv build: read 11 versions from db/migration\nerv build: wrote out/site\n",
 			wantConfigs: []string{"erv.yaml"},
 		},
 		{
 			name:        "--config で設定ファイルを変える",
 			args:        []string{"build", "--config", "conf/x.yaml"},
 			wantCode:    ExitOK,
-			wantStdout:  "erv build: wrote out/site\n",
+			wantStdout:  "erv build: read 11 versions from db/migration\nerv build: wrote out/site\n",
 			wantConfigs: []string{"conf/x.yaml"},
 		},
 		{
@@ -96,7 +96,10 @@ func TestCLIRun(t *testing.T) {
 
 			var stdout, stderr bytes.Buffer
 
-			b := &fakeBuilder{out: usecase.BuildOutput{OutputPath: "out/site"}, err: tt.buildErr}
+			b := &fakeBuilder{
+				out: usecase.BuildOutput{MigrationsPath: "db/migration", VersionCount: 11, OutputPath: "out/site"},
+				err: tt.buildErr,
+			}
 
 			code := New("v1.2.3", b, &stdout, &stderr).Run(t.Context(), tt.args)
 			if code != tt.wantCode {

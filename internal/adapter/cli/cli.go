@@ -107,6 +107,7 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 		return ExitError
 	}
 
+	c.printfIgnoringWriteError(c.stdout, "erv build: read %d versions from %s\n", out.VersionCount, out.MigrationsPath)
 	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", out.OutputPath)
 
 	return ExitOK
