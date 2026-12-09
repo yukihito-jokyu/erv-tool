@@ -43,8 +43,8 @@ type format struct {
 	// versions は、ファイルの中身から版を取る。1つのファイルが複数の版を持ってもよい。
 	// dialect は流す先の DB の種類で、DB ごとに流すものを選ぶ形式（Liquibase）だけが使う。
 	versions func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error)
-	// ordinal なら、版はファイルの名前から取らず、ファイルのパスの順とファイルの中の順に 1 から振る。
-	ordinal bool
+	// ordinal があれば、版はファイルの名前から取らず、ファイルのパスを ordinal で比べた順とファイルの中の順に 1 から振る。
+	ordinal func(a, b string) int
 }
 
 type fileName struct {
@@ -261,8 +261,8 @@ func (s *scan) file(path, name string) {
 
 // migrations は、読めたファイルの版から Migration を作る。版の誤りは、ファイルごとに1つ s.errs にためる。
 func (s *scan) migrations() []domain.Migration {
-	if s.format.ordinal {
-		slices.SortStableFunc(s.files, func(a, b readFile) int { return strings.Compare(a.path, b.path) })
+	if s.format.ordinal != nil {
+		slices.SortStableFunc(s.files, func(a, b readFile) int { return s.format.ordinal(a.path, b.path) })
 	}
 
 	var ms []domain.Migration
@@ -274,7 +274,7 @@ func (s *scan) migrations() []domain.Migration {
 			n++
 
 			version := v.version
-			if s.format.ordinal {
+			if s.format.ordinal != nil {
 				version = strconv.Itoa(n)
 			}
 
