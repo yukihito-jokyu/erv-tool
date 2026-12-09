@@ -3,10 +3,12 @@
 package docker
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,8 +28,9 @@ rm)
     echo "Error response from daemon: removal of container erv-orphan is already in progress" >&2; exit 1
   fi
   exit 0 ;;
-image) exit 0 ;;
-run) exit 0 ;;
+image) [ -z "$FAKE_IMAGE_MISSING" ] ;;
+pull) exit 0 ;;
+run) [ -n "$FAKE_RUN_SLEEP" ] && sleep "$FAKE_RUN_SLEEP"; echo run-finished >> "$FAKE_LOG" ;;
 exec) [ -z "$FAKE_EXEC_FAILS" ] ;;
 inspect) [ -n "$FAKE_GONE" ] && { echo "Error: No such object: $4" >&2; exit 1; }; echo "${FAKE_STATUS:-running}" ;;
 port) echo "127.0.0.1:$FAKE_PORT" ;;
@@ -110,6 +113,74 @@ func TestProviderFailsWhenPortIsUnreachable(t *testing.T) {
 	}
 }
 
+func TestProviderOrdersCommands(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{
+			name: "イメージがあれば pull せずに立てる",
+			want: []string{"ps", "image", "run", "run-finished", "exec", "port"},
+		},
+		{
+			name: "イメージが無ければ先に pull する",
+			env:  []string{"FAKE_IMAGE_MISSING=1"},
+			want: []string{"ps", "image", "pull", "run", "run-finished", "exec", "port"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(t)
+			p := NewProvider(f.docker, append([]string{"FAKE_LOG=" + f.log, "FAKE_PORT=" + listen(t)}, tt.env...),
+				testUnitOwner(t), func(int) bool { return true })
+
+			_, err := p.Provide(t.Context(), usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
+			if err != nil {
+				t.Fatalf("Provide: %v", err)
+			}
+
+			if got := f.calls(t); !slices.Equal(got, tt.want) {
+				t.Errorf("calls = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestProviderLetsRunFinishOnCancel は、docker run の最中に ctx が切れても（SIGINT）、docker run を殺さずに終わらせてから
+// 名前で消すことを確かめる。殺すと、デーモンが後からコンテナを作り終え、先に走った docker rm をすり抜けて残る。
+func TestProviderLetsRunFinishOnCancel(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t)
+	p := NewProvider(f.docker, []string{"FAKE_LOG=" + f.log, "FAKE_PORT=" + listen(t), "FAKE_RUN_SLEEP=1"},
+		testUnitOwner(t), func(int) bool { return true })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	go func() {
+		for !slices.Contains(readCalls(f.log), "run") {
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		cancel()
+	}()
+
+	_, err := p.Provide(ctx, usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want %v", err, context.Canceled)
+	}
+
+	if got, want := f.calls(t), []string{"ps", "image", "run", "run-finished", "rm"}; !slices.Equal(got, want) {
+		t.Errorf("calls = %v, want %v", got, want)
+	}
+}
+
 // fake は、fakeDocker を置いたパスと、命令の記録を書くファイルを持つ。
 type fake struct {
 	docker string
@@ -133,9 +204,14 @@ func newFake(t *testing.T) fake {
 func (f fake) calls(t *testing.T) []string {
 	t.Helper()
 
-	data, err := os.ReadFile(f.log)
+	return readCalls(f.log)
+}
+
+// readCalls は、偽の docker の記録を、1 行ごとの 1 つ目の語だけ並べて返す。まだ記録が無ければ空を返す。
+func readCalls(log string) []string {
+	data, err := os.ReadFile(log)
 	if err != nil {
-		t.Fatal(err)
+		return nil
 	}
 
 	var got []string

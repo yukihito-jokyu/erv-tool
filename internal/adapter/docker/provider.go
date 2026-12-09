@@ -102,16 +102,30 @@ func (p *Provider) Provide(ctx context.Context, req usecase.DatabaseRequest) (us
 
 func (p *Provider) start(ctx context.Context, name, version string) (usecase.Database, error) {
 	password := randomName()
+	image := postgresImage + ":" + version
+
+	if err := p.pullIfMissing(ctx, image); err != nil {
+		return usecase.Database{}, err
+	}
+
+	// docker run は ctx が切れても殺さず、終わるまで待つ。途中で殺すと、デーモンが後からコンテナを作り終え、
+	// 後片付けの docker rm が先に走ってすり抜ける。イメージは先に用意したので、待つのは作って動かす間だけ。
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
 
 	// パスワードは引数でなく環境変数で docker に渡し、プロセスの一覧に出さない。
-	_, err := p.run(ctx, []string{"POSTGRES_PASSWORD=" + password},
-		"run", "--detach", "--name", name,
+	_, err := p.run(runCtx, []string{"POSTGRES_PASSWORD=" + password},
+		"run", "--detach", "--pull", "never", "--name", name,
 		"--label", LabelErv, "--label", LabelOwner+"="+p.owner.String(),
 		"--publish", "127.0.0.1::5432", "--env", "POSTGRES_PASSWORD",
-		postgresImage+":"+version,
+		image,
 	)
 	if err != nil {
 		return usecase.Database{}, err
+	}
+
+	if ctx.Err() != nil {
+		return usecase.Database{}, fmt.Errorf("docker: %s: %w", name, ctx.Err())
 	}
 
 	err = p.waitReady(ctx, name)
@@ -141,6 +155,18 @@ func (p *Provider) start(ctx context.Context, name, version string) (usecase.Dat
 	}
 
 	return usecase.Database{URL: url}, nil
+}
+
+// pullIfMissing は、イメージが手元に無ければ pull する。pull は長くかかりうるので、ctx が切れたら止める。
+// コンテナはまだ無いので、止めても残るものは無い。
+func (p *Provider) pullIfMissing(ctx context.Context, image string) error {
+	if _, err := p.run(ctx, nil, "image", "inspect", "--format", "{{.Id}}", image); err == nil {
+		return nil
+	}
+
+	_, err := p.run(ctx, nil, "pull", "--quiet", image)
+
+	return err
 }
 
 // waitReady は、コンテナの中で TCP 越しに pg_isready が通るまで待つ。
