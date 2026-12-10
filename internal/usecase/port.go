@@ -59,3 +59,24 @@ type DatabaseProvider interface {
 type SchemaReader interface {
 	Read(ctx context.Context, url domain.DatabaseURL) (domain.Schema, error)
 }
+
+// SampleRowsWriter は、仮の行を DB に入れる。1 行でも入らなければ、何も入れずに誤りを返す。
+type SampleRowsWriter interface {
+	Write(ctx context.Context, url domain.DatabaseURL, rows domain.SampleRows) error
+}
+
+// SQLQueryRunner は、SQL の動きの SELECT を流す接続を開く。
+type SQLQueryRunner interface {
+	Connect(ctx context.Context, url domain.DatabaseURL) (SQLQuerySession, error)
+}
+
+// SQLQuerySession は、SQL の動き 1 つの SELECT を流す 1 本の接続。
+// 流したものは 1 つのトランザクションの中に置き、Close で取り消す。SELECT が呼ぶ関数が DB を書き換えても残さないため。
+type SQLQuerySession struct {
+	// Query は sql を params で流し、列の名前と、DB が文字にした値の行を返す。
+	// DB が SQL を断ったら domain.ErrSQLQueryRejected を、パラメータの型が決まらなければ domain.ErrSQLParamType も包む。
+	// 断られた後も、同じ接続で次の SQL を流せる。
+	Query func(ctx context.Context, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error)
+	// Close は流したものを取り消し、接続を閉じる。
+	Close func(ctx context.Context) error
+}
