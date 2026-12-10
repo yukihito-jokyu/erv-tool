@@ -1,6 +1,9 @@
 package domain
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // PostgresStatement は、SQL を PostgreSQL の文に分けた 1 つ。
 type PostgresStatement struct {
@@ -8,6 +11,8 @@ type PostgresStatement struct {
 	line int
 	// copyLine は、COPY … FROM STDIN の文なら、分ける前の SQL の中で COPY が始まる行。ほかの文なら 0。
 	copyLine int
+	// controlsTx は、文がトランザクションを開け閉めすること。
+	controlsTx bool
 }
 
 // SQL は文を返す。分ける前の SQL の一部を、そのまま切り出したもの。
@@ -25,6 +30,15 @@ func (s PostgresStatement) Line() int {
 func (s PostgresStatement) CopyFromStdinLine() int {
 	return s.copyLine
 }
+
+// ControlsTransaction は、文がトランザクションを開け閉めする（BEGIN・START TRANSACTION・COMMIT・ROLLBACK・END・ABORT で
+// 始まる）かを返す。先頭の語だけで見るので、BEGIN ATOMIC … END の関数、CASE … END、DO の本体の BEGIN … END は入らない。
+func (s PostgresStatement) ControlsTransaction() bool {
+	return s.controlsTx
+}
+
+// transactionControlWords は、文の先頭にあればトランザクションを開け閉めする語。
+var transactionControlWords = []string{"begin", "start", "commit", "rollback", "end", "abort"}
 
 // SplitPostgresSQL は、sql を PostgreSQL の文に分ける。文は「;」で終わる。
 // 文字列（'…'・E'…'）、引用符で囲んだ名前、コメント（-- と、入れ子にできる /* */）、ドル引用符（$$…$$・$tag$…$tag$）、
@@ -65,6 +79,8 @@ type postgresSplitter struct {
 	copyAt    int
 	isCopy    bool
 	fromStdin bool
+	// controlsTx は、文の先頭の語がトランザクションを開け閉めする語であること。
+	controlsTx bool
 }
 
 // next は、sql[i] から始まる字句を 1 つ読み、その後ろの位置を返す。
@@ -141,7 +157,9 @@ func (sp *postgresSplitter) emit(end int) {
 		copyLine = sp.line + countLineBreaks(sp.sql[sp.start:sp.copyAt])
 	}
 
-	sp.stmts = append(sp.stmts, PostgresStatement{sql: text, line: sp.line, copyLine: copyLine})
+	sp.stmts = append(sp.stmts, PostgresStatement{
+		sql: text, line: sp.line, copyLine: copyLine, controlsTx: sp.controlsTx,
+	})
 	sp.line += countLineBreaks(text)
 	sp.start = end
 	*sp = postgresSplitter{sql: sp.sql, stmts: sp.stmts, start: sp.start, line: sp.line}
@@ -154,10 +172,15 @@ func (sp *postgresSplitter) token(end int) int {
 	return end
 }
 
-// word は、sql[i] から始まる語 w を読んだ後に呼ぶ。COPY … FROM STDIN を見分け、BEGIN ATOMIC と、その中の CASE と END を数える。
+// word は、sql[i] から始まる語 w を読んだ後に呼ぶ。COPY … FROM STDIN とトランザクションを開け閉めする文を見分け、BEGIN ATOMIC と、その中の CASE と END を数える。
 func (sp *postgresSplitter) word(i int, w string) {
 	if sp.tokens == 1 && strings.EqualFold(w, "copy") {
 		sp.isCopy, sp.copyAt = true, i
+	}
+
+	if sp.tokens == 1 &&
+		slices.ContainsFunc(transactionControlWords, func(c string) bool { return strings.EqualFold(w, c) }) {
+		sp.controlsTx = true
 	}
 
 	if sp.isCopy && sp.depth == 0 && strings.EqualFold(sp.prev, "from") && strings.EqualFold(w, "stdin") {

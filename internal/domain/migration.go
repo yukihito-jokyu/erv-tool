@@ -66,6 +66,8 @@ type MigrationParams struct {
 	Statements  []string
 	// StatementLines は、Statements の文ごとの、ファイルの中で文が始まる行。無ければ、どの文も 1 行目から始まるとする。
 	StatementLines []int
+	// InTransaction は、流すときに、文の全部を 1 つのトランザクションで囲むこと。
+	InTransaction bool
 }
 
 // maxStatementLine は、文が始まる行の上限。PostgreSQL が返す誤りの場所（int32）と同じ。
@@ -73,12 +75,13 @@ const maxStatementLine = math.MaxInt32
 
 // Migration は1つの版のマイグレーション。
 type Migration struct {
-	file        string
-	version     MigrationVersion
-	name        string
-	description string
-	statements  []string
-	lines       []int
+	file          string
+	version       MigrationVersion
+	name          string
+	description   string
+	statements    []string
+	lines         []int
+	inTransaction bool
 }
 
 // NewMigration は値を検証して Migration を作る。
@@ -104,12 +107,13 @@ func NewMigration(p MigrationParams) (Migration, error) {
 	}
 
 	return Migration{
-		file:        p.File,
-		version:     v,
-		name:        p.Name,
-		description: p.Description,
-		statements:  slices.Clone(p.Statements),
-		lines:       lines,
+		file:          p.File,
+		version:       v,
+		name:          p.Name,
+		description:   p.Description,
+		statements:    slices.Clone(p.Statements),
+		lines:         lines,
+		inTransaction: p.InTransaction,
 	}, nil
 }
 
@@ -152,6 +156,13 @@ func (m Migration) Statements() []string {
 // 誤りの場所が文の何行目かを、ファイルの何行目かに直すのに使う。
 func (m Migration) StatementLines() []int {
 	return slices.Clone(m.lines)
+}
+
+// InTransaction は、流すときに、文の全部を 1 つのトランザクションで囲むかを返す。
+// Flyway の版を PostgreSQL に流すときだけ囲む。ただし、版が自分でトランザクションを開け閉めする
+// （ControlsTransaction の文がある）なら囲まない。ほかの形式は囲まない。
+func (m Migration) InTransaction() bool {
+	return m.inTransaction
 }
 
 // Migrations は版の順に並んだマイグレーション。同じ版は2つ無い。

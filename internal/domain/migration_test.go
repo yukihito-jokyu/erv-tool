@@ -114,6 +114,15 @@ func TestNewMigration(t *testing.T) {
 			},
 			wantLines: []int{1, 3},
 		},
+		{
+			name: "1 つのトランザクションで囲んで流す版",
+			params: domain.MigrationParams{
+				File: "m/V1__a.sql", Version: "1",
+				Statements:    []string{"CREATE TABLE a (id int);\n", "LOCK TABLE a;\n"},
+				InTransaction: true,
+			},
+			wantLines: []int{1, 1},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -127,7 +136,8 @@ func TestNewMigration(t *testing.T) {
 			if got.File() != tt.params.File || got.Version().String() != tt.params.Version ||
 				got.Name() != tt.params.Name || got.Description() != tt.params.Description ||
 				!slices.Equal(got.Statements(), tt.params.Statements) ||
-				!slices.Equal(got.StatementLines(), tt.wantLines) {
+				!slices.Equal(got.StatementLines(), tt.wantLines) ||
+				got.InTransaction() != tt.params.InTransaction {
 				t.Errorf("got %+v, want %+v and lines %v", got, tt.params, tt.wantLines)
 			}
 		})

@@ -234,6 +234,61 @@ func TestSplitPostgresSQLCopyFromStdin(t *testing.T) {
 	}
 }
 
+func TestSplitPostgresSQLControlsTransaction(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		// want は、文ごとの ControlsTransaction。
+		want []bool
+	}{
+		{
+			name: "BEGIN と COMMIT は、トランザクションを開け閉めする文",
+			sql:  "BEGIN;\nCREATE TABLE a (id int);\nCOMMIT;\n",
+			want: []bool{true, false, true},
+		},
+		{
+			name: "START TRANSACTION・ROLLBACK・END・ABORT も、小文字でも、トランザクションを開け閉めする文",
+			sql:  "start transaction;\nrollback;\nBegin Work;\nend;\nabort;\n",
+			want: []bool{true, true, true, true, true},
+		},
+		{
+			name: "先頭のコメントの後の BEGIN も、トランザクションを開け閉めする文",
+			sql:  "-- 見出し\n/* 説明 */\nBEGIN;\nCOMMIT;",
+			want: []bool{true, true},
+		},
+		{
+			name: "BEGIN ATOMIC … END の関数と CASE … END は、トランザクションを開け閉めしない",
+			sql: "CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql BEGIN ATOMIC\n" +
+				"  SELECT CASE WHEN x > 0 THEN 1 ELSE 0 END AS v;\nEND;\n" +
+				"SELECT CASE WHEN true THEN 1 END;\n",
+			want: []bool{false, false},
+		},
+		{
+			name: "DO の本体の BEGIN … END と、文の途中の語は、トランザクションを開け閉めしない",
+			sql:  "DO $$ BEGIN PERFORM 1; END $$;\nSELECT 1 AS begin, 'commit';\nCREATE TABLE \"end\" (id int);\n",
+			want: []bool{false, false, false},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			stmts := domain.SplitPostgresSQL(tt.sql)
+
+			got := make([]bool, 0, len(stmts))
+			for _, s := range stmts {
+				got = append(got, s.ControlsTransaction())
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("SplitPostgresSQL(%q) ControlsTransaction = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSQLLineAt(t *testing.T) {
 	t.Parallel()
 
