@@ -29,8 +29,7 @@ func TestSnapshotsDiffs(t *testing.T) {
 		name    string
 		format  domain.MigrationFormat
 		schemas []domain.SchemaParams
-		// want は、版ごとの変更。
-		want [][]string
+		want    [][]string
 	}{
 		{
 			name:    "最初の版は空のスキーマとの違い",
