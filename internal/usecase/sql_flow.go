@@ -45,6 +45,8 @@ type SQLStageOutput struct {
 	Kind string
 	// Clause は段階の句を、SQL に書いたとおりに持つ（条件の式・JOIN の句など）。読む段階では空。
 	Clause string
+	// Joined は、結合の段階で付けた FROM の項目の番号（Sources の順）。ほかの段階では -1。
+	Joined int
 	// Sets は、段階に出る行の集まり。読む段階は FROM の項目ごと、ほかは 1 つ。
 	Sets []SQLRowSetOutput
 	// Dropped は、この段階で外れた、前の段階の行。
@@ -192,7 +194,7 @@ func toSQLFlowOutput(name string, stages domain.SQLStages) SQLFlowOutput {
 	}
 
 	for _, s := range stages.Stages() {
-		stage := SQLStageOutput{Kind: string(s.Kind()), Clause: s.Clause()}
+		stage := SQLStageOutput{Kind: string(s.Kind()), Clause: s.Clause(), Joined: s.Joined()}
 
 		for _, set := range s.Sets() {
 			stage.Sets = append(stage.Sets, toRowSetOutput(set))

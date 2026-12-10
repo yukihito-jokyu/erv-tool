@@ -75,7 +75,7 @@ type SQLQueryRunner interface {
 type SQLQuerySession struct {
 	// Query は sql を params で流し、列の名前と、DB が文字にした値の行を返す。
 	// DB が SQL を断ったら domain.ErrSQLQueryRejected を、パラメータの型が決まらなければ domain.ErrSQLParamType も包む。
-	// 断られた後も、同じ接続で次の SQL を流せる。
+	// 断られた後も、同じ接続で次の SQL を流せる（断られた SQL の分だけ取り消す）。
 	Query func(ctx context.Context, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error)
 	// Close は流したものを取り消し、接続を閉じる。
 	Close func(ctx context.Context) error

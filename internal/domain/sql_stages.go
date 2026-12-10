@@ -56,6 +56,21 @@ func NewSQLQueryResult(columns []string, rows [][]SQLValue) (SQLQueryResult, err
 	return SQLQueryResult{columns: slices.Clone(columns), rows: out}, nil
 }
 
+// Columns は列の名前を返す。
+func (r SQLQueryResult) Columns() []string {
+	return slices.Clone(r.columns)
+}
+
+// Rows は行ごとの値を返す。
+func (r SQLQueryResult) Rows() [][]SQLValue {
+	out := make([][]SQLValue, 0, len(r.rows))
+	for _, row := range r.rows {
+		out = append(out, slices.Clone(row))
+	}
+
+	return out
+}
+
 // SQLColumn は、段階の行の列 1 つ。
 type SQLColumn struct {
 	source int
@@ -166,6 +181,7 @@ func (d SQLDroppedRow) Clause() string {
 type SQLStage struct {
 	kind    SQLStageKind
 	clause  string
+	joined  int
 	sets    []SQLRowSet
 	dropped []SQLDroppedRow
 }
@@ -179,6 +195,11 @@ func (s SQLStage) Kind() SQLStageKind {
 // まとめるでは GROUP BY の式、列を選ぶでは SELECT の列、並べて絞るでは ORDER BY から後ろ、分けないものでは SQL。
 func (s SQLStage) Clause() string {
 	return s.clause
+}
+
+// Joined は、結合の段階で付けた FROM の項目の番号（Sources の順）を返す。ほかの段階では -1。
+func (s SQLStage) Joined() int {
+	return s.joined
 }
 
 // Sets は、段階に出る行の集まりを返す。読む段階は FROM の項目ごと（LATERAL を除く）、ほかは 1 つ。
@@ -228,6 +249,7 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 		stages: []SQLStage{{
 			kind:   SQLStageWhole,
 			clause: strings.TrimSpace(sql),
+			joined: -1,
 			sets:   []SQLRowSet{shapedSet(original)},
 		}},
 		unsplit: reason,
@@ -281,7 +303,7 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 			ErrSQLStageMismatch, i+1, len(results), len(ps.queries))
 	}
 
-	stage := SQLStage{kind: ps.kind, clause: ps.clause}
+	stage := SQLStage{kind: ps.kind, clause: ps.clause, joined: ps.joined}
 
 	for j, q := range ps.queries {
 		set, err := c.rowSet(ps.kind, q, results[j])

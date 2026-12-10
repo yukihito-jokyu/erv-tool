@@ -47,6 +47,15 @@ func TestCollectSQLStagesDesign(t *testing.T) {
 		t.Errorf("result rows = %d, want 2", n)
 	}
 
+	var joined []int
+	for _, s := range stages.Stages() {
+		joined = append(joined, s.Joined())
+	}
+
+	if want := []int{-1, 1, -1, -1, -1, -1}; !slices.Equal(joined, want) {
+		t.Errorf("joined = %v, want %v", joined, want)
+	}
+
 	// 段階 3 で、行の元になった読む段階の行（orders 0〜2・5、customers 0・1）。13（customers の 2）は使われない。
 	// 段階 4 で注文 106 が外れても、取引先 11 は 101・102 で残る。
 	for stage, want := range map[int]string{2: "[0 0] [1 0] [2 1] [5 0]", 3: "[0 0] [1 0] [2 1]"} {
