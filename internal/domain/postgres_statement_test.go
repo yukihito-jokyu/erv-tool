@@ -456,6 +456,37 @@ func TestPostgresStatementNestsRowChange(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want bool
+	}{
+		{sql: "EXPLAIN ANALYZE INSERT INTO t VALUES (1)", want: true},
+		{sql: "explain analyse verbose update t set v = 1", want: true}, //nolint:misspell // PostgreSQL の英国式の綴り
+		{sql: "EXPLAIN VERBOSE ANALYZE DELETE FROM t", want: true},
+		{sql: "EXPLAIN (ANALYZE, COSTS OFF) DELETE FROM t", want: true},
+		{sql: "EXPLAIN (COSTS OFF, ANALYZE true) MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE", want: true},
+		{sql: "EXPLAIN ANALYZE WITH d AS (DELETE FROM t RETURNING *) SELECT 1", want: true},
+		{sql: "EXPLAIN ANALYZE EXECUTE q", want: true},
+		{sql: "EXPLAIN INSERT INTO t VALUES (1)", want: false},
+		{sql: "EXPLAIN (ANALYZE false) INSERT INTO t VALUES (1)", want: false},
+		{sql: "EXPLAIN (ANALYZE off, COSTS OFF) DELETE FROM t", want: false},
+		{sql: "EXPLAIN ANALYZE SELECT * FROM t", want: false},
+		{sql: "INSERT INTO t VALUES (1)", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].AnalyzesRowChange(); got != tt.want {
+				t.Errorf("AnalyzesRowChange(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementTarget(t *testing.T) {
 	t.Parallel()
 

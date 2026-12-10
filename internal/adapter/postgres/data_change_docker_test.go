@@ -119,6 +119,14 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert public.t 2", "unknown ? ?", "unknown ? ?", "unknown ? ?"},
 		},
 		{
+			name: "EXPLAIN ANALYZE で行を変える文は unknown にする。ANALYZE の無い EXPLAIN は数えない",
+			statements: []string{
+				table, "EXPLAIN ANALYZE INSERT INTO t VALUES (1, 1);", "EXPLAIN (ANALYZE, COSTS OFF) DELETE FROM t;",
+				"EXPLAIN INSERT INTO t VALUES (2, 1);", "EXPLAIN (ANALYZE false) INSERT INTO t VALUES (3, 1);",
+			},
+			want: []string{"unknown ? ?", "unknown ? ?"},
+		},
+		{
 			name:          "囲んだために断られて流し直した版は、取り消した分を数えない",
 			statements:    []string{table, "INSERT INTO t VALUES (1, 1);", "CREATE INDEX CONCURRENTLY ix_t ON t (v);"},
 			inTransaction: true,

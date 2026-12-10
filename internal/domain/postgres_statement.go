@@ -127,6 +127,24 @@ func (s PostgresStatement) NestsRowChange() bool {
 	return false
 }
 
+// AnalyzesRowChange は、文が、行を変える文を流して計画を見る EXPLAIN ANALYZE かを返す。
+// 見るのは、EXPLAIN [ANALYZE] [VERBOSE] <文> と EXPLAIN (<オプション>, …) <文> の形。
+// ANALYZE（英国式の綴りも）に false・off・0 を付けたものは流さないので偽。<文> が INSERT・UPDATE・DELETE・MERGE・EXECUTE で
+// 始まるか、括弧の中に行を変える文を持てば（NestsRowChange）真。EXPLAIN のタグには、変えた行の数が出ない。
+func (s PostgresStatement) AnalyzesRowChange() bool {
+	toks := lexPostgres(s.sql)
+	if len(toks) < 2 || toks[0].word != "EXPLAIN" {
+		return false
+	}
+
+	analyze, i := explainOptions(toks)
+	if !analyze || i >= len(toks) {
+		return false
+	}
+
+	return slices.Contains(rowChangeVerbs, toks[i].word) || toks[i].word == "EXECUTE" || s.NestsRowChange()
+}
+
 // maxTargetTokens は、Target が読む、文の先頭の字句の数の上限。
 // COPY の列の並び（テーブルの列は 1600 まで。名前と「,」で 3200 字句）の後ろの FROM まで読める数にする。
 const maxTargetTokens = 3300
@@ -520,4 +538,35 @@ func skipParens(toks []sqlToken, i int) int {
 	}
 
 	return len(toks)
+}
+
+// explainOptions は、EXPLAIN で始まる toks のオプションを読み、ANALYZE を付けたかと、計画を見る文が始まる位置を返す。
+func explainOptions(toks []sqlToken) (bool, int) {
+	isAnalyze := func(t sqlToken) bool {
+		return t.word == "ANALYZE" || t.word == "ANALYSE" //nolint:misspell // PostgreSQL は英国式の綴りも受け付ける
+	}
+
+	if toks[1].kind != sqlTokenOpen {
+		analyze, i := false, 1
+		for ; i < len(toks) && (isAnalyze(toks[i]) || toks[i].word == "VERBOSE"); i++ {
+			analyze = analyze || isAnalyze(toks[i])
+		}
+
+		return analyze, i
+	}
+
+	end := skipParens(toks, 1)
+	analyze := false
+
+	// オプションは「名前 [値]」を「,」で区切る。
+	for i := 2; i < end-1; i++ {
+		if !isAnalyze(toks[i]) || (toks[i-1].kind != sqlTokenOpen && toks[i-1].kind != sqlTokenComma) {
+			continue
+		}
+
+		value := toks[i+1].word
+		analyze = value != "FALSE" && value != "OFF" && value != "0"
+	}
+
+	return analyze, end
 }

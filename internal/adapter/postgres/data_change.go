@@ -142,6 +142,14 @@ func dataChangeOf(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (domain
 
 		kind = domain.DataChangeInsert
 
+	case tag.String() == "EXPLAIN":
+		// EXPLAIN ANALYZE は文を流すが、タグに変えた行の数が出ない。
+		if stmt == nil || !stmt.AnalyzesRowChange() {
+			return domain.DataChangeParams{}, false
+		}
+
+		return domain.DataChangeParams{Kind: domain.DataChangeUnknown}, true
+
 	case tag.String() == "TRUNCATE TABLE":
 		return domain.DataChangeParams{Kind: domain.DataChangeDelete}, true
 	case tag.String() == "DO", tag.String() == "CALL":
