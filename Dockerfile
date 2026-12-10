@@ -1,4 +1,4 @@
-# erv を入れたイメージ。task dist の後に、リポジトリのルートを文脈にして作る
+# erv を入れたイメージ。task dist の後に、リポジトリのルートを文脈にして docker buildx build（BuildKit）で作る。TARGETARCH は BuildKit だけが入れる
 # 土台は公式の docker の cli のイメージ。使い捨ての DB を立てる docker の CLI と、宣言型の形で読む git が入っている
 # RUN を書かない。書くと、arm64 を作るのに QEMU が要る
 FROM docker:29.10.1-cli-alpine3.25@sha256:960ff7847fdf81be967b26b92fb38d89a2c887452d9c4e235e82b39737183967
