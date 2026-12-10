@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -116,11 +117,33 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 				"functions %d, extensions %d\n",
 			v.Version, v.File, v.Elapsed.Round(time.Microsecond),
 			v.Tables, v.Columns, v.Constraints, v.Indexes, v.Triggers, v.Functions, v.Extensions)
+
+		for _, ch := range v.Changes {
+			c.printfIgnoringWriteError(c.stdout, "erv build:   %s\n", changeLine(ch))
+		}
 	}
 
 	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", out.OutputPath)
 
 	return ExitOK
+}
+
+// changeLine は、変更 1 つを「<種類> <テーブル>.<名前>: "<前>" -> "<後>"」の形にする。
+// テーブルか名前が無ければ、その分を省く。前後の値は、どちらも 1 行のときだけ書く（関数の定義などは長いので省く）。
+func changeLine(ch usecase.ChangeOutput) string {
+	target := ch.Name
+	if ch.Table != "" {
+		target = strings.TrimSuffix(ch.Table+"."+ch.Name, ".")
+	}
+
+	line := ch.Kind + " " + target
+
+	hasValue := ch.Before != "" || ch.After != ""
+	if hasValue && !strings.Contains(ch.Before+ch.After, "\n") {
+		line += fmt.Sprintf(": %q -> %q", ch.Before, ch.After)
+	}
+
+	return line
 }
 
 func (c *CLI) printError(err error) {

@@ -39,6 +39,22 @@ type VersionOutput struct {
 	Triggers    int
 	Functions   int
 	Extensions  int
+	// Changes は、1 つ前の版のスキーマからの変更。最初の版は、空のスキーマからの変更（全部の追加）。
+	Changes []ChangeOutput
+}
+
+// ChangeOutput は、隣り合う版のスキーマの変更 1 つ。
+type ChangeOutput struct {
+	// Kind は変更の種類（table_added・column_renamed・column_type_changed など）。
+	Kind string
+	// Table は、変わったもののテーブル（<スキーマ>.<名前>）。関数と拡張では空。
+	Table string
+	// Name は、変わったもの（列・制約・索引・トリガー・関数・拡張）の名前。テーブルそのものの変更では空。
+	// 名前の変更では後の名前。関数は <スキーマ>.<名前>(<引数の型>)。
+	Name string
+	// Before・After は、変わる前と後の値（名前・型・コメント・定義・版など）。追加と削除では空。
+	Before string
+	After  string
 }
 
 // MigrationReaders は、マイグレーションの形式ごとの読み手。
@@ -107,7 +123,7 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 			return snapErr
 		}
 
-		versions = summarize(setting.MigrationsPath(), migrations, snapshots, elapsed)
+		versions = summarize(setting, migrations, snapshots, elapsed)
 
 		if writeErr := u.writer.Write(ctx, setting.OutputPath()); writeErr != nil {
 			return fmt.Errorf("write site: %w", writeErr)
@@ -298,21 +314,23 @@ func execAll(ctx context.Context, session MigrationSession, statements []string,
 }
 
 // summarize は、版ごとの結果を、版の順に並べる。migrations・snapshots・elapsed は同じ順に並んでいる。
-// ファイルは、マイグレーションのフォルダ dir からの相対パスにする。
+// ファイルは、マイグレーションのフォルダからの相対パスにする。
 func summarize(
-	dir string, migrations domain.Migrations, snapshots domain.Snapshots, elapsed []time.Duration,
+	setting domain.BuildSetting, migrations domain.Migrations, snapshots domain.Snapshots, elapsed []time.Duration,
 ) []VersionOutput {
 	all := migrations.All()
+	diffs := snapshots.Diffs(setting.MigrationsFormat())
 	out := make([]VersionOutput, 0, snapshots.Len())
 
 	for i, s := range snapshots.All() {
 		v := VersionOutput{
 			Version:    s.Version().String(),
-			File:       relativeFile(dir, all[i].File()),
+			File:       relativeFile(setting.MigrationsPath(), all[i].File()),
 			Elapsed:    elapsed[i],
 			Tables:     len(s.Schema().Tables()),
 			Functions:  len(s.Schema().Functions()),
 			Extensions: len(s.Schema().Extensions()),
+			Changes:    changeOutputs(diffs[i].Changes()),
 		}
 
 		for _, t := range s.Schema().Tables() {
@@ -323,6 +341,20 @@ func summarize(
 		}
 
 		out = append(out, v)
+	}
+
+	return out
+}
+
+func changeOutputs(changes []domain.Change) []ChangeOutput {
+	out := make([]ChangeOutput, 0, len(changes))
+	for _, c := range changes {
+		o := ChangeOutput{Kind: string(c.Kind()), Name: c.Name(), Before: c.Before(), After: c.After()}
+		if c.Table() != (domain.TableName{}) {
+			o.Table = c.Table().String()
+		}
+
+		out = append(out, o)
 	}
 
 	return out

@@ -16,6 +16,10 @@ var errBuild = errors.New("disk full")
 const buildStdout = "erv build: read 2 versions from db/migration\n" +
 	"erv build: applied 1.0.15 (V1_0_15__a.sql) in 1.235ms: tables 9, columns 52, constraints 12, indexes 3, " +
 	"triggers 1, functions 1, extensions 0\n" +
+	"erv build:   table_added public.orders\n" +
+	"erv build:   column_renamed public.contacts.phone: \"tel\" -> \"phone\"\n" +
+	"erv build:   function_changed public.set_updated_at()\n" +
+	"erv build:   extension_changed pgcrypto: \"1.3\" -> \"1.4\"\n" +
 	"erv build: applied 1.0.16 (V1_0_16__b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
 	"triggers 0, functions 0, extensions 0\n" +
 	"erv build: wrote out/site\n"
@@ -112,6 +116,21 @@ func TestCLIRun(t *testing.T) {
 						{
 							Version: "1.0.15", File: "V1_0_15__a.sql", Elapsed: 1234567 * time.Nanosecond,
 							Tables: 9, Columns: 52, Constraints: 12, Indexes: 3, Triggers: 1, Functions: 1,
+							Changes: []usecase.ChangeOutput{
+								{Kind: "table_added", Table: "public.orders"},
+								{
+									Kind:   "column_renamed",
+									Table:  "public.contacts",
+									Name:   "phone",
+									Before: "tel",
+									After:  "phone",
+								},
+								{
+									Kind: "function_changed", Name: "public.set_updated_at()",
+									Before: "BEGIN\n  RETURN 1;\nEND", After: "BEGIN\n  RETURN 2;\nEND",
+								},
+								{Kind: "extension_changed", Name: "pgcrypto", Before: "1.3", After: "1.4"},
+							},
 						},
 						{Version: "1.0.16", File: "V1_0_16__b.sql"},
 					},
