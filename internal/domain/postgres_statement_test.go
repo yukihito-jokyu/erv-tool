@@ -302,6 +302,11 @@ func TestSplitPostgresSQLControlsTransaction(t *testing.T) {
 			sql:  "ROLLBACK WORK;\nROLLBACK TRANSACTION;\nROLLBACK AND CHAIN;\nROLLBACK PREPARED 'x';\n",
 			want: []bool{true, true, true, true},
 		},
+		{
+			name: "PREPARE TRANSACTION はトランザクションを閉じる文。PREPARE … AS は開け閉めしない",
+			sql:  "prepare transaction 'x';\nPREPARE q AS SELECT 1;\nPREPARE transaction_q AS SELECT 1;\n",
+			want: []bool{true, false, false},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

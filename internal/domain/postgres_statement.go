@@ -28,8 +28,9 @@ func (s PostgresStatement) CopyFromStdinLine() int {
 	return s.copyLine
 }
 
-// ControlsTransaction は、文がトランザクションを開け閉めする（BEGIN・START TRANSACTION・COMMIT・ROLLBACK・END・ABORT で
-// 始まる）かを返す。文の先頭の語で見るので、BEGIN ATOMIC … END の関数、CASE … END、DO の本体の BEGIN … END は入らない。
+// ControlsTransaction は、文がトランザクションを開け閉めする（BEGIN・START TRANSACTION・COMMIT・ROLLBACK・END・ABORT・
+// PREPARE TRANSACTION で始まる）かを返す。PREPARE <名前> AS … は入らない。
+// 文の先頭の語で見るので、BEGIN ATOMIC … END の関数、CASE … END、DO の本体の BEGIN … END は入らない。
 // ROLLBACK [WORK | TRANSACTION] TO は、セーブポイントまで戻すだけでトランザクションを閉じないので入らない。
 // SAVEPOINT・RELEASE も入らない。
 func (s PostgresStatement) ControlsTransaction() bool {
@@ -248,6 +249,9 @@ func controlsTransaction(head []string) bool {
 		}
 
 		return len(rest) == 0 || rest[0] != "to"
+
+	case "prepare":
+		return len(rest) > 0 && rest[0] == "transaction"
 	}
 
 	return false
