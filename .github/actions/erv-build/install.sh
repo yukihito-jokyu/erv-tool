@@ -32,7 +32,7 @@ mkdir -p "$dir"
 curl -fsSL --retry 3 -o "$dir/$archive" "$RELEASE_URL/$VERSION/$archive"
 curl -fsSL --retry 3 -o "$dir/SHA256SUMS" "$RELEASE_URL/$VERSION/SHA256SUMS"
 
-# 落とすのは 1 つだけなので、その行を選んで比べ、行が無ければ落とす。macOS には sha256sum が無いことがあるので shasum に替える
+# 落とすアーカイブは 1 つだけで、SHA256SUMS のほかの行のファイルは手元に無いので、sha256sum -c でなくその行だけと比べる。macOS には sha256sum が無いことがあるので shasum に替える
 want=$(awk -v name="$archive" '$2 == name { print $1 }' "$dir/SHA256SUMS")
 [[ -n "$want" ]] || fail "SHA256SUMS has no line for $archive"
 if command -v sha256sum >/dev/null; then
