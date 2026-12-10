@@ -135,15 +135,6 @@ func (c *CLI) printDataChanges(v usecase.VersionOutput) {
 	c.printfIgnoringWriteError(c.stdout, "erv build:   data summary: %s\n", v.DataSummary)
 
 	for _, d := range v.DataChanges {
-		if d.Kind == "unknown" {
-			c.printfIgnoringWriteError(
-				c.stdout,
-				"erv build:   data unknown: DO or CALL may change rows that erv cannot count\n",
-			)
-
-			continue
-		}
-
 		table := d.Table
 		if table == "" {
 			table = "(table unknown)"

@@ -64,14 +64,10 @@ func TestNewDataChange(t *testing.T) {
 			wantErr: domain.ErrDataChangeRowsOutOfRange,
 		},
 		{
-			name:    "数えられない文にテーブルがあれば誤り",
-			params:  domain.DataChangeParams{Kind: domain.DataChangeUnknown, Table: categories},
-			wantErr: domain.ErrDataChangeUnknownHasDetail,
-		},
-		{
-			name:    "数えられない文に行数があれば誤り",
-			params:  domain.DataChangeParams{Kind: domain.DataChangeUnknown, Rows: 1},
-			wantErr: domain.ErrDataChangeUnknownHasDetail,
+			name:      "足したか直したかが分からない文（ON CONFLICT DO UPDATE）は、テーブルと行数を持てる",
+			params:    domain.DataChangeParams{Kind: domain.DataChangeUnknown, Table: categories, Rows: 2},
+			wantTable: "public.categories",
+			wantRows:  2,
 		},
 		{
 			name: "テーブルの名前が空なら誤り",
@@ -174,6 +170,17 @@ func TestNewDataChanges(t *testing.T) {
 			name:        "数えられない文だけなら不明",
 			items:       []domain.DataChangeParams{{Kind: domain.DataChangeUnknown}, {Kind: domain.DataChangeUnknown}},
 			want:        []string{"unknown ? ?"},
+			wantSummary: domain.DataSummaryUnknown,
+		},
+		{
+			name: "数えられない文も、テーブルごとに行数を足し、分からない行数があれば分からないものにする",
+			items: []domain.DataChangeParams{
+				{Kind: domain.DataChangeUnknown, Table: categories, Rows: 2},
+				{Kind: domain.DataChangeUnknown, Rows: 1},
+				{Kind: domain.DataChangeUnknown, Table: categories, Rows: 3},
+				{Kind: domain.DataChangeUnknown},
+			},
+			want:        []string{"unknown public.categories 5", "unknown ? ?"},
 			wantSummary: domain.DataSummaryUnknown,
 		},
 		{

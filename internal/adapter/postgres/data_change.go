@@ -23,7 +23,8 @@ WHERE c.oid = pg_catalog.to_regclass($1)`
 // 行数は、文ごとに PostgreSQL が返すコマンドタグ（INSERT 0 4・UPDATE 4 など）から取る。
 // テーブルは、文の先頭に書いた対象（INSERT INTO <テーブル> など）を、同じ接続で pg_class から引く。
 // 文と結果を組めないとき（pairStatements）と、対象が読めない文（WITH … INSERT など）は、テーブルを分からないものにする。
-// 行数を返さない TRUNCATE は行数を分からないものに、中で行を変えたかを返さない DO・CALL は DataChangeUnknown にする。
+// 行数を返さない TRUNCATE は行数を分からないものに、中で行を変えたかを返さない DO・CALL と、
+// 足したか直したかを返さない INSERT … ON CONFLICT DO UPDATE は DataChangeUnknown にする。
 // 0 行の文と、行を変えない文（SELECT など）は返さない。
 func dataChanges(
 	ctx context.Context,
@@ -46,7 +47,7 @@ func dataChanges(
 			continue
 		}
 
-		if stmt != nil && stmt.Target() != "" && p.Kind != domain.DataChangeUnknown {
+		if stmt != nil && stmt.Target() != "" {
 			table, err := resolveTable(ctx, conn, stmt.Target())
 			if err != nil {
 				return nil, err
@@ -109,6 +110,10 @@ func dataChangeOf(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (domain
 	switch {
 	case tag.Insert():
 		kind = domain.DataChangeInsert
+		// 文が分からなければ、ON CONFLICT DO UPDATE で直したかも分からないが、決めのとおり insert にする。
+		if stmt != nil && stmt.UpdatesOnConflict() {
+			kind = domain.DataChangeUnknown
+		}
 
 	case tag.Update(), strings.HasPrefix(tag.String(), "MERGE "):
 		kind = domain.DataChangeUpdate

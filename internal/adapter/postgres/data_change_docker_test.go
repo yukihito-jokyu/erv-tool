@@ -100,6 +100,15 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1"},
 		},
 		{
+			name: "足したか直したかが分からない INSERT … ON CONFLICT DO UPDATE は、テーブルと行数を付けて unknown にする",
+			statements: []string{
+				table, "INSERT INTO t VALUES (1, 1);",
+				"INSERT INTO t VALUES (1, 2), (2, 2) ON CONFLICT (id) DO UPDATE SET v = EXCLUDED.v;",
+				"INSERT INTO t VALUES (2, 3), (3, 3) ON CONFLICT DO NOTHING;",
+			},
+			want: []string{"insert public.t 1", "unknown public.t 2", "insert public.t 1"},
+		},
+		{
 			name:          "囲んだために断られて流し直した版は、取り消した分を数えない",
 			statements:    []string{table, "INSERT INTO t VALUES (1, 1);", "CREATE INDEX CONCURRENTLY ix_t ON t (v);"},
 			inTransaction: true,

@@ -404,6 +404,31 @@ func TestPostgresStatementCopiesIn(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementUpdatesOnConflict(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want bool
+	}{
+		{sql: "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET v = EXCLUDED.v", want: true},
+		{sql: "insert into t values (1) on conflict on constraint t_pkey do update set v = 1", want: true},
+		{sql: "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x ON CONFLICT DO NOTHING", want: false},
+		{sql: "INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING", want: false},
+		{sql: "INSERT INTO t SELECT 'on conflict do update'", want: false},
+		{sql: "UPDATE t SET v = 1", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].UpdatesOnConflict(); got != tt.want {
+				t.Errorf("UpdatesOnConflict(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementTarget(t *testing.T) {
 	t.Parallel()
 

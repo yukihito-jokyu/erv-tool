@@ -21,7 +21,8 @@ const buildStdout = "erv build: read 2 versions from db/migration\n" +
 	"erv build:   data summary: update\n" +
 	"erv build:   data update: public.categories, 4 rows\n" +
 	"erv build:   data delete: (table unknown), rows unknown\n" +
-	"erv build:   data unknown: DO or CALL may change rows that erv cannot count\n" +
+	"erv build:   data unknown: public.categories, 2 rows\n" +
+	"erv build:   data unknown: (table unknown), rows unknown\n" +
 	"erv build: wrote out/site\n"
 
 type fakeBuilder struct {
@@ -122,6 +123,7 @@ func TestCLIRun(t *testing.T) {
 							DataChanges: []usecase.DataChangeOutput{
 								{Kind: "update", Table: "public.categories", Rows: 4},
 								{Kind: "delete"},
+								{Kind: "unknown", Table: "public.categories", Rows: 2},
 								{Kind: "unknown"},
 							},
 						},

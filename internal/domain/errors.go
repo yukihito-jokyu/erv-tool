@@ -78,8 +78,6 @@ var (
 	ErrDataChangeKindInvalid = errors.New("data change: kind must be insert, update, delete or unknown")
 	// ErrDataChangeRowsOutOfRange は、変えた行の数が 0 から MaxDataChangeRows の外にあることを表す。
 	ErrDataChangeRowsOutOfRange = errors.New("data change: rows must be between 0 and 2^53-1")
-	// ErrDataChangeUnknownHasDetail は、数えられない文（unknown）にテーブルか行数があることを表す。
-	ErrDataChangeUnknownHasDetail = errors.New("data change: unknown change must not have a table or rows")
 	// ErrSampleTablesTooMany は、仮の行を入れるテーブルが MaxSampleTables より多いことを表す。
 	ErrSampleTablesTooMany = errors.New("sample rows: too many tables (max 100)")
 	// ErrSampleTableDuplicate は、同じテーブルを 2 回書いたことを表す。

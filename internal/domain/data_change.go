@@ -15,7 +15,9 @@ const (
 	DataChangeUpdate DataChangeKind = "update"
 	// DataChangeDelete は行を消したこと（DELETE・TRUNCATE）。
 	DataChangeDelete DataChangeKind = "delete"
-	// DataChangeUnknown は、行を変えたかを DB が返さない文（DO・CALL）を流したこと。テーブルも行数も持たない。
+	// DataChangeUnknown は、行をどう変えたかが分からないこと。行を変えたかを DB が返さない文（DO・CALL）や、
+	// 足したか直したかを DB が区別して返さない文（INSERT … ON CONFLICT DO UPDATE）を流した。
+	// テーブルと行数は、分かれば持つ。
 	DataChangeUnknown DataChangeKind = "unknown"
 )
 
@@ -40,7 +42,7 @@ type DataChange struct {
 
 // NewDataChange は p を DataChange にする。
 // 種類が DataChangeKind のどれでもなければ ErrDataChangeKindInvalid を、行数が 0 から MaxDataChangeRows の外なら
-// ErrDataChangeRowsOutOfRange を、DataChangeUnknown にテーブルか行数があれば ErrDataChangeUnknownHasDetail を返す。
+// ErrDataChangeRowsOutOfRange を返す。
 // テーブルは、スキーマと名前の両方が空ならゼロ値（分からない）にし、そうでなければスキーマと同じく検証する。
 func NewDataChange(p DataChangeParams) (DataChange, error) {
 	switch p.Kind {
@@ -51,10 +53,6 @@ func NewDataChange(p DataChangeParams) (DataChange, error) {
 
 	if p.Rows < 0 || p.Rows > MaxDataChangeRows {
 		return DataChange{}, fmt.Errorf("%w: %d", ErrDataChangeRowsOutOfRange, p.Rows)
-	}
-
-	if p.Kind == DataChangeUnknown && (p.Table != TableNameParams{} || p.Rows != 0) {
-		return DataChange{}, ErrDataChangeUnknownHasDetail
 	}
 
 	c := DataChange{kind: p.Kind, rows: p.Rows}
@@ -126,12 +124,12 @@ func NewDataChanges(items []DataChange) (DataChanges, error) {
 		if !ok {
 			index[k] = len(merged)
 			merged = append(merged, c)
-			unknownRows[k] = c.kind != DataChangeUnknown && c.rows == 0
+			unknownRows[k] = c.rows == 0
 
 			continue
 		}
 
-		if c.kind != DataChangeUnknown && c.rows == 0 {
+		if c.rows == 0 {
 			unknownRows[k] = true
 		}
 

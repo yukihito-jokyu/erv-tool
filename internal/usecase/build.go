@@ -40,7 +40,7 @@ type VersionOutput struct {
 	Functions   int
 	Extensions  int
 	// DataSummary は、版の文が変えた行のまとめ。"insert"（足しただけ。データ投入）・"update"（変えたか消した。データ更新）・
-	// "unknown"（行を変えたかを数えられない DO・CALL だけ）のどれかで、行を変えていなければ空。
+	// "unknown"（行をどう変えたかが分からないものだけ）のどれかで、行を変えていなければ空。
 	DataSummary string
 	// DataChanges は、版の文が変えた行を、種類とテーブルの組ごとにまとめたもの。並びは最初に出た順。無ければ nil。
 	DataChanges []DataChangeOutput
@@ -48,11 +48,12 @@ type VersionOutput struct {
 
 // DataChangeOutput は、版の文が 1 つのテーブルの行を変えたこと。
 type DataChangeOutput struct {
-	// Kind は "insert"・"update"・"delete"・"unknown"（DO・CALL を流した）のどれか。
+	// Kind は "insert"・"update"・"delete"・"unknown"（行をどう変えたかが分からない。DO・CALL、
+	// 足したか直したかを区別できない INSERT … ON CONFLICT DO UPDATE など）のどれか。
 	Kind string
 	// Table は「<スキーマ>.<名前>」。テーブルが分からなければ空。
 	Table string
-	// Rows は変えた行の数。行数が分からなければ（TRUNCATE、DO・CALL）0。
+	// Rows は変えた行の数。行数が分からなければ（TRUNCATE、DO・CALL など）0。
 	Rows int64
 }
 

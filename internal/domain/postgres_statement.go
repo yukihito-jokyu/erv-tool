@@ -82,6 +82,33 @@ func (s PostgresStatement) CopiesIn() bool {
 	return false
 }
 
+// UpdatesOnConflict は、文が、ぶつかった行を直す INSERT（括弧の外に ON CONFLICT … DO UPDATE を持つ）かを返す。
+// PostgreSQL は、足した行と直した行を合わせた数を INSERT 0 n で返すので、足したか直したかを区別できない。
+func (s PostgresStatement) UpdatesOnConflict() bool {
+	toks := lexPostgres(s.sql)
+	if len(toks) == 0 || (toks[0].word != "INSERT" && toks[0].word != wordWith) {
+		return false
+	}
+
+	depth, conflict := 0, false
+
+	for i, t := range toks {
+		switch {
+		case t.kind == sqlTokenOpen:
+			depth++
+		case t.kind == sqlTokenClose:
+			depth--
+		case depth != 0 || i == 0:
+		case t.word == "CONFLICT" && toks[i-1].word == "ON":
+			conflict = true
+		case conflict && t.word == "UPDATE" && toks[i-1].word == "DO":
+			return true
+		}
+	}
+
+	return false
+}
+
 // maxTargetTokens は、Target が読む、文の先頭の字句の数の上限。
 // COPY の列の並び（テーブルの列は 1600 まで。名前と「,」で 3200 字句）の後ろの FROM まで読める数にする。
 const maxTargetTokens = 3300
@@ -89,6 +116,7 @@ const maxTargetTokens = 3300
 const (
 	wordInto = "INTO"
 	wordCopy = "COPY"
+	wordWith = "WITH"
 	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
 	wordOnly = "ONLY"
 )
