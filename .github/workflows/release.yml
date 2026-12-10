@@ -101,7 +101,7 @@ jobs:
         env:
           BUILDKIT_IMAGE: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
         run: docker buildx create --use --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE"
-      # Dockerfile に RUN が無いので、arm64 も QEMU 無しで作れる。latest はプレリリースでない版のときだけ動かす
+      # Dockerfile に RUN が無いので、arm64 も QEMU 無しで作れる
       - name: Publish image
         env:
           REF_NAME: ${{ github.ref_name }}
