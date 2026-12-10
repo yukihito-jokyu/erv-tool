@@ -11,8 +11,12 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
-// ErrSampleTableNotFound は、仮の行を入れるテーブルが、使い捨ての DB に無いことを表す。
-var ErrSampleTableNotFound = errors.New("postgres: table not found")
+var (
+	// ErrSampleTableNotFound は、仮の行を入れるテーブルが、使い捨ての DB に無いことを表す。
+	ErrSampleTableNotFound = errors.New("postgres: table not found")
+	// ErrSampleNameTooLong は、スキーマ・テーブル・列の名前が maxIdentifierBytes バイトより長いことを表す。
+	ErrSampleNameTooLong = errors.New("postgres: name must be at most 63 bytes")
+)
 
 // SampleRowsWriter は、仮の行を使い捨ての DB に入れる。
 //
@@ -29,6 +33,10 @@ func NewSampleRowsWriter() *SampleRowsWriter {
 
 // Write は、url の DB に rows を入れる。1 行でも入らなければ、何も入れずに誤りを返す。
 func (*SampleRowsWriter) Write(ctx context.Context, url domain.DatabaseURL, rows domain.SampleRows) error {
+	if err := checkNameBytes(rows); err != nil {
+		return err
+	}
+
 	conn, err := connect(ctx, url)
 	if err != nil {
 		return err
@@ -41,6 +49,40 @@ func (*SampleRowsWriter) Write(ctx context.Context, url domain.DatabaseURL, rows
 	})
 	if err != nil {
 		return fmt.Errorf("postgres: %s: write sample rows: %w", url, err)
+	}
+
+	return nil
+}
+
+// maxIdentifierBytes は、PostgreSQL の名前のバイト数の上限（NAMEDATALEN - 1）。
+// これより長い名前は、PostgreSQL が黙って切り詰め、切り詰めた名前の別のテーブルや列を指してしまう。
+// domain の名前の上限は、MySQL と両立する 64 文字なので、PostgreSQL のバイトの上限はここで確かめる。
+const maxIdentifierBytes = 63
+
+// checkNameBytes は、スキーマ・テーブル・列の名前が maxIdentifierBytes バイトに収まるかを、DB につなぐ前に確かめる。
+func checkNameBytes(rows domain.SampleRows) error {
+	for _, t := range rows.Tables() {
+		if len(t.Namespace()) > maxIdentifierBytes {
+			return fmt.Errorf("%w: schema %q", ErrSampleNameTooLong, t.Namespace())
+		}
+
+		if len(t.Name()) > maxIdentifierBytes {
+			return fmt.Errorf("%w: table %q", ErrSampleNameTooLong, t.Name())
+		}
+
+		for i, row := range t.Rows() {
+			for _, c := range row.Cells() {
+				if len(c.Column()) > maxIdentifierBytes {
+					return fmt.Errorf(
+						"%s row %d: %w: column %q",
+						t.QualifiedName(),
+						i+1,
+						ErrSampleNameTooLong,
+						c.Column(),
+					)
+				}
+			}
+		}
 	}
 
 	return nil

@@ -18,7 +18,7 @@ const (
 	// MaxSampleValueBytes は、値 1 つのバイト数の上限。
 	MaxSampleValueBytes = 4096
 	// MaxSampleNameLength は、テーブル・スキーマ・列の名前の文字数の上限。
-	// PostgreSQL は 63 バイト、MySQL は 64 文字までなので、どちらも収まる 64 文字にする。
+	// MySQL の上限と、domain.Schema の名前の上限に合わせる。PostgreSQL の 63 バイトの上限は、PostgreSQL の adapter で確かめる。
 	MaxSampleNameLength = 64
 )
 

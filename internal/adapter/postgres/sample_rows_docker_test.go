@@ -137,6 +137,10 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 	t.Parallel()
 
 	server := startServer(t)
+	bytes63 := strings.Repeat("あ", 21) // 63 バイト
+	bytes66 := bytes63 + "あ"           // 66 バイト。PostgreSQL は bytes63 に切り詰める
+	ascii63 := strings.Repeat("s", 63)
+	ident := func(parts ...string) string { return pgx.Identifier(parts).Sanitize() }
 
 	tests := []shapeCase{
 		{
@@ -145,6 +149,34 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 			tables: []domain.SampleTableParams{{Name: "notes", Rows: [][]domain.SampleCellParams{{}, {}}}},
 			check:  "SELECT id, body FROM notes ORDER BY id",
 			want:   []string{"(1,x)", "(2,x)"},
+		},
+		{
+			name:    "63 バイトを超えるテーブルの名前は、切り詰めた名前のテーブルに入れずに断る",
+			setup:   "CREATE TABLE " + ident(bytes63) + " (id int)",
+			tables:  []domain.SampleTableParams{{Name: bytes66, Rows: [][]domain.SampleCellParams{cells("id", "5")}}},
+			wantErr: ErrSampleNameTooLong,
+			check:   "SELECT count(*) FROM " + ident(bytes63),
+			want:    []string{"(0)"},
+		},
+		{
+			name:  "63 バイトを超える列の名前は、切り詰めた名前の列に入れずに断る",
+			setup: "CREATE TABLE t (id int, " + ident(bytes63) + " int)",
+			tables: []domain.SampleTableParams{{
+				Name: "t", Rows: [][]domain.SampleCellParams{cells("id", "1", bytes66, "5")},
+			}},
+			wantErr: ErrSampleNameTooLong,
+			check:   "SELECT count(*) FROM t",
+			want:    []string{"(0)"},
+		},
+		{
+			name: "63 バイトの名前は入る",
+			setup: "CREATE SCHEMA " + ident(ascii63) + "; CREATE TABLE " + ident(ascii63, bytes63) +
+				" (" + ident(ascii63) + " int)",
+			tables: []domain.SampleTableParams{{
+				Namespace: ascii63, Name: bytes63, Rows: [][]domain.SampleCellParams{cells(ascii63, "5")},
+			}},
+			check: "SELECT count(*) FROM " + ident(ascii63, bytes63),
+			want:  []string{"(1)"},
 		},
 	}
 	for _, tt := range tests {
