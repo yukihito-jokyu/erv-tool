@@ -119,6 +119,20 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
+			name:   "ビューは作り直すと番号が位置になるので、重ねて流す形式でも名前で追う",
+			format: domain.MigrationFormatFlyway,
+			schemas: []domain.SchemaParams{
+				{Tables: []domain.TableParams{view("v_contacts", "SELECT 1",
+					col(1, "id", "bigint"), col(2, "name", "text"))}},
+				{Tables: []domain.TableParams{view("v_contacts", "SELECT 2",
+					col(1, "id", "bigint"), col(2, "code", "text"), col(3, "name", "text"))}},
+			},
+			want: [][]string{nil, {
+				`view_definition_changed public.v_contacts "SELECT 1" -> "SELECT 2"`,
+				`column_added public.v_contacts.code`,
+			}},
+		},
+		{
 			name:   "NOT NULL・既定値・コメントの変更",
 			format: domain.MigrationFormatFlyway,
 			schemas: func() []domain.SchemaParams {
@@ -282,6 +296,12 @@ func col(number int, name, typ string) domain.ColumnParams {
 
 func diffTable(name string, columns ...domain.ColumnParams) domain.TableParams {
 	return domain.TableParams{Namespace: "public", Name: name, Kind: domain.TableKindTable, Columns: columns}
+}
+
+func view(name, definition string, columns ...domain.ColumnParams) domain.TableParams {
+	return domain.TableParams{
+		Namespace: "public", Name: name, Kind: domain.TableKindView, Definition: definition, Columns: columns,
+	}
 }
 
 func pk(name, column string) domain.ConstraintParams {

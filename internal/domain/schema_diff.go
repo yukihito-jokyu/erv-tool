@@ -124,7 +124,7 @@ func (d SchemaDiff) Changes() []Change {
 
 // Diffs は、版ごとに、1 つ前の版のスキーマとの違いを返す。版の順に並ぶ。
 // format は、スナップショットを取ったマイグレーションの形式。前の版の上に重ねて流した形式（Cumulative）では、
-// 列を内部の番号で追い、名前を変えた列を削除と追加にしない。版ごとに新しい DB に流した形式では、
+// テーブルの列を内部の番号で追い、名前を変えた列を削除と追加にしない。版ごとに新しい DB に流した形式と、ビューでは、
 // 内部の番号は列の位置でしかないので、列を名前で追う。
 func (s Snapshots) Diffs(format MigrationFormat) []SchemaDiff {
 	byNumber := format.Cumulative()
@@ -201,7 +201,10 @@ func diffTable(before, after Table, byNumber bool) []Change {
 		})
 	}
 
-	changes = append(changes, columnTracker(name, byNumber).diff(before.columns, after.columns)...)
+	// ビューとマテリアライズドビューは、列を変えるときに消して作り直すことが多く、番号が列の位置でしかなくなる。
+	// 名前で追い、作り直したビューの列を名前の変更に取り違えないようにする。
+	tracksNumber := byNumber && after.kind == TableKindTable
+	changes = append(changes, columnTracker(name, tracksNumber).diff(before.columns, after.columns)...)
 	changes = append(changes, named(name, Constraint.Name, nil, changeKinds{
 		added: ChangeConstraintAdded, dropped: ChangeConstraintDropped,
 	}).diff(before.constraints, after.constraints)...)
