@@ -24,9 +24,6 @@ const (
 )
 
 const (
-	postgresImage = "postgres"
-	postgresPort  = "5432/tcp"
-	postgresUser  = "postgres"
 	// readyTimeout は、立てた DB が接続を受けるまで待つ時間の上限。
 	readyTimeout = 2 * time.Minute
 	// cleanupTimeout は、立てかけたコンテナを消すのを待つ時間の上限。
@@ -55,6 +52,44 @@ var (
 
 var _ usecase.DatabaseProvider = (*Provider)(nil)
 
+// engine は、DB の種類ごとの、公式イメージの立て方。
+type engine struct {
+	image string
+	// port は、コンテナの中で DB が接続を受けるポート。
+	port string
+	// adminEnv は、管理者のパスワードをイメージに渡す環境変数。
+	adminEnv string
+	// ready は、コンテナの中で、TCP 越しに DB が接続を受けるかを確かめる命令。
+	// どちらのイメージも、初期化の途中の一時のサーバーは TCP を受けないので、早まって使い始めない。
+	ready []string
+	// url は、管理者のパスワードと、ホストに出したポートから、接続先を作る。
+	url func(password, hostPort string) string
+}
+
+// engines は、Docker で立てられる DB の種類。
+var engines = map[domain.Dialect]engine{
+	domain.DialectPostgres: {
+		image:    "postgres",
+		port:     "5432",
+		adminEnv: "POSTGRES_PASSWORD",
+		ready:    []string{"pg_isready", "--quiet", "--host", "127.0.0.1", "--username", "postgres"},
+		url: func(password, hostPort string) string {
+			return "postgres://postgres:" + password + "@" + hostPort + "/postgres?sslmode=disable"
+		},
+	},
+	// MySQL の接続先は DB 名を持たない。作業用の DB は、その上に作る。
+	// mysqladmin ping は、サーバーが動いていれば、パスワードを渡さずに断られても成功を返す。
+	domain.DialectMySQL: {
+		image:    "mysql",
+		port:     "3306",
+		adminEnv: "MYSQL_ROOT_PASSWORD",
+		ready:    []string{"mysqladmin", "ping", "--silent", "--host", "127.0.0.1", "--protocol", "tcp"},
+		url: func(password, hostPort string) string {
+			return "mysql://root:" + password + "@" + hostPort + "/"
+		},
+	},
+}
+
 // Provider は、DB を docker の命令でコンテナとして立て、後片付けで消す。
 // 立てる前に、同じ PID 名前空間で持ち主のプロセスがもういない erv のコンテナ（SIGKILL で残ったもの）を消す。
 type Provider struct {
@@ -75,10 +110,11 @@ func NewProvider(docker string, env []string, owner domain.DatabaseOwner, alive 
 	}
 }
 
-// Provide は、req.Version の版の PostgreSQL のコンテナを立て、接続を受けるまで待って接続先を返す。
+// Provide は、req.Dialect の DB の、req.Version の版のコンテナを立て、接続を受けるまで待って接続先を返す。
 // 途中で失敗したり ctx が切れたりしたら、立てかけたコンテナを消してから返す。
 func (p *Provider) Provide(ctx context.Context, req usecase.DatabaseRequest) (usecase.Database, error) {
-	if req.Dialect != domain.DialectPostgres {
+	e, ok := engines[req.Dialect]
+	if !ok {
 		return usecase.Database{}, fmt.Errorf("%w: %s", ErrUnsupportedDialect, req.Dialect)
 	}
 
@@ -89,7 +125,7 @@ func (p *Provider) Provide(ctx context.Context, req usecase.DatabaseRequest) (us
 	name := "erv-" + randomName()
 	release := func(ctx context.Context) error { return p.remove(ctx, name) }
 
-	db, err := p.start(ctx, name, req.Version)
+	db, err := p.start(ctx, e, req.Dialect, name, req.Version)
 	if err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
@@ -106,9 +142,11 @@ func (p *Provider) Provide(ctx context.Context, req usecase.DatabaseRequest) (us
 	return db, nil
 }
 
-func (p *Provider) start(ctx context.Context, name, version string) (usecase.Database, error) {
+func (p *Provider) start(
+	ctx context.Context, e engine, dialect domain.Dialect, name, version string,
+) (usecase.Database, error) {
 	password := randomName()
-	image := postgresImage + ":" + version
+	image := e.image + ":" + version
 
 	if err := p.pullIfMissing(ctx, image); err != nil {
 		return usecase.Database{}, err
@@ -121,10 +159,10 @@ func (p *Provider) start(ctx context.Context, name, version string) (usecase.Dat
 	defer cancel()
 
 	// パスワードは引数でなく環境変数で docker に渡し、プロセスの一覧に出さない。
-	_, err := p.run(runCtx, []string{"POSTGRES_PASSWORD=" + password},
+	_, err := p.run(runCtx, []string{e.adminEnv + "=" + password},
 		"run", "--detach", "--pull", "never", "--name", name,
 		"--label", LabelErv, "--label", LabelOwner+"="+p.owner.String(),
-		"--publish", "127.0.0.1::5432", "--env", "POSTGRES_PASSWORD",
+		"--publish", "127.0.0.1::"+e.port, "--env", e.adminEnv,
 		image,
 	)
 	if err != nil {
@@ -140,12 +178,12 @@ func (p *Provider) start(ctx context.Context, name, version string) (usecase.Dat
 		return usecase.Database{}, fmt.Errorf("docker: %s: %w", name, ctx.Err())
 	}
 
-	err = p.waitReady(ctx, name)
+	err = p.waitReady(ctx, name, e.ready)
 	if err != nil {
 		return usecase.Database{}, err
 	}
 
-	out, err := p.run(ctx, nil, "port", name, postgresPort)
+	out, err := p.run(ctx, nil, "port", name, e.port+"/tcp")
 	if err != nil {
 		return usecase.Database{}, err
 	}
@@ -160,8 +198,7 @@ func (p *Provider) start(ctx context.Context, name, version string) (usecase.Dat
 		return usecase.Database{}, err
 	}
 
-	url, err := domain.NewDatabaseURL(domain.DialectPostgres,
-		"postgres://"+postgresUser+":"+password+"@"+hostPort+"/postgres?sslmode=disable")
+	url, err := domain.NewDatabaseURL(dialect, e.url(password, hostPort))
 	if err != nil {
 		return usecase.Database{}, fmt.Errorf("docker: database url: %w", err)
 	}
@@ -192,25 +229,14 @@ func (p *Provider) pullIfMissing(ctx context.Context, image string) error {
 	return nil
 }
 
-// waitReady は、コンテナの中で TCP 越しに pg_isready が通るまで待つ。
+// waitReady は、コンテナの中で TCP 越しに ready の命令が通るまで待つ。
 // 初期化の途中の一時のサーバーは TCP を受けないので、早まって使い始めない。
-func (p *Provider) waitReady(ctx context.Context, name string) error {
+func (p *Provider) waitReady(ctx context.Context, name string, ready []string) error {
 	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
 	defer cancel()
 
 	for {
-		_, err := p.run(
-			ctx,
-			nil,
-			"exec",
-			name,
-			"pg_isready",
-			"--quiet",
-			"--host",
-			"127.0.0.1",
-			"--username",
-			postgresUser,
-		)
+		_, err := p.run(ctx, nil, append([]string{"exec", name}, ready...)...)
 		if err == nil {
 			return nil
 		}

@@ -5,10 +5,13 @@ package docker
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
+	"net/url"
 	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -77,6 +80,65 @@ func TestProviderStartsAndRemovesPostgres(t *testing.T) {
 
 	if err := db.Release(t.Context()); err != nil {
 		t.Errorf("second Release: %v", err)
+	}
+}
+
+// TestProviderStartsAndRemovesMySQL は、MySQL のコンテナを立て、ホストから転送したポートで SQL が通り、後片付けで消えることを
+// 確かめる。
+func TestProviderStartsAndRemovesMySQL(t *testing.T) {
+	t.Parallel()
+
+	owner := testOwner(t, 4343)
+	p := NewProvider("docker", nil, owner, func(pid int) bool { return pid != deadPID })
+
+	db, err := p.Provide(t.Context(), usecase.DatabaseRequest{
+		Dialect: domain.DialectMySQL,
+		Version: domain.DefaultMySQLVersion,
+	})
+	if err != nil {
+		t.Fatalf("Provide: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if cleanupErr := db.Release(context.WithoutCancel(t.Context())); cleanupErr != nil {
+			t.Errorf("cleanup: %v", cleanupErr)
+		}
+	})
+
+	u, err := url.Parse(db.URL.Reveal())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := mysql.NewConfig()
+	cfg.User = u.User.Username()
+	cfg.Passwd, _ = u.User.Password()
+	cfg.Net, cfg.Addr = "tcp", u.Host
+
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conn := sql.OpenDB(connector)
+	defer func() { _ = conn.Close() }()
+
+	var version string
+	if err := conn.QueryRowContext(t.Context(), "SELECT VERSION()").Scan(&version); err != nil {
+		t.Fatalf("query from host: %v", err)
+	}
+
+	// 4 桁の版（9.7.4.1）のサーバーも、VERSION() は 3 桁（9.7.4）を返す。
+	if want, _, _ := strings.Cut(domain.DefaultMySQLVersion, "-"); !strings.HasPrefix(want, version) {
+		t.Errorf("VERSION() = %q, want the version of %s", version, domain.DefaultMySQLVersion)
+	}
+
+	if err := db.Release(t.Context()); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	if names := containers(t, owner); len(names) != 0 {
+		t.Errorf("containers after Release = %v, want none", names)
 	}
 }
 
