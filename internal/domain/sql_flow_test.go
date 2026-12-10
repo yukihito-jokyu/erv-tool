@@ -200,6 +200,8 @@ func TestNewBuildSettingSQLFlowsPlaceholders(t *testing.T) {
 		{name: "改行をはさんだ普通の文字列の続きの \\", dialect: "postgres", sql: "SELECT 'a'\n'\\', $1, '$2'", want: 1},
 		{name: "引用符で囲んだ名前の中", dialect: "postgres", sql: `SELECT "a$2""b", $1`, want: 1},
 		{name: "行のコメントの中", dialect: "postgres", sql: "SELECT $1 -- $2\n", want: 1},
+		{name: "\\r で終わる行のコメント", dialect: "postgres", sql: "SELECT 1 -- $2\r, $1", want: 1},
+		{name: "mysql の行のコメントは \\r で終わらない", dialect: "mysql", sql: "SELECT 1 -- ?\r, ? # ?\r, ?", want: 0},
 		{name: "入れ子のブロックのコメントの中", dialect: "postgres", sql: "SELECT /* /* $3 */ $2 */ $1", want: 1},
 		{name: "ドル引用符の中", dialect: "postgres", sql: "SELECT $$ $2 $$, $tag$ $3 $$ $tag$, $1", want: 1},
 		{name: "名前の中の $", dialect: "postgres", sql: "SELECT a$2 FROM t WHERE x = $1", want: 1},

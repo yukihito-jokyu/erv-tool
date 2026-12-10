@@ -230,7 +230,7 @@ func countPostgresPlaceholders(sql string) int {
 		case c == '"':
 			i = skipQuoted(sql, i, '"', false)
 		case strings.HasPrefix(sql[i:], "--"):
-			i = skipLine(sql, i)
+			i = skipLine(sql, i, "\n\r")
 		case strings.HasPrefix(sql[i:], "/*"):
 			i = skipBlockComment(sql, i, true)
 		case c == '$' && (i == 0 || !isIdentByte(sql[i-1])):
@@ -261,7 +261,7 @@ func countMySQLPlaceholders(sql string) int {
 		case c == '`':
 			i = skipQuoted(sql, i, '`', false)
 		case c == '#', strings.HasPrefix(sql[i:], "--") && (i+2 == len(sql) || isSpaceByte(sql[i+2])):
-			i = skipLine(sql, i)
+			i = skipLine(sql, i, "\n")
 		case strings.HasPrefix(sql[i:], "/*!"):
 			// 実行コメントの中は SQL として読む。版の番号の数字と閉じの */ は ? を含まないので、そのまま読み進める。
 			// 番号がサーバーの版より大きいと MySQL は中を読まないが、erv はサーバーの版を知らないので数える側に倒す。
@@ -340,8 +340,9 @@ func postgresStringContinues(sql string, start int) (int, bool) {
 	return 0, false
 }
 
-func skipLine(sql string, start int) int {
-	if end := strings.IndexByte(sql[start:], '\n'); end >= 0 {
+// skipLine は、行のコメントの後ろの位置を返す。コメントは newlines のどれかで終わる（PostgreSQL は \n と \r、MySQL は \n）。
+func skipLine(sql string, start int, newlines string) int {
+	if end := strings.IndexAny(sql[start:], newlines); end >= 0 {
 		return start + end + 1
 	}
 
