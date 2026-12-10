@@ -127,7 +127,7 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 		"keys": {
 			"V1__init.sql": "CREATE TABLE p1 (id int PRIMARY KEY);\n" +
 				"CREATE TABLE p2 (id int PRIMARY KEY);\n" +
-				"CREATE TABLE t (a int, b int, CONSTRAINT ck_id CHECK (id > 0),\n" +
+				"CREATE TABLE t (a int, b int, CONSTRAINT ck_a CHECK (a > 0),\n" +
 				"  CONSTRAINT fk_p FOREIGN KEY (a) REFERENCES p1 (id));\n" +
 				"CREATE INDEX ix_t ON t (a);\n",
 			"V2__recreate.sql": "ALTER TABLE t DROP CONSTRAINT ck_a, ADD CONSTRAINT ck_a CHECK (a > 100);\n" +
