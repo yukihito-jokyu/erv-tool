@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,6 +45,9 @@ var (
 	ErrKeyNotString = errors.New("keys must be strings")
 	// ErrNotParam は、パラメータの値が文字列・数・真偽値・日時・null でないことを表す。
 	ErrNotParam = errors.New("must be a string, number, boolean, timestamp or null")
+	// ErrParamNotFinite は、パラメータの値が YAML の .inf・-.inf・.nan であることを表す。
+	// 書いたままの文字列（.inf など）は DB が数として読めないので、DB の書き方を引用符で書いてもらう。
+	ErrParamNotFinite = errors.New(`must not be .inf or .nan; quote it like "Infinity", "-Infinity" or "NaN"`)
 )
 
 const rootField = "(root)"
@@ -587,6 +591,8 @@ func (w *walker) walkParams(i int, k, v *yaml.Node) []domain.SQLParam {
 
 		switch {
 		case isNull(item):
+		case isNotFinite(item):
+			w.addTypeError(pos, itemField, ErrParamNotFinite)
 		case item.Kind == yaml.ScalarNode && slices.Contains(paramTags, item.ShortTag()):
 			params[j] = domain.SQLParamText(item.Value)
 		case item.Kind == yaml.AliasNode:
@@ -708,4 +714,18 @@ func isString(n *yaml.Node) bool {
 
 func isNull(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null"
+}
+
+// isNotFinite は、YAML が無限大か NaN の数として読む値（.inf・-.Inf・.NaN など）かを返す。
+func isNotFinite(n *yaml.Node) bool {
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!float" {
+		return false
+	}
+
+	var f float64
+	if err := n.Decode(&f); err != nil {
+		return false
+	}
+
+	return math.IsInf(f, 0) || math.IsNaN(f)
 }

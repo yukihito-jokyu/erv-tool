@@ -11,7 +11,10 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
-const wantParamCount = "must have one value for each placeholder ($1, $2, ... or ?) in sql"
+const (
+	wantParamCount = "must have one value for each placeholder ($1, $2, ... or ?) in sql"
+	wantNotFinite  = `must not be .inf or .nan; quote it like "Infinity", "-Infinity" or "NaN"`
+)
 
 const sqlFlowYAML = validYAML + `sqlFlows:
   - name: 未請求の注文を取引先ごとに集計する
@@ -202,6 +205,18 @@ func TestReaderReadSQLFlowsInvalid(t *testing.T) {
 				"erv.yaml:13:11: sqlFlows[1].name: must be unique among sqlFlows",
 			},
 			wantErrs: []error{domain.ErrMigrationVersionInvalid, domain.ErrSQLFlowNameDuplicate},
+		},
+		{
+			name: "無限大と NaN は引用符で書くよう案内する",
+			yaml: head + "  - name: q\n    version: \"1\"\n    sql: SELECT $1, $2, $3, $4\n" +
+				"    params: [.inf, -.Inf, .NaN, +.INF]\n",
+			wantLines: []string{
+				"erv.yaml:13:14: sqlFlows[0].params[0]: " + wantNotFinite,
+				"erv.yaml:13:20: sqlFlows[0].params[1]: " + wantNotFinite,
+				"erv.yaml:13:27: sqlFlows[0].params[2]: " + wantNotFinite,
+				"erv.yaml:13:33: sqlFlows[0].params[3]: " + wantNotFinite,
+			},
+			wantErrs: []error{ErrParamNotFinite},
 		},
 		{
 			name:      "別名",
