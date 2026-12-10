@@ -94,6 +94,20 @@ func TestCollectSQLStagesLimitAndOuterJoin(t *testing.T) {
 			want: []string{"read [2 1]", "select [2 1]", "order [1] × [1/0/0 2 outside-limit ORDER BY o.id LIMIT 1]"},
 		},
 		{
+			name: "ORDER BY の無い LIMIT で外れた行も件数の外",
+			sql:  "SELECT o.id FROM orders o LIMIT 1",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, []string{"id", "erv:end"}, "2|NULL", "1|NULL")},
+					{result(t, []string{"id"}, "2", "1")},
+					{result(t, []string{"id"}, "2")},
+				}
+			},
+			want: []string{"read [2 1]", "select [2 1]", "order [2] × [1/0/1 1 outside-limit LIMIT 1]"},
+		},
+		{
 			name: "INNER JOIN で相手の無い、全部の列が NULL の読む段階の行も外す",
 			sql:  "SELECT n.id FROM n JOIN b ON b.id = n.id",
 			results: func(t *testing.T) [][]domain.SQLQueryResult {
@@ -319,6 +333,22 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 					{result(t, []string{"k", "id", "erv:end"}, "1|1|NULL", "2|3|NULL", "2|4|NULL")},
 					{result(t, cols, "1|1", "2|3")},
 					{result(t, cols, "1|1", "2|4"), result(t, cols, "1|1")},
+				}
+			},
+		},
+		{
+			name: "最初の結合の結果の同じ値の行が、読む段階の行の組の数より多い（まだ付けない項目がある）",
+			sql:  "SELECT t.id FROM t JOIN u ON u.id = t.id LEFT JOIN v ON v.id = t.id",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"id", "erv:end"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, cols, "1|NULL"), result(t, cols, "1|NULL"), result(t, cols, "9|NULL")},
+					{result(t, slices.Concat(cols, cols), "1|NULL|1|NULL", "1|NULL|1|NULL")},
+					{result(t, slices.Concat(cols, cols, cols), "1|NULL|1|NULL|NULL|NULL", "1|NULL|1|NULL|NULL|NULL")},
+					{result(t, []string{"id"}, "1", "1")},
 				}
 			},
 		},

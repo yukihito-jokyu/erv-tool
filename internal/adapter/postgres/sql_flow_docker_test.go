@@ -159,6 +159,12 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped: "2 outside-limit, 3 outside-limit",
 		},
 		{
+			name:    "ORDER BY の無い LIMIT で外れた行",
+			sql:     "SELECT 1 AS x FROM a LIMIT 1",
+			stages:  "read:3/select:3/order:1",
+			dropped: "1 outside-limit, 1 outside-limit",
+		},
+		{
 			name:   "DISTINCT ON で、並べ替えの段階に前の段階に無い行が出るなら 1 段階に落とす",
 			sql:    "SELECT DISTINCT ON (a.k) a.k, a.id FROM a ORDER BY a.k, a.id DESC",
 			stages: "whole:2",
