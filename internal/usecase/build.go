@@ -69,6 +69,10 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 		return BuildOutput{}, err
 	}
 
+	if versionErr := setting.CheckSQLFlowVersions(migrations); versionErr != nil {
+		return BuildOutput{}, fmt.Errorf("read setting: %w", u.reader.Locate(ctx, in.ConfigPath, versionErr))
+	}
+
 	// 使い捨ての DB は #10 でマイグレーションを流すのに使う。今は立てて消すだけ。
 	err = u.withDatabase(ctx, setting, func(Database) error {
 		if writeErr := u.writer.Write(ctx, setting.OutputPath()); writeErr != nil {
