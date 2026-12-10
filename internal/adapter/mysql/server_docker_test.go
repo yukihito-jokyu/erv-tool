@@ -82,17 +82,8 @@ func startServer(name string) (domain.DatabaseURL, error) {
 
 		select {
 		case <-ctx.Done():
-			state, _ := exec.Command("docker", "inspect", "--format", "{{.State.Status}} {{.State.OOMKilled}}", name).
-				CombinedOutput()
-			logs, _ := exec.Command("docker", "logs", "--tail", "20", name).CombinedOutput()
+			return domain.DatabaseURL{}, fmt.Errorf("server %s did not become ready: %w", name, err)
 
-			return domain.DatabaseURL{}, fmt.Errorf(
-				"server %s did not become ready: %w\nstate (status, oom killed): %s\n%s",
-				name,
-				err,
-				state,
-				logs,
-			)
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
