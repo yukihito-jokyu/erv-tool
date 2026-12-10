@@ -321,8 +321,6 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 	}
 
 	if ps.kind == SQLStageOrder {
-		// 並べ替えは行を変えないので、LIMIT・OFFSET の前の行は前の段階の行と同じはず。前の行は、ORDER BY と LIMIT・OFFSET が
-		// あれば最初の SQL の行、LIMIT・OFFSET が無ければ段階の行そのもの。ORDER BY の無い LIMIT・OFFSET では取らない。
 		unlimited := len(stage.sets) > 1 || !c.plan.limited
 		if unlimited && !sameRows(stage.sets[0], c.stages[i-1].sets[0]) {
 			return fmt.Errorf("stage %d: %w: the order stage changes the rows of the previous stage",
@@ -414,9 +412,6 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 // sourceRows は、行 r の、FROM の項目ごとの読む段階の行の番号を返す。nth は、この集まりで r より前に出た、
 // 全く同じ値の行の数。読む段階に同じ値の行が 2 つ以上あれば、nth を項目ごとの候補の数で桁に分け、
 // 同じ値の行ごとに別の組を指す（候補が 2 つずつなら、4 つの行が 4 つの組を指す）。
-// どの項目も候補から指したのに組が足りなければ、同じ組を 2 回指すことになるので ErrSQLStageMismatch を返す。
-// 行が持つ項目 sources のうち -1 の項目（全部 NULL・読む段階に無い）は、行の数が見分けられないので、残りの組を受け持つものとして
-// 誤りにしない。まだ付けていない項目（sources に無い）は -1 にし、組の数には数えない。
 func (c *collector) sourceRows(set SQLRowSet, sources []int, r, nth int) ([]int, error) {
 	out := make([]int, len(c.plan.sources))
 	unknown := false
@@ -496,7 +491,7 @@ func (c *collector) joinDrops(i int, ps SQLPlannedStage, joined SQLRowSet) []SQL
 
 // unmatched は、drop が指す集まり（stage の drop.set）の行のうち、FROM の項目 before-1 までの値が kept に無いものを、
 // drop の理由で返す。値が全部 NULL で、読む段階の行を指さないもの（外部結合で相手が無い側と見分けられないもの）は外さない。
-// 読む段階の行は自分を指すので、全部 NULL でも外す。drop.set が -1 なら何も返さない。
+// drop.set が -1 なら何も返さない。
 // 全く同じ値の行は、結合でそろって残るかそろって外れるので、値で比べる。
 func unmatched(stage SQLStage, drop SQLDroppedRow, before int, kept map[string]bool) []SQLDroppedRow {
 	if drop.set < 0 {
@@ -520,7 +515,6 @@ func unmatched(stage SQLStage, drop SQLDroppedRow, before int, kept map[string]b
 	return out
 }
 
-// pointsToRead は、行 row が、FROM の項目 0 から before-1 のどれかで、読む段階の行を指すかを返す。
 func pointsToRead(row SQLStageRow, before int) bool {
 	return slices.ContainsFunc(row.sourceRows[:min(before, len(row.sourceRows))], func(r int) bool { return r >= 0 })
 }
@@ -607,7 +601,6 @@ func shapedSet(res SQLQueryResult) SQLRowSet {
 	return set
 }
 
-// sameRows は、2 つの集まりの行が、順を除いて同じかを返す。同じ値の行は数で比べる。
 func sameRows(a, b SQLRowSet) bool {
 	keys := func(s SQLRowSet) []string {
 		out := make([]string, 0, len(s.rows))
