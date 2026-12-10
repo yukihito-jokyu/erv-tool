@@ -115,6 +115,41 @@ func TestBuildRemovesContainerLeftBySIGKILL(t *testing.T) {
 	}
 }
 
+// TestBuildExamplesShowsChanges は、examples/postgres のマイグレーションを流し、版ごとの変更を書くことを確かめる。
+// V1_0_22 はデザインの「変更」と同じものを、V1_0_19 は列の名前の変更（contacts.tel → phone）を、削除と追加にせずに書く。
+func TestBuildExamplesShowsChanges(t *testing.T) {
+	t.Parallel()
+
+	bin, dir := buildErv(t), t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "examples", "postgres"))); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd, out := startErv(t, bin, dir)
+	if code := exitCode(t, cmd.Wait()); code != 0 {
+		t.Fatalf("exit code = %d, want 0, output:\n%s", code, out)
+	}
+
+	want := []string{
+		"erv build:   table_added public.audit_logs\n" +
+			"erv build:   column_renamed public.contacts.phone: \"tel\" -> \"phone\"\n" +
+			"erv build:   constraint_added public.contacts.ck_contacts_phone\n" +
+			"erv build:   column_added public.customers.note\n" +
+			"erv build: applied 1.0.20 ",
+		"erv build:   table_added public.invoices\n" +
+			"erv build:   table_dropped public.legacy_bills\n" +
+			"erv build:   column_type_changed public.orders.amount: \"integer\" -> \"bigint\"\n" +
+			"erv build:   column_added public.orders.invoiced_at\n" +
+			"erv build:   index_added public.orders.ix_orders_invoiced_at\n" +
+			"erv build: applied 1.0.23 ",
+	}
+	for _, w := range want {
+		if !strings.Contains(out.String(), w) {
+			t.Errorf("output does not contain\n%s\noutput:\n%s", w, out)
+		}
+	}
+}
+
 // signalWhenStarted は、持ち主のコンテナが現れたら（running なら、動き出して少し経ったら）合図を送る。
 func signalWhenStarted(t *testing.T, cmd *exec.Cmd, owner string, sig os.Signal, running bool) {
 	t.Helper()
