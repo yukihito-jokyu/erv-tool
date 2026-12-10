@@ -104,13 +104,18 @@ jobs:
           BUILDKIT_IMAGE: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
         run: docker buildx create --use --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE"
       # Dockerfile に RUN が無いので、arm64 も QEMU 無しで作れる
+      # 古い系列の修正版（v1.2.0 の後の v1.1.5）で latest が古い版へ戻らないよう、タグの中でいちばん新しい正式版のときだけ latest を動かす
       - name: Publish image
         env:
+          GH_TOKEN: ${{ github.token }}
           REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           image=ghcr.io/yukihito-jokyu/erv
           tags=(--tag "$image:$REF_NAME")
-          if [[ "$REF_NAME" != *-* ]]; then
+          refs=$(gh api "repos/$REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref | ltrimstr("refs/tags/")')
+          latest=$(bash .github/scripts/is-latest-release.sh "$REF_NAME" <<<"$refs")
+          if [[ "$latest" == true ]]; then
             tags+=(--tag "$image:latest")
           fi
           docker buildx build --platform linux/amd64,linux/arm64 --provenance=false \
