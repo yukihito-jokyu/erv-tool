@@ -13,6 +13,8 @@ type PostgresStatement struct {
 	copyLine int
 	// controlsTx は、文がトランザクションを開け閉めすること。
 	controlsTx bool
+	// empty は、文に「;」のほかの字句が無いこと。
+	empty bool
 }
 
 // SQL は文を返す。分ける前の SQL の一部を、そのまま切り出したもの。
@@ -40,12 +42,53 @@ func (s PostgresStatement) ControlsTransaction() bool {
 	return s.controlsTx
 }
 
+// Empty は、文に「;」のほかの字句が無い（空白とコメントだけの）かを返す。
+// PostgreSQL は、1 つの問い合わせの中の空の文には結果を返さない（問い合わせ全体が空なら、空の結果を 1 つ返す）。
+func (s PostgresStatement) Empty() bool {
+	return s.empty
+}
+
+// Verb は、文の最初の字句が語なら、その語を大文字で返す。語でなければ空。
+func (s PostgresStatement) Verb() string {
+	toks := lexPostgresN(s.sql, 1)
+	if len(toks) == 0 {
+		return ""
+	}
+
+	return toks[0].word
+}
+
+// CopiesIn は、文が行を足す COPY（COPY … FROM）かを返す。COPY … TO と COPY (問い合わせ) TO は偽。
+// テーブルの名前に引用符の無い FROM・TO は書けないので、括弧の外の最初の FROM か TO で見分ける。
+func (s PostgresStatement) CopiesIn() bool {
+	toks := lexPostgres(s.sql)
+	if len(toks) == 0 || toks[0].word != wordCopy {
+		return false
+	}
+
+	depth := 0
+
+	for _, t := range toks[1:] {
+		switch {
+		case t.kind == sqlTokenOpen:
+			depth++
+		case t.kind == sqlTokenClose:
+			depth--
+		case depth == 0 && (t.word == clauseFrom || t.word == "TO"):
+			return t.word == clauseFrom
+		}
+	}
+
+	return false
+}
+
 // maxTargetTokens は、Target が読む、文の先頭の字句の数の上限。
 // COPY の列の並び（テーブルの列は 1600 まで。名前と「,」で 3200 字句）の後ろの FROM まで読める数にする。
 const maxTargetTokens = 3300
 
 const (
 	wordInto = "INTO"
+	wordCopy = "COPY"
 	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
 	wordOnly = "ONLY"
 )
@@ -58,7 +101,7 @@ var targetLeads = map[string][][]string{
 	"DELETE":   {{"FROM"}, {wordOnly, ""}},
 	"MERGE":    {{wordInto}, {wordOnly, ""}},
 	"TRUNCATE": {{"TABLE", ""}, {wordOnly, ""}},
-	"COPY":     {},
+	wordCopy:   {},
 }
 
 // Target は、行を変える文の対象のテーブルを、文に書いたまま（引用符・スキーマを含めて）返す。読めなければ空。
@@ -203,6 +246,7 @@ func (sp *postgresSplitter) emit(end int) {
 
 	sp.stmts = append(sp.stmts, PostgresStatement{
 		sql: text, line: sp.line, copyLine: copyLine, controlsTx: controlsTransaction(sp.head),
+		empty: sp.tokens == 0 || (sp.tokens == 1 && sp.ended),
 	})
 	sp.line += countLineBreaks(text)
 	sp.start = end

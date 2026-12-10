@@ -75,6 +75,30 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1", "delete public.t ?", "unknown ? ?", "unknown ? ?"},
 		},
 		{
+			name: "空の文を飛ばして文と結果を組み、COPY … TO は数えない",
+			statements: []string{
+				table,
+				"INSERT INTO t VALUES (1, 1);; COPY t TO '/tmp/fix86-copy-to.csv'; INSERT INTO t VALUES (2, 1);",
+				"COPY (SELECT 1) TO '/tmp/fix86-copy-query.csv';",
+			},
+			want: []string{"insert public.t 1", "insert public.t 1"},
+		},
+		{
+			name: "TRUNCATE の対象が 2 つ以上なら、テーブルを分からないものにする",
+			statements: []string{
+				table, "CREATE TABLE u (id int);", "TRUNCATE TABLE t *, u;",
+			},
+			want: []string{"delete ? ?"},
+		},
+		{
+			name: "U&\"…\" の名前は、別のテーブルに付けない",
+			statements: []string{
+				`CREATE TABLE U&"t_unicode" (id int); CREATE TABLE u (id int);`,
+				`INSERT INTO U&"t_unicode" VALUES (1);`,
+			},
+			want: []string{"insert ? 1"},
+		},
+		{
 			name:          "囲んだために断られて流し直した版は、取り消した分を数えない",
 			statements:    []string{table, "INSERT INTO t VALUES (1, 1);", "CREATE INDEX CONCURRENTLY ix_t ON t (v);"},
 			inTransaction: true,

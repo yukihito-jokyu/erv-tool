@@ -326,6 +326,84 @@ func TestSplitPostgresSQLControlsTransaction(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementEmpty(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		// want は、文ごとの Empty。
+		want []bool
+	}{
+		{name: "「;;」の後ろの「;」だけの文は空", sql: "SELECT 1;; SELECT 2;", want: []bool{false, true, false}},
+		{name: "空白とコメントと「;」だけの文も空", sql: "SELECT 1; /* c */ ; -- d\n", want: []bool{false, true}},
+		{name: "コメントだけの SQL は空", sql: "-- c\n", want: []bool{true}},
+		{name: "空の SQL は空", sql: "", want: []bool{true}},
+		{name: "「;」の無い最後の文は空でない", sql: "SELECT 1", want: []bool{false}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got []bool
+			for _, s := range domain.SplitPostgresSQL(tt.sql) {
+				got = append(got, s.Empty())
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("SplitPostgresSQL(%q) Empty = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementVerb(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want string
+	}{
+		{sql: "-- c\n insert into t values (1)", want: "INSERT"},
+		{sql: "WITH x AS (SELECT 1) UPDATE t SET a = 1", want: "WITH"},
+		{sql: "(SELECT 1)", want: ""},
+		{sql: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].Verb(); got != tt.want {
+				t.Errorf("Verb(%q) = %q, want %q", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementCopiesIn(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want bool
+	}{
+		{sql: "COPY t (a, b) FROM '/tmp/x.csv'", want: true},
+		{sql: `COPY U&"t" FROM PROGRAM 'cat x'`, want: true},
+		{sql: "copy s.t to '/tmp/x.csv'", want: false},
+		{sql: "COPY (SELECT a FROM t) TO STDOUT", want: false},
+		{sql: "INSERT INTO t SELECT * FROM u", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].CopiesIn(); got != tt.want {
+				t.Errorf("CopiesIn(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementTarget(t *testing.T) {
 	t.Parallel()
 

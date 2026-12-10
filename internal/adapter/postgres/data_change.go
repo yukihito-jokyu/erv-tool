@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -21,7 +22,7 @@ WHERE c.oid = pg_catalog.to_regclass($1)`
 // dataChanges は、sql を流した結果 results から、文が変えた行を返す。
 // 行数は、文ごとに PostgreSQL が返すコマンドタグ（INSERT 0 4・UPDATE 4 など）から取る。
 // テーブルは、文の先頭に書いた対象（INSERT INTO <テーブル> など）を、同じ接続で pg_class から引く。
-// sql を分けた文の数と結果の数が合わないか、対象が読めない文（WITH … INSERT など）は、テーブルを分からないものにする。
+// 文と結果を組めないとき（pairStatements）と、対象が読めない文（WITH … INSERT など）は、テーブルを分からないものにする。
 // 行数を返さない TRUNCATE は行数を分からないものに、中で行を変えたかを返さない DO・CALL は DataChangeUnknown にする。
 // 0 行の文と、行を変えない文（SELECT など）は返さない。
 func dataChanges(
@@ -30,18 +31,18 @@ func dataChanges(
 	sql string,
 	results []*pgconn.Result,
 ) ([]domain.DataChange, error) {
-	stmts := domain.SplitPostgresSQL(sql)
-	paired := len(stmts) == len(results)
+	tags := commandTags(results)
+	stmts := pairStatements(sql, tags)
 
 	var changes []domain.DataChange
 
-	for i, r := range results {
+	for i, tag := range tags {
 		var stmt *domain.PostgresStatement
-		if paired {
+		if stmts != nil {
 			stmt = &stmts[i]
 		}
 
-		p, ok := dataChangeOf(r.CommandTag, stmt)
+		p, ok := dataChangeOf(tag, stmt)
 		if !ok {
 			continue
 		}
@@ -66,8 +67,56 @@ func dataChanges(
 	return changes, nil
 }
 
+// commandTags は、results のコマンドタグを返す。空の問い合わせ（コメントだけなど）の結果はタグが空なので除く。
+// 空の文（「;;」の後ろ）には結果が無いので、pairStatements が空の文を除くのと合わせる。
+func commandTags(results []*pgconn.Result) []pgconn.CommandTag {
+	tags := make([]pgconn.CommandTag, 0, len(results))
+
+	for _, r := range results {
+		if r.CommandTag.String() != "" {
+			tags = append(tags, r.CommandTag)
+		}
+	}
+
+	return tags
+}
+
+// rowTagVerbs は、行を変えたことを返すコマンドタグの最初の語。
+var rowTagVerbs = []string{"INSERT", "UPDATE", "DELETE", "MERGE", "COPY"}
+
+// pairStatements は、sql を分けた文のうち空でないものを、同じ順に tags（空の結果を除いたもの）と組んで返す。
+// 数が合わないか、行を変えたタグ（rowTagVerbs）の語が、組んだ文の最初の語とも WITH・EXECUTE とも違えば、
+// 組めないとして nil を返す。
+func pairStatements(sql string, tags []pgconn.CommandTag) []domain.PostgresStatement {
+	var stmts []domain.PostgresStatement
+
+	for _, st := range domain.SplitPostgresSQL(sql) {
+		if !st.Empty() {
+			stmts = append(stmts, st)
+		}
+	}
+
+	if len(stmts) != len(tags) {
+		return nil
+	}
+
+	for i, tag := range tags {
+		verb, _, _ := strings.Cut(tag.String(), " ")
+		if !slices.Contains(rowTagVerbs, verb) {
+			continue
+		}
+
+		if v := stmts[i].Verb(); v != verb && v != "WITH" && v != "EXECUTE" {
+			return nil
+		}
+	}
+
+	return stmts
+}
+
 // dataChangeOf は、コマンドタグ tag から、文が変えた行の種類と行数を返す。行を変えていなければ ok は偽。
-// stmt は、そのタグを返した文。分からなければ nil。COPY は、stmt が COPY … TO と分かれば行を変えていないとする。
+// stmt は、そのタグを返した文。分からなければ nil。COPY は、stmt が COPY … TO なら行を変えていないとし、
+// stmt が分からなければ DataChangeUnknown にする。
 func dataChangeOf(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (domain.DataChangeParams, bool) {
 	var kind domain.DataChangeKind
 
@@ -80,7 +129,11 @@ func dataChangeOf(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (domain
 	case tag.Delete():
 		kind = domain.DataChangeDelete
 	case strings.HasPrefix(tag.String(), "COPY "):
-		if stmt != nil && stmt.Target() == "" {
+		// 文が分からなければ、COPY … TO（行を変えない）か COPY … FROM かも分からない。
+		switch {
+		case stmt == nil:
+			return domain.DataChangeParams{Kind: domain.DataChangeUnknown}, true
+		case !stmt.CopiesIn():
 			return domain.DataChangeParams{}, false
 		}
 
