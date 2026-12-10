@@ -230,6 +230,22 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 			},
 		},
 		{
+			name: "外部キーのコメントも付け直す",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE ch (id int PRIMARY KEY, p int, q int," +
+				" CONSTRAINT fk_p FOREIGN KEY (p) REFERENCES par (id)," +
+				" CONSTRAINT fk_q FOREIGN KEY (q) REFERENCES par (id));" +
+				"COMMENT ON CONSTRAINT fk_p ON ch IS '親が消えたら''困る''';" +
+				"COMMENT ON CONSTRAINT fk_q ON ch IS '相手が無くてもよい'",
+			tables: []domain.SampleTableParams{
+				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+				{Name: "ch", Rows: [][]domain.SampleCellParams{cells("id", "1", "p", "1", "q", "9")}},
+			},
+			check: "SELECT conname, convalidated, obj_description(oid, 'pg_constraint') FROM pg_constraint" +
+				" WHERE contype = 'f' ORDER BY conname",
+			want: []string{"(fk_p,t,親が消えたら'困る')", "(fk_q,f,相手が無くてもよい)"},
+		},
+		{
 			name:   "パーティションの子の子に直接書いても、親から受け継いだ外部キーを外して入れる",
 			setup:  partitionSetup,
 			tables: []domain.SampleTableParams{pt1a},

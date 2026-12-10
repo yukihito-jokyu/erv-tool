@@ -101,6 +101,9 @@ type foreignKey struct {
 	definition string
 	// partitioned は、外部キーのテーブルがパーティションにした表かどうか。
 	partitioned bool
+	// commentStatement は、外部キーのコメントを付け直す COMMENT ON CONSTRAINT の SQL。コメントが無ければ空。
+	// COMMENT は引数（$1）を取れないので、名前とコメントを DB で引用した SQL を、外部キーを読むときに作る。
+	commentStatement string
 }
 
 func (fk foreignKey) dropStatement() string {
@@ -178,6 +181,14 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 		if restoreErr := fk.restore(ctx, tx); restoreErr != nil {
 			return restoreErr
 		}
+
+		if fk.commentStatement == "" {
+			continue
+		}
+
+		if _, execErr := tx.Exec(ctx, fk.commentStatement); execErr != nil {
+			return fmt.Errorf("restore comment of foreign key %s on %s: %w", fk.name, fk.table, execErr)
+		}
 	}
 
 	return nil
@@ -214,7 +225,9 @@ func foreignKeys(ctx context.Context, tx pgx.Tx, oids []uint32) ([]foreignKey, e
   UNION
   SELECT p.oid, p.conparentid FROM pg_constraint p JOIN up ON p.oid = up.conparentid
 )
-SELECT c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid), r.relkind = 'p'
+SELECT c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid), r.relkind = 'p',
+  COALESCE(format('COMMENT ON CONSTRAINT %I ON %s IS ', c.conname, c.conrelid::regclass) ||
+    quote_literal(obj_description(c.oid, 'pg_constraint')), '')
 FROM pg_constraint c
 JOIN pg_class r ON r.oid = c.conrelid
 WHERE c.oid IN (SELECT oid FROM up WHERE conparentid = 0)
@@ -225,7 +238,9 @@ ORDER BY c.conrelid, c.conname`, oids)
 
 	fks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignKey, error) {
 		var fk foreignKey
-		if scanErr := row.Scan(&fk.table, &fk.name, &fk.definition, &fk.partitioned); scanErr != nil {
+
+		scanErr := row.Scan(&fk.table, &fk.name, &fk.definition, &fk.partitioned, &fk.commentStatement)
+		if scanErr != nil {
 			return foreignKey{}, fmt.Errorf("scan: %w", scanErr)
 		}
 
