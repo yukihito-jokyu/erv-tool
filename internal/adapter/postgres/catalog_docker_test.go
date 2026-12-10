@@ -50,6 +50,12 @@ ALTER EXTENSION citext ADD TABLE ext_owned;
 CREATE TABLE ext_refs (id integer PRIMARY KEY, ext_id integer REFERENCES ext_owned (id));
 CREATE TABLE pairs (x integer, y integer, PRIMARY KEY (x, y));
 CREATE TABLE pair_refs (a integer, CONSTRAINT fk_pair_refs_a_a FOREIGN KEY (a, a) REFERENCES pairs (x, y));
+CREATE TABLE sys_checks (
+    id integer,
+    CONSTRAINT ck_sys_checks_oid CHECK (tableoid <> 0),
+    CONSTRAINT ck_sys_checks_oid_id CHECK (tableoid <> 0 AND id > 0),
+    CONSTRAINT ck_sys_checks_row CHECK (sys_checks IS NOT NULL)
+);
 `
 
 // schemaCounts は、1 つの版のスキーマの数の要約。
@@ -125,6 +131,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "式の索引の列を式で読み、排他制約は索引として読む", check: checkFixtureExpressionIndex},
 		{name: "拡張が入れた表と、それを指す外部キーを含めない", check: checkFixtureExtensionTable},
 		{name: "外部キーの側で同じ列を 2 度使う外部キーを読む", check: checkFixtureRepeatedForeignKeyColumn},
+		{name: "CHECK の列にシステムの列と行全体を含めない", check: checkFixtureSystemColumnCheck},
 		{name: "ビューを定義とコメント付きで読む", check: checkFixtureView},
 		{name: "マテリアライズドビューを索引付きで読む", check: checkFixtureMaterializedView},
 	}
@@ -427,7 +434,7 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 
 	want := []string{
 		"public.event_refs", "public.events", "public.events_2026", "public.ext_refs", "public.pair_refs",
-		"public.pairs", "public.shop_counts",
+		"public.pairs", "public.shop_counts", "public.sys_checks",
 		"sales.regions", "sales.shop_names", "sales.shops",
 	}
 	if got := tableNames(s); !slices.Equal(got, want) {
@@ -540,6 +547,19 @@ func checkFixtureRepeatedForeignKeyColumn(t *testing.T, s domain.Schema) {
 	fk := constraint(t, s, "public.pair_refs", "fk_pair_refs_a_a")
 	if !slices.Equal(fk.Columns(), []string{"a", "a"}) || !slices.Equal(fk.ReferencedColumns(), []string{"x", "y"}) {
 		t.Errorf("fk = %v -> %v", fk.Columns(), fk.ReferencedColumns())
+	}
+}
+
+func checkFixtureSystemColumnCheck(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	want := map[string][]string{
+		"ck_sys_checks_oid": {}, "ck_sys_checks_oid_id": {"id"}, "ck_sys_checks_row": {},
+	}
+	for name, columns := range want {
+		if got := constraint(t, s, "public.sys_checks", name).Columns(); !slices.Equal(got, columns) {
+			t.Errorf("%s columns = %v, want %v", name, got, columns)
+		}
 	}
 }
 

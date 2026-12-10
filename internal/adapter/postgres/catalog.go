@@ -40,13 +40,15 @@ LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
 WHERE a.attrelid IN (` + relationOids + `) AND a.attnum > 0 AND NOT a.attisdropped`
 
 // constraintsOf は、主キー・UNIQUE・外部キー・CHECK を読む。NOT NULL（PostgreSQL 18 から contype n）は列で持つので読まない。
+// CHECK はシステムの列（tableoid など。attnum が負）や行全体（attnum 0）も参照できるが、列として読まないので、制約の列から除く。
 // パーティションにした表を指す外部キーは、パーティションごとの子の制約を同じ表に同じ名前で作るので、子は除く。
 // 読まない表（拡張が入れた表など）を指す外部キーも、指す先がスキーマに無いので除く。
 // 排他制約（contype x）は制約に入れず、それが作る索引を索引として読む。
 const constraintsOf = `
 SELECT con.conrelid, con.conname, con.contype::text,
        ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(num, ord)
-             JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.num ORDER BY k.ord),
+             JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.num
+             WHERE k.num > 0 ORDER BY k.ord),
        coalesce(fn.nspname, ''), coalesce(fc.relname, ''),
        ARRAY(SELECT a.attname::text FROM unnest(con.confkey) WITH ORDINALITY AS k(num, ord)
              JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.num ORDER BY k.ord),
