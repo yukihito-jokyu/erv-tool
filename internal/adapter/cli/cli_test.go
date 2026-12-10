@@ -6,11 +6,19 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
 var errBuild = errors.New("disk full")
+
+const buildStdout = "erv build: read 2 versions from db/migration\n" +
+	"erv build: applied 1.0.15 (V1_0_15__a.sql) in 1.235ms: tables 9, columns 52, constraints 12, indexes 3, " +
+	"triggers 1, functions 1, extensions 0\n" +
+	"erv build: applied 1.0.16 (V1_0_16__b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
+	"triggers 0, functions 0, extensions 0\n" +
+	"erv build: wrote out/site\n"
 
 type fakeBuilder struct {
 	out     usecase.BuildOutput
@@ -49,14 +57,14 @@ func TestCLIRun(t *testing.T) {
 			name:        "既定の設定ファイルで build する",
 			args:        []string{"build"},
 			wantCode:    ExitOK,
-			wantStdout:  "erv build: read 11 versions from db/migration\nerv build: wrote out/site\n",
+			wantStdout:  buildStdout,
 			wantConfigs: []string{"erv.yaml"},
 		},
 		{
 			name:        "--config で設定ファイルを変える",
 			args:        []string{"build", "--config", "conf/x.yaml"},
 			wantCode:    ExitOK,
-			wantStdout:  "erv build: read 11 versions from db/migration\nerv build: wrote out/site\n",
+			wantStdout:  buildStdout,
 			wantConfigs: []string{"conf/x.yaml"},
 		},
 		{
@@ -97,7 +105,17 @@ func TestCLIRun(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 
 			b := &fakeBuilder{
-				out: usecase.BuildOutput{MigrationsPath: "db/migration", VersionCount: 11, OutputPath: "out/site"},
+				out: usecase.BuildOutput{
+					MigrationsPath: "db/migration",
+					OutputPath:     "out/site",
+					Versions: []usecase.VersionOutput{
+						{
+							Version: "1.0.15", File: "V1_0_15__a.sql", Elapsed: 1234567 * time.Nanosecond,
+							Tables: 9, Columns: 52, Constraints: 12, Indexes: 3, Triggers: 1, Functions: 1,
+						},
+						{Version: "1.0.16", File: "V1_0_16__b.sql"},
+					},
+				},
 				err: tt.buildErr,
 			}
 

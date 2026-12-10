@@ -431,6 +431,31 @@ func TestBuildSettingMigrationsPathsIsACopy(t *testing.T) {
 }
 
 // declarative は、形式を declarative にし、スキーマのパスを paths にする。
+func TestMigrationFormatCumulative(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		format domain.MigrationFormat
+		want   bool
+	}{
+		{format: domain.MigrationFormatFlyway, want: true},
+		{format: domain.MigrationFormatGolangMigrate, want: true},
+		{format: domain.MigrationFormatGoose, want: true},
+		{format: domain.MigrationFormatLiquibase, want: true},
+		{format: domain.MigrationFormatPrisma, want: true},
+		{format: domain.MigrationFormatDeclarative, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.format), func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.format.Cumulative(); got != tt.want {
+				t.Errorf("Cumulative() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func declarative(paths ...string) func(p *domain.BuildSettingParams) {
 	return func(p *domain.BuildSettingParams) {
 		p.MigrationsFormat = "declarative"

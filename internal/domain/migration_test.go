@@ -89,17 +89,39 @@ func TestNewMigration(t *testing.T) {
 	tests := []struct {
 		name   string
 		params domain.MigrationParams
+		// wantLines は、文が始まるファイルの中の行。
+		wantLines []int
 	}{
 		{
-			name:   "流す文が無い",
-			params: domain.MigrationParams{File: "m/V1__a.sql", Version: "1", Name: "a", Description: "説明"},
+			name:      "流す文が無い",
+			params:    domain.MigrationParams{File: "m/V1__a.sql", Version: "1", Name: "a", Description: "説明"},
+			wantLines: []int{},
 		},
 		{
-			name: "流す文を順に持つ",
+			name: "流す文を順に持ち、行が無ければどの文も 1 行目から",
 			params: domain.MigrationParams{
 				File: "m/1_a.sql", Version: "1", Name: "a",
 				Statements: []string{"CREATE TABLE a (id int);", "CREATE FUNCTION f() ...;\nEND;"},
 			},
+			wantLines: []int{1, 1},
+		},
+		{
+			name: "文ごとに、ファイルの中で始まる行を持つ",
+			params: domain.MigrationParams{
+				File: "m/V1__a.sql", Version: "1",
+				Statements:     []string{"CREATE TABLE a (id int);\n\n", "CREATE TABLE b (id int);\n"},
+				StatementLines: []int{1, 3},
+			},
+			wantLines: []int{1, 3},
+		},
+		{
+			name: "1 つのトランザクションで囲んで流す版",
+			params: domain.MigrationParams{
+				File: "m/V1__a.sql", Version: "1",
+				Statements:    []string{"CREATE TABLE a (id int);\n", "LOCK TABLE a;\n"},
+				InTransaction: true,
+			},
+			wantLines: []int{1, 1},
 		},
 	}
 	for _, tt := range tests {
@@ -113,8 +135,10 @@ func TestNewMigration(t *testing.T) {
 
 			if got.File() != tt.params.File || got.Version().String() != tt.params.Version ||
 				got.Name() != tt.params.Name || got.Description() != tt.params.Description ||
-				!slices.Equal(got.Statements(), tt.params.Statements) {
-				t.Errorf("got %+v, want %+v", got, tt.params)
+				!slices.Equal(got.Statements(), tt.params.Statements) ||
+				!slices.Equal(got.StatementLines(), tt.wantLines) ||
+				got.InTransaction() != tt.params.InTransaction {
+				t.Errorf("got %+v, want %+v and lines %v", got, tt.params, tt.wantLines)
 			}
 		})
 	}
@@ -158,6 +182,33 @@ func TestNewMigrationInvalid(t *testing.T) {
 			params:  domain.MigrationParams{File: "m/V1x__a.sql", Version: "1x", Name: "a"},
 			wantErr: domain.ErrMigrationVersionInvalid,
 			want:    "m/V1x__a.sql: migration: version must be numbers separated by . or _",
+		},
+		{
+			name: "文の行の数が文の数と違う",
+			params: domain.MigrationParams{
+				File:           "m/V1__a.sql",
+				Version:        "1",
+				Statements:     []string{"SELECT 1;", "SELECT 2;"},
+				StatementLines: []int{1},
+			},
+			wantErr: domain.ErrMigrationStatementLine,
+			want:    "m/V1__a.sql: " + domain.ErrMigrationStatementLine.Error(),
+		},
+		{
+			name: "文の行が 1 より小さい",
+			params: domain.MigrationParams{
+				File: "m/V1__a.sql", Version: "1", Statements: []string{"SELECT 1;"}, StatementLines: []int{0},
+			},
+			wantErr: domain.ErrMigrationStatementLine,
+			want:    "m/V1__a.sql: " + domain.ErrMigrationStatementLine.Error(),
+		},
+		{
+			name: "文の行が上限より大きい",
+			params: domain.MigrationParams{
+				File: "m/V1__a.sql", Version: "1", Statements: []string{"SELECT 1;"}, StatementLines: []int{1 << 31},
+			},
+			wantErr: domain.ErrMigrationStatementLine,
+			want:    "m/V1__a.sql: " + domain.ErrMigrationStatementLine.Error(),
 		},
 		{
 			name:    "改行などの見えない文字を含むファイルの名前は引用符で囲む",
