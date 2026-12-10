@@ -43,7 +43,6 @@ func (l *rowLog) startQuery(inTx bool) {
 	}
 }
 
-// add は、文が変えた行 c を足す。
 func (l *rowLog) add(c domain.DataChange) {
 	l.changes = append(l.changes, c)
 }

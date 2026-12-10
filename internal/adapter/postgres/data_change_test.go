@@ -116,7 +116,6 @@ type rowLogOp struct {
 	name  string
 }
 
-// do は、操作を l に当てる。
 func (o rowLogOp) do(t *testing.T, l *rowLog) {
 	t.Helper()
 
@@ -205,7 +204,6 @@ func TestUnpairedTags(t *testing.T) {
 	}
 }
 
-// mustDataChange は、rows 行を足した DataChange を作る。
 func mustDataChange(t *testing.T, rows int64) domain.DataChange {
 	t.Helper()
 

@@ -67,8 +67,7 @@ type migrationSession struct {
 	conn *pgx.Conn
 	// local は、開いているトランザクションの中で SET LOCAL（か set_config）を流したかもしれないこと。
 	local bool
-	// rows は、流した文が変えた行。
-	rows rowLog
+	rows  rowLog
 }
 
 // exec は、sql を simple query の 1 つの問い合わせとして送る。sql に複数の文があれば、PostgreSQL が 1 つの暗黙の
