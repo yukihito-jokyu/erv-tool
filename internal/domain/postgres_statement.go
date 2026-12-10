@@ -145,6 +145,81 @@ func (s PostgresStatement) AnalyzesRowChange() bool {
 	return slices.Contains(rowChangeVerbs, toks[i].word) || toks[i].word == "EXECUTE" || s.NestsRowChange()
 }
 
+// PostgresTransactionStep は、文がトランザクションをどう進めるか。
+type PostgresTransactionStep int
+
+const (
+	// PostgresTxNone は、トランザクションを進めない文。
+	PostgresTxNone PostgresTransactionStep = iota
+	// PostgresTxBegin は、BEGIN・START TRANSACTION。
+	PostgresTxBegin
+	// PostgresTxCommit は、COMMIT・END・PREPARE TRANSACTION。
+	PostgresTxCommit
+	// PostgresTxRollback は、ROLLBACK・ABORT。
+	PostgresTxRollback
+	// PostgresTxSavepoint は、SAVEPOINT <名前>。
+	PostgresTxSavepoint
+	// PostgresTxRelease は、RELEASE [SAVEPOINT] <名前>。
+	PostgresTxRelease
+	// PostgresTxRollbackTo は、ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] <名前>。
+	PostgresTxRollbackTo
+)
+
+// TransactionStep は、文がトランザクションをどう進めるかと、セーブポイントの文ならその名前を返す。
+// 名前は、PostgreSQL が比べるときの形（引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）にする。
+// COMMIT PREPARED・ROLLBACK PREPARED は、ほかのトランザクションを閉じる文なので PostgresTxNone。
+func (s PostgresStatement) TransactionStep() (PostgresTransactionStep, string) {
+	toks := lexPostgresN(s.sql, maxTransactionTokens)
+	if len(toks) == 0 {
+		return PostgresTxNone, ""
+	}
+
+	rest := toks[1:]
+	word := func(i int) string {
+		if i < len(rest) {
+			return rest[i].word
+		}
+
+		return ""
+	}
+
+	switch toks[0].word {
+	case "BEGIN", "START":
+		return PostgresTxBegin, ""
+	case "END":
+		return PostgresTxCommit, ""
+	case "COMMIT", "ABORT":
+		if word(0) == "PREPARED" {
+			return PostgresTxNone, ""
+		}
+
+		if toks[0].word == "ABORT" {
+			return PostgresTxRollback, ""
+		}
+
+		return PostgresTxCommit, ""
+
+	case "PREPARE":
+		if word(0) == "TRANSACTION" {
+			return PostgresTxCommit, ""
+		}
+
+	case wordSavepoint:
+		return PostgresTxSavepoint, savepointName(s.sql, rest)
+	case "RELEASE":
+		if word(0) == wordSavepoint {
+			rest = rest[1:]
+		}
+
+		return PostgresTxRelease, savepointName(s.sql, rest)
+
+	case "ROLLBACK":
+		return rollbackStep(s.sql, rest)
+	}
+
+	return PostgresTxNone, ""
+}
+
 // PostgresNameChange は、文が、テーブルの名前の引き方をどう変えうるか。
 type PostgresNameChange struct {
 	// All は、どの名前の引き方も変えうること（search_path を変える SET、スキーマを作る・消す文、DO など）。
@@ -230,14 +305,17 @@ func (s PostgresStatement) SetsLocal() bool {
 const maxTargetTokens = 3300
 
 const (
-	wordInto   = "INTO"
-	wordCopy   = "COPY"
-	wordWith   = "WITH"
-	wordSet    = "SET"
-	wordAlter  = "ALTER"
-	wordTable  = "TABLE"
-	wordInsert = "INSERT"
-	wordUpdate = "UPDATE"
+	wordInto      = "INTO"
+	wordCopy      = "COPY"
+	wordWith      = "WITH"
+	wordSet       = "SET"
+	wordAlter     = "ALTER"
+	wordTable     = "TABLE"
+	wordSavepoint = "SAVEPOINT"
+	// maxTransactionTokens は、TransactionStep が読む、文の先頭の字句の数。ROLLBACK WORK TO SAVEPOINT <名前> の 5 つ。
+	maxTransactionTokens = 5
+	wordInsert           = "INSERT"
+	wordUpdate           = "UPDATE"
 	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
 	wordOnly = "ONLY"
 )
@@ -767,4 +845,38 @@ func relationChange(sql string, toks []sqlToken) PostgresNameChange {
 	}
 
 	return PostgresNameChange{Names: names}
+}
+
+// rollbackStep は、ROLLBACK の後ろの字句 rest から、ROLLBACK か ROLLBACK TO <名前> かを返す。
+func rollbackStep(sql string, rest []sqlToken) (PostgresTransactionStep, string) {
+	if len(rest) > 0 && (rest[0].word == "WORK" || rest[0].word == "TRANSACTION") {
+		rest = rest[1:]
+	}
+
+	switch {
+	case len(rest) > 0 && rest[0].word == "PREPARED":
+		return PostgresTxNone, ""
+	case len(rest) == 0 || rest[0].word != "TO":
+		return PostgresTxRollback, ""
+	}
+
+	rest = rest[1:]
+	if len(rest) > 0 && rest[0].word == wordSavepoint {
+		rest = rest[1:]
+	}
+
+	return PostgresTxRollbackTo, savepointName(sql, rest)
+}
+
+// savepointName は、rest の最初の字句を、セーブポイントの名前として返す。名前でなければ、書いたままの字句を返す。
+func savepointName(sql string, rest []sqlToken) string {
+	if len(rest) == 0 {
+		return ""
+	}
+
+	if isNameToken(rest[0]) {
+		return relationName(sql, rest[0])
+	}
+
+	return sql[rest[0].start:rest[0].end]
 }

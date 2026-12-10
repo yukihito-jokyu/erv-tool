@@ -15,7 +15,7 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
-// TestMigrationRunnerDataChanges は、版の文を流し、Exec が返す、文が変えた行を確かめる。
+// TestMigrationRunnerDataChanges は、版の文を流し、DataChanges が返す、文が変えた行を確かめる。
 func TestMigrationRunnerDataChanges(t *testing.T) {
 	t.Parallel()
 
@@ -85,6 +85,43 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 				"INSERT INTO items VALUES (5), (6), (7); DROP TABLE public.items;",
 			},
 			want: []string{"insert ? 1", "insert s1.items 2", "insert ? 1", "insert ? 3"},
+		},
+		{
+			name: "取り消した文は数えない",
+			statements: []string{
+				table,
+				"BEGIN; INSERT INTO t VALUES (1, 1), (2, 1); ROLLBACK;",
+				"BEGIN;",
+				"INSERT INTO t VALUES (3, 1);",
+				"ROLLBACK;",
+				"INSERT INTO t VALUES (4, 1); ROLLBACK;",
+				"INSERT INTO t VALUES (5, 1); BEGIN; INSERT INTO t VALUES (6, 1); ROLLBACK;",
+				"BEGIN;",
+				"INSERT INTO t VALUES (7, 1);",
+				`SAVEPOINT "A";`,
+				"SAVEPOINT a;",
+				"INSERT INTO t VALUES (8, 1);",
+				`ROLLBACK TO SAVEPOINT "A";`,
+				"INSERT INTO t VALUES (9, 1);",
+				"SAVEPOINT b;",
+				"UPDATE t SET v = 2;",
+				"RELEASE b;",
+				"COMMIT;",
+				"INSERT INTO t VALUES (10, 1); ROLLBACK;",
+			},
+			want: []string{"insert public.t 1", "insert public.t 1", "update public.t 2"},
+		},
+		{
+			name: "Transaction の中のセーブポイントまで戻した文も数えない",
+			statements: []string{
+				table,
+				"INSERT INTO t VALUES (1, 1);",
+				"SAVEPOINT a;",
+				"INSERT INTO t VALUES (2, 1);",
+				"ROLLBACK TO a;",
+			},
+			inTransaction: true,
+			want:          []string{"insert public.t 1"},
 		},
 		{
 			name: "空の文を飛ばして文と結果を組み、COPY … TO は数えない",
@@ -199,7 +236,7 @@ func TestMigrationRunnerExecDiscardsRows(t *testing.T) {
 
 	runtime.ReadMemStats(&before)
 
-	if _, err := session.Exec(ctx, sql, 1); err != nil {
+	if err := session.Exec(ctx, sql, 1); err != nil {
 		t.Fatalf("Exec: %v", err)
 	}
 
@@ -255,8 +292,8 @@ func TestMigrationRunnerDataChangesExamples(t *testing.T) {
 	}
 }
 
-// runDataChanges は、1 本の接続で statements を順に流し、Exec が返した、文が変えた行を「<種類> <テーブル> <行数>」の形で返す。
-// 分からないテーブルと行数は「?」にする。inTransaction なら、erv と同じく Transaction で囲み、流し直したら空から集める。
+// runDataChanges は、1 本の接続で statements を順に流し、DataChanges が返す、文が変えた行を「<種類> <テーブル> <行数>」の形で
+// 返す。分からないテーブルと行数は「?」にする。inTransaction なら、erv と同じく Transaction で囲む。
 func runDataChanges(t *testing.T, url domain.DatabaseURL, statements []string, inTransaction bool) []string {
 	t.Helper()
 
@@ -268,18 +305,11 @@ func runDataChanges(t *testing.T, url domain.DatabaseURL, statements []string, i
 		t.Fatalf("Connect: %v", err)
 	}
 
-	var changes []domain.DataChange
-
 	run := func() error {
-		changes = nil
-
 		for _, sql := range statements {
-			c, execErr := session.Exec(ctx, sql, 1)
-			if execErr != nil {
+			if execErr := session.Exec(ctx, sql, 1); execErr != nil {
 				return execErr
 			}
-
-			changes = append(changes, c...)
 		}
 
 		return nil
@@ -290,6 +320,8 @@ func runDataChanges(t *testing.T, url domain.DatabaseURL, statements []string, i
 	} else {
 		err = run()
 	}
+
+	changes := session.DataChanges()
 
 	if closeErr := session.Close(context.WithoutCancel(ctx)); closeErr != nil {
 		t.Fatalf("Close: %v", closeErr)

@@ -84,7 +84,7 @@ type fakeDB struct {
 	// retryOnFail は、Transaction の中で失敗したら、取り消してから、failOn を外してもう一度流すこと。
 	// PostgreSQL が囲んだために断った文を、囲まずに流し直すのをまねる。
 	retryOnFail bool
-	// changes は、文ごとに、Exec が返す変えた行。
+	// changes は、文ごとに、その文が変えた行。
 	changes    map[string][]domain.DataChange
 	connectErr error
 	closeErr   error
@@ -106,24 +106,31 @@ func (f *fakeDB) Connect(_ context.Context, url domain.DatabaseURL) (usecase.Mig
 		return usecase.MigrationSession{}, f.connectErr
 	}
 
+	// changes は、この接続で流した文が変えた行。Transaction が取り消したら、取り消した分を除く。
+	var changes []domain.DataChange
+
 	return usecase.MigrationSession{
-		Exec: func(_ context.Context, sql string, line int) ([]domain.DataChange, error) {
+		Exec: func(_ context.Context, sql string, line int) error {
 			f.clock = f.clock.Add(step)
 			if sql == f.failOn {
-				return nil, fmt.Errorf("from line %d: %w", line, errExec)
+				return fmt.Errorf("from line %d: %w", line, errExec)
 			}
 
 			f.executed[url.String()] = append(f.executed[url.String()], sql)
 			f.gotLog = append(f.gotLog, sql)
+			changes = append(changes, f.changes[sql]...)
 
-			return f.changes[sql], nil
+			return nil
 		},
+		DataChanges: func() []domain.DataChange { return changes },
 		Transaction: func(_ context.Context, run func() error) error {
 			f.gotLog = append(f.gotLog, "begin")
+			start := len(changes)
 
 			err := run()
 			if err != nil {
 				f.gotLog = append(f.gotLog, "rollback")
+				changes = changes[:start]
 
 				if f.retryOnFail {
 					f.failOn = ""

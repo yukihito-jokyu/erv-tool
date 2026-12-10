@@ -308,7 +308,7 @@ func runStatements(t *testing.T, url domain.DatabaseURL, statements []string, li
 			line = lines[i]
 		}
 
-		if _, execErr = session.Exec(ctx, sql, line); execErr != nil {
+		if execErr = session.Exec(ctx, sql, line); execErr != nil {
 			break
 		}
 	}
@@ -339,7 +339,7 @@ func runFlywayVersion(t *testing.T, url domain.DatabaseURL, sql string) error {
 	stmts := domain.SplitPostgresSQL(sql)
 	run := func() error {
 		for i, st := range stmts {
-			if _, err := session.Exec(ctx, st.SQL(), st.Line()); err != nil {
+			if err := session.Exec(ctx, st.SQL(), st.Line()); err != nil {
 				return fmt.Errorf("statement %d of %d: %w", i+1, len(stmts), err)
 			}
 		}

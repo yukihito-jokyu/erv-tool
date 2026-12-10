@@ -58,41 +58,52 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 
 	s := &migrationSession{conn: conn}
 
-	return usecase.MigrationSession{Exec: s.exec, Transaction: s.transaction, Close: s.close}, nil
+	return usecase.MigrationSession{
+		Exec: s.exec, DataChanges: s.dataChanges, Transaction: s.transaction, Close: s.close,
+	}, nil
 }
 
 type migrationSession struct {
 	conn *pgx.Conn
 	// local は、開いているトランザクションの中で SET LOCAL（か set_config）を流したかもしれないこと。
 	local bool
+	// rows は、流した文が変えた行。
+	rows rowLog
 }
 
 // exec は、sql を simple query の 1 つの問い合わせとして送る。sql に複数の文があれば、PostgreSQL が 1 つの暗黙の
 // トランザクションとして流す。そのため、トランザクションの中で流せない文は、sql にそれ 1 つのときだけ流せる。
 // line は sql が始まるファイルの中の行で、誤りの行をファイルの中で数えるのに使う。
-// 文ごとの結果（コマンドタグ）を読み、文が変えた行を返す（dataChanges）。
-func (s *migrationSession) exec(ctx context.Context, sql string, line int) ([]domain.DataChange, error) {
+// 文ごとの結果（コマンドタグ）を読み、文が変えた行を s.rows に足す（record）。
+func (s *migrationSession) exec(ctx context.Context, sql string, line int) error {
 	// COPY … FROM STDIN を送ると、PostgreSQL がデータを待ち、pgx の Exec は返らない。送る前に誤りにする。
 	for _, st := range domain.SplitPostgresSQL(sql) {
 		if n := st.CopyFromStdinLine(); n > 0 {
-			return nil, fmt.Errorf("line %d: %w", line+n-1, ErrCopyFromStdin)
+			return fmt.Errorf("line %d: %w", line+n-1, ErrCopyFromStdin)
 		}
 	}
 
-	local := s.local && s.conn.PgConn().TxStatus() != txStatusIdle
+	inTx := s.conn.PgConn().TxStatus() != txStatusIdle
 
 	tags, err := execTags(ctx, s.conn.PgConn(), sql)
 	if err != nil {
-		return nil, execError(err, sql, line)
+		return execError(err, sql, line)
 	}
 
 	stmts := pairStatements(sql, tags)
 
 	var lookupSafe []bool
 
-	lookupSafe, s.local = lookupSafety(stmts, local, s.conn.PgConn().TxStatus() == txStatusIdle)
+	lookupSafe, s.local = lookupSafety(stmts, s.local && inTx, s.conn.PgConn().TxStatus() == txStatusIdle)
 
-	return dataChanges(ctx, s.conn, stmts, tags, lookupSafe)
+	s.rows.startQuery(inTx)
+
+	return s.record(ctx, stmts, tags, lookupSafe)
+}
+
+// dataChanges は、流した文が変えた行のうち、取り消していないものを、流した順に返す。
+func (s *migrationSession) dataChanges() []domain.DataChange {
+	return s.rows.all()
 }
 
 // execTags は、sql を simple query で送り、文ごとのコマンドタグを返す。
@@ -141,6 +152,8 @@ func execError(err error, sql string, line int) error {
 // run が retryOutsideTransaction の SQLSTATE で断られたら、ROLLBACK してから、囲まずに run をもう一度呼ぶ。
 // 取り消したので、前の文を二重に流さない。ROLLBACK できなければ、流し直さずに誤りを返す。
 func (s *migrationSession) transaction(ctx context.Context, run func() error) error {
+	s.rows.startQuery(s.conn.PgConn().TxStatus() != txStatusIdle)
+
 	if _, err := s.conn.Exec(ctx, "BEGIN"); err != nil {
 		return fmt.Errorf("postgres: begin: %w", err)
 	}
@@ -151,7 +164,14 @@ func (s *migrationSession) transaction(ctx context.Context, run func() error) er
 			return fmt.Errorf("postgres: commit: %w", err)
 		}
 
+		s.rows.apply(domain.PostgresTxCommit, "")
+
 		return nil
+	}
+
+	// run の中の文がトランザクションを閉じていれば（COMMIT を流した後に失敗した）、ROLLBACK は何も取り消さない。
+	if s.conn.PgConn().TxStatus() != txStatusIdle {
+		s.rows.apply(domain.PostgresTxRollback, "")
 	}
 
 	if _, err := s.conn.Exec(ctx, "ROLLBACK"); err != nil {

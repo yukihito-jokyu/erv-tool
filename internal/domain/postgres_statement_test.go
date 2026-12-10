@@ -567,6 +567,47 @@ func TestPostgresStatementTargetName(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementTransactionStep(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql      string
+		want     domain.PostgresTransactionStep
+		wantName string
+	}{
+		{sql: "BEGIN", want: domain.PostgresTxBegin},
+		{sql: "start transaction isolation level serializable", want: domain.PostgresTxBegin},
+		{sql: "COMMIT", want: domain.PostgresTxCommit},
+		{sql: "END WORK", want: domain.PostgresTxCommit},
+		{sql: "PREPARE TRANSACTION 'x'", want: domain.PostgresTxCommit},
+		{sql: "ROLLBACK", want: domain.PostgresTxRollback},
+		{sql: "ROLLBACK AND CHAIN", want: domain.PostgresTxRollback},
+		{sql: "abort", want: domain.PostgresTxRollback},
+		{sql: "SAVEPOINT Sp1", want: domain.PostgresTxSavepoint, wantName: "sp1"},
+		{sql: `SAVEPOINT "Sp1"`, want: domain.PostgresTxSavepoint, wantName: "Sp1"},
+		{sql: "RELEASE SAVEPOINT sp1", want: domain.PostgresTxRelease, wantName: "sp1"},
+		{sql: "RELEASE sp1", want: domain.PostgresTxRelease, wantName: "sp1"},
+		{sql: "ROLLBACK TO sp1", want: domain.PostgresTxRollbackTo, wantName: "sp1"},
+		{sql: "ROLLBACK WORK TO SAVEPOINT sp1", want: domain.PostgresTxRollbackTo, wantName: "sp1"},
+		{sql: `ROLLBACK TRANSACTION TO "A"`, want: domain.PostgresTxRollbackTo, wantName: "A"},
+		{sql: "COMMIT PREPARED 'x'", want: domain.PostgresTxNone},
+		{sql: "ROLLBACK PREPARED 'x'", want: domain.PostgresTxNone},
+		{sql: "PREPARE q AS SELECT 1", want: domain.PostgresTxNone},
+		{sql: "DO $$ BEGIN PERFORM 1; END $$", want: domain.PostgresTxNone},
+		{sql: "", want: domain.PostgresTxNone},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			got, name := domain.SplitPostgresSQL(tt.sql)[0].TransactionStep()
+			if got != tt.want || name != tt.wantName {
+				t.Errorf("TransactionStep(%q) = %v %q, want %v %q", tt.sql, got, name, tt.want, tt.wantName)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementTarget(t *testing.T) {
 	t.Parallel()
 

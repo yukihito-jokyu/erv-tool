@@ -268,7 +268,8 @@ func (u *BuildUsecase) apply(
 	return snapshot, r, nil
 }
 
-// run は、1 本の接続で m の文を順に流し、流すのにかかった時間と、文が変えた行を返す。接続を開く時間と閉じる時間は含めない。
+// run は、1 本の接続で m の文を順に流し、流すのにかかった時間と、文が変えた行（取り消した分を除く）を返す。
+// 接続を開く時間と閉じる時間は含めない。
 // m.InTransaction() なら、文の全部を 1 つのトランザクションで囲んで流す。
 func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, m domain.Migration) (versionRun, error) {
 	session, err := u.databases.Runner.Connect(ctx, url)
@@ -276,16 +277,7 @@ func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, m domain
 		return versionRun{}, err
 	}
 
-	// changes は、文が変えた行。Transaction が取り消して流し直したら、取り消した分を数えないよう、流すたびに空から集める。
-	var changes []domain.DataChange
-
-	exec := func() error {
-		var execErr error
-
-		changes, execErr = execAll(ctx, session, m.Statements(), m.StatementLines())
-
-		return execErr
-	}
+	exec := func() error { return execAll(ctx, session, m.Statements(), m.StatementLines()) }
 
 	start := u.now()
 
@@ -308,7 +300,7 @@ func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, m domain
 		return versionRun{}, closeErr
 	}
 
-	data, err := domain.NewDataChanges(changes)
+	data, err := domain.NewDataChanges(session.DataChanges())
 	if err != nil {
 		return versionRun{}, fmt.Errorf("data changes: %w", err)
 	}
@@ -316,29 +308,23 @@ func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, m domain
 	return versionRun{elapsed: elapsed, data: data}, nil
 }
 
-// execAll は statements を順に流し、文が変えた行を流した順に返す。lines は文ごとの、ファイルの中で文が始まる行。
+// execAll は statements を順に流す。lines は文ごとの、ファイルの中で文が始まる行。
 // 文が 2 つ以上あれば、誤りに何番目の文かを付ける。
-func execAll(
-	ctx context.Context, session MigrationSession, statements []string, lines []int,
-) ([]domain.DataChange, error) {
-	var changes []domain.DataChange
-
+func execAll(ctx context.Context, session MigrationSession, statements []string, lines []int) error {
 	for i, sql := range statements {
-		c, err := session.Exec(ctx, sql, lines[i])
+		err := session.Exec(ctx, sql, lines[i])
 		if err == nil {
-			changes = append(changes, c...)
-
 			continue
 		}
 
 		if len(statements) > 1 {
-			return nil, fmt.Errorf("statement %d of %d: %w", i+1, len(statements), err)
+			return fmt.Errorf("statement %d of %d: %w", i+1, len(statements), err)
 		}
 
-		return nil, err
+		return err
 	}
 
-	return changes, nil
+	return nil
 }
 
 // summarize は、版ごとの結果を、版の順に並べる。migrations・snapshots・runs は同じ順に並んでいる。
