@@ -183,8 +183,7 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 		" FROM pg_constraint c LEFT JOIN pg_constraint p ON p.oid = c.conparentid" +
 		` WHERE c.contype = 'f' ORDER BY c.conrelid::regclass::text, c.conname COLLATE "C"`
 
-	// pt の外部キー fk_nv は NOT VALID で、子のうち pt_1（VALIDATE した）と pt_3（検証済みの外部キーを持ったまま ATTACH した）
-	// だけが検証済み。PostgreSQL 18 から、パーティションにした表に NOT VALID の外部キーを付けられる。
+	// PostgreSQL 18 から、パーティションにした表に NOT VALID の外部キーを付けられる。
 	const notValidParentSetup = "CREATE TABLE par (id int PRIMARY KEY);" +
 		"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)) PARTITION BY LIST (k);" +
 		"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +

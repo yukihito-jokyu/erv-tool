@@ -113,7 +113,7 @@ type foreignKeyLabel struct {
 	table string
 	oid   uint32
 	name  string
-	// validated は convalidated。PostgreSQL 18 では、NOT VALID の外部キーを受け継いだ子だけを検証済みにできる。
+	// PostgreSQL 18 では、NOT VALID の外部キーを受け継いだ子だけを検証済みにできる。
 	validated bool
 	// COMMENT は引数（$1）を取れないので、名前とコメントを DB で引用した SQL を、外す前に読むときに作る。
 	commentStatement string
@@ -228,10 +228,8 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 	return revalidate(ctx, tx, fks, before)
 }
 
-// revalidate は、付け直した外部キーを受け継いだ子孫のパーティションのうち、外す前（before）は検証済みで、今は NOT VALID の
-// ものを検証する。付け直すと、受け継いだものは親と同じく NOT VALID になる（親がもとから NOT VALID のときと、
-// 相手の無い行があって NOT VALID で付け直したとき）。入れた行に相手の無いものがあれば、付け直しと同じく NOT VALID のままにする。
-// 参照される側のための複製は、付け直した外部キーと同じ表が持ち、その外部キーと一緒に検証されるので、ここでは扱わない。
+// NOT VALID で付け直すと、PostgreSQL は受け継いだ子孫の外部キーも NOT VALID にする。
+// 参照される側のための複製は、付け直した外部キーと同じ表が持ち、その外部キーと一緒に検証される。
 func revalidate(ctx context.Context, tx pgx.Tx, fks []foreignKey, before map[foreignKeyLabelKey]foreignKeyLabel) error {
 	after, err := foreignKeyLabels(ctx, tx, fks)
 	if err != nil {
