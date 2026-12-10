@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -25,6 +26,8 @@ const (
 	// signalGrace は、合図（ctx の取り消し）を受けた後、作業用の DB を作り終えるのと、作りかけを消すのを待つ時間の上限。
 	// 合図が無ければ上限なしで待つ。
 	signalGrace = 30 * time.Second
+	// cancelWait は、文の最中に ctx が切れた後、サーバーが文を取り消したと返すのを待つ時間の上限。
+	cancelWait = 5 * time.Second
 	// lockClass は、作業用の DB の持ち主が持つ advisory lock の 1 つ目の鍵。2 つ目は名前から決める（lockKey）。
 	lockClass int32 = 0x65727600 // "erv\0"
 	// maxNameTries は、ロックの鍵が他と重なったときに名前を選び直す回数の上限。
@@ -314,8 +317,21 @@ func lockKey(name string) int32 {
 }
 
 // connect は url につなぐ。pgx の誤りはパスワードを出さないが、念のため接続先は String（パスワードを除いたもの）で示す。
+//
+// 文の最中に ctx が切れたら、サーバーに文の取り消しを頼み、取り消したと返るのを cancelWait まで待ってから返す。
+// pgx の既定では、接続をすぐ切り、取り消しは裏で頼む。erv はその後すぐ終わるので取り消しが届かず、
+// サーバーが CREATE DATABASE を続けて、印の無い作業用の DB が残っていた。
 func connect(ctx context.Context, url domain.DatabaseURL) (*pgx.Conn, error) {
-	conn, err := pgx.Connect(ctx, url.Reveal())
+	config, err := pgx.ParseConfig(url.Reveal())
+	if err != nil {
+		return nil, fmt.Errorf("postgres: connect to %s: %w", url, err)
+	}
+
+	config.BuildContextWatcherHandler = func(pgConn *pgconn.PgConn) ctxwatch.Handler {
+		return &pgconn.CancelRequestContextWatcherHandler{Conn: pgConn, DeadlineDelay: cancelWait}
+	}
+
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: connect to %s: %w", url, err)
 	}

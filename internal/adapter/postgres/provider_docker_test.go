@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -141,8 +142,8 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 	}
 
 	if err == nil {
-		if err := db.Release(t.Context()); err != nil {
-			t.Fatalf("Release: %v", err)
+		if releaseErr := db.Release(t.Context()); releaseErr != nil {
+			t.Fatalf("Release: %v", releaseErr)
 		}
 	}
 
@@ -150,9 +151,19 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 		t.Errorf("Provide took %v, want to stop about %v after the signal", elapsed, p.signalGrace)
 	}
 
+	// 止めたときは、サーバーが CREATE DATABASE を取り消した（query_canceled）のを受けてから返る。erv は返った後
+	// すぐ終わるので、取り消しを後に回すと届かず、サーバーが CREATE を続けて印の無い DB が残る。
+	var pgErr *pgconn.PgError
+	if tt.cancel && (!errors.As(err, &pgErr) || pgErr.Code != "57014") {
+		t.Errorf("err = %v, want query_canceled (57014) from the server", err)
+	}
+
 	if err := <-released; err != nil {
 		t.Errorf("release the lock on pg_database: %v", err)
 	}
+
+	// erv が手を離した CREATE DATABASE が、サーバーでまだ走っていれば終わるのを待ってから見る。
+	waitNoCreate(t, server)
 
 	if names := workDatabases(t, server); len(names) != 0 {
 		t.Errorf("work databases = %v, want none", names)
@@ -180,6 +191,31 @@ func cancelWhenCreating(ctx context.Context, t *testing.T, server domain.Databas
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
+}
+
+// waitNoCreate は、サーバーで CREATE DATABASE が走っていなくなるまで待つ。
+func waitNoCreate(t *testing.T, server domain.DatabaseURL) {
+	t.Helper()
+
+	conn := connectT(t, server)
+
+	for range 100 {
+		var running bool
+
+		err := conn.QueryRow(t.Context(), `SELECT count(*) > 0 FROM pg_stat_activity
+			WHERE state = 'active' AND query LIKE 'CREATE DATABASE%'`).Scan(&running)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !running {
+			return
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	t.Fatal("CREATE DATABASE is still running")
 }
 
 // blockCreate は、別のセッションで pg_database をロックし、d の間 CREATE DATABASE を待たせる。
