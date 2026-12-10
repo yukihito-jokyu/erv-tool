@@ -27,7 +27,8 @@ var (
 //
 // 外部キーの相手が無い行（デザインの「注文 104 の取引先 14」）も入れるため、入れるテーブルの外部キーを外してから入れ、
 // 入れた後に同じ定義で付け直す。相手の無い行がある外部キーだけは NOT VALID で付け直し、入れた行は確かめず、
-// この後の書き込みは確かめる。外部キーと、それを受け継いだパーティションの外部キーの名前とコメントは、外す前のものに戻す。
+// この後の書き込みは確かめる。外部キーと、それを受け継いだパーティションの外部キーと、参照される側がパーティションにした表の
+// ときにできる複製の、名前とコメントは、外す前のものに戻す。
 // session_replication_role = replica で止める形は、superuser でないと使えず、渡された接続先（database.url）で断られる。
 // NOT NULL・CHECK・UNIQUE は DB にそのまま確かめさせる。テーブルは書いた順に入れ、全部を 1 つのトランザクションで入れる。
 type SampleRowsWriter struct{}
@@ -102,9 +103,10 @@ type foreignKey struct {
 	partitioned bool
 }
 
-// foreignKeyLabel は、外して付け直す外部キーか、それを子孫のパーティションが受け継いだもの 1 つの、名前とコメント。
-// 付け直すと、受け継いだものの名前は親と同じになり（ATTACH した子は自分の名前を持てる）、コメントは消えるので、
-// 外す前に読んでおき、付け直した後に戻す。
+// foreignKeyLabel は、外して付け直す外部キーか、それを子孫のパーティションが受け継いだものか、参照される側のパーティションを
+// 指す複製 1 つの、名前とコメント。
+// 付け直すと、受け継いだものの名前は親と同じになり（ATTACH した子は自分の名前を持てる）、複製の名前は付け直したときに
+// PostgreSQL が選び直し、コメントは消えるので、外す前に読んでおき、付け直した後に戻す。
 type foreignKeyLabel struct {
 	key   foreignKeyLabelKey
 	table string
@@ -114,11 +116,13 @@ type foreignKeyLabel struct {
 	commentStatement string
 }
 
-// foreignKeyLabelKey は、付け直す前と後の foreignKeyLabel を結ぶ。付け直した外部キー（表と名前）と、それを持つ表で決まる。
+// foreignKeyLabelKey は、付け直す前と後の foreignKeyLabel を結ぶ。付け直した外部キー（表と名前）と、それを持つ表と、
+// 指す表で決まる。複製は、付け直した外部キーと同じ表が持ち、指す表で分かれる。
 type foreignKeyLabelKey struct {
-	rootTableOID uint32
-	rootName     string
-	tableOID     uint32
+	rootTableOID       uint32
+	rootName           string
+	tableOID           uint32
+	referencedTableOID uint32
 }
 
 func (fk foreignKey) dropStatement() string {
@@ -233,9 +237,9 @@ func (r rename) exec(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// renameAside は、付け直した fk を子孫のパーティションが受け継いだもののうち、名前が外す前（before）と変わったものを、
-// 重ならない仮の名前に変える。変わった名前は、同じ子が持っていた別の外部キーの名前（この後に付け直すものや、
-// 入れ替えて持っていたもの）と重なることがあるため。返すのは、仮の名前を外す前の名前に戻す rename。
+// renameAside は、付け直した fk を子孫のパーティションが受け継いだものと、参照される側のパーティションを指す複製のうち、
+// 名前が外す前（before）と変わったものを、重ならない仮の名前に変える。変わった名前は、同じ表が持っていた別の外部キーの名前
+// （この後に付け直すものや、入れ替えて持っていたもの）と重なることがあるため。返すのは、仮の名前を外す前の名前に戻す rename。
 func renameAside(
 	ctx context.Context, tx pgx.Tx, fk foreignKey, before map[foreignKeyLabelKey]foreignKeyLabel,
 ) ([]rename, error) {
@@ -347,8 +351,8 @@ ORDER BY c.conrelid, c.conname`, oids)
 	return fks, nil
 }
 
-// foreignKeyLabels は、fks の外部キーと、それを子孫のパーティションが受け継いだものの、名前とコメントを返す。
-// 参照される側のパーティションのために作られるもの（持つ表が親と同じもの）は、親と一緒に作り直されるので含めない。
+// foreignKeyLabels は、fks の外部キーと、conparentid でそれにつながるもの（子孫のパーティションが受け継いだものと、
+// 参照される側のパーティションを指す複製）の、名前とコメントを返す。
 func foreignKeyLabels(ctx context.Context, tx pgx.Tx, fks []foreignKey) ([]foreignKeyLabel, error) {
 	tableOIDs := make([]uint32, 0, len(fks))
 	names := make([]string, 0, len(fks))
@@ -359,14 +363,14 @@ func foreignKeyLabels(ctx context.Context, tx pgx.Tx, fks []foreignKey) ([]forei
 	}
 
 	rows, err := tx.Query(ctx, `WITH RECURSIVE tree AS (
-  SELECT c.oid, c.conrelid, c.conrelid AS root_table, c.conname AS root_name
+  SELECT c.oid, c.conrelid AS root_table, c.conname AS root_name
   FROM pg_constraint c JOIN unnest($1::oid[], $2::text[]) AS r (tbl, name) ON c.conrelid = r.tbl AND c.conname = r.name
   WHERE c.contype = 'f'
   UNION ALL
-  SELECT c.oid, c.conrelid, tree.root_table, tree.root_name
-  FROM pg_constraint c JOIN tree ON c.conparentid = tree.oid AND c.conrelid <> tree.conrelid
+  SELECT c.oid, tree.root_table, tree.root_name
+  FROM pg_constraint c JOIN tree ON c.conparentid = tree.oid
 )
-SELECT t.root_table, t.root_name, c.conrelid, c.conrelid::regclass::text, c.oid, c.conname,
+SELECT t.root_table, t.root_name, c.conrelid, c.confrelid, c.conrelid::regclass::text, c.oid, c.conname,
   COALESCE(format('COMMENT ON CONSTRAINT %I ON %s IS ', c.conname, c.conrelid::regclass) ||
     quote_literal(obj_description(c.oid, 'pg_constraint')), '')
 FROM tree t
@@ -378,7 +382,8 @@ JOIN pg_constraint c ON c.oid = t.oid`, tableOIDs, names)
 	labels, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignKeyLabel, error) {
 		var l foreignKeyLabel
 
-		scanErr := row.Scan(&l.key.rootTableOID, &l.key.rootName, &l.key.tableOID, &l.table, &l.oid, &l.name,
+		scanErr := row.Scan(&l.key.rootTableOID, &l.key.rootName, &l.key.tableOID, &l.key.referencedTableOID,
+			&l.table, &l.oid, &l.name,
 			&l.commentStatement)
 		if scanErr != nil {
 			return foreignKeyLabel{}, fmt.Errorf("scan: %w", scanErr)
