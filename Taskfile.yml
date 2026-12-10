@@ -41,6 +41,10 @@ tasks:
     desc: 配るバイナリを OS と CPU の組ごとに作って固め、チェックサムを付ける（task dist VERSION=v1.2.3）
     requires:
       vars: [VERSION]
+    # VERSION はシェルの文字列に入るので、先に v1.2.3 の形（go install …@v1.2.3 と同じ形）かを確かめる
+    preconditions:
+      - sh: '{{if regexMatch "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" .VERSION}}true{{else}}false{{end}}'
+        msg: "VERSION must look like v1.2.3 or v1.2.3-rc.1: {{.VERSION}}"
     vars:
       OUT: '{{.OUT | default "dist"}}'
     cmds:
