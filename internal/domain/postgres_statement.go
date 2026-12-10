@@ -39,7 +39,7 @@ func (s PostgresStatement) ControlsTransaction() bool {
 
 // SplitPostgresSQL は、sql を PostgreSQL の文に分ける。文は「;」で終わる。
 // 文字列（'…'・E'…'）、引用符で囲んだ名前、コメント（-- と、入れ子にできる /* */）、ドル引用符（$$…$$・$tag$…$tag$）、
-// 括弧の中、SQL で書いた関数の本体（BEGIN ATOMIC … END）の中の「;」では分けない。
+// 括弧の中、SQL で書いた関数と手続きの本体（CREATE [OR REPLACE] FUNCTION・PROCEDURE の括弧の外の BEGIN ATOMIC … END）の中の「;」では分けない。
 // COPY … FROM STDIN の文には、psql と同じく、後ろのデータの行を「\.」だけの行まで（無ければ終わりまで）入れる。
 //
 // 文は sql をそのまま切り出し、つなぐと sql に戻る。文と文の間の空白とコメントは前の文の後ろに付け、
@@ -68,7 +68,7 @@ type postgresSplitter struct {
 	// depth は閉じていない括弧の数。atomic は、BEGIN ATOMIC の本体の中にいること。
 	depth  int
 	atomic bool
-	// bodyStart は、BEGIN ATOMIC の本体の中で、すぐ前の字句が ATOMIC か「;」であること。本体を閉じる END は、ここにしか来ない。
+	// bodyStart は、BEGIN ATOMIC の本体の中で、すぐ前の字句が ATOMIC か「;」であること。
 	bodyStart bool
 	// prev は、すぐ前の字句が語ならその語。語でなければ空。
 	prev string
@@ -193,7 +193,9 @@ func (sp *postgresSplitter) word(i int, w string) {
 
 	// 本体の中の文は、どれも「;」で終わる。本体を閉じる END は、文の後ろの「;」か ATOMIC のすぐ後ろにしか来ない。
 	// ほかの位置の end は、CASE … END の END か、別名（AS end・AS の無い end）や名前（t.end）なので数えない。
-	opens := !sp.atomic && strings.EqualFold(sp.prev, "begin") && strings.EqualFold(w, "atomic")
+	// 括弧の外の begin atomic が本体以外の意味で来る形は、関数と手続きの定義には無い（PostgreSQL 18.7 で構文の誤り）。
+	opens := !sp.atomic && sp.depth == 0 && definesRoutine(sp.head) &&
+		strings.EqualFold(sp.prev, "begin") && strings.EqualFold(w, "atomic")
 
 	switch {
 	case opens:
@@ -259,8 +261,22 @@ func controlsTransaction(head []string) bool {
 	return false
 }
 
-// maxHeadWords は、controlsTransaction が見る、文の先頭の語の数。ROLLBACK WORK TO の 3 つ。
-const maxHeadWords = 3
+// definesRoutine は、文の先頭から続く語 head（小文字）から、文が CREATE [OR REPLACE] FUNCTION・PROCEDURE かを返す。
+func definesRoutine(head []string) bool {
+	if len(head) < 2 || head[0] != "create" {
+		return false
+	}
+
+	kind := head[1]
+	if len(head) == 4 && head[1] == "or" && head[2] == "replace" {
+		kind = head[3]
+	}
+
+	return kind == "function" || kind == "procedure"
+}
+
+// maxHeadWords は、文の先頭の語を集める数。definesRoutine が見る CREATE OR REPLACE FUNCTION の 4 つ。
+const maxHeadWords = 4
 
 // countLineBreaks は、text の改行（\n・\r\n・\r）の数を返す。
 func countLineBreaks(text string) int {
