@@ -46,7 +46,8 @@ func startServer(name string) (domain.DatabaseURL, error) {
 	password := strings.ToLower(rand.Text())
 
 	out, err := exec.Command("docker", "run", "--detach", "--name", name, "--publish", "127.0.0.1::3306",
-		"--env", "MYSQL_ROOT_PASSWORD="+password, "mysql:"+domain.DefaultMySQLVersion).CombinedOutput()
+		"--env", "MYSQL_ROOT_PASSWORD="+password, "mysql:"+domain.DefaultMySQLVersion,
+		"--performance-schema=OFF").CombinedOutput()
 	if err != nil {
 		return domain.DatabaseURL{}, fmt.Errorf("docker run: %w: %s", err, out)
 	}

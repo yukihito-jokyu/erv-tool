@@ -64,6 +64,8 @@ type engine struct {
 	ready []string
 	// url は、管理者のパスワードと、ホストに出したポートから、接続先を作る。
 	url func(password, hostPort string) string
+	// args は、イメージの後ろに付けて、DB のサーバーに渡す引数。
+	args []string
 }
 
 // engines は、Docker で立てられる DB の種類。
@@ -87,6 +89,9 @@ var engines = map[domain.Dialect]engine{
 		url: func(password, hostPort string) string {
 			return "mysql://root:" + password + "@" + hostPort + "/"
 		},
+		// erv は performance_schema を読まない。切ると、立てたサーバーの使うメモリが半分ほど（9.7.4 で約 430MiB から
+		// 約 190MiB）になり、メモリの少ない Docker でも、ほかのコンテナと並べて立てられる。
+		args: []string{"--performance-schema=OFF"},
 	},
 }
 
@@ -159,12 +164,14 @@ func (p *Provider) start(
 	defer cancel()
 
 	// パスワードは引数でなく環境変数で docker に渡し、プロセスの一覧に出さない。
-	_, err := p.run(runCtx, []string{e.adminEnv + "=" + password},
+	runArgs := append([]string{
 		"run", "--detach", "--pull", "never", "--name", name,
-		"--label", LabelErv, "--label", LabelOwner+"="+p.owner.String(),
-		"--publish", "127.0.0.1::"+e.port, "--env", e.adminEnv,
+		"--label", LabelErv, "--label", LabelOwner + "=" + p.owner.String(),
+		"--publish", "127.0.0.1::" + e.port, "--env", e.adminEnv,
 		image,
-	)
+	}, e.args...)
+
+	_, err := p.run(runCtx, []string{e.adminEnv + "=" + password}, runArgs...)
 	if err != nil {
 		if runCtx.Err() != nil {
 			return usecase.Database{}, fmt.Errorf(
