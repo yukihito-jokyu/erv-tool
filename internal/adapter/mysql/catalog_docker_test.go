@@ -75,6 +75,33 @@ func TestCatalogReader(t *testing.T) {
 	}
 }
 
+func TestCatalogReaderKeepsForeignKeyToMissingTable(t *testing.T) {
+	t.Parallel()
+
+	url := workDatabase(t)
+	execAll(t, url, "SET FOREIGN_KEY_CHECKS = 0;"+
+		"CREATE TABLE c (id int PRIMARY KEY, p_id int, CONSTRAINT fk_gone FOREIGN KEY (p_id) REFERENCES gone (id))")
+
+	schema, err := NewCatalogReader().Read(t.Context(), url)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+
+	got := describe(schema)
+	want := []string{
+		"table c table ",
+		"  column 1 id int not null",
+		"  column 2 p_id int",
+		"  constraint PRIMARY primary_key [id] PRIMARY KEY (`id`)",
+		"  constraint fk_gone foreign_key [p_id] FOREIGN KEY (`p_id`) REFERENCES `gone` (`id`)",
+		"  index fk_gone CREATE INDEX `fk_gone` ON `c` (`p_id`)",
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("schema =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func describeTable(t domain.Table) []string {
 	out := []string{fmt.Sprintf("table %s %s %s", t.Name(), t.Kind(), t.Comment()+t.Definition())}
 

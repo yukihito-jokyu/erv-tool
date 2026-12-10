@@ -993,7 +993,7 @@ func validateNoParentCycle(tables []Table, byName map[TableName]Table) error {
 	return nil
 }
 
-// validateLinks は、親のテーブルと、外部キーの指す先のテーブルと列が byName にあるかを確かめる。
+// validateLinks は、親のテーブルと、外部キーの指す先の列が byName にあるかを確かめる。
 func (t Table) validateLinks(byName map[TableName]Table) error {
 	for _, parent := range t.parents {
 		if p, ok := byName[parent]; !ok || p.kind != TableKindTable {
@@ -1014,10 +1014,12 @@ func (t Table) validateLinks(byName map[TableName]Table) error {
 	return nil
 }
 
+// validateReference は、外部キーの指す先のテーブルがあれば、指す先の列がそのテーブルにあるかを確かめる。
+// 指す先のテーブルが無い外部キーは、MySQL が FOREIGN_KEY_CHECKS = 0 の下で作れるので、誤りにしない。
 func validateReference(byName map[TableName]Table, c Constraint) error {
 	ref, ok := byName[c.referencedTable]
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrSchemaReferencedTableNotFound, c.referencedTable)
+		return nil
 	}
 
 	for _, name := range c.referencedColumns {

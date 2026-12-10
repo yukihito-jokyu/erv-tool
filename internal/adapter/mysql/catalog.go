@@ -383,7 +383,7 @@ func (c *catalog) readForeignKeys(ctx context.Context) error {
 
 	for i, k := range keys {
 		t := c.tables[owners[i]]
-		if t == nil || c.tables[k.ReferencedTable] == nil {
+		if t == nil {
 			continue
 		}
 
