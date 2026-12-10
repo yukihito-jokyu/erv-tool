@@ -119,10 +119,6 @@ func mysqlStatements(sql string) fileVersion {
 		v.lines = append(v.lines, s.Line())
 	}
 
-	if len(v.statements) == 0 {
-		return fileVersion{statements: []string{sql}}
-	}
-
 	return v
 }
 

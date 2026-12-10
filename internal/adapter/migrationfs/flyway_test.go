@@ -537,6 +537,12 @@ func TestFlywayReaderReadMySQLDelimiter(t *testing.T) {
 			},
 			wantLines: []int{1, 3, 5},
 		},
+		{
+			name:      "DELIMITER の行だけなら、流す文が無い",
+			sql:       "DELIMITER //\n\nDELIMITER ;\n",
+			want:      nil,
+			wantLines: nil,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
