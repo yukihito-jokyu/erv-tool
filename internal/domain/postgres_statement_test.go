@@ -85,7 +85,7 @@ func TestSplitPostgresSQL(t *testing.T) {
 			wantLines: []int{1, 2},
 		},
 		{
-			name: "BEGIN ATOMIC から END の間の ; では分けない。中の CASE … END も数える",
+			name: "BEGIN ATOMIC から END の間の ; では分けない。中の CASE … END の END では閉じない",
 			sql: "CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql\nBEGIN ATOMIC\n" +
 				"  SELECT CASE WHEN a > 0 THEN 1 ELSE 0 END;\n  SELECT 2;\nEND;\nSELECT 3;",
 			want: []string{
