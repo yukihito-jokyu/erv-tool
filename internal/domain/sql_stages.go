@@ -1,0 +1,597 @@
+package domain
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// SQLValue は、段階の行の値 1 つ。NULL か、DB が文字にした値。
+type SQLValue struct {
+	text string
+	null bool
+}
+
+// SQLValueText は、text の値を返す。
+func SQLValueText(text string) SQLValue {
+	return SQLValue{text: text}
+}
+
+// SQLValueNull は NULL の値を返す。
+func SQLValueNull() SQLValue {
+	return SQLValue{null: true}
+}
+
+// IsNull は NULL かを返す。
+func (v SQLValue) IsNull() bool {
+	return v.null
+}
+
+// Text は値の文字を返す。NULL なら空。
+func (v SQLValue) Text() string {
+	return v.text
+}
+
+// SQLQueryResult は、SQL を 1 つ流した結果。列の名前と、行ごとの値。
+type SQLQueryResult struct {
+	columns []string
+	rows    [][]SQLValue
+}
+
+// NewSQLQueryResult は、行の値の数が列の数と同じかを確かめて SQLQueryResult を作る。
+func NewSQLQueryResult(columns []string, rows [][]SQLValue) (SQLQueryResult, error) {
+	for i, r := range rows {
+		if len(r) != len(columns) {
+			return SQLQueryResult{}, fmt.Errorf("%w: row %d has %d values for %d columns",
+				ErrSQLQueryResultWidth, i+1, len(r), len(columns))
+		}
+	}
+
+	out := make([][]SQLValue, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, slices.Clone(r))
+	}
+
+	return SQLQueryResult{columns: slices.Clone(columns), rows: out}, nil
+}
+
+// SQLColumn は、段階の行の列 1 つ。
+type SQLColumn struct {
+	source int
+	name   string
+}
+
+// Source は、列を持つ FROM の項目の番号（SQLStages.Sources の順）を返す。SELECT の列なら -1。
+func (c SQLColumn) Source() int {
+	return c.source
+}
+
+// Name は列の名前を返す。
+func (c SQLColumn) Name() string {
+	return c.name
+}
+
+// SQLStageRow は、段階の行 1 つ。
+type SQLStageRow struct {
+	values []SQLValue
+	// sourceRows は、FROM の項目ごとに、この行の元になった読む段階の行の番号。無ければ -1。SELECT の列の行では nil。
+	sourceRows []int
+}
+
+// Values は、列の順の値を返す。
+func (r SQLStageRow) Values() []SQLValue {
+	return slices.Clone(r.values)
+}
+
+// SourceRows は、FROM の項目ごと（SQLStages.Sources の順）に、この行の元になった読む段階の行の番号を返す。
+// 番号は、読む段階のその項目の行の集まりの中の番号。外部結合で相手が無い・LATERAL で読む段階に無いものは -1。
+// まとめた後の行など、SELECT の列の行では nil。
+func (r SQLStageRow) SourceRows() []int {
+	return slices.Clone(r.sourceRows)
+}
+
+// SQLRowSet は、段階に出る行の集まり 1 つ（画面の箱 1 つ）。
+type SQLRowSet struct {
+	// source は、読む段階で読んだ FROM の項目の番号。ほかの段階では -1。
+	source  int
+	columns []SQLColumn
+	rows    []SQLStageRow
+}
+
+// Source は、読む段階なら読んだ FROM の項目の番号を、ほかの段階なら -1 を返す。
+func (s SQLRowSet) Source() int {
+	return s.source
+}
+
+// Columns は列を返す。
+func (s SQLRowSet) Columns() []SQLColumn {
+	return slices.Clone(s.columns)
+}
+
+// Rows は行を返す。
+func (s SQLRowSet) Rows() []SQLStageRow {
+	return slices.Clone(s.rows)
+}
+
+// SQLDropKind は、行が段階で外れた理由の種類。
+type SQLDropKind string
+
+const (
+	// SQLDropNoPartner は、結合の相手が無いこと。LEFT JOIN の ON に足した条件で外れたものも含む。
+	SQLDropNoPartner SQLDropKind = "no-partner"
+	// SQLDropCondition は、WHERE の条件に合わないこと。
+	SQLDropCondition SQLDropKind = "condition"
+	// SQLDropHaving は、HAVING の条件に合わないこと。
+	SQLDropHaving SQLDropKind = "having"
+	// SQLDropOutsideLimit は、LIMIT・OFFSET の件数の外であること。
+	SQLDropOutsideLimit SQLDropKind = "outside-limit"
+)
+
+// SQLDroppedRow は、段階で外れた行 1 つ。行は前の段階のもので、どの段階のどの集まりの何番目かで指す。
+type SQLDroppedRow struct {
+	stage  int
+	set    int
+	row    int
+	kind   SQLDropKind
+	clause string
+}
+
+// Stage は、外れた行がある段階の番号（0 から）を返す。
+func (d SQLDroppedRow) Stage() int {
+	return d.stage
+}
+
+// Set は、外れた行がある行の集まりの番号を返す。
+func (d SQLDroppedRow) Set() int {
+	return d.set
+}
+
+// Row は、外れた行の、行の集まりの中の番号を返す。
+func (d SQLDroppedRow) Row() int {
+	return d.row
+}
+
+// Kind は外れた理由の種類を返す。
+func (d SQLDroppedRow) Kind() SQLDropKind {
+	return d.kind
+}
+
+// Clause は、外れた理由の句（条件の式・結合の句）を、SQL に書いたとおりに返す。
+func (d SQLDroppedRow) Clause() string {
+	return d.clause
+}
+
+// SQLStage は、流した段階 1 つ。
+type SQLStage struct {
+	kind    SQLStageKind
+	clause  string
+	sets    []SQLRowSet
+	dropped []SQLDroppedRow
+}
+
+// Kind は段階の種類を返す。
+func (s SQLStage) Kind() SQLStageKind {
+	return s.kind
+}
+
+// Clause は段階の句を、SQL に書いたとおりに返す。読む段階では空、結合では JOIN の句、条件では条件の式、
+// まとめるでは GROUP BY の式、列を選ぶでは SELECT の列、並べて絞るでは ORDER BY から後ろ、分けないものでは SQL。
+func (s SQLStage) Clause() string {
+	return s.clause
+}
+
+// Sets は、段階に出る行の集まりを返す。読む段階は FROM の項目ごと（LATERAL を除く）、ほかは 1 つ。
+func (s SQLStage) Sets() []SQLRowSet {
+	return slices.Clone(s.sets)
+}
+
+// Dropped は、この段階で外れた前の段階の行を返す。
+func (s SQLStage) Dropped() []SQLDroppedRow {
+	return slices.Clone(s.dropped)
+}
+
+// SQLStages は、SELECT の段階ごとの行。
+type SQLStages struct {
+	sources []SQLSource
+	stages  []SQLStage
+	unsplit error
+}
+
+// Sources は FROM の項目を返す。分けなかったら空。
+func (s SQLStages) Sources() []SQLSource {
+	return slices.Clone(s.sources)
+}
+
+// Stages は段階を、処理する順に返す。
+func (s SQLStages) Stages() []SQLStage {
+	return slices.Clone(s.stages)
+}
+
+// Unsplit は、段階に分けなかった理由を返す。分けたら nil。
+func (s SQLStages) Unsplit() error {
+	return s.unsplit
+}
+
+// ResultRowCount は、最後の段階の行の数（SQL の結果の行数）を返す。
+func (s SQLStages) ResultRowCount() int {
+	if len(s.stages) == 0 || len(s.stages[len(s.stages)-1].sets) == 0 {
+		return 0
+	}
+
+	return len(s.stages[len(s.stages)-1].sets[0].rows)
+}
+
+// WholeSQLStages は、段階に分けず、元の SQL の結果を 1 段階にしたものを返す。reason は分けなかった理由。
+func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages {
+	return SQLStages{
+		stages: []SQLStage{{
+			kind:   SQLStageWhole,
+			clause: strings.TrimSpace(sql),
+			sets:   []SQLRowSet{shapedSet(original)},
+		}},
+		unsplit: reason,
+	}
+}
+
+// CollectSQLStages は、plan の段階の SQL を流した結果 results（段階ごと、SQL ごと）から、段階ごとの行と外れた行を集める。
+// original は元の SQL の結果。plan が分けなかったものなら、original を 1 段階にする。
+// 最後の段階が original と違うか、条件・HAVING・LIMIT の段階の行が前の段階の行に含まれなければ、
+// 分け方を誤ったとみなして ErrSQLStageMismatch を返す（#33 の確かめ方）。
+func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQLQueryResult) (SQLStages, error) {
+	if !plan.Split() {
+		return WholeSQLStages(plan.sql, original, plan.Unsplit()), nil
+	}
+
+	if len(results) != len(plan.stages) {
+		return SQLStages{}, fmt.Errorf(
+			"%w: %d results for %d stages",
+			ErrSQLStageMismatch,
+			len(results),
+			len(plan.stages),
+		)
+	}
+
+	c := collector{plan: plan}
+
+	for i, ps := range plan.stages {
+		if err := c.add(i, ps, results[i]); err != nil {
+			return SQLStages{}, err
+		}
+	}
+
+	if err := sameResult(c.stages[len(c.stages)-1].sets[0], original, plan.ordered); err != nil {
+		return SQLStages{}, err
+	}
+
+	return SQLStages{sources: slices.Clone(plan.sources), stages: c.stages}, nil
+}
+
+// collector は、段階を 1 つずつ集める。
+type collector struct {
+	plan   SQLStagePlan
+	stages []SQLStage
+	// readRows は、FROM の項目ごとに、読む段階の行の値から行の番号を引く。
+	readRows map[int]map[string]int
+}
+
+func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) error {
+	if len(results) != len(ps.queries) {
+		return fmt.Errorf("%w: stage %d has %d results for %d queries",
+			ErrSQLStageMismatch, i+1, len(results), len(ps.queries))
+	}
+
+	stage := SQLStage{kind: ps.kind, clause: ps.clause}
+
+	for j, q := range ps.queries {
+		set, err := c.rowSet(ps.kind, q, results[j])
+		if err != nil {
+			return fmt.Errorf("stage %d: %w", i+1, err)
+		}
+
+		stage.sets = append(stage.sets, set)
+	}
+
+	if ps.kind == SQLStageRead {
+		c.indexReadRows(stage)
+	}
+
+	dropped, err := c.drops(i, ps, stage)
+	if err != nil {
+		return fmt.Errorf("stage %d: %w", i+1, err)
+	}
+
+	stage.dropped = dropped
+	c.stages = append(c.stages, stage)
+
+	return nil
+}
+
+func (c *collector) indexReadRows(stage SQLStage) {
+	c.readRows = map[int]map[string]int{}
+
+	for _, set := range stage.sets {
+		keys := map[string]int{}
+
+		for r, row := range set.rows {
+			if _, ok := keys[valuesKey(row.values)]; !ok {
+				keys[valuesKey(row.values)] = r
+			}
+		}
+
+		c.readRows[set.source] = keys
+	}
+}
+
+// rowSet は、SQL 1 つの結果を行の集まりにする。FROM の項目の列なら、区切りの列で項目ごとに分ける。
+func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult) (SQLRowSet, error) {
+	if len(q.sources) == 0 {
+		return shapedSet(res), nil
+	}
+
+	set := SQLRowSet{source: -1}
+	if kind == SQLStageRead {
+		set.source = q.sources[0]
+	}
+
+	keep := make([]int, 0, len(res.columns))
+	p := 0
+
+	for i, name := range res.columns {
+		switch {
+		case p >= len(q.sources):
+			return SQLRowSet{}, fmt.Errorf("%w: column %s after the last source", ErrSQLStageMismatch, name)
+		case name == sqlPartEnd:
+			p++
+		default:
+			set.columns = append(set.columns, SQLColumn{source: q.sources[p], name: name})
+			keep = append(keep, i)
+		}
+	}
+
+	if p != len(q.sources) {
+		return SQLRowSet{}, fmt.Errorf("%w: %d sources, %d separators", ErrSQLStageMismatch, len(q.sources), p)
+	}
+
+	for r, values := range res.rows {
+		row := SQLStageRow{values: make([]SQLValue, 0, len(keep))}
+		for _, i := range keep {
+			row.values = append(row.values, values[i])
+		}
+
+		set.rows = append(set.rows, row)
+		set.rows[r].sourceRows = c.sourceRows(set, r)
+	}
+
+	return set, nil
+}
+
+// sourceRows は、行 r の、FROM の項目ごとの読む段階の行の番号を返す。
+func (c *collector) sourceRows(set SQLRowSet, r int) []int {
+	out := make([]int, len(c.plan.sources))
+
+	for src := range out {
+		out[src] = -1
+
+		part := set.part(r, src)
+		if allNull(part) {
+			continue
+		}
+
+		if set.source == src {
+			out[src] = r
+		} else if n, ok := c.readRows[src][valuesKey(part)]; ok {
+			out[src] = n
+		}
+	}
+
+	return out
+}
+
+func (c *collector) drops(i int, ps SQLPlannedStage, stage SQLStage) ([]SQLDroppedRow, error) {
+	switch ps.kind {
+	case SQLStageJoin:
+		return c.joinDrops(i, ps, stage.sets[0]), nil
+	case SQLStageFilter:
+		return c.subsetDrops(i, stage.sets[0], SQLDropCondition, ps.clause)
+	case SQLStageHaving:
+		return c.subsetDrops(i, stage.sets[0], SQLDropHaving, ps.clause)
+	case SQLStageOrder:
+		if !c.plan.limited {
+			return nil, nil
+		}
+
+		return c.subsetDrops(i, stage.sets[0], SQLDropOutsideLimit, ps.clause)
+
+	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole:
+		return nil, nil
+	}
+
+	return nil, nil
+}
+
+// joinDrops は、結合 i で付けた項目 k の相手が無く外れた行を返す。
+// 左は前の段階の行のうち、項目 0〜k-1 の値がどの行にも残らないもの。右は項目 k の読む段階の行のうち、どの行にも残らないもの。
+func (c *collector) joinDrops(i int, ps SQLPlannedStage, joined SQLRowSet) []SQLDroppedRow {
+	k := ps.joined
+	leftKeys := map[string]bool{}
+	rightKeys := map[string]bool{}
+
+	for r := range joined.rows {
+		leftKeys[joined.key(r, k)] = true
+		rightKeys[valuesKey(joined.part(r, k))] = true
+	}
+
+	prev := c.stages[i-1]
+	prevSet := 0
+
+	if prev.kind == SQLStageRead {
+		prevSet = readSetOf(prev, 0)
+	}
+
+	reason := SQLDroppedRow{kind: SQLDropNoPartner, clause: ps.clause}
+	left := reason
+	left.stage, left.set = i-1, prevSet
+	right := reason
+	right.stage, right.set = 0, readSetOf(c.stages[0], k)
+
+	dropped := unmatched(prev, left, k, leftKeys)
+
+	return append(dropped, unmatched(c.stages[0], right, k+1, rightKeys)...)
+}
+
+// unmatched は、drop が指す集まり（stage の drop.set）の行のうち、FROM の項目 before-1 までの値が kept に無いものを、
+// drop の理由で返す。値が全部 NULL のもの（外部結合で相手が無い側）は外さない。drop.set が -1 なら何も返さない。
+func unmatched(stage SQLStage, drop SQLDroppedRow, before int, kept map[string]bool) []SQLDroppedRow {
+	if drop.set < 0 {
+		return nil
+	}
+
+	var out []SQLDroppedRow
+
+	rows := stage.sets[drop.set]
+	for r := range rows.rows {
+		part := rows.partsBefore(r, before)
+		if kept[valuesKey(part)] || allNull(part) {
+			continue
+		}
+
+		d := drop
+		d.row = r
+		out = append(out, d)
+	}
+
+	return out
+}
+
+// readSetOf は、読む段階 read の、FROM の項目 source を読んだ集まりの番号を返す。無ければ -1。
+func readSetOf(read SQLStage, source int) int {
+	return slices.IndexFunc(read.sets, func(s SQLRowSet) bool { return s.source == source })
+}
+
+// subsetDrops は、前の段階の行のうち、この段階に残らないものを返す。同じ値の行は数で比べる。
+// この段階に、前の段階に無い行があれば、分け方を誤ったとみなして ErrSQLStageMismatch を返す。
+func (c *collector) subsetDrops(i int, set SQLRowSet, kind SQLDropKind, clause string) ([]SQLDroppedRow, error) {
+	left := map[string]int{}
+	for r := range set.rows {
+		left[valuesKey(set.rows[r].values)]++
+	}
+
+	var dropped []SQLDroppedRow
+
+	prev := c.stages[i-1].sets[0]
+
+	for r, row := range prev.rows {
+		key := valuesKey(row.values)
+		if left[key] > 0 {
+			left[key]--
+
+			continue
+		}
+
+		dropped = append(dropped, SQLDroppedRow{stage: i - 1, set: 0, row: r, kind: kind, clause: clause})
+	}
+
+	for _, n := range left {
+		if n > 0 {
+			return nil, fmt.Errorf("%w: rows that the previous stage does not have", ErrSQLStageMismatch)
+		}
+	}
+
+	return dropped, nil
+}
+
+// part は、行 r の、FROM の項目 src の列の値を返す。
+func (s SQLRowSet) part(r, src int) []SQLValue {
+	var out []SQLValue
+
+	for i, col := range s.columns {
+		if col.source == src {
+			out = append(out, s.rows[r].values[i])
+		}
+	}
+
+	return out
+}
+
+// partsBefore は、行 r の、FROM の項目 0 から before-1 までの列の値を返す。
+func (s SQLRowSet) partsBefore(r, before int) []SQLValue {
+	var out []SQLValue
+
+	for i, col := range s.columns {
+		if col.source < before {
+			out = append(out, s.rows[r].values[i])
+		}
+	}
+
+	return out
+}
+
+// key は、行 r の、FROM の項目 0 から before-1 までの値を比べるための文字列を返す。
+func (s SQLRowSet) key(r, before int) string {
+	return valuesKey(s.partsBefore(r, before))
+}
+
+func shapedSet(res SQLQueryResult) SQLRowSet {
+	set := SQLRowSet{source: -1}
+
+	for _, name := range res.columns {
+		set.columns = append(set.columns, SQLColumn{source: -1, name: name})
+	}
+
+	for _, values := range res.rows {
+		set.rows = append(set.rows, SQLStageRow{values: slices.Clone(values)})
+	}
+
+	return set
+}
+
+// sameResult は、最後の段階の行が、元の SQL の結果と同じかを確かめる。ORDER BY があれば順番も比べる。
+func sameResult(last SQLRowSet, original SQLQueryResult, ordered bool) error {
+	names := make([]string, 0, len(last.columns))
+	for _, col := range last.columns {
+		names = append(names, col.name)
+	}
+
+	got := make([]string, 0, len(last.rows))
+	for _, r := range last.rows {
+		got = append(got, valuesKey(r.values))
+	}
+
+	want := make([]string, 0, len(original.rows))
+	for _, r := range original.rows {
+		want = append(want, valuesKey(r))
+	}
+
+	if !ordered {
+		slices.Sort(got)
+		slices.Sort(want)
+	}
+
+	if !slices.Equal(names, original.columns) || !slices.Equal(got, want) {
+		return fmt.Errorf("%w: the last stage differs from the result of the sql", ErrSQLStageMismatch)
+	}
+
+	return nil
+}
+
+// valuesKey は、値の並びを比べるための文字列を返す。NULL と文字の値を分け、区切りを長さで表す。
+func valuesKey(values []SQLValue) string {
+	var b strings.Builder
+
+	for _, v := range values {
+		if v.null {
+			b.WriteString("N;")
+
+			continue
+		}
+
+		b.WriteString(strconv.Itoa(len(v.text)) + ":" + v.text + ";")
+	}
+
+	return b.String()
+}
+
+func allNull(values []SQLValue) bool {
+	return !slices.ContainsFunc(values, func(v SQLValue) bool { return !v.null })
+}
