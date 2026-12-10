@@ -66,6 +66,11 @@ var (
 	// ErrMigrationSQLNotUTF8 は、マイグレーションの SQL が UTF-8 でないことを表す。
 	ErrMigrationSQLNotUTF8 = errors.New("migration: sql must be UTF-8")
 
+	// ErrSnapshotVersionRequired は、スナップショットに版が無いことを表す。
+	ErrSnapshotVersionRequired = errors.New("snapshot: version is required")
+	// ErrSnapshotVersionOrder は、スナップショットが版の順に並んでいないか、同じ版が2つ以上あることを表す。
+	ErrSnapshotVersionOrder = errors.New("snapshot: versions must be in ascending order without duplicates")
+
 	// ErrSchemaNameRequired は、スキーマの中のものの名前が空であることを表す。
 	ErrSchemaNameRequired = errors.New("schema: name is required")
 	// ErrSchemaNameTooLong は、名前が 64 文字より長いことを表す。

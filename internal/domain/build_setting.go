@@ -35,6 +35,12 @@ const (
 	MigrationFormatDeclarative MigrationFormat = "declarative"
 )
 
+// Cumulative は、版の SQL を前の版の上に重ねて流すかを返す。
+// 宣言型の版の SQL は前の版に足すものでなくスキーマの全体なので、版ごとに新しい DB に流す（#47）。
+func (f MigrationFormat) Cumulative() bool {
+	return f != MigrationFormatDeclarative
+}
+
 // Dialect は DB の種類。
 type Dialect string
 
