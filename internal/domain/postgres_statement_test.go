@@ -153,6 +153,41 @@ func TestSplitPostgresSQL(t *testing.T) {
 			wantLines: []int{1, 2, 3},
 		},
 		{
+			name: "CREATE OR REPLACE FUNCTION と CREATE OR REPLACE PROCEDURE の BEGIN ATOMIC も本体の始まり",
+			sql: "CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;\n" +
+				"CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END;\nSELECT 3;",
+			want: []string{
+				"CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;\n",
+				"CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END;\n",
+				"SELECT 3;",
+			},
+			wantLines: []int{1, 2, 3},
+		},
+		{
+			name: "関数と手続きの定義でない文の begin atomic（表 begin の別名 atomic、列 begin の型 atomic）は、本体の始まりと見なさない",
+			sql: "CREATE TABLE begin (id int); SELECT * FROM begin atomic; " +
+				"CREATE INDEX CONCURRENTLY idx_begin_id ON begin (id);\n" +
+				"CREATE TYPE atomic AS (v int); CREATE TABLE t (begin atomic); " +
+				"CREATE INDEX CONCURRENTLY idx_t_begin ON t (begin);\nSELECT begin atomic FROM t; SELECT 2;",
+			want: []string{
+				"CREATE TABLE begin (id int); ", "SELECT * FROM begin atomic; ",
+				"CREATE INDEX CONCURRENTLY idx_begin_id ON begin (id);\n",
+				"CREATE TYPE atomic AS (v int); ", "CREATE TABLE t (begin atomic); ",
+				"CREATE INDEX CONCURRENTLY idx_t_begin ON t (begin);\n",
+				"SELECT begin atomic FROM t; ", "SELECT 2;",
+			},
+			wantLines: []int{1, 1, 1, 2, 2, 2, 3, 3},
+		},
+		{
+			name: "関数の定義の括弧の中の begin atomic（引数 begin の型 atomic）は、本体の始まりと見なさない",
+			sql:  "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1;\nSELECT 2;",
+			want: []string{
+				"CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1;\n",
+				"SELECT 2;",
+			},
+			wantLines: []int{1, 2},
+		},
+		{
 			name:      "トランザクションの BEGIN は、BEGIN ATOMIC として数えない",
 			sql:       "BEGIN;\nCREATE TABLE a (id int);\nCOMMIT;\n",
 			want:      []string{"BEGIN;\n", "CREATE TABLE a (id int);\n", "COMMIT;\n"},

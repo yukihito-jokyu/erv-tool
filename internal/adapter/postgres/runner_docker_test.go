@@ -228,6 +228,20 @@ func TestMigrationRunnerTransaction(t *testing.T) {
 			wantTables: []string{"public.t", "public.u"},
 		},
 		{
+			name: "表 begin の別名 atomic の後ろの CREATE INDEX CONCURRENTLY を、前の文につながず流し直す",
+			sql: "CREATE TABLE begin (id int); SELECT * FROM begin atomic; " +
+				"CREATE INDEX CONCURRENTLY idx_begin_id ON begin (id);\n",
+			wantTables:  []string{"public.begin"},
+			wantIndexes: []string{"public.begin.idx_begin_id"},
+		},
+		{
+			name: "列 begin の型 atomic の後ろの CREATE INDEX CONCURRENTLY を、前の文につながず流し直す",
+			sql: "CREATE TYPE atomic AS (v int); CREATE TABLE t (begin atomic); " +
+				"CREATE INDEX CONCURRENTLY idx_t_begin ON t (begin);\n",
+			wantTables:  []string{"public.t"},
+			wantIndexes: []string{"public.t.idx_t_begin"},
+		},
+		{
 			name: "COMMIT を中に持つ手続きを CALL する版は、取り消してから囲まずに流し直す",
 			sql: "CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ BEGIN CREATE TABLE x (id int); COMMIT; END $$;\n" +
 				"CALL p();\n",
