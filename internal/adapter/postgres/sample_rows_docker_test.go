@@ -175,6 +175,19 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 
 	tests := []shapeCase{
 		{
+			name: "DEFERRABLE INITIALLY DEFERRED の制約トリガーがある表にも入れ、外部キーを付け直す",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE dch (id int, p int, CONSTRAINT fk_dch FOREIGN KEY (p) REFERENCES par (id));" +
+				"CREATE FUNCTION noop() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NULL; END$$;" +
+				"CREATE CONSTRAINT TRIGGER ct_dch AFTER INSERT ON dch DEFERRABLE INITIALLY DEFERRED" +
+				" FOR EACH ROW EXECUTE FUNCTION noop()",
+			tables: []domain.SampleTableParams{
+				{Name: "dch", Rows: [][]domain.SampleCellParams{cells("id", "1", "p", "9")}},
+			},
+			check: "SELECT conname, convalidated, (SELECT count(*) FROM dch) FROM pg_constraint WHERE contype = 'f'",
+			want:  []string{"(fk_dch,f,1)"},
+		},
+		{
 			name:   "列を 1 つも書かない行は、全部の列を既定値にする",
 			setup:  "CREATE TABLE notes (id serial PRIMARY KEY, body text DEFAULT 'x')",
 			tables: []domain.SampleTableParams{{Name: "notes", Rows: [][]domain.SampleCellParams{{}, {}}}},
