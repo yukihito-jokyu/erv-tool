@@ -31,7 +31,7 @@ type rowLog struct {
 	savepoints []savepoint
 }
 
-// savepoint は、セーブポイントの名前と、それを置いたときの changes の長さ。
+// savepoint は、セーブポイントの名前と、それを置いたときの changes の長さ。名前が分からなければ空。
 type savepoint struct {
 	name string
 	at   int
@@ -50,8 +50,11 @@ func (l *rowLog) add(c domain.DataChange) {
 	l.changes = append(l.changes, c)
 }
 
-// apply は、トランザクションを進める文の step を当てる。name はセーブポイントの名前。
+// apply は、トランザクションを進める文の step を当てる。name はセーブポイントの名前で、分からなければ空。
 // 無いセーブポイントの名前なら、PostgreSQL が誤りにするので、何もしない。
+// 名前の分からないセーブポイントがあり、RELEASE・ROLLBACK TO の先が 1 つに決まらなければ、先になりうるセーブポイントの名前を
+// 分からないものにする。ROLLBACK TO なら、先になりうるもののうち、いちばん古いものまで戻し、戻したかもしれない行の代わりに
+// DataChangeUnknown を足す。
 func (l *rowLog) apply(step domain.PostgresTransactionStep, name string) error {
 	switch step {
 	case domain.PostgresTxCommit:
@@ -61,17 +64,67 @@ func (l *rowLog) apply(step domain.PostgresTransactionStep, name string) error {
 	case domain.PostgresTxSavepoint:
 		l.savepoints = append(l.savepoints, savepoint{name: name, at: len(l.changes)})
 	case domain.PostgresTxRelease:
-		if i := l.savepointIndex(name); i >= 0 {
+		i, sure := l.savepointIndex(name)
+
+		switch {
+		case i < 0:
+		case sure:
 			l.savepoints = l.savepoints[:i]
+		default:
+			l.forgetNames(i)
 		}
 
 	case domain.PostgresTxRollbackTo:
-		if i := l.savepointIndex(name); i >= 0 {
+		i, sure := l.savepointIndex(name)
+
+		switch {
+		case i < 0:
+		case sure:
 			l.changes, l.savepoints = l.changes[:l.savepoints[i].at], l.savepoints[:i+1]
+		default:
+			return l.rollbackToUnsure(i)
 		}
 
 	case domain.PostgresTxNone, domain.PostgresTxBegin:
 	}
+
+	return nil
+}
+
+// forgetNames は、i から後ろのセーブポイントの名前を分からないものにする。
+func (l *rowLog) forgetNames(i int) {
+	for j := i; j < len(l.savepoints); j++ {
+		l.savepoints[j].name = ""
+	}
+}
+
+// rollbackToUnsure は、i から後ろのセーブポイントのどれまで戻したか分からない ROLLBACK TO を当てる。i まで戻す。
+// i から後ろのセーブポイントは、残ったかもしれないので、名前を分からないものにして残す。どれも同じところに置いたものでなければ、
+// 戻したかもしれない行の代わりに DataChangeUnknown を足し、後でそこまで戻しても消さないようにする。
+func (l *rowLog) rollbackToUnsure(i int) error {
+	at := l.savepoints[i].at
+	l.changes = l.changes[:at]
+	l.forgetNames(i)
+
+	if !slices.ContainsFunc(l.savepoints[i:], func(sp savepoint) bool { return sp.at != at }) {
+		return nil
+	}
+
+	for j := i; j < len(l.savepoints); j++ {
+		l.savepoints[j].at = at + 1
+	}
+
+	return l.addUnknown()
+}
+
+// addUnknown は、DataChangeUnknown を足す。
+func (l *rowLog) addUnknown() error {
+	c, err := domain.NewDataChange(domain.DataChangeParams{Kind: domain.DataChangeUnknown})
+	if err != nil {
+		return fmt.Errorf("postgres: %w", err)
+	}
+
+	l.add(c)
 
 	return nil
 }
@@ -81,15 +134,26 @@ func (l *rowLog) all() []domain.DataChange {
 	return slices.Clone(l.changes)
 }
 
-// savepointIndex は、name のセーブポイントのうち、いちばん新しいものの位置を返す。無ければ -1。
-func (l *rowLog) savepointIndex(name string) int {
+// savepointIndex は、name（分からなければ空）の文が指しうるセーブポイントのうち、いちばん古いものの位置と、
+// 指すものが 1 つに決まるかを返す。PostgreSQL は、同じ名前のうちいちばん新しいものを指す。名前の分からないセーブポイントは、
+// どの名前とも同じかもしれない。指しうるものが無ければ -1 を返す。
+func (l *rowLog) savepointIndex(name string) (int, bool) {
+	oldest, count := -1, 0
+
 	for i, sp := range slices.Backward(l.savepoints) {
-		if sp.name == name {
-			return i
+		if sp.name != "" && name != "" && sp.name != name {
+			continue
+		}
+
+		oldest, count = i, count+1
+
+		// 名前の同じセーブポイントより古いものは指さない。
+		if sp.name != "" && name != "" {
+			break
 		}
 	}
 
-	return -1
+	return oldest, count == 1
 }
 
 // record は、1 つの問い合わせを流した結果のコマンドタグ tags（空の結果を除いたもの）から、文が変えた行を s.rows に
@@ -139,12 +203,7 @@ func (l *rowLog) step(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (bo
 	}
 
 	if uncertain {
-		c, err := domain.NewDataChange(domain.DataChangeParams{Kind: domain.DataChangeUnknown})
-		if err != nil {
-			return true, fmt.Errorf("postgres: %w", err)
-		}
-
-		l.add(c)
+		return true, l.addUnknown()
 	}
 
 	return true, nil
@@ -217,15 +276,19 @@ func dataChange(
 // トランザクションが終わる（後ろに COMMIT などがあるか、問い合わせの後でトランザクションの外にいる）なら偽。
 // atEnd は、問い合わせの前から、トランザクションが終わるときに変わりうるもの、idleAfter は、問い合わせの後でトランザクションの
 // 外にいること。問い合わせの後も、トランザクションが終わるときに変わりうるものを返す。
+// トランザクションを閉じる文の後ろでは、変わりうるものを空にする。同じ問い合わせの中のセーブポイントまでの ROLLBACK TO の後ろでは、
+// セーブポイントを置いたときに戻す（atEndAfter）。
 func lookupSafety(
 	stmts []domain.PostgresStatement, atEnd domain.PostgresNameChange, idleAfter bool,
 ) ([]bool, domain.PostgresNameChange) {
 	safe := make([]bool, len(stmts))
 	atEndAt := make([]domain.PostgresNameChange, len(stmts))
 
+	var marks []atEndMark
+
 	for i, st := range stmts {
 		atEndAt[i] = atEnd
-		atEnd = atEnd.With(st.NameChangeAtTransactionEnd())
+		atEnd, marks = atEndAfter(st, atEnd, marks)
 	}
 
 	var later domain.PostgresNameChange
@@ -243,6 +306,60 @@ func lookupSafety(
 	}
 
 	return safe, atEnd
+}
+
+// atEndMark は、問い合わせの中のセーブポイントの名前（分からなければ空）と、それを置いたときの、トランザクションが終わるときに
+// 変わりうるもの。
+type atEndMark struct {
+	name  string
+	atEnd domain.PostgresNameChange
+}
+
+// atEndAfter は、トランザクションが終わるときに変わりうるもの atEnd と、問い合わせの中のセーブポイント marks を、文 st を
+// 流した後のものにする。ROLLBACK TO と RELEASE は、指すセーブポイントが marks の中で 1 つに決まるときだけ当てる。
+// 決まらなければ（前の問い合わせのセーブポイントかもしれなければ）、atEnd を狭めずに残す。
+func atEndAfter(
+	st domain.PostgresStatement, atEnd domain.PostgresNameChange, marks []atEndMark,
+) (domain.PostgresNameChange, []atEndMark) {
+	if endsTransaction(st) {
+		return domain.PostgresNameChange{}, nil
+	}
+
+	step, name := st.TransactionStep()
+
+	switch step {
+	case domain.PostgresTxSavepoint:
+		return atEnd, append(marks, atEndMark{name: name, atEnd: atEnd})
+	case domain.PostgresTxRollbackTo:
+		if i := markIndex(marks, name); i >= 0 {
+			return marks[i].atEnd, marks[:i+1]
+		}
+
+	case domain.PostgresTxRelease:
+		if i := markIndex(marks, name); i >= 0 {
+			return atEnd, marks[:i]
+		}
+
+	case domain.PostgresTxNone, domain.PostgresTxBegin, domain.PostgresTxCommit, domain.PostgresTxRollback:
+	}
+
+	return atEnd.With(st.NameChangeAtTransactionEnd()), marks
+}
+
+// markIndex は、name のセーブポイントのうち、いちばん新しいものの marks の中の位置を返す。name が空か、それより新しい
+// 名前の分からないセーブポイントがあるか、marks に無ければ -1 を返す。
+func markIndex(marks []atEndMark, name string) int {
+	for i, m := range slices.Backward(marks) {
+		if name == "" || m.name == "" {
+			return -1
+		}
+
+		if m.name == name {
+			return i
+		}
+	}
+
+	return -1
 }
 
 // endsTransaction は、st がトランザクションを閉じる文（COMMIT・ROLLBACK など）かを返す。

@@ -247,11 +247,16 @@ func TestLookupSafety(t *testing.T) {
 			want: []bool{false},
 		},
 		{
-			name: "COMMIT と ROLLBACK の後ろの文は、前のトランザクションの ON COMMIT DROP の一時表を見ない",
-			sql: "BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; COMMIT; INSERT INTO items VALUES (1);" +
-				" BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; ROLLBACK; INSERT INTO items VALUES (2)",
+			name:  "COMMIT の後ろの文は、前のトランザクションの ON COMMIT DROP の一時表を見ない",
+			sql:   "BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; COMMIT; INSERT INTO items VALUES (1)",
 			atEnd: items, idleAfter: true,
-			want: []bool{true, true},
+			want: []bool{true},
+		},
+		{
+			name:  "ROLLBACK の後ろの文は、取り消した ON COMMIT DROP の一時表を見ない",
+			sql:   "BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; ROLLBACK; INSERT INTO items VALUES (1)",
+			atEnd: items, idleAfter: true,
+			want: []bool{true},
 		},
 		{
 			name: "ROLLBACK TO で取り消した一時表は見ない",
