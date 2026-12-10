@@ -384,7 +384,7 @@ func splitFrom(toks []sqlToken, first, last int) ([]fromEntry, error) {
 		case t.kind == sqlTokenComma:
 			cur.end = i - 1
 			entries = append(entries, fromEntry{op: i, first: i + 1, last: -1})
-		case t.word == "JOIN" || slices.Contains(joinWords, t.word):
+		case t.word == "JOIN" || isJoinWord(toks, i, last):
 			j, err := joinKeyword(toks, i, last)
 			if err != nil {
 				return nil, err
@@ -402,6 +402,12 @@ func splitFrom(toks []sqlToken, first, last int) ([]fromEntry, error) {
 	entries[len(entries)-1].end = last
 
 	return closeEntries(entries)
+}
+
+// isJoinWord は、toks[i] が JOIN の前に書く結合の語（LEFT など）かを返す。直後が「(」なら、同じ綴りの関数
+// （left(…)・right(…)）なので結合の語にしない。
+func isJoinWord(toks []sqlToken, i, last int) bool {
+	return slices.Contains(joinWords, toks[i].word) && (i == last || toks[i+1].kind != sqlTokenOpen)
 }
 
 // joinKeyword は、toks[i] から始まる結合の語（LEFT OUTER JOIN など）の、JOIN の字句の番号を返す。

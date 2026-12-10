@@ -66,6 +66,13 @@ func TestPlanSQLStages(t *testing.T) {
 			reads:   3,
 		},
 		{
+			name:    "ON の中の関数 left・right は結合の語にしない",
+			sql:     "SELECT a.id FROM a JOIN b ON left(a.name, 1) = right(b.name, 1) LEFT JOIN c ON c.id = a.id",
+			kinds:   "read/join/join/select",
+			clauses: []string{"", "JOIN b ON left(a.name, 1) = right(b.name, 1)", "LEFT JOIN c ON c.id = a.id", "a.id"},
+			reads:   3,
+		},
+		{
 			name: "LATERAL は読む段階に出さない。副問い合わせと関数",
 			sql: "SELECT * FROM (SELECT 1 AS id) s CROSS JOIN LATERAL (SELECT s.id) l" +
 				" JOIN generate_series(1, 2) ON true",

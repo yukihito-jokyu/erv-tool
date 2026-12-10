@@ -175,6 +175,12 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped:    "2 no-partner, 4 no-partner",
 			sourceRows: "read:[0 -1] [1 -1] [2 -1],[-1 0] [-1 1]/join:[0 0] [1 0]/select:",
 		},
+		{
+			name:    "ON の中の関数 left・right は結合の語にしない",
+			sql:     "SELECT a.id FROM a JOIN b ON left(a.id::text, 1) = right(b.id::text, 1)",
+			stages:  "read:3,2/join:1/select:1",
+			dropped: "2 no-partner, 3 no-partner, 4 no-partner",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
