@@ -163,6 +163,28 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 		" obj_description(oid, 'pg_constraint') FROM pg_constraint WHERE contype = 'f'" +
 		" ORDER BY conrelid::regclass::text, conname"
 
+	// rp は 2 段のパーティションにした表。rp を指す外部キーには、rp_1・rp_1_a・rp_2 を指す複製が、持つ表を同じにしてできる。
+	const referencedPartitionSetup = "CREATE TABLE rp (id int PRIMARY KEY) PARTITION BY RANGE (id);" +
+		"CREATE TABLE rp_1 PARTITION OF rp FOR VALUES FROM (0) TO (100) PARTITION BY RANGE (id);" +
+		"CREATE TABLE rp_1_a PARTITION OF rp_1 FOR VALUES FROM (0) TO (50);" +
+		"CREATE TABLE rp_2 PARTITION OF rp FOR VALUES FROM (100) TO (200);"
+
+	// labelReferencedClones は、参照される側のための複製の名前を、版で変わらない fk_to_<指す表> に変え、コメントを付ける。
+	const labelReferencedClones = "DO $$DECLARE r record; BEGIN" +
+		" FOR r IN SELECT c.conrelid::regclass AS tbl, c.conname, c.confrelid::regclass::text AS ref" +
+		" FROM pg_constraint c JOIN pg_constraint p ON p.oid = c.conparentid AND p.conrelid = c.conrelid" +
+		" WHERE c.contype = 'f' LOOP" +
+		" EXECUTE format('ALTER TABLE %s RENAME CONSTRAINT %I TO %I', r.tbl, r.conname, 'fk_to_' || r.ref);" +
+		" EXECUTE format('COMMENT ON CONSTRAINT %I ON %s IS %L', 'fk_to_' || r.ref, r.tbl, r.ref || 'の複製');" +
+		" END LOOP; END$$"
+
+	const cloneCheck = "SELECT c.conrelid::regclass, c.conname, c.convalidated, p.conname," +
+		" obj_description(c.oid, 'pg_constraint')" +
+		" FROM pg_constraint c LEFT JOIN pg_constraint p ON p.oid = c.conparentid" +
+		` WHERE c.contype = 'f' ORDER BY c.conrelid::regclass::text, c.conname COLLATE "C"`
+
+	rp := domain.SampleTableParams{Name: "rp", Rows: [][]domain.SampleCellParams{cells("id", "1")}}
+
 	pt := domain.SampleTableParams{
 		Name: "pt",
 		Rows: [][]domain.SampleCellParams{cells("id", "2", "k", "1", "p", "9")},
@@ -400,6 +422,44 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 			check: "SELECT conrelid::regclass, conname, conparentid = 0 FROM pg_constraint WHERE contype = 'f'" +
 				" ORDER BY conrelid::regclass::text, conname",
 			want: []string{"(pt,fk_pt,t)", "(pt_1,fk_pt,f)", "(pt_1_a,fk_dup,t)", "(pt_1_a,fk_pt,f)"},
+		},
+		{
+			name: "参照される側がパーティションにした表のときにできる複製の、名前とコメントも元に戻す",
+			setup: referencedPartitionSetup +
+				"CREATE TABLE torp (id int PRIMARY KEY, p int," +
+				" CONSTRAINT fk_torp FOREIGN KEY (p) REFERENCES rp (id));" +
+				"COMMENT ON CONSTRAINT fk_torp ON torp IS '親のコメント';" + labelReferencedClones,
+			tables: []domain.SampleTableParams{
+				rp,
+				{Name: "torp", Rows: [][]domain.SampleCellParams{cells("id", "1", "p", "1")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(torp,fk_to_rp_1,t,fk_torp,rp_1の複製)",
+				"(torp,fk_to_rp_1_a,t,fk_to_rp_1,rp_1_aの複製)",
+				"(torp,fk_to_rp_2,t,fk_torp,rp_2の複製)",
+				"(torp,fk_torp,t,,親のコメント)",
+			},
+		},
+		{
+			name: "両側がパーティションにした表でも、参照される側のための複製と、子が受け継いだものを元に戻す",
+			setup: referencedPartitionSetup +
+				"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES rp (id)) PARTITION BY LIST (k);" +
+				"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+				"COMMENT ON CONSTRAINT fk_pt ON pt_1 IS '子のコメント';" + labelReferencedClones,
+			tables: []domain.SampleTableParams{
+				rp,
+				{Name: "pt", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "1")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt,fk_to_rp_1,t,fk_pt,rp_1の複製)",
+				"(pt,fk_to_rp_1_a,t,fk_to_rp_1,rp_1_aの複製)",
+				"(pt,fk_to_rp_2,t,fk_pt,rp_2の複製)",
+				"(pt_1,fk_pt,t,fk_pt,子のコメント)",
+			},
 		},
 	}
 	for _, tt := range tests {
