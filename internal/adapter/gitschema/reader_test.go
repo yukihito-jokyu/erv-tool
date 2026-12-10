@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -834,8 +835,15 @@ func recordingGit(t *testing.T) (string, string, string) {
 		"*) exec git \"$@\" ;;\n" +
 		"esac\n"
 
-	//nolint:gosec // G306: git の代わりに動かすので、実行できる権限が要る
-	if err := os.WriteFile(git, []byte(script), 0o700); err != nil {
+	// 書き込みの間は fork させない。並べて動くテストが fork した子に書き込み中のファイルが引き継がれると、
+	// Linux ではこのファイルの exec が text file busy で失敗する（golang/go#22315）。
+	syscall.ForkLock.RLock()
+
+	err := os.WriteFile(git, []byte(script), 0o700) //nolint:gosec // G306: git の代わりに動かすので、実行できる権限が要る
+
+	syscall.ForkLock.RUnlock()
+
+	if err != nil {
 		t.Fatalf("write: %v", err)
 	}
 

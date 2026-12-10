@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -319,7 +320,15 @@ func newFake(t *testing.T) fake {
 	dir := t.TempDir()
 	docker := filepath.Join(dir, "docker")
 
-	if err := os.WriteFile(docker, []byte(fakeDocker), 0o700); err != nil { //nolint:gosec // テストの偽の docker は実行できる必要がある
+	// 書き込みの間は fork させない。並べて動くテストが fork した子に書き込み中のファイルが引き継がれると、
+	// Linux ではこのファイルの exec が text file busy で失敗する（golang/go#22315）。
+	syscall.ForkLock.RLock()
+
+	err := os.WriteFile(docker, []byte(fakeDocker), 0o700) //nolint:gosec // テストの偽の docker は実行できる必要がある
+
+	syscall.ForkLock.RUnlock()
+
+	if err != nil {
 		t.Fatal(err)
 	}
 
