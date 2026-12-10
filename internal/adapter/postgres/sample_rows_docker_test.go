@@ -142,6 +142,21 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 	ascii63 := strings.Repeat("s", 63)
 	ident := func(parts ...string) string { return pgx.Identifier(parts).Sanitize() }
 
+	// pt の外部キー fk_pt は、子の pt_1 と孫の pt_1_a に受け継がれる。par は空なので、p = 9 は相手が無い。
+	const partitionSetup = "CREATE TABLE par (id int PRIMARY KEY);" +
+		"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)," +
+		" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES par (id)) PARTITION BY LIST (k);" +
+		"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1) PARTITION BY RANGE (id);" +
+		"CREATE TABLE pt_1_a PARTITION OF pt_1 FOR VALUES FROM (0) TO (100)"
+
+	const partitionCheck = "SELECT conrelid::regclass, conname, (SELECT count(*) FROM pt) FROM pg_constraint" +
+		" WHERE contype = 'f' ORDER BY 1"
+
+	pt1a := domain.SampleTableParams{
+		Name: "pt_1_a",
+		Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "9")},
+	}
+
 	tests := []shapeCase{
 		{
 			name:   "列を 1 つも書かない行は、全部の列を既定値にする",
@@ -188,6 +203,23 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 			},
 			check: "SELECT * FROM (SELECT id, name FROM ida UNION ALL SELECT id, name FROM idd) x ORDER BY name",
 			want:  []string{"(11,a)", "(1,b)", "(21,c)", "(1,d)"},
+		},
+		{
+			name:   "パーティションの子の子に直接書いても、親から受け継いだ外部キーを外して入れる",
+			setup:  partitionSetup,
+			tables: []domain.SampleTableParams{pt1a},
+			check:  partitionCheck,
+			want:   []string{"(pt,fk_pt,1)", "(pt_1,fk_pt,1)", "(pt_1_a,fk_pt,1)"},
+		},
+		{
+			name:  "パーティションにした表とその子を一緒に書いても、同じ外部キーを 1 回だけ外す",
+			setup: partitionSetup,
+			tables: []domain.SampleTableParams{
+				pt1a,
+				{Name: "pt", Rows: [][]domain.SampleCellParams{cells("id", "2", "k", "1", "p", "9")}},
+			},
+			check: partitionCheck,
+			want:  []string{"(pt,fk_pt,2)", "(pt_1,fk_pt,2)", "(pt_1_a,fk_pt,2)"},
 		},
 	}
 	for _, tt := range tests {

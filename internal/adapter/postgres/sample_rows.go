@@ -162,13 +162,19 @@ func tableOIDs(ctx context.Context, tx pgx.Tx, tables []domain.SampleTable) ([]u
 	return oids, nil
 }
 
-// foreignKeys は、oids のテーブルの外部キーを返す。パーティションが親から受け継いだもの（conparentid が 0 でないもの）は、
-// 親の外部キーを外すと一緒に外れるので含めない。
+// foreignKeys は、oids のテーブルに効いている外部キーを返す。パーティションが親から受け継いだもの（conparentid が 0 でないもの）は、
+// 受け継いだ子の側では外せないので、conparentid をたどった先の、パーティションにした表の外部キーを返す。
+// それを外すと、子が受け継いだものも一緒に外れる。同じ外部キーは 1 回だけ返す。
 func foreignKeys(ctx context.Context, tx pgx.Tx, oids []uint32) ([]foreignKey, error) {
-	rows, err := tx.Query(ctx, `SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid)
-FROM pg_constraint
-WHERE contype = 'f' AND conparentid = 0 AND conrelid = ANY($1::oid[])
-ORDER BY conrelid, conname`, oids)
+	rows, err := tx.Query(ctx, `WITH RECURSIVE up AS (
+  SELECT oid, conparentid FROM pg_constraint WHERE contype = 'f' AND conrelid = ANY($1::oid[])
+  UNION
+  SELECT p.oid, p.conparentid FROM pg_constraint p JOIN up ON p.oid = up.conparentid
+)
+SELECT c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid)
+FROM pg_constraint c
+WHERE c.oid IN (SELECT oid FROM up WHERE conparentid = 0)
+ORDER BY c.conrelid, c.conname`, oids)
 	if err != nil {
 		return nil, fmt.Errorf("read foreign keys: %w", err)
 	}
