@@ -110,16 +110,17 @@ func (s PostgresStatement) UpdatesOnConflict() bool {
 }
 
 // rowChangeVerbs は、行を変える文の最初の語。
-var rowChangeVerbs = []string{wordInsert, wordUpdate, "DELETE", "MERGE"}
+var rowChangeVerbs = []string{wordInsert, wordUpdate, wordDelete, wordMerge}
 
 // NestsRowChange は、文が、括弧の中に行を変える文（データを変える CTE の WITH x AS (UPDATE …) や、
-// COPY (DELETE … RETURNING …) TO）を持つかを返す。「(」のすぐ後ろが INSERT・UPDATE・DELETE・MERGE の語なら真。
-// その文が変えた行は、外の文のコマンドタグに出ない。
+// COPY (DELETE … RETURNING …) TO）を持つかを返す。「(」のすぐ後ろが、文の始まりとして読める
+// INSERT INTO・DELETE FROM・MERGE INTO・UPDATE <テーブル> SET なら真。INSERT INTO t (update, delete) や
+// SELECT (update) の、列の名前の update などは見ない。その文が変えた行は、外の文のコマンドタグに出ない。
 func (s PostgresStatement) NestsRowChange() bool {
 	toks := lexPostgres(s.sql)
 
-	for i := 1; i < len(toks); i++ {
-		if toks[i-1].kind == sqlTokenOpen && slices.Contains(rowChangeVerbs, toks[i].word) {
+	for i := 1; i+1 < len(toks); i++ {
+		if toks[i-1].kind == sqlTokenOpen && startsRowChange(s.sql, toks, i) {
 			return true
 		}
 	}
@@ -316,6 +317,8 @@ const (
 	maxTransactionTokens = 5
 	wordInsert           = "INSERT"
 	wordUpdate           = "UPDATE"
+	wordDelete           = "DELETE"
+	wordMerge            = "MERGE"
 	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
 	wordOnly = "ONLY"
 )
@@ -325,8 +328,8 @@ const (
 var targetLeads = map[string][][]string{
 	wordInsert: {{wordInto}},
 	wordUpdate: {{wordOnly, ""}},
-	"DELETE":   {{"FROM"}, {wordOnly, ""}},
-	"MERGE":    {{wordInto}, {wordOnly, ""}},
+	wordDelete: {{"FROM"}, {wordOnly, ""}},
+	wordMerge:  {{wordInto}, {wordOnly, ""}},
 	"TRUNCATE": {{wordTable, ""}, {wordOnly, ""}},
 	wordCopy:   {},
 }
@@ -749,10 +752,51 @@ func callsSetConfig(toks []sqlToken) bool {
 	return slices.ContainsFunc(toks, func(t sqlToken) bool { return t.word == "SET_CONFIG" })
 }
 
-// movesName は、ALTER で始まる toks が、ものの名前かスキーマを変える（RENAME か SET SCHEMA を持つ）かを返す。
+// startsRowChange は、toks[i] から、行を変える文の始まり（INSERT INTO・DELETE FROM・MERGE INTO・
+// UPDATE [ONLY] <テーブル> [*] [[AS] <別名>] SET）が読めるかを返す。
+func startsRowChange(sql string, toks []sqlToken, i int) bool {
+	switch toks[i].word {
+	case wordInsert, wordMerge:
+		return toks[i+1].word == wordInto
+	case wordDelete:
+		return toks[i+1].word == clauseFrom
+	case wordUpdate:
+	default:
+		return false
+	}
+
+	j := i + 1
+	if toks[j].word == wordOnly {
+		j++
+	}
+
+	k := qualifiedName(toks, j)
+	if k == j {
+		return false
+	}
+
+	if k < len(toks) && toks[k].kind == sqlTokenOther && sql[toks[k].start:toks[k].end] == "*" {
+		k++
+	}
+
+	if k < len(toks) && toks[k].word == "AS" {
+		k++
+	}
+
+	if k < len(toks) && isNameToken(toks[k]) && toks[k].word != wordSet {
+		k++
+	}
+
+	return k < len(toks) && toks[k].word == wordSet
+}
+
+// movesName は、ALTER で始まる toks が、ものの名前かスキーマを変える（RENAME TO か SET SCHEMA を持つ）かを返す。
+// 列・制約・型の値などの名前を変える RENAME COLUMN・RENAME <列> TO・RENAME CONSTRAINT・RENAME VALUE などは、
+// ものの名前を変えないので偽。
 func movesName(toks []sqlToken) bool {
 	for i := 1; i < len(toks); i++ {
-		if toks[i].word == "RENAME" || (toks[i].word == "SCHEMA" && toks[i-1].word == wordSet) {
+		renameTo := toks[i].word == "TO" && toks[i-1].word == "RENAME"
+		if renameTo || (toks[i].word == "SCHEMA" && toks[i-1].word == wordSet) {
 			return true
 		}
 	}
@@ -781,16 +825,11 @@ func relationNames(sql string, toks []sqlToken, i int, list bool) ([]string, boo
 	}
 }
 
-// renamedTo は、ALTER で始まる toks の RENAME … TO の後ろの名前を返す。無ければ found は偽。
+// renamedTo は、ALTER で始まる toks の RENAME TO の後ろの名前を返す。無ければ found は偽。
 func renamedTo(sql string, toks []sqlToken) (string, bool) {
-	renamed := false
-
-	for i, t := range toks {
-		switch {
-		case t.word == "RENAME":
-			renamed = true
-		case renamed && t.word == "TO" && i+1 < len(toks) && isNameToken(toks[i+1]):
-			return relationName(sql, toks[i+1]), true
+	for i := 2; i < len(toks); i++ {
+		if toks[i-1].word == "TO" && toks[i-2].word == "RENAME" && isNameToken(toks[i]) {
+			return relationName(sql, toks[i]), true
 		}
 	}
 
