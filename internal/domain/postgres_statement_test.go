@@ -163,6 +163,77 @@ func TestSplitPostgresSQL(t *testing.T) {
 	}
 }
 
+func TestSplitPostgresSQLCopyFromStdin(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		want []string
+		// wantCopyLines は、文ごとの CopyFromStdinLine。
+		wantCopyLines []int
+	}{
+		{
+			name: "COPY … FROM stdin の後のデータ行と \\. の行は、COPY の文に入れる",
+			sql:  "CREATE TABLE c (id int, n text);\nCOPY c (id, n) FROM stdin;\n1\tone;\n2\t'two\n\\.\nSELECT 1;\n",
+			want: []string{
+				"CREATE TABLE c (id int, n text);\n",
+				"COPY c (id, n) FROM stdin;\n1\tone;\n2\t'two\n\\.\n",
+				"SELECT 1;\n",
+			},
+			wantCopyLines: []int{0, 2, 0},
+		},
+		{
+			name:          "COPY … FROM STDIN だけなら、後ろの全部を COPY の文に入れる",
+			sql:           "-- データ\n\ncopy c FROM STDIN WITH (FORMAT csv);\r\nSELECT 1;",
+			want:          []string{"-- データ\n\ncopy c FROM STDIN WITH (FORMAT csv);\r\nSELECT 1;"},
+			wantCopyLines: []int{3},
+		},
+		{
+			name:          "\\. の行の CRLF も COPY の文に入れる",
+			sql:           "COPY c FROM stdin;\r\n1\r\n\\.\r\nSELECT 1;",
+			want:          []string{"COPY c FROM stdin;\r\n1\r\n\\.\r\n", "SELECT 1;"},
+			wantCopyLines: []int{1, 0},
+		},
+		{
+			name: "COPY … TO STDOUT と、ファイルからの COPY は、データを待たない",
+			sql:  "COPY c TO STDOUT;\nCOPY c FROM '/tmp/stdin';\nCOPY (SELECT * FROM stdin) TO STDOUT;\n",
+			want: []string{
+				"COPY c TO STDOUT;\n",
+				"COPY c FROM '/tmp/stdin';\n",
+				"COPY (SELECT * FROM stdin) TO STDOUT;\n",
+			},
+			wantCopyLines: []int{0, 0, 0},
+		},
+		{
+			name:          "COPY で始まらない文の FROM stdin は COPY にしない",
+			sql:           "SELECT * FROM stdin;\nSELECT 1;",
+			want:          []string{"SELECT * FROM stdin;\n", "SELECT 1;"},
+			wantCopyLines: []int{0, 0},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			stmts := domain.SplitPostgresSQL(tt.sql)
+
+			got := make([]string, 0, len(stmts))
+			copyLines := make([]int, 0, len(stmts))
+
+			for _, s := range stmts {
+				got = append(got, s.SQL())
+				copyLines = append(copyLines, s.CopyFromStdinLine())
+			}
+
+			if !slices.Equal(got, tt.want) || !slices.Equal(copyLines, tt.wantCopyLines) {
+				t.Errorf("SplitPostgresSQL(%q) = %q with COPY at %v, want %q with COPY at %v",
+					tt.sql, got, copyLines, tt.want, tt.wantCopyLines)
+			}
+		})
+	}
+}
+
 func TestSQLLineAt(t *testing.T) {
 	t.Parallel()
 

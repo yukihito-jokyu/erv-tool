@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
@@ -62,6 +63,27 @@ func TestMigrationRunner(t *testing.T) {
 			lines:       []int{1, 3},
 			wantTables:  []string{"public.a"},
 			wantErrText: `line 4: ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,
+		},
+		{
+			name:        "COPY … FROM stdin は、データを待たずに、ファイルの中の行を付けて誤りにする",
+			statements:  []string{"CREATE TABLE c (id int);\n", "COPY c (id) FROM stdin;\n1\n2\n\\.\n"},
+			lines:       []int{1, 2},
+			wantErr:     ErrCopyFromStdin,
+			wantErrText: "line 2: ",
+			wantTables:  []string{"public.c"},
+		},
+		{
+			name:        "データの無い COPY … FROM stdin も誤りにする",
+			statements:  []string{"CREATE TABLE c (id int);", "COPY c (id) FROM stdin;"},
+			wantErr:     ErrCopyFromStdin,
+			wantErrText: "line 1: ",
+			wantTables:  []string{"public.c"},
+		},
+		{
+			name:        "ファイル全体を 1 つにする形式でも、COPY … FROM stdin の行を付けて誤りにし、前の文も流さない",
+			statements:  []string{"CREATE TABLE c (id int);\n-- データ\nCOPY c (id) FROM stdin;\n1\n\\.\n"},
+			wantErr:     ErrCopyFromStdin,
+			wantErrText: "line 3: ",
 		},
 		{
 			name:       "BEGIN と COMMIT を書いた版は流せる",
@@ -134,12 +156,19 @@ func checkRunError(t *testing.T, err, wantErr error, wantText string, noLine boo
 	}
 }
 
+// runTimeout は、runStatements が 1 つの版を流すのを待つ時間の上限。
+const runTimeout = 20 * time.Second
+
 // runStatements は、usecase と同じく 1 本の接続で statements を順に流し、最初の誤りか、閉じるときの誤りを返す。
 // lines は文が始まるファイルの中の行で、無ければどの文も 1 行目から。
 func runStatements(t *testing.T, url domain.DatabaseURL, statements []string, lines []int) error {
 	t.Helper()
 
-	session, err := NewMigrationRunner().Connect(t.Context(), url)
+	// 止まったまま返らない文があっても、テストが止まらないよう時間を区切る。
+	ctx, cancel := context.WithTimeout(t.Context(), runTimeout)
+	defer cancel()
+
+	session, err := NewMigrationRunner().Connect(ctx, url)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -152,12 +181,12 @@ func runStatements(t *testing.T, url domain.DatabaseURL, statements []string, li
 			line = lines[i]
 		}
 
-		if execErr = session.Exec(t.Context(), sql, line); execErr != nil {
+		if execErr = session.Exec(ctx, sql, line); execErr != nil {
 			break
 		}
 	}
 
-	closeErr := session.Close(t.Context())
+	closeErr := session.Close(context.WithoutCancel(ctx))
 
 	if execErr != nil {
 		return execErr

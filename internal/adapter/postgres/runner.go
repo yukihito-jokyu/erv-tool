@@ -22,6 +22,11 @@ const txStatusIdle = 'I'
 // ErrTransactionLeftOpen は、マイグレーションがトランザクションを開いたまま終わったことを表す。
 var ErrTransactionLeftOpen = errors.New("postgres: the migration left a transaction open (BEGIN without COMMIT)")
 
+// ErrCopyFromStdin は、COPY … FROM STDIN の文があることを表す。erv は COPY のデータを送れない。
+var ErrCopyFromStdin = errors.New(
+	"postgres: COPY ... FROM STDIN cannot be run, because erv does not send its data; write the rows as INSERT",
+)
+
 var _ usecase.MigrationRunner = (*MigrationRunner)(nil)
 
 // MigrationRunner は、PostgreSQL にマイグレーションの SQL を流す接続を開く。
@@ -52,6 +57,13 @@ type migrationSession struct {
 // トランザクションとして流す。そのため、トランザクションの中で流せない文は、sql にそれ 1 つのときだけ流せる。
 // line は sql が始まるファイルの中の行で、誤りの行をファイルの中で数えるのに使う。
 func (s *migrationSession) exec(ctx context.Context, sql string, line int) error {
+	// COPY … FROM STDIN を送ると、PostgreSQL がデータを待ち、pgx の Exec は返らない。送る前に誤りにする。
+	for _, st := range domain.SplitPostgresSQL(sql) {
+		if n := st.CopyFromStdinLine(); n > 0 {
+			return fmt.Errorf("line %d: %w", line+n-1, ErrCopyFromStdin)
+		}
+	}
+
 	_, err := s.conn.Exec(ctx, sql)
 	if err == nil {
 		return nil

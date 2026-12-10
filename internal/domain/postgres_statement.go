@@ -6,6 +6,8 @@ import "strings"
 type PostgresStatement struct {
 	sql  string
 	line int
+	// copyLine は、COPY … FROM STDIN の文なら、分ける前の SQL の中で COPY が始まる行。ほかの文なら 0。
+	copyLine int
 }
 
 // SQL は文を返す。分ける前の SQL の一部を、そのまま切り出したもの。
@@ -18,9 +20,16 @@ func (s PostgresStatement) Line() int {
 	return s.line
 }
 
+// CopyFromStdinLine は、文が COPY … FROM STDIN なら、分ける前の SQL の中で COPY が始まる行を返す。ほかの文なら 0。
+// COPY … FROM STDIN は、文の後ろにデータを送るまで終わらない。
+func (s PostgresStatement) CopyFromStdinLine() int {
+	return s.copyLine
+}
+
 // SplitPostgresSQL は、sql を PostgreSQL の文に分ける。文は「;」で終わる。
 // 文字列（'…'・E'…'）、引用符で囲んだ名前、コメント（-- と、入れ子にできる /* */）、ドル引用符（$$…$$・$tag$…$tag$）、
 // 括弧の中、SQL で書いた関数の本体（BEGIN ATOMIC … END）の中の「;」では分けない。
+// COPY … FROM STDIN の文には、psql と同じく、後ろのデータの行を「\.」だけの行まで（無ければ終わりまで）入れる。
 //
 // 文は sql をそのまま切り出し、つなぐと sql に戻る。文と文の間の空白とコメントは前の文の後ろに付け、
 // 最後の文の後ろの空白とコメントも最後の文に付ける。SQL の無い sql（空・コメントだけ）は、そのまま 1 つの文にする。
@@ -50,6 +59,12 @@ type postgresSplitter struct {
 	atomic int
 	// prev は、すぐ前の字句が語ならその語。語でなければ空。
 	prev string
+	// tokens は、文の中の字句の数。
+	tokens int
+	// copyAt は、文が COPY で始まるなら、その sql の中の位置。fromStdin は、その文が括弧の外に FROM STDIN を持つこと。
+	copyAt    int
+	isCopy    bool
+	fromStdin bool
 }
 
 // next は、sql[i] から始まる字句を 1 つ読み、その後ろの位置を返す。
@@ -85,7 +100,7 @@ func (sp *postgresSplitter) next(i int) int {
 			end++
 		}
 
-		sp.word(sql[i:end])
+		sp.word(i, sql[i:end])
 
 		return end
 
@@ -95,6 +110,10 @@ func (sp *postgresSplitter) next(i int) int {
 		sp.depth = max(sp.depth-1, 0)
 	case c == ';' && sp.depth == 0 && sp.atomic == 0:
 		sp.ended = true
+
+		if sp.fromStdin {
+			return sp.token(copyDataEnd(sql, i+1))
+		}
 	}
 
 	return sp.token(i + 1)
@@ -105,6 +124,8 @@ func (sp *postgresSplitter) begin(i int) {
 	if sp.ended {
 		sp.emit(i)
 	}
+
+	sp.tokens++
 }
 
 // emit は、sp.start から end の前までを 1 つの文にする。
@@ -114,7 +135,13 @@ func (sp *postgresSplitter) emit(end int) {
 	}
 
 	text := sp.sql[sp.start:end]
-	sp.stmts = append(sp.stmts, PostgresStatement{sql: text, line: sp.line})
+
+	copyLine := 0
+	if sp.fromStdin {
+		copyLine = sp.line + countLineBreaks(sp.sql[sp.start:sp.copyAt])
+	}
+
+	sp.stmts = append(sp.stmts, PostgresStatement{sql: text, line: sp.line, copyLine: copyLine})
 	sp.line += countLineBreaks(text)
 	sp.start = end
 	*sp = postgresSplitter{sql: sp.sql, stmts: sp.stmts, start: sp.start, line: sp.line}
@@ -127,8 +154,16 @@ func (sp *postgresSplitter) token(end int) int {
 	return end
 }
 
-// word は語を読んだ後に呼ぶ。BEGIN ATOMIC と、その中の CASE と END を数える。
-func (sp *postgresSplitter) word(w string) {
+// word は、sql[i] から始まる語 w を読んだ後に呼ぶ。COPY … FROM STDIN を見分け、BEGIN ATOMIC と、その中の CASE と END を数える。
+func (sp *postgresSplitter) word(i int, w string) {
+	if sp.tokens == 1 && strings.EqualFold(w, "copy") {
+		sp.isCopy, sp.copyAt = true, i
+	}
+
+	if sp.isCopy && sp.depth == 0 && strings.EqualFold(sp.prev, "from") && strings.EqualFold(w, "stdin") {
+		sp.fromStdin = true
+	}
+
 	switch {
 	case sp.atomic == 0 && strings.EqualFold(sp.prev, "begin") && strings.EqualFold(w, "atomic"):
 		sp.atomic = 1
@@ -195,4 +230,30 @@ func isLineBreak(text string, i int) bool {
 	}
 
 	return false
+}
+
+// copyDataEnd は、COPY … FROM STDIN の文の「;」の後ろ i から、その行の残りと、「\.」だけの行までのデータの行を読み、
+// その後ろの位置を返す。「\.」だけの行が無ければ sql の終わりを返す。
+func copyDataEnd(sql string, i int) int {
+	for i = lineEnd(sql, i); i < len(sql); {
+		end := lineEnd(sql, i)
+		if strings.TrimRight(sql[i:end], "\r\n") == `\.` {
+			return end
+		}
+
+		i = end
+	}
+
+	return len(sql)
+}
+
+// lineEnd は、sql[i] からの行の、改行（\n・\r\n・\r）の後ろの位置を返す。改行が無ければ sql の終わりを返す。
+func lineEnd(sql string, i int) int {
+	for j := i; j < len(sql); j++ {
+		if isLineBreak(sql, j) {
+			return j + 1
+		}
+	}
+
+	return len(sql)
 }
