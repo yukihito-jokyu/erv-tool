@@ -249,19 +249,24 @@ func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
 func testDropsOrphans(t *testing.T, server domain.DatabaseURL) {
 	t.Helper()
 
+	// marked は、erv が作業用の DB に付ける COMMENT の印があること。消すのは、名前の形・印・ロックが無いことの 3 つが
+	// 揃ったものだけ。
 	// live は、別の機械で生きている erv が作業用の DB を持つときを模す。erv と同じ鍵の advisory lock を持ち続ける。
 	// connected は、ロックは無いが誰かがつないでいる DB。FORCE を使わないので消さない。
 	tests := []struct {
 		name        string
+		marked      bool
 		live        bool
 		connected   bool
 		wantDropped bool
 	}{
-		{name: NamePrefix + randomName(), wantDropped: true},
-		{name: NamePrefix + randomName(), live: true},
-		{name: NamePrefix + randomName(), connected: true},
-		{name: NamePrefix + "userdata"},
-		{name: "app_" + randomName()},
+		{name: NamePrefix + randomName(), marked: true, wantDropped: true},
+		{name: NamePrefix + randomName(), marked: true, live: true},
+		{name: NamePrefix + randomName(), marked: true, connected: true},
+		// 利用者が同じ形の名前で作った DB。印が無いので消さない。
+		{name: NamePrefix + randomName()},
+		{name: NamePrefix + "userdata", marked: true},
+		{name: "app_" + randomName(), marked: true},
 	}
 
 	admin := connectT(t, server)
@@ -280,6 +285,10 @@ func testDropsOrphans(t *testing.T, server domain.DatabaseURL) {
 		execSQL(t, admin, "CREATE DATABASE "+tt.name)
 		t.Cleanup(func() { dropDatabase(t, server, tt.name) })
 
+		if tt.marked {
+			execSQL(t, admin, "COMMENT ON DATABASE "+tt.name+" IS '"+workMark+"'")
+		}
+
 		if tt.connected {
 			connectT(t, server.WithDatabase(tt.name))
 		}
@@ -291,8 +300,8 @@ func testDropsOrphans(t *testing.T, server domain.DatabaseURL) {
 
 	for _, tt := range tests {
 		if exists(t, server, tt.name) == tt.wantDropped {
-			t.Errorf("%s (live %v, connected %v): dropped = %v, want %v",
-				tt.name, tt.live, tt.connected, !tt.wantDropped, tt.wantDropped)
+			t.Errorf("%s (marked %v, live %v, connected %v): dropped = %v, want %v",
+				tt.name, tt.marked, tt.live, tt.connected, !tt.wantDropped, tt.wantDropped)
 		}
 	}
 }
@@ -310,6 +319,7 @@ func testSkipsUndroppable(t *testing.T, server domain.DatabaseURL) {
 
 	orphan := NamePrefix + randomName()
 	execSQL(t, admin, "CREATE DATABASE "+orphan)
+	execSQL(t, admin, "COMMENT ON DATABASE "+orphan+" IS '"+workMark+"'")
 	t.Cleanup(func() { dropDatabase(t, server, orphan) })
 
 	addr := strings.TrimPrefix(server.String(), "postgres://")

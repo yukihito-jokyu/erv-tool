@@ -28,9 +28,11 @@ const (
 	lockClass int32 = 0x65727600 // "erv\0"
 	// maxNameTries は、ロックの鍵が他と重なったときに名前を選び直す回数の上限。
 	maxNameTries = 3
+	// workMark は、erv が作業用の DB に COMMENT で付ける印。
+	workMark = "erv.work-database"
 )
 
-// workName は、erv が作る作業用の DB の名前の形。この形の名前を、erv が作ったものの印にする。
+// workName は、erv が作る作業用の DB の名前の形。
 var workName = regexp.MustCompile(`^` + NamePrefix + `[a-z2-7]{26}$`)
 
 var (
@@ -50,8 +52,8 @@ var _ usecase.DatabaseProvider = (*WorkDatabaseProvider)(nil)
 // ロックはサーバーの上にあり、pg_locks にはどの DB につないだ接続のロックも見えるので、どの機械のどの名前空間の erv
 // から見ても、生きている持ち主の DB を見分けられる。
 //
-// 消してよい DB：名前が workName の形で、その鍵のロックを誰も持っていないものだけ。作る前にこれを消す。
-// 消すときは FORCE を付けず、誰かがつないでいれば消さない。渡された接続先の DB そのものには何も作らず、消さない。
+// 消してよい DB：名前が workName の形で、COMMENT が workMark で、その鍵のロックを誰も持たないものだけ。
+// 作る前にこれを消す。消すときは FORCE を付けず、誰かがつないでいれば消さない。渡された接続先の DB そのものには何も作らず、消さない。
 type WorkDatabaseProvider struct {
 	signalGrace time.Duration
 }
@@ -107,9 +109,9 @@ func (p *WorkDatabaseProvider) Provide(ctx context.Context, req usecase.Database
 	}, nil
 }
 
-// create は、持ち主のいない残りを消してから、ロックを取って作業用の DB を作り、その名前を返す。
-// CREATE DATABASE は ctx が切れても最後まで走らせ、作り終えてから ctx を見る。切れていれば作った DB を消す。
-// 途中で止めると、サーバーでは作り終えたのに erv は知らない DB が残りうる。
+// create は、持ち主のいない残りを消してから、ロックを取って作業用の DB を作り、印を付けて、その名前を返す。
+// CREATE DATABASE と COMMENT は、ctx が切れても最後まで走らせ、終えてから ctx を見る。切れていれば作った DB を消す。
+// 途中で止めると、サーバーでは作り終えたのに erv は知らない DB や、印の無い DB が残りうる。
 // 合図を受けてから signalGrace たっても終わらなければ止める。
 func (p *WorkDatabaseProvider) create(ctx context.Context, lease *pgx.Conn) (string, error) {
 	if err := dropOrphans(ctx, lease); err != nil {
@@ -124,7 +126,9 @@ func (p *WorkDatabaseProvider) create(ctx context.Context, lease *pgx.Conn) (str
 	createCtx, cancel := afterSignal(ctx, p.signalGrace)
 	defer cancel()
 
-	_, err = lease.Exec(createCtx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize())
+	ident := pgx.Identifier{name}.Sanitize()
+
+	_, err = lease.Exec(createCtx, "CREATE DATABASE "+ident)
 	if err != nil {
 		if createCtx.Err() != nil {
 			err = fmt.Errorf("gave up %v after the signal: %w", p.signalGrace, err)
@@ -133,13 +137,18 @@ func (p *WorkDatabaseProvider) create(ctx context.Context, lease *pgx.Conn) (str
 		return "", errors.Join(ctx.Err(), fmt.Errorf("create: %w", err))
 	}
 
-	if ctx.Err() != nil {
-		_, dropErr := lease.Exec(createCtx, dropStatement(name, true))
-
-		return "", errors.Join(ctx.Err(), dropErr)
+	_, err = lease.Exec(createCtx, "COMMENT ON DATABASE "+ident+" IS '"+workMark+"'")
+	if err == nil && ctx.Err() == nil {
+		return name, nil
 	}
 
-	return name, nil
+	if err != nil {
+		err = fmt.Errorf("comment: %w", err)
+	}
+
+	_, dropErr := lease.Exec(createCtx, dropStatement(name, true))
+
+	return "", errors.Join(ctx.Err(), err, dropErr)
 }
 
 // lockNewName は、新しい名前を選び、その鍵の advisory lock を lease の接続で取る。ロックは接続が閉じるまで持つ。
@@ -163,7 +172,8 @@ func lockNewName(ctx context.Context, lease *pgx.Conn) (string, error) {
 	return "", ErrLockTaken
 }
 
-// dropOrphans は、作業用の DB の形の名前で、その鍵のロックを誰も持っていないもの（持ち主の接続が切れたもの）を消す。
+// dropOrphans は、持ち主のいない作業用の DB を消す。名前が workName の形で、COMMENT が workMark で、
+// その鍵のロックを誰も持っていない（持ち主の接続が切れた）ものだけを消す。
 //
 // 先に DB の一覧を読み、後でロックを読む。持ち主はロックを取ってから DB を作るので、一覧に見えた DB の持ち主が
 // 生きていれば、後で読むロックの一覧に必ず入っている。逆の順で読むと、間に作られた DB を持ち主のいないものと見誤る。
@@ -171,7 +181,8 @@ func lockNewName(ctx context.Context, lease *pgx.Conn) (string, error) {
 // 消せない DB（別の利用者のもの、権限が無い、誰かがつないでいる）は飛ばす。自分の作業用の DB を
 // 作るのには差し支えない。
 func dropOrphans(ctx context.Context, conn *pgx.Conn) error {
-	rows, err := conn.Query(ctx, "SELECT datname FROM pg_database WHERE starts_with(datname, $1)", NamePrefix)
+	rows, err := conn.Query(ctx, `SELECT d.datname FROM pg_database AS d
+		WHERE starts_with(d.datname, $1) AND shobj_description(d.oid, 'pg_database') = $2`, NamePrefix, workMark)
 	if err != nil {
 		return fmt.Errorf("list work databases: %w", err)
 	}
