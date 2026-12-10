@@ -157,3 +157,53 @@ func TestCLIRun(t *testing.T) {
 		})
 	}
 }
+
+func TestChangeLine(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		ch   usecase.ChangeOutput
+		want string
+	}{
+		{
+			name: "テーブルの変更",
+			ch:   usecase.ChangeOutput{Kind: "table_added", Table: "public.orders"},
+			want: "table_added public.orders",
+		},
+		{
+			name: "空白や日本語の名前は、そのまま書く",
+			ch:   usecase.ChangeOutput{Kind: "column_added", Table: "public.顧客", Name: "A b"},
+			want: "column_added public.顧客.A b",
+		},
+		{
+			name: "親とのつながりの変更は、前後に親の名前",
+			ch:   usecase.ChangeOutput{Kind: "partition_attached", Table: "public.logs_2026", After: "public.logs"},
+			want: `partition_attached public.logs_2026: "" -> "public.logs"`,
+		},
+		{
+			name: "改行のある表の名前は、逃がして 1 行に収める",
+			ch:   usecase.ChangeOutput{Kind: "table_added", Table: "public.x\nerv build: wrote /evil"},
+			want: `table_added "public.x\nerv build: wrote /evil"`,
+		},
+		{
+			name: "復帰や行区切りのある名前も、逃がして 1 行に収める",
+			ch:   usecase.ChangeOutput{Kind: "column_added", Table: "public.t", Name: "a\rb\u2028c"},
+			want: `column_added "public.t.a\rb\u2028c"`,
+		},
+		{
+			name: "引用符のある名前は、逃がして名前の切れ目を見分けられるようにする",
+			ch:   usecase.ChangeOutput{Kind: "index_added", Table: "public.t", Name: `ix"a`},
+			want: `index_added "public.t.ix\"a"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := changeLine(tt.ch); got != tt.want {
+				t.Errorf("changeLine = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

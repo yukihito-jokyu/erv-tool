@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,10 +131,16 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 
 // changeLine は、変更 1 つを「<種類> <テーブル>.<名前>: "<前>" -> "<後>"」の形にする。
 // テーブルか名前が無ければ、その分を省く。前後の値は、どちらも 1 行のときだけ書く（関数の定義などは長いので省く）。
+// テーブルと名前に、改行などの制御文字や引用符があれば、Go の文字列の形に逃がして 1 行に収める。
+// 名前で行が折れると、後ろの行を erv build の行（wrote など）と取り違えるため。
 func changeLine(ch usecase.ChangeOutput) string {
 	target := ch.Name
 	if ch.Table != "" {
 		target = strings.TrimSuffix(ch.Table+"."+ch.Name, ".")
+	}
+
+	if quoted := strconv.Quote(target); quoted != `"`+target+`"` {
+		target = quoted
 	}
 
 	line := ch.Kind + " " + target
