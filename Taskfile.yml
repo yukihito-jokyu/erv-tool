@@ -47,11 +47,14 @@ tasks:
         msg: "VERSION must look like v1.2.3 or v1.2.3-rc.1: {{.VERSION}}"
     vars:
       OUT: '{{.OUT | default "dist"}}'
+      # アーカイブの中の時刻はコミットの時刻にそろえ、同じコミットと VERSION なら何度作っても同じバイト列にする
+      EPOCH:
+        sh: git log -1 --format=%ct 2>/dev/null || echo "${SOURCE_DATE_EPOCH:?no git commit and no SOURCE_DATE_EPOCH}"
     cmds:
       - rm -rf "{{.OUT}}" && mkdir -p "{{.OUT}}"
       - for: [darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64, windows/arm64]
         task: dist:target
-        vars: { TARGET: "{{.ITEM}}", OUT: "{{.OUT}}" }
+        vars: { TARGET: "{{.ITEM}}", OUT: "{{.OUT}}", EPOCH: "{{.EPOCH}}" }
       # チェックサムは裸のファイル名で書き、落とした先のフォルダで sha256sum -c できるようにする
       - cd "{{.OUT}}" && sha256sum erv_* > SHA256SUMS
 
@@ -69,8 +72,26 @@ tasks:
       CGO_ENABLED: "0"
     cmds:
       - go build -trimpath -ldflags "-s -w -X main.version={{.VERSION}}" -o "{{.OUT}}/{{.NAME}}/{{.EXE}}" ./cmd/erv
-      # 実行ビットは Release からの取得で落ちるので固めて配る。Nix の環境に zip は無いので、python の標準の zipfile で作る
+      # 実行ビットは Release からの取得で落ちるので固めて配る
       # 持ち主は 0/0 にして名前を入れない。作った人の uid が残ると、root で展開したときの持ち主がその uid になる
-      - >-
-        {{if eq .GOOS "windows"}}cd "{{.OUT}}/{{.NAME}}" && python3 -m zipfile -c "../{{.NAME}}.zip" "{{.EXE}}"{{else}}tar -czf "{{.OUT}}/{{.NAME}}.tar.gz" --owner=0 --group=0 --numeric-owner -C "{{.OUT}}/{{.NAME}}" "{{.EXE}}"{{end}}
+      # 時刻・並び・権限と gzip のヘッダを固定し、作った時刻や umask で中身が変わらないようにする
+      - cmd: >-
+          tar -cf "{{.OUT}}/{{.NAME}}.tar.gz" -I "gzip -n -9"
+          --sort=name --mtime=@{{.EPOCH}} --mode=0755
+          --owner=0 --group=0 --numeric-owner
+          -C "{{.OUT}}/{{.NAME}}" "{{.EXE}}"
+        if: '{{ne .GOOS "windows"}}'
+      # Nix の環境に zip は無いので、python の標準の zipfile で作る。zip の時刻は時差を持たないので UTC で書く
+      - cmd: |
+          python3 -I -c '
+          import sys, time, zipfile
+          src, arcname, dst, epoch = sys.argv[1:]
+          info = zipfile.ZipInfo(arcname, time.gmtime(int(epoch))[:6])
+          info.external_attr = 0o100755 << 16
+          info.create_system = 3
+          info.compress_type = zipfile.ZIP_DEFLATED
+          with open(src, "rb") as f, zipfile.ZipFile(dst, "w") as z:
+              z.writestr(info, f.read())
+          ' "{{.OUT}}/{{.NAME}}/{{.EXE}}" "{{.EXE}}" "{{.OUT}}/{{.NAME}}.zip" "{{.EPOCH}}"
+        if: '{{eq .GOOS "windows"}}'
       - rm -rf "{{.OUT}}/{{.NAME}}"
