@@ -129,7 +129,7 @@ const (
 // 次は goose と同じく誤り：-- +goose Up の無いファイル、Up の前の SQL、Up や Down が2つ、Up の前の Down、
 // StatementBegin の入れ子や閉じ忘れ、対の無い StatementEnd、「;」で終わらない文、知らない注釈、行頭に空白のある注釈。
 // 文ごとに、ファイルの中で文が始まる行（文の前のコメントと空白だけの行を飛ばした、最初の行）も返す。
-func gooseUpStatements(sql string) ([]string, []int, error) {
+func gooseUpStatements(sql string, _ domain.Dialect) ([]string, []int, error) {
 	if !utf8.ValidString(sql) {
 		return nil, nil, domain.ErrMigrationSQLNotUTF8
 	}

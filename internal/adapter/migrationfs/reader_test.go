@@ -23,7 +23,6 @@ func TestReaderReadWholeFileAsOneStatement(t *testing.T) {
 		reader *Reader
 		file   string
 	}{
-		{name: "Flyway", reader: NewFlywayReader(), file: "V1__a.sql"},
 		{name: "golang-migrate", reader: NewGolangMigrateReader(), file: "1_a.up.sql"},
 		{name: "Prisma", reader: NewPrismaReader(), file: "20240101000000_a/migration.sql"},
 	}
@@ -40,6 +39,55 @@ func TestReaderReadWholeFileAsOneStatement(t *testing.T) {
 
 			if got := ms.All()[0].Statements(); !slices.Equal(got, []string{sql}) {
 				t.Errorf("Statements() = %q, want [%q]", got, sql)
+			}
+		})
+	}
+}
+
+func TestFlywayReaderReadStatements(t *testing.T) {
+	t.Parallel()
+
+	const sql = "-- a を足す。\nCREATE TABLE a (id int);\n\nDROP INDEX CONCURRENTLY IF EXISTS a_id;\n" +
+		"CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$\nBEGIN\n  RETURN 1;\nEND;\n$$;\n"
+
+	tests := []struct {
+		name      string
+		dialect   domain.Dialect
+		want      []string
+		wantLines []int
+	}{
+		{
+			name:    "PostgreSQL では、Flyway と同じく文に分けて 1 つずつ流す",
+			dialect: domain.DialectPostgres,
+			want: []string{
+				"-- a を足す。\nCREATE TABLE a (id int);\n\n",
+				"DROP INDEX CONCURRENTLY IF EXISTS a_id;\n",
+				"CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$\nBEGIN\n  RETURN 1;\nEND;\n$$;\n",
+			},
+			wantLines: []int{1, 4, 5},
+		},
+		{
+			name:      "PostgreSQL でなければ、ファイル全体を 1 つにする",
+			dialect:   domain.DialectMySQL,
+			want:      []string{sql},
+			wantLines: []int{1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeFiles(t, map[string]string{"V1__a.sql": sql})
+
+			ms, err := NewFlywayReader().Read(t.Context(), source(dir, tt.dialect))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			m := ms.All()[0]
+			if got, lines := m.Statements(), m.StatementLines(); !slices.Equal(got, tt.want) ||
+				!slices.Equal(lines, tt.wantLines) {
+				t.Errorf("Statements() = %q at %v, want %q at %v", got, lines, tt.want, tt.wantLines)
 			}
 		})
 	}

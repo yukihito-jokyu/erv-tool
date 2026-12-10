@@ -77,19 +77,19 @@ type fileVersion struct {
 }
 
 // oneVersion は、ファイル全体を1つの版として読む versions を作る。版と名前はファイルの名前から取る。
-// descriptionSQL は中身から説明（先頭のコメント）を取る部分を返し、statements は中身から流す文と、
-// 文が始まるファイルの中の行を取る。
+// descriptionSQL は中身から説明（先頭のコメント）を取る部分を返し、statements は中身から、流す先の DB の種類 dialect に
+// 流す文と、文が始まるファイルの中の行を取る。
 func oneVersion(
 	descriptionSQL func(sql string) string,
-	statements func(sql string) ([]string, []int, error),
+	statements func(sql string, dialect domain.Dialect) ([]string, []int, error),
 ) func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error) {
-	return func(fn fileName, sql string, _ domain.Dialect) ([]fileVersion, error) {
+	return func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error) {
 		description, err := domain.MigrationDescriptionFromSQL(descriptionSQL(sql))
 		if err != nil {
 			return nil, err
 		}
 
-		stmts, lines, err := statements(sql)
+		stmts, lines, err := statements(sql, dialect)
 		if err != nil {
 			return nil, err
 		}
@@ -104,7 +104,7 @@ func wholeFile(sql string) string {
 	return sql
 }
 
-func wholeFileStatement(sql string) ([]string, []int, error) {
+func wholeFileStatement(sql string, _ domain.Dialect) ([]string, []int, error) {
 	return []string{sql}, nil, nil
 }
 

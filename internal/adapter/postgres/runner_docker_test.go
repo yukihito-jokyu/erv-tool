@@ -13,7 +13,7 @@ import (
 )
 
 // TestMigrationRunner は、作業用の DB に 1 つの版の文を流し、流した後のテーブルと誤りを確かめる。
-// 文の形は、ファイル全体を 1 つにする形式（Flyway・golang-migrate・Prisma）と、文ごとに分ける形式（goose・Liquibase）の両方。
+// 文の形は、ファイル全体を 1 つにする形式（golang-migrate・Prisma）と、文ごとに分ける形式（Flyway・goose・Liquibase）の両方。
 func TestMigrationRunner(t *testing.T) {
 	t.Parallel()
 
