@@ -150,6 +150,47 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 	}
 }
 
+// TestCatalogReaderReadsNonUTF8Databases は、UTF-8 でない DB の名前とコメントを、UTF-8 の文字列で読むことを確かめる。
+func TestCatalogReaderReadsNonUTF8Databases(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+	admin := connectT(t, server)
+
+	tests := []struct {
+		database, encoding, table, column, comment string
+	}{
+		{database: "euc_jp_db", encoding: "EUC_JP", table: "注文", column: "名前", comment: "注文の表"},
+		{database: "latin1_db", encoding: "LATIN1", table: "café", column: "crème", comment: "à la carte"},
+	}
+	for _, tt := range tests {
+		execSQL(t, admin, "CREATE DATABASE "+tt.database+" ENCODING '"+tt.encoding+
+			"' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0")
+
+		// テストの側は UTF-8 で送るので、DB の既定（DB の文字コード）から切り替えてから作る。
+		conn := connectT(t, server.WithDatabase(tt.database))
+		execSQL(t, conn, "SET client_encoding = 'UTF8'")
+		execSQL(t, conn, "CREATE TABLE \""+tt.table+"\" (\""+tt.column+"\" integer); "+
+			"COMMENT ON TABLE \""+tt.table+"\" IS '"+tt.comment+"'")
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.encoding, func(t *testing.T) {
+			t.Parallel()
+
+			s, err := NewCatalogReader().Read(t.Context(), server.WithDatabase(tt.database))
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+
+			tb := table(t, s, "public."+tt.table)
+			if c := tb.Columns(); tb.Comment() != tt.comment || len(c) != 1 || c[0].Name() != tt.column {
+				t.Errorf("table = %q %v, want %q %q", tb.Comment(), c, tt.comment, tt.column)
+			}
+		})
+	}
+}
+
 // readExampleSnapshots は、#6 の例を版の順に 1 本ずつ流し、流すたびに読んだスキーマを返す。
 // 流すのは #10 の範囲なので、ここではファイルを丸ごと 1 回の simple protocol で送る（$$ で囲んだ関数の本体もそのまま通る）。
 func readExampleSnapshots(t *testing.T) snapshots {

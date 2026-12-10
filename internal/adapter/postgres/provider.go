@@ -139,11 +139,16 @@ func dropStatement(name string) string {
 // 文の最中に ctx が切れたら、サーバーに文の取り消しを頼み、取り消したと返るのを cancelWait まで待ってから返す。
 // pgx の既定では、接続をすぐ切り、取り消しは裏で頼む。erv はその後すぐ終わるので取り消しが届かず、
 // サーバーが CREATE DATABASE を続けて、印の無い作業用の DB が残っていた。
+//
+// 文字コードは、接続先の問い合わせ（?client_encoding=）に依らず UTF-8 にする。既定は DB の文字コードなので、
+// EUC_JP や LATIN1 の DB では、名前やコメントが UTF-8 でないバイト列のまま返っていた。
 func connect(ctx context.Context, url domain.DatabaseURL) (*pgx.Conn, error) {
 	config, err := pgx.ParseConfig(url.Reveal())
 	if err != nil {
 		return nil, fmt.Errorf("postgres: connect to %s: %w", url, err)
 	}
+
+	config.RuntimeParams["client_encoding"] = "UTF8"
 
 	config.BuildContextWatcherHandler = func(pgConn *pgconn.PgConn) ctxwatch.Handler {
 		return &pgconn.CancelRequestContextWatcherHandler{Conn: pgConn, DeadlineDelay: cancelWait}
