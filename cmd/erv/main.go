@@ -60,6 +60,7 @@ func run() int {
 			Docker: docker.NewProvider("docker", config.Environ(), owner, process.Alive),
 			Server: postgres.NewWorkDatabaseProvider(),
 		},
+		postgres.NewCatalogReader(),
 		sitefs.NewWriter(),
 	)
 	code := cli.New(v, build, os.Stdout, os.Stderr).Run(ctx, os.Args[1:])
