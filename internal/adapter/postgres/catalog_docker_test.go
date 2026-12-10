@@ -48,6 +48,8 @@ CREATE FUNCTION add(a bigint) RETURNS bigint LANGUAGE sql AS 'SELECT a';
 CREATE TABLE ext_owned (id integer PRIMARY KEY);
 ALTER EXTENSION citext ADD TABLE ext_owned;
 CREATE TABLE ext_refs (id integer PRIMARY KEY, ext_id integer REFERENCES ext_owned (id));
+CREATE TABLE pairs (x integer, y integer, PRIMARY KEY (x, y));
+CREATE TABLE pair_refs (a integer, CONSTRAINT fk_pair_refs_a_a FOREIGN KEY (a, a) REFERENCES pairs (x, y));
 `
 
 // schemaCounts は、1 つの版のスキーマの数の要約。
@@ -122,6 +124,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "生成列の式は既定値にしない", check: checkFixtureGenerated},
 		{name: "式の索引の列を式で読み、排他制約は索引として読む", check: checkFixtureExpressionIndex},
 		{name: "拡張が入れた表と、それを指す外部キーを含めない", check: checkFixtureExtensionTable},
+		{name: "外部キーの側で同じ列を 2 度使う外部キーを読む", check: checkFixtureRepeatedForeignKeyColumn},
 		{name: "ビューを定義とコメント付きで読む", check: checkFixtureView},
 		{name: "マテリアライズドビューを索引付きで読む", check: checkFixtureMaterializedView},
 	}
@@ -423,7 +426,8 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 	t.Helper()
 
 	want := []string{
-		"public.event_refs", "public.events", "public.events_2026", "public.ext_refs", "public.shop_counts",
+		"public.event_refs", "public.events", "public.events_2026", "public.ext_refs", "public.pair_refs",
+		"public.pairs", "public.shop_counts",
 		"sales.regions", "sales.shop_names", "sales.shops",
 	}
 	if got := tableNames(s); !slices.Equal(got, want) {
@@ -527,6 +531,15 @@ func checkFixtureExtensionTable(t *testing.T, s domain.Schema) {
 		if c.Kind() == domain.ConstraintKindForeignKey {
 			t.Errorf("foreign key %s to a table out of the schema is read", c.Name())
 		}
+	}
+}
+
+func checkFixtureRepeatedForeignKeyColumn(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	fk := constraint(t, s, "public.pair_refs", "fk_pair_refs_a_a")
+	if !slices.Equal(fk.Columns(), []string{"a", "a"}) || !slices.Equal(fk.ReferencedColumns(), []string{"x", "y"}) {
+		t.Errorf("fk = %v -> %v", fk.Columns(), fk.ReferencedColumns())
 	}
 }
 

@@ -620,11 +620,15 @@ func validateConstraintKeys(p ConstraintParams) error {
 		return fmt.Errorf("%w: %q", ErrSchemaConstraintKindInvalid, p.Kind)
 	}
 
-	if err := noDuplicate(p.Columns, func(s string) string { return s }); err != nil {
-		return fmt.Errorf("column %w", err)
+	isForeignKey := p.Kind == ConstraintKindForeignKey
+
+	// 外部キーの側は、FOREIGN KEY (a, a) REFERENCES p (x, y) のように同じ列を 2 度使える。
+	if !isForeignKey {
+		if err := noDuplicate(p.Columns, func(s string) string { return s }); err != nil {
+			return fmt.Errorf("column %w", err)
+		}
 	}
 
-	isForeignKey := p.Kind == ConstraintKindForeignKey
 	hasReference := p.ReferencedNamespace != "" || p.ReferencedTable != "" || len(p.ReferencedColumns) > 0
 
 	if isForeignKey && len(p.ReferencedColumns) != len(p.Columns) {

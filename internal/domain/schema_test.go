@@ -330,6 +330,14 @@ func TestNewSchemaAccepts(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "外部キーの側の列が重なる（FOREIGN KEY (a, a)）",
+			modify: func(p *domain.SchemaParams) {
+				fk := &p.Tables[0].Constraints[1]
+				fk.Columns = []string{"customer_id", "customer_id"}
+				fk.ReferencedColumns = []string{"id", "created_at"}
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
