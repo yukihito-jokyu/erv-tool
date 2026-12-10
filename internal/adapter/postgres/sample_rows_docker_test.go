@@ -186,6 +186,16 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 			want:    []string{"(0)"},
 		},
 		{
+			name:  "63 バイトを超えるスキーマの名前は、切り詰めた名前のスキーマに入れずに断る",
+			setup: "CREATE SCHEMA " + ident(bytes63) + "; CREATE TABLE " + ident(bytes63, "t") + " (id int)",
+			tables: []domain.SampleTableParams{{
+				Namespace: bytes66, Name: "t", Rows: [][]domain.SampleCellParams{cells("id", "5")},
+			}},
+			wantErr: ErrSampleNameTooLong,
+			check:   "SELECT count(*) FROM " + ident(bytes63, "t"),
+			want:    []string{"(0)"},
+		},
+		{
 			name:  "63 バイトを超える列の名前は、切り詰めた名前の列に入れずに断る",
 			setup: "CREATE TABLE t (id int, " + ident(bytes63) + " int)",
 			tables: []domain.SampleTableParams{{
