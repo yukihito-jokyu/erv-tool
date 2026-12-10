@@ -306,6 +306,25 @@ func TestSnapshotsDiffs(t *testing.T) {
 			},
 		},
 		{
+			name:   "拡張のスキーマの変更（SET SCHEMA）と、版とスキーマを両方変えたもの",
+			format: domain.MigrationFormatFlyway,
+			schemas: []domain.SchemaParams{
+				{Extensions: []domain.ExtensionParams{
+					{Name: "citext", Version: "1.6", Namespace: "public"},
+					{Name: "pgcrypto", Version: "1.3", Namespace: "public"},
+				}},
+				{Extensions: []domain.ExtensionParams{
+					{Name: "citext", Version: "1.6", Namespace: "ext"},
+					{Name: "pgcrypto", Version: "1.4", Namespace: "ext"},
+				}},
+			},
+			want: [][]string{nil, {
+				`extension_schema_changed citext "public" -> "ext"`,
+				`extension_changed pgcrypto "1.3" -> "1.4"`,
+				`extension_schema_changed pgcrypto "public" -> "ext"`,
+			}},
+		},
+		{
 			name:   "トリガー・関数・拡張の追加と削除",
 			format: domain.MigrationFormatFlyway,
 			schemas: func() []domain.SchemaParams {

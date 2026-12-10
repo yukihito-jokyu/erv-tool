@@ -74,6 +74,8 @@ const (
 	ChangeExtensionDropped ChangeKind = "extension_dropped"
 	// ChangeExtensionChanged は、拡張の版の変更。前後は版。
 	ChangeExtensionChanged ChangeKind = "extension_changed"
+	// ChangeExtensionSchemaChanged は、拡張を入れたスキーマの変更（ALTER EXTENSION … SET SCHEMA）。前後はスキーマ。
+	ChangeExtensionSchemaChanged ChangeKind = "extension_schema_changed"
 )
 
 const (
@@ -570,11 +572,24 @@ func diffFunctions(before, after []Function) []Change {
 	}.diff(before, after)
 }
 
-// diffExtensions は、拡張の追加・削除と版の変更を返す。
+// diffExtensions は、拡張の追加・削除と、版とスキーマの変更を返す。版とスキーマが両方変われば、変更を 2 つにする。
 func diffExtensions(before, after []Extension) []Change {
-	return named(TableName{}, Extension.Name, Extension.Version, changeKinds{
+	tr := named(TableName{}, Extension.Name, Extension.Version, changeKinds{
 		added: ChangeExtensionAdded, dropped: ChangeExtensionDropped, changed: ChangeExtensionChanged,
-	}, nil).diff(before, after)
+	}, nil)
+	versionChanged := tr.changed
+	tr.changed = func(b, a Extension) []Change {
+		changes := versionChanged(b, a)
+		if b.namespace != a.namespace {
+			changes = append(changes, Change{
+				kind: ChangeExtensionSchemaChanged, name: a.name, before: b.namespace, after: a.namespace,
+			})
+		}
+
+		return changes
+	}
+
+	return tr.diff(before, after)
 }
 
 // signature は「<スキーマ>.<名前>(<引数の型>)」を返す。同じ名前で引数の違う関数を見分ける。

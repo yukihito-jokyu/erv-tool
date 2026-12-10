@@ -154,6 +154,10 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 				"ALTER TABLE child_t NO INHERIT base_t;\n",
 			"V5__inherit.sql": "ALTER TABLE child_t INHERIT base_t;\n",
 		},
+		"extension": {
+			"V1__init.sql":       "CREATE EXTENSION citext;\nCREATE SCHEMA ext;\n",
+			"V2__set_schema.sql": "ALTER EXTENSION citext SET SCHEMA ext;\n",
+		},
 	}
 
 	bin := buildErv(t)
@@ -222,6 +226,9 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 		}},
 		{migrations: "parents", version: "5", want: []string{
 			`inheritance_added public.child_t: "" -> "public.base_t"`,
+		}},
+		{migrations: "extension", version: "2", want: []string{
+			`extension_schema_changed citext: "public" -> "ext"`,
 		}},
 	}
 	for _, tt := range tests {
