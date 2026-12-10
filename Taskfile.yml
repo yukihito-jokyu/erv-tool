@@ -36,3 +36,36 @@ tasks:
   check:
     desc: 検証一式（完了前に必須）
     deps: [fmt:check, lint, test]
+
+  dist:
+    desc: 配るバイナリを OS と CPU の組ごとに作って固め、チェックサムを付ける（task dist VERSION=v1.2.3）
+    requires:
+      vars: [VERSION]
+    vars:
+      OUT: '{{.OUT | default "dist"}}'
+    cmds:
+      - rm -rf "{{.OUT}}" && mkdir -p "{{.OUT}}"
+      - for: [darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64, windows/arm64]
+        task: dist:target
+        vars: { TARGET: "{{.ITEM}}", OUT: "{{.OUT}}" }
+      # チェックサムは裸のファイル名で書き、落とした先のフォルダで sha256sum -c できるようにする
+      - cd "{{.OUT}}" && sha256sum erv_* > SHA256SUMS
+
+  dist:target:
+    internal: true
+    vars:
+      GOOS: '{{splitList "/" .TARGET | first}}'
+      GOARCH: '{{splitList "/" .TARGET | last}}'
+      NAME: "erv_{{.VERSION}}_{{.GOOS}}_{{.GOARCH}}"
+      EXE: '{{if eq .GOOS "windows"}}erv.exe{{else}}erv{{end}}'
+    env:
+      GOOS: "{{.GOOS}}"
+      GOARCH: "{{.GOARCH}}"
+      # cc がある Linux でも cgo を使わず、どこでも動く静的なバイナリにする
+      CGO_ENABLED: "0"
+    cmds:
+      - go build -trimpath -ldflags "-s -w -X main.version={{.VERSION}}" -o "{{.OUT}}/{{.NAME}}/{{.EXE}}" ./cmd/erv
+      # 実行ビットは Release からの取得で落ちるので固めて配る。zip は Nix の環境の python の標準の zipfile で作る
+      - >-
+        {{if eq .GOOS "windows"}}cd "{{.OUT}}/{{.NAME}}" && python3 -m zipfile -c "../{{.NAME}}.zip" "{{.EXE}}"{{else}}tar -czf "{{.OUT}}/{{.NAME}}.tar.gz" -C "{{.OUT}}/{{.NAME}}" "{{.EXE}}"{{end}}
+      - rm -rf "{{.OUT}}/{{.NAME}}"
