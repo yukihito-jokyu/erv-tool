@@ -435,7 +435,8 @@ func skipMySQLBlockComment(sql string, start int) int {
 }
 
 // startsMySQLDashComment は、MySQL の -- の後ろが rest のとき、-- がコメントの始まりかを返す。
-// MySQL 8.4 で確かめた、コメントになる -- の後ろは、文の終わり・空白と制御文字（0x01〜0x20 と 0x7F）・NBSP（U+00A0）。
+// MySQL 8.4 の utf8mb4 の接続で確かめた、コメントになる -- の後ろは、文の終わり・空白と制御文字（0x01〜0x20 と 0x7F）。
+// 後ろが NBSP（U+00A0）でコメントになるのは latin1 の接続だけなので、NBSP はコメントの始まりにしない。
 func startsMySQLDashComment(rest string) bool {
-	return rest == "" || rest[0] <= ' ' || rest[0] == 0x7f || strings.HasPrefix(rest, "\u00a0")
+	return rest == "" || rest[0] <= ' ' || rest[0] == 0x7f
 }

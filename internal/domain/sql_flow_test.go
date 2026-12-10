@@ -216,7 +216,12 @@ func TestNewBuildSettingSQLFlowsPlaceholders(t *testing.T) {
 		{name: "mysql の /*/*/ は入れ子にしない", dialect: "mysql", sql: "SELECT 1 /*/*/ , ?", want: 1},
 		{name: "mysql の /*/ は閉じではない", dialect: "mysql", sql: "SELECT 1 /*/ ? */ , ?", want: 1},
 		{name: "mysql の -- の後の制御文字", dialect: "mysql", sql: "SELECT 1 --\x01 ?\n, ? --\x7f ?\n, ?", want: 2},
-		{name: "mysql の -- の後の NBSP", dialect: "mysql", sql: "SELECT 1 --  ?\n, ?", want: 1},
+		{
+			name:    "mysql の -- の後の NBSP はコメントの始まりにしない（utf8mb4 の接続）",
+			dialect: "mysql",
+			sql:     "SELECT 1 --\u00a0?\n, ?",
+			want:    2,
+		},
 		{name: "mysql の -- の後が記号ならコメントではない", dialect: "mysql", sql: "SELECT 5 --?", want: 1},
 		{name: "mysql の実行コメントの中は数える", dialect: "mysql", sql: "SELECT 1 /*! , ? */", want: 1},
 		{
