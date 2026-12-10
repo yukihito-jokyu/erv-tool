@@ -72,6 +72,10 @@ type MigrationSession struct {
 	// sql に複数の文があれば、DB が 1 つのトランザクションとして流す（PostgreSQL の simple query）。
 	// line は、sql が始まるファイルの中の行。DB が誤りの場所を返したら、誤りにファイルの中の行を「line <行>: 」の形で付ける。
 	Exec func(ctx context.Context, sql string, line int) error
+	// DataChanges は、Exec で流した文が変えた行（文ごとに DB が返す行数と、文の対象のテーブル）のうち、取り消していない
+	// もの（ROLLBACK・ROLLBACK TO の文や、Transaction の取り消しで取り消した文の分を除いたもの）を、流した順に返す。
+	// 行を変えない文の分は無い。DB に問い合わせないので、Close の後でも呼べる。
+	DataChanges func() []domain.DataChange
 	// Transaction は、トランザクションを始めて run を呼び、run が誤りを返さなければ確定する。誤りを返せば取り消す。
 	// run の中の文が、囲んだために断られたら（PostgreSQL の CREATE INDEX CONCURRENTLY、前の版の enum に足した値の使用、
 	// COMMIT を中に持つ手続きの CALL など）、

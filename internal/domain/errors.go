@@ -74,6 +74,10 @@ var (
 	ErrSnapshotVersionRequired = errors.New("snapshot: version is required")
 	// ErrSnapshotVersionOrder は、スナップショットが版の順に並んでいないか、同じ版が2つ以上あることを表す。
 	ErrSnapshotVersionOrder = errors.New("snapshot: versions must be in ascending order without duplicates")
+	// ErrDataChangeKindInvalid は、データの変わり方の種類が insert・update・delete・unknown のどれでもないことを表す。
+	ErrDataChangeKindInvalid = errors.New("data change: kind must be insert, update, delete or unknown")
+	// ErrDataChangeRowsOutOfRange は、変えた行の数が 0 から MaxDataChangeRows の外にあることを表す。
+	ErrDataChangeRowsOutOfRange = errors.New("data change: rows must be between 0 and 2^53-1")
 	// ErrSampleTablesTooMany は、仮の行を入れるテーブルが MaxSampleTables より多いことを表す。
 	ErrSampleTablesTooMany = errors.New("sample rows: too many tables (max 100)")
 	// ErrSampleTableDuplicate は、同じテーブルを 2 回書いたことを表す。

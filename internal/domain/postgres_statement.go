@@ -1,6 +1,9 @@
 package domain
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // PostgresStatement は、SQL を PostgreSQL の文に分けた 1 つ。
 type PostgresStatement struct {
@@ -10,6 +13,8 @@ type PostgresStatement struct {
 	copyLine int
 	// controlsTx は、文がトランザクションを開け閉めすること。
 	controlsTx bool
+	// empty は、文に「;」のほかの字句が無いこと。
+	empty bool
 }
 
 // SQL は文を返す。分ける前の SQL の一部を、そのまま切り出したもの。
@@ -35,6 +40,331 @@ func (s PostgresStatement) CopyFromStdinLine() int {
 // SAVEPOINT・RELEASE も入らない。
 func (s PostgresStatement) ControlsTransaction() bool {
 	return s.controlsTx
+}
+
+// Empty は、文に「;」のほかの字句が無い（空白とコメントだけの）かを返す。
+// PostgreSQL は、1 つの問い合わせの中の空の文には結果を返さない（問い合わせ全体が空なら、空の結果を 1 つ返す）。
+func (s PostgresStatement) Empty() bool {
+	return s.empty
+}
+
+// Verb は、文の最初の字句が語なら、その語を大文字で返す。語でなければ空。
+func (s PostgresStatement) Verb() string {
+	toks := lexPostgresN(s.sql, 1)
+	if len(toks) == 0 {
+		return ""
+	}
+
+	return toks[0].word
+}
+
+// CopiesIn は、文が行を足す COPY（COPY … FROM）かを返す。COPY … TO と COPY (問い合わせ) TO は偽。
+// テーブルの名前に引用符の無い FROM・TO は書けないので、括弧の外の最初の FROM か TO で見分ける。
+func (s PostgresStatement) CopiesIn() bool {
+	toks := lexPostgres(s.sql)
+	if len(toks) == 0 || toks[0].word != wordCopy {
+		return false
+	}
+
+	depth := 0
+
+	for _, t := range toks[1:] {
+		switch {
+		case t.kind == sqlTokenOpen:
+			depth++
+		case t.kind == sqlTokenClose:
+			depth--
+		case depth == 0 && (t.word == clauseFrom || t.word == "TO"):
+			return t.word == clauseFrom
+		}
+	}
+
+	return false
+}
+
+// UpdatesOnConflict は、文が、ぶつかった行を直す INSERT（括弧の外に ON CONFLICT … DO UPDATE を持つ）かを返す。
+// PostgreSQL は、足した行と直した行を合わせた数を INSERT 0 n で返すので、足したか直したかを区別できない。
+func (s PostgresStatement) UpdatesOnConflict() bool {
+	toks := lexPostgres(s.sql)
+	if len(toks) == 0 || (toks[0].word != wordInsert && toks[0].word != wordWith) {
+		return false
+	}
+
+	depth, conflict := 0, false
+
+	for i, t := range toks {
+		switch {
+		case t.kind == sqlTokenOpen:
+			depth++
+		case t.kind == sqlTokenClose:
+			depth--
+		case depth != 0 || i == 0:
+		case t.word == "CONFLICT" && toks[i-1].word == "ON":
+			conflict = true
+		case conflict && t.word == wordUpdate && toks[i-1].word == "DO":
+			return true
+		}
+	}
+
+	return false
+}
+
+// rowChangeVerbs は、行を変える文の最初の語。
+var rowChangeVerbs = []string{wordInsert, wordUpdate, wordDelete, wordMerge}
+
+// NestsRowChange は、文が、括弧の中に行を変える文（データを変える CTE の WITH x AS (UPDATE …) や、
+// COPY (DELETE … RETURNING …) TO）を持つかを返す。「(」のすぐ後ろが、文の始まりとして読める
+// INSERT INTO・DELETE FROM・MERGE INTO・UPDATE <テーブル> SET なら真。INSERT INTO t (update, delete) や
+// SELECT (update) の、列の名前の update などは見ない。その文が変えた行は、外の文のコマンドタグに出ない。
+func (s PostgresStatement) NestsRowChange() bool {
+	toks := lexPostgres(s.sql)
+
+	for i := 1; i+1 < len(toks); i++ {
+		if toks[i-1].kind == sqlTokenOpen && startsRowChange(s.sql, toks, i) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// AnalyzesRowChange は、文が、行を変える文を流して計画を見る EXPLAIN ANALYZE かを返す。
+// 見るのは、EXPLAIN [ANALYZE] [VERBOSE] <文> と EXPLAIN (<オプション>, …) <文> の形。
+// ANALYZE（英国式の綴りも）に false・off・0 を付けたものは流さないので偽。<文> が INSERT・UPDATE・DELETE・MERGE・EXECUTE で
+// 始まるか、括弧の中に行を変える文を持てば（NestsRowChange）真。EXPLAIN のタグには、変えた行の数が出ない。
+func (s PostgresStatement) AnalyzesRowChange() bool {
+	toks := lexPostgres(s.sql)
+	if len(toks) < 2 || toks[0].word != "EXPLAIN" {
+		return false
+	}
+
+	analyze, i := explainOptions(toks)
+	if !analyze || i >= len(toks) {
+		return false
+	}
+
+	return slices.Contains(rowChangeVerbs, toks[i].word) || toks[i].word == "EXECUTE" || s.NestsRowChange()
+}
+
+// PostgresTransactionStep は、文がトランザクションをどう進めるか。
+type PostgresTransactionStep int
+
+const (
+	// PostgresTxNone は、トランザクションを進めない文。
+	PostgresTxNone PostgresTransactionStep = iota
+	// PostgresTxBegin は、BEGIN・START TRANSACTION。
+	PostgresTxBegin
+	// PostgresTxCommit は、COMMIT・END・PREPARE TRANSACTION。
+	PostgresTxCommit
+	// PostgresTxRollback は、ROLLBACK・ABORT。
+	PostgresTxRollback
+	// PostgresTxSavepoint は、SAVEPOINT <名前>。
+	PostgresTxSavepoint
+	// PostgresTxRelease は、RELEASE [SAVEPOINT] <名前>。
+	PostgresTxRelease
+	// PostgresTxRollbackTo は、ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] <名前>。
+	PostgresTxRollbackTo
+)
+
+// TransactionStep は、文がトランザクションをどう進めるかと、セーブポイントの文ならその名前を返す。
+// 名前は、PostgreSQL が比べるときの形（引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）にする。
+// COMMIT PREPARED・ROLLBACK PREPARED は、ほかのトランザクションを閉じる文なので PostgresTxNone。
+func (s PostgresStatement) TransactionStep() (PostgresTransactionStep, string) {
+	toks := lexPostgresN(s.sql, maxTransactionTokens)
+	if len(toks) == 0 {
+		return PostgresTxNone, ""
+	}
+
+	rest := toks[1:]
+	word := func(i int) string {
+		if i < len(rest) {
+			return rest[i].word
+		}
+
+		return ""
+	}
+
+	switch toks[0].word {
+	case "BEGIN", "START":
+		return PostgresTxBegin, ""
+	case "END":
+		return PostgresTxCommit, ""
+	case "COMMIT", "ABORT":
+		if word(0) == "PREPARED" {
+			return PostgresTxNone, ""
+		}
+
+		if toks[0].word == "ABORT" {
+			return PostgresTxRollback, ""
+		}
+
+		return PostgresTxCommit, ""
+
+	case "PREPARE":
+		if word(0) == "TRANSACTION" {
+			return PostgresTxCommit, ""
+		}
+
+	case wordSavepoint:
+		return PostgresTxSavepoint, savepointName(s.sql, rest)
+	case "RELEASE":
+		if word(0) == wordSavepoint {
+			rest = rest[1:]
+		}
+
+		return PostgresTxRelease, savepointName(s.sql, rest)
+
+	case "ROLLBACK":
+		return rollbackStep(s.sql, rest)
+	}
+
+	return PostgresTxNone, ""
+}
+
+// PostgresNameChange は、文が、テーブルの名前の引き方をどう変えうるか。
+type PostgresNameChange struct {
+	// All は、どの名前の引き方も変えうること（search_path を変える SET、スキーマを作る・消す文、DO など）。
+	All bool
+	// Names は、作るか、消すか、名前やスキーマを変える、pg_class に入るもの（テーブル・ビュー・インデックス・シーケンス・型）
+	// の名前。スキーマを除いた最後の部分を、PostgreSQL が引くときの形（TargetName と同じ形）にしたもの。
+	Names []string
+}
+
+// allNamesVerbs は、どの名前の引き方も変えうる文の最初の語。DO・CALL は、中で何をするかが分からない。
+var allNamesVerbs = []string{wordSet, "RESET", "DISCARD", "IMPORT", "DO", "CALL"}
+
+// relationKinds は、CREATE・DROP・ALTER の後ろの、pg_class に入るものの種類の語。
+var relationKinds = []string{wordTable, "VIEW", "INDEX", "SEQUENCE", "TYPE"}
+
+// allNamesKinds は、CREATE・DROP・ALTER の後ろの、どのテーブルを作るか消すかが名前から分からないものの種類の語。
+var allNamesKinds = []string{"SCHEMA", "EXTENSION", "OWNED"}
+
+// objectModifiers は、CREATE・DROP・ALTER と、ものの種類の語の間に書ける語。
+var objectModifiers = []string{
+	"OR",
+	"REPLACE",
+	"TEMP",
+	"TEMPORARY",
+	"UNLOGGED",
+	"GLOBAL",
+	"LOCAL",
+	"RECURSIVE",
+	"MATERIALIZED",
+	"FOREIGN",
+	"UNIQUE",
+}
+
+// namePrefixes は、ものの種類の語と、ものの名前の間に書ける語。
+var namePrefixes = []string{"IF", "NOT", "EXISTS", "CONCURRENTLY", wordOnly}
+
+// NameChange は、文が、テーブルの名前の引き方をどう変えうるかを返す。
+// 1 つの問い合わせの後ろにこういう文があると、流した後に引いた前の文のテーブルは、流したときのものと違うかもしれない。
+// 最初の語が allNamesVerbs のどれかか、set_config を呼ぶか、スキーマ・拡張を作る・消す・変える文は、All を真にする。
+// pg_class に入るものを作る・消す文と、その名前かスキーマを変える ALTER（RENAME TO・SET SCHEMA）は、Names にその名前を入れる。
+// 名前が読めなければ All を真にする。
+func (s PostgresStatement) NameChange() PostgresNameChange {
+	toks := lexPostgres(s.sql)
+	if len(toks) == 0 {
+		return PostgresNameChange{}
+	}
+
+	verb := toks[0].word
+	if slices.Contains(allNamesVerbs, verb) || callsSetConfig(toks) {
+		return PostgresNameChange{All: true}
+	}
+
+	if verb != "CREATE" && verb != "DROP" && verb != wordAlter {
+		return PostgresNameChange{}
+	}
+
+	return relationChange(s.sql, toks)
+}
+
+// TargetName は、Target のテーブルの名前の最後の部分（スキーマを除いたもの）を、PostgreSQL が引くときの形
+// （引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）で返す。読めなければ空。
+func (s PostgresStatement) TargetName() string {
+	target := s.Target()
+	if target == "" {
+		return ""
+	}
+
+	toks := lexPostgres(target)
+
+	return relationName(target, toks[len(toks)-1])
+}
+
+// SetsLocal は、文が、トランザクションの終わりまでだけ効く設定を変えうる（SET LOCAL か set_config を呼ぶ）かを返す。
+// トランザクションが終わると設定が戻るので、その前に流した文のテーブルを、終わった後に引くと違うかもしれない。
+func (s PostgresStatement) SetsLocal() bool {
+	toks := lexPostgres(s.sql)
+
+	return (len(toks) > 1 && toks[0].word == wordSet && toks[1].word == "LOCAL") || callsSetConfig(toks)
+}
+
+// maxTargetTokens は、Target が読む、文の先頭の字句の数の上限。
+// COPY の列の並び（テーブルの列は 1600 まで。名前と「,」で 3200 字句）の後ろの FROM まで読める数にする。
+const maxTargetTokens = 3300
+
+const (
+	wordInto      = "INTO"
+	wordCopy      = "COPY"
+	wordWith      = "WITH"
+	wordSet       = "SET"
+	wordAlter     = "ALTER"
+	wordTable     = "TABLE"
+	wordSavepoint = "SAVEPOINT"
+	// maxTransactionTokens は、TransactionStep が読む、文の先頭の字句の数。ROLLBACK WORK TO SAVEPOINT <名前> の 5 つ。
+	maxTransactionTokens = 5
+	wordInsert           = "INSERT"
+	wordUpdate           = "UPDATE"
+	wordDelete           = "DELETE"
+	wordMerge            = "MERGE"
+	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
+	wordOnly = "ONLY"
+)
+
+// targetLeads は、行を変える文の最初の語ごとに、対象のテーブルの前に来る語の並び。
+// 各段は、その位置に来てよい語で、空の語があれば、その段を飛ばしてよい。
+var targetLeads = map[string][][]string{
+	wordInsert: {{wordInto}},
+	wordUpdate: {{wordOnly, ""}},
+	wordDelete: {{"FROM"}, {wordOnly, ""}},
+	wordMerge:  {{wordInto}, {wordOnly, ""}},
+	"TRUNCATE": {{wordTable, ""}, {wordOnly, ""}},
+	wordCopy:   {},
+}
+
+// Target は、行を変える文の対象のテーブルを、文に書いたまま（引用符・スキーマを含めて）返す。読めなければ空。
+// 読むのは次の形だけで、WITH で始まる文などは読まない。
+//
+//	INSERT INTO <テーブル>
+//	UPDATE [ONLY] <テーブル>
+//	DELETE FROM [ONLY] <テーブル>
+//	MERGE INTO [ONLY] <テーブル>
+//	TRUNCATE [TABLE] [ONLY] <テーブル>   （テーブルが 1 つのときだけ）
+//	COPY <テーブル> [(<列>, …)] FROM
+func (s PostgresStatement) Target() string {
+	toks := lexPostgresN(s.sql, maxTargetTokens)
+	if len(toks) == 0 {
+		return ""
+	}
+
+	lead, ok := targetLeads[toks[0].word]
+	if !ok {
+		return ""
+	}
+
+	i, ok := skipLead(toks, lead)
+	if !ok {
+		return ""
+	}
+
+	next := qualifiedName(toks, i)
+	if next == i || !targetEnds(s.sql, toks, next) {
+		return ""
+	}
+
+	return s.sql[toks[i].start:toks[next-1].end]
 }
 
 // SplitPostgresSQL は、sql を PostgreSQL の文に分ける。文は「;」で終わる。
@@ -82,62 +412,40 @@ type postgresSplitter struct {
 	head []string
 }
 
-// next は、sql[i] から始まる字句を 1 つ読み、その後ろの位置を返す。
+// next は、sql[i] から始まる字句を 1 つ読み（lexPostgresOne）、その後ろの位置を返す。
 func (sp *postgresSplitter) next(i int) int {
-	sql := sp.sql
-
-	switch c := sql[i]; {
-	case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
-		return i + 1
-	case strings.HasPrefix(sql[i:], "--"):
-		return skipLine(sql, i, "\n\r")
-	case strings.HasPrefix(sql[i:], "/*"):
-		return skipPostgresBlockComment(sql, i)
+	tok, end := lexPostgresOne(sp.sql, i)
+	if tok.end == tok.start {
+		return end
 	}
 
 	sp.begin(i)
 
-	switch c := sql[i]; {
-	case c == '\'':
-		return sp.token(skipPostgresString(sql, i, false))
-	case (c == 'e' || c == 'E') && i+1 < len(sql) && sql[i+1] == '\'':
-		return sp.token(skipPostgresString(sql, i+1, true))
-	case c == '"':
-		return sp.token(skipQuoted(sql, i, '"', false))
-	case c == '$':
-		end, _ := scanDollar(sql, i)
-
-		return sp.token(end)
-
-	case isIdentByte(c):
-		end := i
-		for end < len(sql) && (isIdentByte(sql[end]) || sql[end] == '$') {
-			end++
-		}
-
-		sp.word(i, sql[i:end])
+	switch {
+	case tok.kind == sqlTokenWord:
+		sp.word(i, tok.word)
 
 		return end
 
-	case c == '(':
+	case tok.kind == sqlTokenOpen:
 		sp.depth++
-	case c == ')':
+	case tok.kind == sqlTokenClose:
 		sp.depth = max(sp.depth-1, 0)
-	case c == ';' && sp.atomic:
-		end := sp.token(i + 1)
+	case tok.kind == sqlTokenSemicolon && sp.atomic:
+		end = sp.token(end)
 		sp.bodyStart = true
 
 		return end
 
-	case c == ';' && sp.depth == 0:
+	case tok.kind == sqlTokenSemicolon && sp.depth == 0:
 		sp.ended = true
 
 		if sp.fromStdin {
-			return sp.token(copyDataEnd(sql, i+1))
+			return sp.token(copyDataEnd(sp.sql, end))
 		}
 	}
 
-	return sp.token(i + 1)
+	return sp.token(end)
 }
 
 // begin は、i から字句が始まる前に呼ぶ。前の文が「;」で終わっていれば、i の前までを前の文として切り出す。
@@ -164,6 +472,7 @@ func (sp *postgresSplitter) emit(end int) {
 
 	sp.stmts = append(sp.stmts, PostgresStatement{
 		sql: text, line: sp.line, copyLine: copyLine, controlsTx: controlsTransaction(sp.head),
+		empty: sp.tokens == 0 || (sp.tokens == 1 && sp.ended),
 	})
 	sp.line += countLineBreaks(text)
 	sp.start = end
@@ -327,4 +636,311 @@ func lineEnd(sql string, i int) int {
 	}
 
 	return len(sql)
+}
+
+// skipLead は、toks の最初の語の後ろから、lead の段の順に語を読み、読んだ後ろの位置を返す。
+// 飛ばせない段の語が無ければ ok は偽。
+func skipLead(toks []sqlToken, lead [][]string) (int, bool) {
+	i := 1
+
+	for _, words := range lead {
+		switch {
+		case i < len(toks) && toks[i].kind == sqlTokenWord && slices.Contains(words, toks[i].word):
+			i++
+		case !slices.Contains(words, ""):
+			return i, false
+		}
+	}
+
+	return i, true
+}
+
+// targetEnds は、テーブルの名前の後ろ toks[next] からが、対象を 1 つに決める形かを返す。
+// TRUNCATE はテーブルが 1 つのとき（名前の後ろの子のテーブルを含める「*」は飛ばす）、
+// COPY は列の並びの後ろが FROM のとき（行を足すとき）だけ真。sql は toks を読んだ文。
+func targetEnds(sql string, toks []sqlToken, next int) bool {
+	switch toks[0].word {
+	case "TRUNCATE":
+		if next < len(toks) && sql[toks[next].start:toks[next].end] == "*" {
+			next++
+		}
+
+		return next >= len(toks) || toks[next].kind != sqlTokenComma
+
+	case "COPY":
+		if next < len(toks) && toks[next].kind == sqlTokenOpen {
+			next = skipParens(toks, next)
+		}
+
+		return next < len(toks) && toks[next].word == "FROM"
+	}
+
+	return true
+}
+
+// qualifiedName は、toks[i] から「名前 [. 名前]…」を読み、読んだ後ろの位置を返す。
+// 読めなければ（「.」の後ろが名前でないときも）i を返す。
+func qualifiedName(toks []sqlToken, i int) int {
+	for j := i; j < len(toks) && isNameToken(toks[j]); j += 2 {
+		if j+1 >= len(toks) || toks[j+1].kind != sqlTokenDot {
+			return j + 1
+		}
+	}
+
+	return i
+}
+
+// isNameToken は、tok が名前（引用符で囲んだものを含む）かを返す。
+func isNameToken(tok sqlToken) bool {
+	return tok.kind == sqlTokenWord || tok.kind == sqlTokenQuoted
+}
+
+// skipParens は、toks[i] の「(」から、対になる「)」の後ろの位置を返す。閉じていなければ len(toks) を返す。
+func skipParens(toks []sqlToken, i int) int {
+	depth := 0
+
+	for ; i < len(toks); i++ {
+		switch toks[i].kind {
+		case sqlTokenOpen:
+			depth++
+		case sqlTokenClose:
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+
+		default:
+		}
+	}
+
+	return len(toks)
+}
+
+// explainOptions は、EXPLAIN で始まる toks のオプションを読み、ANALYZE を付けたかと、計画を見る文が始まる位置を返す。
+func explainOptions(toks []sqlToken) (bool, int) {
+	isAnalyze := func(t sqlToken) bool {
+		return t.word == "ANALYZE" || t.word == "ANALYSE" //nolint:misspell // PostgreSQL は英国式の綴りも受け付ける
+	}
+
+	if toks[1].kind != sqlTokenOpen {
+		analyze, i := false, 1
+		for ; i < len(toks) && (isAnalyze(toks[i]) || toks[i].word == "VERBOSE"); i++ {
+			analyze = analyze || isAnalyze(toks[i])
+		}
+
+		return analyze, i
+	}
+
+	end := skipParens(toks, 1)
+	analyze := false
+
+	// オプションは「名前 [値]」を「,」で区切る。
+	for i := 2; i < end-1; i++ {
+		if !isAnalyze(toks[i]) || (toks[i-1].kind != sqlTokenOpen && toks[i-1].kind != sqlTokenComma) {
+			continue
+		}
+
+		value := toks[i+1].word
+		analyze = value != "FALSE" && value != "OFF" && value != "0"
+	}
+
+	return analyze, end
+}
+
+// callsSetConfig は、toks に set_config の語があるかを返す。
+func callsSetConfig(toks []sqlToken) bool {
+	return slices.ContainsFunc(toks, func(t sqlToken) bool { return t.word == "SET_CONFIG" })
+}
+
+// startsRowChange は、toks[i] から、行を変える文の始まり（INSERT INTO・DELETE FROM・MERGE INTO・
+// UPDATE [ONLY] <テーブル> [*] [[AS] <別名>] SET）が読めるかを返す。
+func startsRowChange(sql string, toks []sqlToken, i int) bool {
+	switch toks[i].word {
+	case wordInsert, wordMerge:
+		return toks[i+1].word == wordInto
+	case wordDelete:
+		return toks[i+1].word == clauseFrom
+	case wordUpdate:
+	default:
+		return false
+	}
+
+	j := i + 1
+	if toks[j].word == wordOnly {
+		j++
+	}
+
+	k := skipTableName(toks, j)
+	if k == j {
+		return false
+	}
+
+	if k < len(toks) && toks[k].kind == sqlTokenOther && sql[toks[k].start:toks[k].end] == "*" {
+		k++
+	}
+
+	if k < len(toks) && toks[k].word == "AS" {
+		k++
+	}
+
+	if k < len(toks) && isNameToken(toks[k]) && toks[k].word != wordSet {
+		k++
+	}
+
+	return k < len(toks) && toks[k].word == wordSet
+}
+
+// skipTableName は、toks[i] から、「.」で区切った名前を飛ばした後ろの位置を返す。名前が無ければ i を返す。
+// qualifiedName と違い、U&"…" の名前も飛ばす。どの表かは読まないので、引用符を解かなくてよい。
+func skipTableName(toks []sqlToken, i int) int {
+	for j := i; j < len(toks) && (isNameToken(toks[j]) || toks[j].kind == sqlTokenUnicodeQuoted); j += 2 {
+		if j+1 >= len(toks) || toks[j+1].kind != sqlTokenDot {
+			return j + 1
+		}
+	}
+
+	return i
+}
+
+// movesName は、ALTER で始まる toks が、ものの名前かスキーマを変える（RENAME TO か SET SCHEMA を持つ）かを返す。
+// 列・制約・型の値などの名前を変える RENAME COLUMN・RENAME <列> TO・RENAME CONSTRAINT・RENAME VALUE などは、
+// ものの名前を変えないので偽。
+func movesName(toks []sqlToken) bool {
+	for i := 1; i < len(toks); i++ {
+		renameTo := toks[i].word == "TO" && toks[i-1].word == "RENAME"
+		if renameTo || (toks[i].word == "SCHEMA" && toks[i-1].word == wordSet) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// relationNames は、toks[i] から、ものの名前を読んで返す。list なら「,」で区切った名前の並びを読む。
+// 名前が読めなければ ok は偽。
+func relationNames(sql string, toks []sqlToken, i int, list bool) ([]string, bool) {
+	var names []string
+
+	for {
+		next := qualifiedName(toks, i)
+		if next == i {
+			return nil, false
+		}
+
+		names = append(names, relationName(sql, toks[next-1]))
+
+		if !list || next >= len(toks) || toks[next].kind != sqlTokenComma {
+			return names, true
+		}
+
+		i = next + 1
+	}
+}
+
+// renamedTo は、ALTER で始まる toks の RENAME TO の後ろの名前を返す。無ければ found は偽。
+func renamedTo(sql string, toks []sqlToken) (string, bool) {
+	for i := 2; i < len(toks); i++ {
+		if toks[i-1].word == "TO" && toks[i-2].word == "RENAME" && isNameToken(toks[i]) {
+			return relationName(sql, toks[i]), true
+		}
+	}
+
+	return "", false
+}
+
+// relationName は、名前の字句 tok を、PostgreSQL が引くときの形にする。引用符で囲んだものは引用符を解き（「""」は「"」）、
+// 引用符の無いものは ASCII の英字を小文字にする（PostgreSQL は、UTF-8 では ASCII の外の文字を小文字にしない）。
+func relationName(sql string, tok sqlToken) string {
+	text := sql[tok.start:tok.end]
+	// 閉じていない「"」の名前は、閉じた形でないので、書いたまま返す。
+	if tok.kind == sqlTokenQuoted && len(text) >= len(`""`) && strings.HasSuffix(text, `"`) {
+		return strings.ReplaceAll(text[1:len(text)-1], `""`, `"`)
+	}
+
+	b := []byte(text)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+
+	return string(b)
+}
+
+// relationChange は、CREATE・DROP・ALTER で始まる toks が、名前の引き方をどう変えうるかを返す（NameChange）。
+func relationChange(sql string, toks []sqlToken) PostgresNameChange {
+	verb := toks[0].word
+
+	i := 1
+	for i < len(toks) && slices.Contains(objectModifiers, toks[i].word) {
+		i++
+	}
+
+	switch {
+	case i >= len(toks):
+		return PostgresNameChange{}
+	case slices.Contains(allNamesKinds, toks[i].word):
+		return PostgresNameChange{All: true}
+	case !slices.Contains(relationKinds, toks[i].word), verb == wordAlter && !movesName(toks):
+		return PostgresNameChange{}
+	}
+
+	kind := toks[i].word
+
+	i++
+	for i < len(toks) && slices.Contains(namePrefixes, toks[i].word) {
+		i++
+	}
+
+	// CREATE INDEX ON <テーブル> は、名前を書かない。PostgreSQL が付ける名前は、テーブルの名前と違う。
+	if verb == "CREATE" && kind == "INDEX" && i < len(toks) && toks[i].word == "ON" {
+		return PostgresNameChange{}
+	}
+
+	names, ok := relationNames(sql, toks, i, verb == "DROP")
+	if !ok {
+		return PostgresNameChange{All: true}
+	}
+
+	if verb == wordAlter {
+		if renamed, found := renamedTo(sql, toks); found {
+			names = append(names, renamed)
+		}
+	}
+
+	return PostgresNameChange{Names: names}
+}
+
+// rollbackStep は、ROLLBACK の後ろの字句 rest から、ROLLBACK か ROLLBACK TO <名前> かを返す。
+func rollbackStep(sql string, rest []sqlToken) (PostgresTransactionStep, string) {
+	if len(rest) > 0 && (rest[0].word == "WORK" || rest[0].word == "TRANSACTION") {
+		rest = rest[1:]
+	}
+
+	switch {
+	case len(rest) > 0 && rest[0].word == "PREPARED":
+		return PostgresTxNone, ""
+	case len(rest) == 0 || rest[0].word != "TO":
+		return PostgresTxRollback, ""
+	}
+
+	rest = rest[1:]
+	if len(rest) > 0 && rest[0].word == wordSavepoint {
+		rest = rest[1:]
+	}
+
+	return PostgresTxRollbackTo, savepointName(sql, rest)
+}
+
+// savepointName は、rest の最初の字句を、セーブポイントの名前として返す。名前でなければ、書いたままの字句を返す。
+func savepointName(sql string, rest []sqlToken) string {
+	if len(rest) == 0 {
+		return ""
+	}
+
+	if isNameToken(rest[0]) {
+		return relationName(sql, rest[0])
+	}
+
+	return sql[rest[0].start:rest[0].end]
 }

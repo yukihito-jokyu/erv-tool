@@ -1,0 +1,353 @@
+//go:build docker
+
+package postgres
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+// TestMigrationRunnerDataChanges は、版の文を流し、DataChanges が返す、文が変えた行を確かめる。
+func TestMigrationRunnerDataChanges(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+
+	const table = "CREATE TABLE t (id int PRIMARY KEY, v int);\n"
+
+	tests := []struct {
+		name string
+		// statements は、Exec に 1 つずつ渡す SQL。
+		statements []string
+		// inTransaction は、statements を Transaction で囲むこと。
+		inTransaction bool
+		want          []string
+	}{
+		{
+			name: "文ごとに分けた版では、文ごとの行数とテーブルを返す",
+			statements: []string{
+				table, "INSERT INTO t VALUES (1, 1), (2, 1);", "UPDATE t SET v = 2;", "DELETE FROM t WHERE id = 1;",
+			},
+			want: []string{"insert public.t 2", "update public.t 2", "delete public.t 1"},
+		},
+		{
+			name: "ファイル全体を 1 つの問い合わせで流す版でも、文ごとに返す",
+			statements: []string{
+				"-- 先頭のコメント\n" + table +
+					"INSERT INTO t VALUES (1, 1), (2, 1);\nUPDATE t SET v = 2;\nDELETE FROM t WHERE id = 1; -- 終わり\n",
+			},
+			want: []string{"insert public.t 2", "update public.t 2", "delete public.t 1"},
+		},
+		{
+			name: "テーブルは、引用符とスキーマと search_path を解いて、カタログの名前で返す",
+			statements: []string{
+				`CREATE SCHEMA s; CREATE TABLE s."Foo" (id int);`,
+				`INSERT INTO s."Foo" VALUES (1);`,
+				`SET search_path = s;`,
+				`INSERT INTO "Foo" VALUES (2), (3);`,
+			},
+			want: []string{"insert s.Foo 1", "insert s.Foo 2"},
+		},
+		{
+			name: "0 行の文と、行を変えない文は返さない",
+			statements: []string{
+				table, "UPDATE t SET v = 1 WHERE false;", "SELECT * FROM t;", "CREATE INDEX ix_t ON t (v);",
+			},
+		},
+		{
+			name: "対象が読めない文はテーブルを、行数を返さない文は行数を分からないものにする",
+			statements: []string{
+				table,
+				"WITH x AS (INSERT INTO t VALUES (1, 1) RETURNING id) SELECT * FROM x;",
+				"WITH x AS (SELECT 2 AS id) INSERT INTO t SELECT id, 1 FROM x;",
+				"TRUNCATE t;",
+				"DO $$ BEGIN INSERT INTO t VALUES (3, 1); END $$;",
+				"CREATE PROCEDURE p() LANGUAGE sql AS $$ INSERT INTO t VALUES (4, 1) $$;",
+				"CALL p();",
+			},
+			want: []string{"unknown ? ?", "insert ? 1", "delete public.t ?", "unknown ? ?", "unknown ? ?"},
+		},
+		{
+			name: "1 つの問い合わせの後ろの文が名前の引き方を変えたら、前の文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE s1.items (id int); CREATE TABLE items (id int);",
+				"INSERT INTO items VALUES (1); SET search_path TO s1; INSERT INTO items VALUES (2), (3);",
+				"SET search_path TO public, s1;",
+				"BEGIN; SET LOCAL search_path TO s1; INSERT INTO items VALUES (4); COMMIT;",
+				"INSERT INTO items VALUES (5), (6), (7); DROP TABLE public.items;",
+			},
+			want: []string{"insert ? 1", "insert s1.items 2", "insert ? 1", "insert ? 3"},
+		},
+		{
+			name: "取り消した文は数えない",
+			statements: []string{
+				table,
+				"BEGIN; INSERT INTO t VALUES (1, 1), (2, 1); ROLLBACK;",
+				"BEGIN;",
+				"INSERT INTO t VALUES (3, 1);",
+				"ROLLBACK;",
+				"INSERT INTO t VALUES (4, 1); ROLLBACK;",
+				"INSERT INTO t VALUES (5, 1); BEGIN; INSERT INTO t VALUES (6, 1); ROLLBACK;",
+				"BEGIN;",
+				"INSERT INTO t VALUES (7, 1);",
+				`SAVEPOINT "A";`,
+				"SAVEPOINT a;",
+				"INSERT INTO t VALUES (8, 1);",
+				`ROLLBACK TO SAVEPOINT "A";`,
+				"INSERT INTO t VALUES (9, 1);",
+				"SAVEPOINT b;",
+				"UPDATE t SET v = 2;",
+				"RELEASE b;",
+				"COMMIT;",
+				"INSERT INTO t VALUES (10, 1); ROLLBACK;",
+			},
+			want: []string{"insert public.t 1", "insert public.t 1", "update public.t 2"},
+		},
+		{
+			name: "Transaction の中のセーブポイントまで戻した文も数えない",
+			statements: []string{
+				table,
+				"INSERT INTO t VALUES (1, 1);",
+				"SAVEPOINT a;",
+				"INSERT INTO t VALUES (2, 1);",
+				"ROLLBACK TO a;",
+			},
+			inTransaction: true,
+			want:          []string{"insert public.t 1"},
+		},
+		{
+			name: "空の文を飛ばして文と結果を組み、COPY … TO は数えない",
+			statements: []string{
+				table,
+				"INSERT INTO t VALUES (1, 1);; COPY t TO '/tmp/fix86-copy-to.csv'; INSERT INTO t VALUES (2, 1);",
+				"COPY (SELECT 1) TO '/tmp/fix86-copy-query.csv';",
+			},
+			want: []string{"insert public.t 1", "insert public.t 1"},
+		},
+		{
+			name: "TRUNCATE の対象が 2 つ以上なら、テーブルを分からないものにする",
+			statements: []string{
+				table, "CREATE TABLE u (id int);", "TRUNCATE TABLE t *, u;",
+			},
+			want: []string{"delete ? ?"},
+		},
+		{
+			name: "U&\"…\" の名前は、別のテーブルに付けない",
+			statements: []string{
+				`CREATE TABLE U&"t_unicode" (id int); CREATE TABLE u (id int);`,
+				`INSERT INTO U&"t_unicode" VALUES (1);`,
+			},
+			want: []string{"insert ? 1"},
+		},
+		{
+			name: "足したか直したかが分からない INSERT … ON CONFLICT DO UPDATE は、テーブルと行数を付けて unknown にする",
+			statements: []string{
+				table, "INSERT INTO t VALUES (1, 1);",
+				"INSERT INTO t VALUES (1, 2), (2, 2) ON CONFLICT (id) DO UPDATE SET v = EXCLUDED.v;",
+				"INSERT INTO t VALUES (2, 3), (3, 3) ON CONFLICT DO NOTHING;",
+			},
+			want: []string{"insert public.t 1", "unknown public.t 2", "insert public.t 1"},
+		},
+		{
+			name: "データを変える CTE と、括弧の中で行を変える文は unknown にする",
+			statements: []string{
+				table, "CREATE TABLE log (id int, v int);", "INSERT INTO t VALUES (1, 1), (2, 1);",
+				"WITH u AS (UPDATE t SET v = 2 RETURNING id) SELECT count(*) FROM u;",
+				"WITH d AS (DELETE FROM t WHERE id = 1 RETURNING id, v) INSERT INTO log SELECT id, v FROM d;",
+				"COPY (DELETE FROM t RETURNING id) TO '/tmp/fix86-copy-delete.csv';",
+			},
+			want: []string{"insert public.t 2", "unknown ? ?", "unknown ? ?", "unknown ? ?"},
+		},
+		{
+			name: "EXPLAIN ANALYZE で行を変える文は unknown にする。ANALYZE の無い EXPLAIN は数えない",
+			statements: []string{
+				table, "EXPLAIN ANALYZE INSERT INTO t VALUES (1, 1);", "EXPLAIN (ANALYZE, COSTS OFF) DELETE FROM t;",
+				"EXPLAIN INSERT INTO t VALUES (2, 1);", "EXPLAIN (ANALYZE false) INSERT INTO t VALUES (3, 1);",
+			},
+			want: []string{"unknown ? ?", "unknown ? ?"},
+		},
+		{
+			name:          "囲んだために断られて流し直した版は、取り消した分を数えない",
+			statements:    []string{table, "INSERT INTO t VALUES (1, 1);", "CREATE INDEX CONCURRENTLY ix_t ON t (v);"},
+			inTransaction: true,
+			want:          []string{"insert public.t 1"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			db := provide(t, server)
+			t.Cleanup(func() {
+				if err := db.Release(context.WithoutCancel(t.Context())); err != nil {
+					t.Errorf("Release: %v", err)
+				}
+			})
+
+			got := runDataChanges(t, db.URL, tt.statements, tt.inTransaction)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("changes = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestMigrationRunnerExecDiscardsRows は、行を返す文を流しても、Exec が行を持たずに読み捨てることを確かめる。
+// 割り当てたメモリの量で見るので、ほかのテストと並べて流さない。
+//
+//nolint:paralleltest // 並べて流すと、ほかのテストが割り当てたメモリも数えてしまう
+func TestMigrationRunnerExecDiscardsRows(t *testing.T) {
+	db := provide(t, startServer(t))
+	t.Cleanup(func() {
+		if err := db.Release(context.WithoutCancel(t.Context())); err != nil {
+			t.Errorf("Release: %v", err)
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), runTimeout)
+	defer cancel()
+
+	session, err := NewMigrationRunner().Connect(ctx, db.URL)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	defer func() {
+		if closeErr := session.Close(context.WithoutCancel(ctx)); closeErr != nil {
+			t.Errorf("Close: %v", closeErr)
+		}
+	}()
+
+	// 200 万行を返す。行を全部持つと、数百 MB を割り当てる。
+	const sql = "SELECT g FROM generate_series(1, 2000000) g;"
+
+	// maxAlloc は、Exec が割り当ててよいメモリの量。行を持たなければ、受け取る口の大きさ（数 MB）で収まる。
+	const maxAlloc = 64 << 20
+
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+
+	if err := session.Exec(ctx, sql, 1); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+
+	runtime.ReadMemStats(&after)
+
+	got := after.TotalAlloc - before.TotalAlloc
+	t.Logf("Exec allocated %d MB", got>>20)
+
+	if got > maxAlloc {
+		t.Errorf("Exec allocated %d MB, want at most %d MB", got>>20, maxAlloc>>20)
+	}
+}
+
+// TestMigrationRunnerDataChangesExamples は、examples/postgres の版を順に流し、データ投入・データ更新の版だけが、
+// デザイン（変更履歴の「データ更新 categories 4 行」など）と同じテーブルと行数を返すことを確かめる。
+func TestMigrationRunnerDataChangesExamples(t *testing.T) {
+	t.Parallel()
+
+	db := provide(t, startServer(t))
+	t.Cleanup(func() {
+		if err := db.Release(context.WithoutCancel(t.Context())); err != nil {
+			t.Errorf("Release: %v", err)
+		}
+	})
+
+	files, err := filepath.Glob(filepath.Join(examplesDir, "V*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("migrations: %v %v", files, err)
+	}
+
+	slices.SortFunc(files, func(a, b string) int { return fileVersion(t, a).Compare(fileVersion(t, b)) })
+
+	want := map[string][]string{
+		"1.0.16": {"insert public.categories 4"},
+		"1.0.20": {"update public.categories 4"},
+		"1.0.25": {"insert public.tenants 1"},
+	}
+
+	for _, f := range files {
+		sql, readErr := os.ReadFile(f)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+
+		stmts := domain.SplitPostgresSQL(string(sql))
+		texts := make([]string, 0, len(stmts))
+
+		for _, st := range stmts {
+			texts = append(texts, st.SQL())
+		}
+
+		version := fileVersion(t, f).String()
+		if got := runDataChanges(t, db.URL, texts, true); !slices.Equal(got, want[version]) {
+			t.Errorf("version %s: changes = %q, want %q", version, got, want[version])
+		}
+	}
+}
+
+// runDataChanges は、1 本の接続で statements を順に流し、DataChanges が返す、文が変えた行を「<種類> <テーブル> <行数>」の形で
+// 返す。分からないテーブルと行数は「?」にする。inTransaction なら、erv と同じく Transaction で囲む。
+func runDataChanges(t *testing.T, url domain.DatabaseURL, statements []string, inTransaction bool) []string {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), runTimeout)
+	defer cancel()
+
+	session, err := NewMigrationRunner().Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	run := func() error {
+		for _, sql := range statements {
+			if execErr := session.Exec(ctx, sql, 1); execErr != nil {
+				return execErr
+			}
+		}
+
+		return nil
+	}
+
+	if inTransaction {
+		err = session.Transaction(ctx, run)
+	} else {
+		err = run()
+	}
+
+	changes := session.DataChanges()
+
+	if closeErr := session.Close(context.WithoutCancel(ctx)); closeErr != nil {
+		t.Fatalf("Close: %v", closeErr)
+	}
+
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+
+	var texts []string
+
+	for _, c := range changes {
+		table, rows := "?", "?"
+		if name, ok := c.Table(); ok {
+			table = name.String()
+		}
+
+		if n, ok := c.Rows(); ok {
+			rows = strconv.FormatInt(n, 10)
+		}
+
+		texts = append(texts, strings.Join([]string{string(c.Kind()), table, rows}, " "))
+	}
+
+	return texts
+}

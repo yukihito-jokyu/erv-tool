@@ -397,6 +397,356 @@ func TestSplitPostgresSQLControlsTransaction(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementEmpty(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		// want は、文ごとの Empty。
+		want []bool
+	}{
+		{name: "「;;」の後ろの「;」だけの文は空", sql: "SELECT 1;; SELECT 2;", want: []bool{false, true, false}},
+		{name: "空白とコメントと「;」だけの文も空", sql: "SELECT 1; /* c */ ; -- d\n", want: []bool{false, true}},
+		{name: "コメントだけの SQL は空", sql: "-- c\n", want: []bool{true}},
+		{name: "空の SQL は空", sql: "", want: []bool{true}},
+		{name: "「;」の無い最後の文は空でない", sql: "SELECT 1", want: []bool{false}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got []bool
+			for _, s := range domain.SplitPostgresSQL(tt.sql) {
+				got = append(got, s.Empty())
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("SplitPostgresSQL(%q) Empty = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementVerb(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want string
+	}{
+		{sql: "-- c\n insert into t values (1)", want: "INSERT"},
+		{sql: "WITH x AS (SELECT 1) UPDATE t SET a = 1", want: "WITH"},
+		{sql: "(SELECT 1)", want: ""},
+		{sql: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].Verb(); got != tt.want {
+				t.Errorf("Verb(%q) = %q, want %q", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementCopiesIn(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want bool
+	}{
+		{sql: "COPY t (a, b) FROM '/tmp/x.csv'", want: true},
+		{sql: `COPY U&"t" FROM PROGRAM 'cat x'`, want: true},
+		{sql: "copy s.t to '/tmp/x.csv'", want: false},
+		{sql: "COPY (SELECT a FROM t) TO STDOUT", want: false},
+		{sql: "INSERT INTO t SELECT * FROM u", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].CopiesIn(); got != tt.want {
+				t.Errorf("CopiesIn(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementUpdatesOnConflict(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want bool
+	}{
+		{sql: "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET v = EXCLUDED.v", want: true},
+		{sql: "insert into t values (1) on conflict on constraint t_pkey do update set v = 1", want: true},
+		{sql: "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x ON CONFLICT DO NOTHING", want: false},
+		{sql: "INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING", want: false},
+		{sql: "INSERT INTO t SELECT 'on conflict do update'", want: false},
+		{sql: "UPDATE t SET v = 1", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].UpdatesOnConflict(); got != tt.want {
+				t.Errorf("UpdatesOnConflict(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementNestsRowChange(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want bool
+	}{
+		{sql: "WITH u AS (UPDATE t SET v = 1 RETURNING id) SELECT count(*) FROM u", want: true},
+		{sql: "with d as materialized (delete from t returning *) insert into log select * from d", want: true},
+		{sql: "WITH x AS (INSERT INTO t VALUES (1) RETURNING id) SELECT * FROM x", want: true},
+		{sql: "WITH m AS (MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE RETURNING *) SELECT 1", want: true},
+		{sql: "COPY (DELETE FROM t RETURNING id) TO STDOUT", want: true},
+		{sql: "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", want: false},
+		{sql: "INSERT INTO t SELECT * FROM (SELECT 1) s", want: false},
+		{sql: "INSERT INTO t VALUES ('(update')", want: false},
+		{sql: "WITH u AS (update only s.t * as x set v = 1 returning id) SELECT 1", want: true},
+		{sql: `WITH u AS NOT MATERIALIZED (UPDATE "T" SET v = 1 RETURNING id) SELECT 1`, want: true},
+		{sql: `WITH u AS (UPDATE U&"t" SET v = 1 RETURNING id) SELECT 1`, want: true},
+		{sql: `WITH u AS (UPDATE s.U&"t" AS x SET v = 1 RETURNING id) SELECT 1`, want: true},
+		{sql: "INSERT INTO perms (update, delete, name) VALUES (true, false, 'a')", want: false},
+		{sql: "INSERT INTO perms (insert, merge) VALUES (true, false)", want: false},
+		{sql: "SELECT (update) FROM t", want: false},
+		{sql: "SELECT (delete), (merge) FROM t", want: false},
+		{sql: "CREATE TABLE perms (update boolean, delete boolean)", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].NestsRowChange(); got != tt.want {
+				t.Errorf("NestsRowChange(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want bool
+	}{
+		{sql: "EXPLAIN ANALYZE INSERT INTO t VALUES (1)", want: true},
+		{sql: "explain analyse verbose update t set v = 1", want: true}, //nolint:misspell // PostgreSQL の英国式の綴り
+		{sql: "EXPLAIN VERBOSE ANALYZE DELETE FROM t", want: true},
+		{sql: "EXPLAIN (ANALYZE, COSTS OFF) DELETE FROM t", want: true},
+		{sql: "EXPLAIN (COSTS OFF, ANALYZE true) MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE", want: true},
+		{sql: "EXPLAIN ANALYZE WITH d AS (DELETE FROM t RETURNING *) SELECT 1", want: true},
+		{sql: "EXPLAIN ANALYZE EXECUTE q", want: true},
+		{sql: "EXPLAIN INSERT INTO t VALUES (1)", want: false},
+		{sql: "EXPLAIN (ANALYZE false) INSERT INTO t VALUES (1)", want: false},
+		{sql: "EXPLAIN (ANALYZE off, COSTS OFF) DELETE FROM t", want: false},
+		{sql: "EXPLAIN ANALYZE SELECT * FROM t", want: false},
+		{sql: "INSERT INTO t VALUES (1)", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].AnalyzesRowChange(); got != tt.want {
+				t.Errorf("AnalyzesRowChange(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementNameChange(t *testing.T) {
+	t.Parallel()
+
+	all := domain.PostgresNameChange{All: true}
+	names := func(n ...string) domain.PostgresNameChange { return domain.PostgresNameChange{Names: n} }
+
+	tests := []struct {
+		sql  string
+		want domain.PostgresNameChange
+		// wantLocal は SetsLocal。
+		wantLocal bool
+	}{
+		{sql: "SET search_path TO s1", want: all},
+		{sql: "set local search_path = s1", want: all, wantLocal: true},
+		{sql: "RESET search_path", want: all},
+		{sql: "DISCARD ALL", want: all},
+		{sql: "IMPORT FOREIGN SCHEMA s FROM SERVER f INTO public", want: all},
+		{sql: "DO $$ BEGIN SET search_path TO s1; END $$", want: all},
+		{sql: "CALL p()", want: all},
+		{sql: "SELECT pg_catalog.set_config('search_path', 's1', true)", want: all, wantLocal: true},
+		{sql: "CREATE SCHEMA s1", want: all},
+		{sql: "DROP SCHEMA s1 CASCADE", want: all},
+		{sql: "CREATE EXTENSION IF NOT EXISTS citext", want: all},
+		{sql: "DROP OWNED BY r", want: all},
+		{sql: `CREATE TABLE s."Items" (id int)`, want: names("Items")},
+		{sql: "CREATE OR REPLACE TEMP VIEW Items_V AS SELECT 1", want: names("items_v")},
+		{sql: "create unique index concurrently if not exists ix on t (a)", want: names("ix")},
+		{sql: "CREATE INDEX ON t (a)", want: names()},
+		{sql: "DROP TABLE IF EXISTS public.items, s.other CASCADE", want: names("items", "other")},
+		{sql: "DROP MATERIALIZED VIEW mv", want: names("mv")},
+		{sql: "ALTER TABLE items RENAME TO items_old", want: names("items", "items_old")},
+		{sql: "ALTER TABLE IF EXISTS ONLY items SET SCHEMA s1", want: names("items")},
+		{sql: "ALTER VIEW v RENAME TO w", want: names("v", "w")},
+		{sql: "ALTER TABLE log RENAME COLUMN v TO val", want: names()},
+		{sql: "ALTER TABLE log RENAME v TO val", want: names()},
+		{sql: "ALTER TABLE log RENAME CONSTRAINT log_pkey TO log_pk", want: names()},
+		{sql: "ALTER VIEW v RENAME COLUMN a TO b", want: names()},
+		{sql: "ALTER TYPE mood RENAME VALUE 'sad' TO 'blue'", want: names()},
+		{sql: "ALTER TYPE pair RENAME ATTRIBUTE a TO b", want: names()},
+		{sql: `CREATE TABLE U&"t" (id int)`, want: all},
+		{sql: "ALTER TABLE items ADD COLUMN v int", want: names()},
+		{sql: "ALTER TABLE items SET (fillfactor = 50)", want: names()},
+		{sql: "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'", want: names()},
+		{sql: "DROP TRIGGER IF EXISTS tr ON t", want: names()},
+		{sql: "INSERT INTO items VALUES (1)", want: names()},
+		{sql: "SELECT setval('items_id_seq', 1)", want: names()},
+		{sql: "COMMIT", want: names()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			st := domain.SplitPostgresSQL(tt.sql)[0]
+			if got := st.NameChange(); got.All != tt.want.All || !slices.Equal(got.Names, tt.want.Names) {
+				t.Errorf("NameChange(%q) = %+v, want %+v", tt.sql, got, tt.want)
+			}
+
+			if got := st.SetsLocal(); got != tt.wantLocal {
+				t.Errorf("SetsLocal(%q) = %v, want %v", tt.sql, got, tt.wantLocal)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementTargetName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want string
+	}{
+		{sql: "INSERT INTO Items VALUES (1)", want: "items"},
+		{sql: `UPDATE s."Order ""x""" SET a = 1`, want: `Order "x"`},
+		{sql: "INSERT INTO Ä VALUES (1)", want: "Ä"},
+		{sql: `INSERT INTO "`, want: `"`},
+		{sql: `INSERT INTO "ab`, want: `"ab`},
+		{sql: "SELECT 1", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].TargetName(); got != tt.want {
+				t.Errorf("TargetName(%q) = %q, want %q", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementTransactionStep(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql      string
+		want     domain.PostgresTransactionStep
+		wantName string
+	}{
+		{sql: "BEGIN", want: domain.PostgresTxBegin},
+		{sql: "start transaction isolation level serializable", want: domain.PostgresTxBegin},
+		{sql: "COMMIT", want: domain.PostgresTxCommit},
+		{sql: "END WORK", want: domain.PostgresTxCommit},
+		{sql: "PREPARE TRANSACTION 'x'", want: domain.PostgresTxCommit},
+		{sql: "ROLLBACK", want: domain.PostgresTxRollback},
+		{sql: "ROLLBACK AND CHAIN", want: domain.PostgresTxRollback},
+		{sql: "abort", want: domain.PostgresTxRollback},
+		{sql: "SAVEPOINT Sp1", want: domain.PostgresTxSavepoint, wantName: "sp1"},
+		{sql: `SAVEPOINT "Sp1"`, want: domain.PostgresTxSavepoint, wantName: "Sp1"},
+		{sql: "RELEASE SAVEPOINT sp1", want: domain.PostgresTxRelease, wantName: "sp1"},
+		{sql: "RELEASE sp1", want: domain.PostgresTxRelease, wantName: "sp1"},
+		{sql: "ROLLBACK TO sp1", want: domain.PostgresTxRollbackTo, wantName: "sp1"},
+		{sql: "ROLLBACK WORK TO SAVEPOINT sp1", want: domain.PostgresTxRollbackTo, wantName: "sp1"},
+		{sql: `ROLLBACK TRANSACTION TO "A"`, want: domain.PostgresTxRollbackTo, wantName: "A"},
+		{sql: "COMMIT PREPARED 'x'", want: domain.PostgresTxNone},
+		{sql: "ROLLBACK PREPARED 'x'", want: domain.PostgresTxNone},
+		{sql: "PREPARE q AS SELECT 1", want: domain.PostgresTxNone},
+		{sql: "DO $$ BEGIN PERFORM 1; END $$", want: domain.PostgresTxNone},
+		{sql: "", want: domain.PostgresTxNone},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			got, name := domain.SplitPostgresSQL(tt.sql)[0].TransactionStep()
+			if got != tt.want || name != tt.wantName {
+				t.Errorf("TransactionStep(%q) = %v %q, want %v %q", tt.sql, got, name, tt.want, tt.wantName)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementTarget(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		stmt string
+		want string
+	}{
+		{name: "INSERT INTO", stmt: "INSERT INTO categories (id) VALUES (1);", want: "categories"},
+		{
+			name: "先頭のコメントと空白を飛ばす",
+			stmt: "-- 分類\n/* a /* 入れ子 */ b */\n  insert into Categories values (1)",
+			want: "Categories",
+		},
+		{name: "スキーマと引用符はそのまま", stmt: `UPDATE public."Order ""x""" SET a = 1`, want: `public."Order ""x"""`},
+		{name: "名前と「.」の間の空白とコメントもそのまま", stmt: "UPDATE s /* c */ . t SET a = 1", want: "s /* c */ . t"},
+		{name: "U&\"…\" の名前は読まない", stmt: `INSERT INTO U&"t_unicode" VALUES (1)`, want: ""},
+		{name: "小文字の u&\"…\" も読まない", stmt: `insert into s.u&"d\0061t" values (1)`, want: ""},
+		{name: "UPDATE ONLY", stmt: "UPDATE ONLY t SET a = 1", want: "t"},
+		{name: "DELETE FROM ONLY", stmt: "DELETE FROM ONLY s.t WHERE a = 1", want: "s.t"},
+		{name: "MERGE INTO", stmt: "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE", want: "t"},
+		{name: "TRUNCATE TABLE", stmt: "TRUNCATE TABLE t RESTART IDENTITY", want: "t"},
+		{name: "TRUNCATE で 2 つ以上のテーブルは読まない", stmt: "TRUNCATE a, b", want: ""},
+		{name: "TRUNCATE で * の後ろにテーブルが続けば読まない", stmt: "TRUNCATE TABLE t1 *, t2", want: ""},
+		{name: "TRUNCATE ONLY で 2 つ以上のテーブルは読まない", stmt: "TRUNCATE ONLY a, b", want: ""},
+		{name: "TRUNCATE t * は t", stmt: "TRUNCATE t * RESTART IDENTITY", want: "t"},
+		{name: "COPY … FROM", stmt: "COPY t (a, b) FROM '/tmp/x.csv' WITH (FORMAT csv)", want: "t"},
+		{name: "COPY … TO は行を変えない", stmt: "COPY t TO '/tmp/x.csv'", want: ""},
+		{name: "COPY (問い合わせ) は読まない", stmt: "COPY (SELECT 1) TO STDOUT", want: ""},
+		{name: "WITH で始まる文は読まない", stmt: "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", want: ""},
+		{name: "行を変えない文", stmt: "SELECT setval('s', 1)", want: ""},
+		{name: "空", stmt: "", want: ""},
+		{name: "名前が無い", stmt: "INSERT INTO (", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			stmts := domain.SplitPostgresSQL(tt.stmt)
+			if len(stmts) != 1 {
+				t.Fatalf("SplitPostgresSQL(%q) = %d statements, want 1", tt.stmt, len(stmts))
+			}
+
+			if got := stmts[0].Target(); got != tt.want {
+				t.Errorf("Target(%q) = %q, want %q", tt.stmt, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSQLLineAt(t *testing.T) {
 	t.Parallel()
 
