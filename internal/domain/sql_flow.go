@@ -205,7 +205,7 @@ func (s BuildSetting) CheckSQLFlowVersions(ms Migrations) error {
 }
 
 // countPlaceholders は、SQL のパラメータの数を返す。PostgreSQL は $n の n の最大、MySQL は ? の数。
-// 文字列・引用符で囲んだ名前・コメント・PostgreSQL のドル引用符の中は数えない。
+// 文字列・引用符で囲んだ名前・コメント・PostgreSQL のドル引用符の中は数えない。MySQL の実行コメント（/*! */）の中は数える。
 // dialect が対応していなければ ok は false。
 func countPlaceholders(dialect Dialect, sql string) (int, bool) {
 	switch dialect {
@@ -263,6 +263,10 @@ func countMySQLPlaceholders(sql string) int {
 			i = skipQuoted(sql, i, '`', false)
 		case c == '#', strings.HasPrefix(sql[i:], "--") && (i+2 == len(sql) || isSpaceByte(sql[i+2])):
 			i = skipLine(sql, i)
+		case strings.HasPrefix(sql[i:], "/*!"):
+			// 実行コメントの中は SQL として読む。版の番号の数字と閉じの */ は ? を含まないので、そのまま読み進める。
+			// 番号がサーバーの版より大きいと MySQL は中を読まないが、erv はサーバーの版を知らないので数える側に倒す。
+			i += len("/*!")
 		case strings.HasPrefix(sql[i:], "/*"):
 			i = skipBlockComment(sql, i, false)
 		case c == '?':

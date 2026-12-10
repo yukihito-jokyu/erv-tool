@@ -204,6 +204,17 @@ func TestNewBuildSettingSQLFlowsPlaceholders(t *testing.T) {
 		{name: "mysql の文字列と名前の中", dialect: "mysql", sql: "SELECT '?\\'?', \"?\", `?`, ?", want: 1},
 		{name: "mysql のコメントの中", dialect: "mysql", sql: "SELECT ? # ?\n -- ?\n /* ? */ --?", want: 2},
 		{name: "mysql は $ を数えない", dialect: "mysql", sql: "SELECT $1", want: 0},
+		{name: "mysql の実行コメントの中は数える", dialect: "mysql", sql: "SELECT 1 /*! , ? */", want: 1},
+		{
+			name:    "mysql の版の番号付きの実行コメントの中も数える",
+			dialect: "mysql",
+			sql:     "SELECT id FROM t /*!80000 FORCE INDEX (PRIMARY) */ WHERE id = ? /*!80400 AND x = ? */",
+			want:    2,
+		},
+		{name: "mysql の未来の版の実行コメントも数える", dialect: "mysql", sql: "SELECT 1 /*!99999 , ? */", want: 1},
+		{name: "mysql の実行コメントの中のコメント", dialect: "mysql", sql: "SELECT 1 /*! /* ? */ , ? */ + ?", want: 2},
+		{name: "mysql の実行コメントの中の文字列の */", dialect: "mysql", sql: "SELECT 1 /*! , '*/ ?', ? */", want: 1},
+		{name: "mysql のオプティマイザのヒントは数えない", dialect: "mysql", sql: "SELECT /*+ ? */ ?", want: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
