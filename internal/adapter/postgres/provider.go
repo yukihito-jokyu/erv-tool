@@ -141,7 +141,7 @@ func dropStatement(name string) string {
 // サーバーが CREATE DATABASE を続けて、印の無い作業用の DB が残っていた。
 //
 // 文字コードは、接続先の問い合わせ（?client_encoding=）に依らず UTF-8 にする。既定は DB の文字コードなので、
-// EUC_JP や LATIN1 の DB では、名前やコメントが UTF-8 でないバイト列のまま返っていた。
+// EUC_JP や LATIN1 の DB では、名前やコメントが UTF-8 でないバイト列のまま返る。
 func connect(ctx context.Context, url domain.DatabaseURL) (*pgx.Conn, error) {
 	config, err := pgx.ParseConfig(url.Reveal())
 	if err != nil {
