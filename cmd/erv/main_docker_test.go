@@ -127,7 +127,7 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 		"keys": {
 			"V1__init.sql": "CREATE TABLE p1 (id int PRIMARY KEY);\n" +
 				"CREATE TABLE p2 (id int PRIMARY KEY);\n" +
-				"CREATE TABLE t (a int, b int, CONSTRAINT ck_a CHECK (a > 0),\n" +
+				"CREATE TABLE t (a int, b int, CONSTRAINT ck_id CHECK (id > 0),\n" +
 				"  CONSTRAINT fk_p FOREIGN KEY (a) REFERENCES p1 (id));\n" +
 				"CREATE INDEX ix_t ON t (a);\n",
 			"V2__recreate.sql": "ALTER TABLE t DROP CONSTRAINT ck_a, ADD CONSTRAINT ck_a CHECK (a > 100);\n" +
@@ -240,6 +240,83 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 	}
 }
 
+// TestBuildMySQLExamplesShowsChanges は、MySQL でマイグレーションを流し、版ごとの変更を書くことを確かめる。
+// examples/mysql は examples/postgres を MySQL に書き直したもので、V1_0_19 と V1_0_22 は PostgreSQL と同じ変更を書く
+// （スキーマ名と型の名前だけが違う）。ほかの一式は、MySQL で列を追う手がかり（版の SQL に書いた名前の変更）を確かめる。
+// MySQL は CHECK が使う列の名前を変えられないので、名前を変える列には索引と外部キーだけを付ける。
+func TestBuildMySQLExamplesShowsChanges(t *testing.T) {
+	t.Parallel()
+
+	migrations := map[string]map[string]string{
+		"examples": nil,
+		"columns": {
+			"V1__init.sql": "CREATE TABLE p (id int PRIMARY KEY);\n" +
+				"CREATE TABLE t (id int, a int, b int, c int, CONSTRAINT ck_id CHECK (id > 0),\n" +
+				"  CONSTRAINT fk_p FOREIGN KEY (id) REFERENCES p (id), KEY ix_a (a));\n",
+			"V2__drop_middle.sql": "ALTER TABLE t DROP COLUMN b;\nALTER TABLE t ADD COLUMN x int AFTER id;\n",
+			"V3__rename.sql": "ALTER TABLE t RENAME COLUMN a TO `A b`, CHANGE c d bigint;\n" +
+				"ALTER TABLE p RENAME COLUMN id TO pid;\n",
+		},
+	}
+
+	bin := buildErv(t)
+	outs := make(map[string]string, len(migrations))
+
+	for name, files := range migrations {
+		dir := t.TempDir()
+		if files == nil {
+			if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "examples", "mysql"))); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			dir = projectOf(t, strings.Replace(ervYAML, "dialect: postgres", "dialect: mysql", 1), files)
+		}
+
+		cmd, out := startErv(t, bin, dir)
+		if code := exitCode(t, cmd.Wait()); code != 0 {
+			t.Fatalf("%s: exit code = %d, want 0, output:\n%s", name, code, out)
+		}
+
+		outs[name] = out.String()
+	}
+
+	tests := []struct {
+		migrations string
+		version    string
+		want       []string
+	}{
+		{migrations: "examples", version: "1.0.19", want: []string{
+			"table_added audit_logs",
+			`column_renamed contacts.phone: "tel" -> "phone"`,
+			"constraint_added contacts.ck_contacts_phone",
+			"column_added customers.note",
+		}},
+		{migrations: "examples", version: "1.0.22", want: []string{
+			"table_added invoices",
+			"table_dropped legacy_bills",
+			`column_type_changed orders.amount: "int" -> "bigint"`,
+			"column_added orders.invoiced_at",
+			"index_added orders.ix_orders_invoiced_at",
+		}},
+		{migrations: "columns", version: "2", want: []string{
+			"column_dropped t.b",
+			"column_added t.x",
+		}},
+		{migrations: "columns", version: "3", want: []string{
+			`column_renamed p.pid: "id" -> "pid"`,
+			`column_renamed t.A b: "a" -> "A b"`,
+			`column_renamed t.d: "c" -> "d"`,
+			`column_type_changed t.d: "int" -> "bigint"`,
+		}},
+	}
+	for _, tt := range tests {
+		if got := changesOf(outs[tt.migrations], tt.version); !slices.Equal(got, tt.want) {
+			t.Errorf("changes of %s %s =\n%s\nwant\n%s",
+				tt.migrations, tt.version, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		}
+	}
+}
+
 // changesOf は、erv build の出力 out から、版 version の行の下に書いた変更を返す。
 func changesOf(out, version string) []string {
 	var (
@@ -298,12 +375,19 @@ func project(t *testing.T) string {
 func projectWith(t *testing.T, migrations map[string]string) string {
 	t.Helper()
 
+	return projectOf(t, ervYAML, migrations)
+}
+
+// projectOf は、設定 setting と、db/migration に migrations を置いた一式を作る。
+func projectOf(t *testing.T, setting string, migrations map[string]string) string {
+	t.Helper()
+
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "db", "migration"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 
-	files := map[string]string{"erv.yaml": ervYAML}
+	files := map[string]string{"erv.yaml": setting}
 	for name, body := range migrations {
 		files[filepath.Join("db", "migration", name)] = body
 	}
