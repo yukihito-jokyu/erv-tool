@@ -211,6 +211,11 @@ func TestNewBuildSettingSQLFlowsPlaceholders(t *testing.T) {
 		{name: "mysql の文字列と名前の中", dialect: "mysql", sql: "SELECT '?\\'?', \"?\", `?`, ?", want: 1},
 		{name: "mysql のコメントの中", dialect: "mysql", sql: "SELECT ? # ?\n -- ?\n /* ? */ --?", want: 2},
 		{name: "mysql は $ を数えない", dialect: "mysql", sql: "SELECT $1", want: 0},
+		{name: "mysql の /*/*/ は入れ子にしない", dialect: "mysql", sql: "SELECT 1 /*/*/ , ?", want: 1},
+		{name: "mysql の /*/ は閉じではない", dialect: "mysql", sql: "SELECT 1 /*/ ? */ , ?", want: 1},
+		{name: "mysql の -- の後の制御文字", dialect: "mysql", sql: "SELECT 1 --\x01 ?\n, ? --\x7f ?\n, ?", want: 2},
+		{name: "mysql の -- の後の NBSP", dialect: "mysql", sql: "SELECT 1 --  ?\n, ?", want: 1},
+		{name: "mysql の -- の後が記号ならコメントではない", dialect: "mysql", sql: "SELECT 5 --?", want: 1},
 		{name: "mysql の実行コメントの中は数える", dialect: "mysql", sql: "SELECT 1 /*! , ? */", want: 1},
 		{
 			name:    "mysql の版の番号付きの実行コメントの中も数える",

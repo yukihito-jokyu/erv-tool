@@ -232,7 +232,7 @@ func countPostgresPlaceholders(sql string) int {
 		case strings.HasPrefix(sql[i:], "--"):
 			i = skipLine(sql, i, "\n\r")
 		case strings.HasPrefix(sql[i:], "/*"):
-			i = skipBlockComment(sql, i, true)
+			i = skipPostgresBlockComment(sql, i)
 		case c == '$' && (i == 0 || !isIdentByte(sql[i-1])):
 			next, num := scanDollar(sql, i)
 			i = next
@@ -260,14 +260,14 @@ func countMySQLPlaceholders(sql string) int {
 			i = skipQuoted(sql, i, c, true)
 		case c == '`':
 			i = skipQuoted(sql, i, '`', false)
-		case c == '#', strings.HasPrefix(sql[i:], "--") && (i+2 == len(sql) || isSpaceByte(sql[i+2])):
+		case c == '#', strings.HasPrefix(sql[i:], "--") && startsMySQLDashComment(sql[i+2:]):
 			i = skipLine(sql, i, "\n")
 		case strings.HasPrefix(sql[i:], "/*!"):
 			// 実行コメントの中は SQL として読む。版の番号の数字と閉じの */ は ? を含まないので、そのまま読み進める。
 			// 番号がサーバーの版より大きいと MySQL は中を読まないが、erv はサーバーの版を知らないので数える側に倒す。
 			i += len("/*!")
 		case strings.HasPrefix(sql[i:], "/*"):
-			i = skipBlockComment(sql, i, false)
+			i = skipMySQLBlockComment(sql, i)
 		case c == '?':
 			n++
 			i++
@@ -349,17 +349,14 @@ func skipLine(sql string, start int, newlines string) int {
 	return len(sql)
 }
 
-// skipBlockComment は、/* で始まるコメントの後ろの位置を返す。nested なら、PostgreSQL と同じく中の /* */ を数える。
-func skipBlockComment(sql string, start int, nested bool) int {
+// skipPostgresBlockComment は、/* で始まるコメントの後ろの位置を返す。PostgreSQL と同じく、中の /* */ を入れ子に数える。
+func skipPostgresBlockComment(sql string, start int) int {
 	depth := 0
 
 	for i := start; i < len(sql)-1; {
 		switch {
 		case sql[i] == '/' && sql[i+1] == '*':
-			if nested || depth == 0 {
-				depth++
-			}
-
+			depth++
 			i += 2
 
 		case sql[i] == '*' && sql[i+1] == '/':
@@ -421,6 +418,18 @@ func isDigitByte(c byte) bool {
 	return c >= '0' && c <= '9'
 }
 
-func isSpaceByte(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
+// skipMySQLBlockComment は、/* で始まるコメントの後ろの位置を返す。MySQL は入れ子にせず、/* の後の最初の */ で閉じる。
+func skipMySQLBlockComment(sql string, start int) int {
+	body := start + len("/*")
+	if end := strings.Index(sql[body:], "*/"); end >= 0 {
+		return body + end + len("*/")
+	}
+
+	return len(sql)
+}
+
+// startsMySQLDashComment は、MySQL の -- の後ろが rest のとき、-- がコメントの始まりかを返す。
+// MySQL 8.4 で確かめた、コメントになる -- の後ろは、文の終わり・空白と制御文字（0x01〜0x20 と 0x7F）・NBSP（U+00A0）。
+func startsMySQLDashComment(rest string) bool {
+	return rest == "" || rest[0] <= ' ' || rest[0] == 0x7f || strings.HasPrefix(rest, "\u00a0")
 }
