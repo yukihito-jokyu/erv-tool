@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -134,6 +135,98 @@ func TestMigrationRunner(t *testing.T) {
 	}
 }
 
+// TestMigrationRunnerTransaction は、Flyway の 1 つの版のファイルを、erv と同じく文に分け、
+// 版が自分でトランザクションを開け閉めしなければ 1 つのトランザクションで囲んで流し、流した後のスキーマと誤りを確かめる。
+func TestMigrationRunnerTransaction(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+
+	tests := []struct {
+		name        string
+		sql         string
+		wantTables  []string
+		wantIndexes []string
+		wantErr     error
+		wantErrText string
+	}{
+		{
+			name:       "BEGIN を書いていない LOCK TABLE の版を流せる",
+			sql:        "CREATE TABLE a (id int);\nLOCK TABLE a IN ACCESS EXCLUSIVE MODE;\nALTER TABLE a ADD b int;\n",
+			wantTables: []string{"public.a"},
+		},
+		{
+			name:       "BEGIN を書いていない SET LOCAL が、版の後ろの文に効く",
+			sql:        "CREATE SCHEMA app;\nSET LOCAL search_path = app;\nCREATE TABLE t (id int);\n",
+			wantTables: []string{"app.t"},
+		},
+		{
+			name: "CREATE INDEX CONCURRENTLY を含む版は、取り消してから囲まずに流し直し、前の文を二重に流さない",
+			sql: "CREATE TABLE a (id int);\nINSERT INTO a VALUES (1);\n" +
+				"CREATE INDEX CONCURRENTLY ix_a ON a (id);\nCREATE TABLE b (id int);\n",
+			wantTables:  []string{"public.a", "public.b"},
+			wantIndexes: []string{"public.a.ix_a"},
+		},
+		{
+			name:        "流し直した版で失敗したら、流し直したときの誤りを返す",
+			sql:         "CREATE TABLE a (id int);\nCREATE INDEX CONCURRENTLY ix_a ON a (id);\nSELECT * FROM nope;\n",
+			wantTables:  []string{"public.a"},
+			wantIndexes: []string{"public.a.ix_a"},
+			wantErrText: `statement 3 of 3: line 3: ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,
+		},
+		{
+			name:       "自分で BEGIN と COMMIT を書いた版を流せる",
+			sql:        "BEGIN;\nCREATE TABLE a (id int);\nLOCK TABLE a;\nCOMMIT;\n",
+			wantTables: []string{"public.a"},
+		},
+		{
+			name:       "自分でトランザクションを書いた版は囲まないので、ROLLBACK は自分のトランザクションだけを取り消す",
+			sql:        "CREATE TABLE a (id int);\nBEGIN;\nCREATE TABLE b (id int);\nROLLBACK;\n",
+			wantTables: []string{"public.a"},
+		},
+		{
+			name:    "BEGIN だけで COMMIT の無い版は、囲まずに流し、閉じるときに誤りにする",
+			sql:     "BEGIN;\nCREATE TABLE a (id int);\n",
+			wantErr: ErrTransactionLeftOpen,
+		},
+		{
+			name: "BEGIN ATOMIC の関数を含む版も囲む",
+			sql: "CREATE TABLE a (id int);\n" +
+				"CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql BEGIN ATOMIC\n" +
+				"  SELECT CASE WHEN x > 0 THEN 1 END AS v;\nEND;\n" +
+				"LOCK TABLE a;\n",
+			wantTables: []string{"public.a"},
+		},
+		{
+			name:        "途中で失敗した版は、前の文も取り消され、何も残らない",
+			sql:         "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n\nSELECT * FROM nope;\n",
+			wantErrText: `statement 3 of 3: line 4: ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			db := provide(t, server)
+			t.Cleanup(func() {
+				if err := db.Release(context.WithoutCancel(t.Context())); err != nil {
+					t.Errorf("Release: %v", err)
+				}
+			})
+
+			checkRunError(t, runFlywayVersion(t, db.URL, tt.sql), tt.wantErr, tt.wantErrText, false)
+
+			s, readErr := NewCatalogReader().Read(t.Context(), db.URL)
+			if readErr != nil {
+				t.Fatalf("Read: %v", readErr)
+			}
+
+			assertNames(t, "tables", tableNames(s), tt.wantTables)
+			assertNames(t, "indexes", indexNames(s), tt.wantIndexes)
+		})
+	}
+}
+
 // checkRunError は、err が wantErr を包み、wantText を含むことを確かめる。どちらも無ければ err も nil。
 // noLine なら、誤りに行が付いていないことも確かめる。
 func checkRunError(t *testing.T, err, wantErr error, wantText string, noLine bool) {
@@ -193,4 +286,67 @@ func runStatements(t *testing.T, url domain.DatabaseURL, statements []string, li
 	}
 
 	return closeErr
+}
+
+// runFlywayVersion は、erv が Flyway の版を読んで流すのと同じく、sql を文に分け、
+// 版が自分でトランザクションを開け閉めしなければ Transaction で囲み、1 本の接続で文を順に流す。
+// 文が 2 つ以上あれば、誤りに何番目の文かを付ける。
+func runFlywayVersion(t *testing.T, url domain.DatabaseURL, sql string) error {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), runTimeout)
+	defer cancel()
+
+	session, err := NewMigrationRunner().Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	stmts := domain.SplitPostgresSQL(sql)
+	run := func() error {
+		for i, st := range stmts {
+			if err := session.Exec(ctx, st.SQL(), st.Line()); err != nil {
+				return fmt.Errorf("statement %d of %d: %w", i+1, len(stmts), err)
+			}
+		}
+
+		return nil
+	}
+
+	var execErr error
+	if slices.ContainsFunc(stmts, domain.PostgresStatement.ControlsTransaction) {
+		execErr = run()
+	} else {
+		execErr = session.Transaction(ctx, run)
+	}
+
+	closeErr := session.Close(context.WithoutCancel(ctx))
+
+	if execErr != nil {
+		return execErr
+	}
+
+	return closeErr
+}
+
+// assertNames は、名前の並び got が want と同じかを確かめる。nil と空は同じとみなす。
+func assertNames(t *testing.T, name string, got, want []string) {
+	t.Helper()
+
+	if !slices.Equal(got, want) && len(got)+len(want) > 0 {
+		t.Errorf("%s = %v, want %v", name, got, want)
+	}
+}
+
+// indexNames は、s の索引を「<テーブル>.<索引>」の形で返す。
+func indexNames(s domain.Schema) []string {
+	var names []string
+
+	for _, tb := range s.Tables() {
+		for _, ix := range tb.Indexes() {
+			names = append(names, tb.Name().String()+"."+ix.Name())
+		}
+	}
+
+	return names
 }

@@ -46,7 +46,7 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 
 	s := &migrationSession{conn: conn}
 
-	return usecase.MigrationSession{Exec: s.exec, Close: s.close}, nil
+	return usecase.MigrationSession{Exec: s.exec, Transaction: s.transaction, Close: s.close}, nil
 }
 
 type migrationSession struct {
@@ -84,6 +84,36 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 	}
 
 	return err
+}
+
+// transaction は、BEGIN してから run を呼び、run が誤りを返さなければ COMMIT し、返せば ROLLBACK する。
+// run が SQLSTATE 25001（トランザクションの中で流せない文）で断られたら、ROLLBACK してから、囲まずに run をもう一度呼ぶ。
+// 取り消したので、前の文を二重に流さない。ROLLBACK できなければ、流し直さずに誤りを返す。
+func (s *migrationSession) transaction(ctx context.Context, run func() error) error {
+	if _, err := s.conn.Exec(ctx, "BEGIN"); err != nil {
+		return fmt.Errorf("postgres: begin: %w", err)
+	}
+
+	runErr := run()
+	if runErr == nil {
+		if _, err := s.conn.Exec(ctx, "COMMIT"); err != nil {
+			return fmt.Errorf("postgres: commit: %w", err)
+		}
+
+		return nil
+	}
+
+	if _, err := s.conn.Exec(ctx, "ROLLBACK"); err != nil {
+		return errors.Join(runErr, fmt.Errorf("postgres: rollback: %w", err))
+	}
+
+	var pgErr *pgconn.PgError
+	if errors.As(runErr, &pgErr) && pgErr.Code == sqlStateActiveTransaction &&
+		s.conn.PgConn().TxStatus() == txStatusIdle {
+		return run()
+	}
+
+	return runErr
 }
 
 // close は接続を閉じる。トランザクションを開いたままなら、閉じて（流したものを取り消して）ErrTransactionLeftOpen を返す。

@@ -68,10 +68,14 @@ type MigrationRunner interface {
 // MigrationSession は、1 つの版を流す 1 本の接続。
 // 版ごとに開き直す。前の版の SET などの接続の状態を、次の版に持ち越さないため。
 type MigrationSession struct {
-	// Exec は、sql を 1 つの問い合わせとして DB に送る。erv はトランザクションで囲まない。
+	// Exec は、sql を 1 つの問い合わせとして DB に送る。Transaction の外では、erv はトランザクションで囲まない。
 	// sql に複数の文があれば、DB が 1 つのトランザクションとして流す（PostgreSQL の simple query）。
 	// line は、sql が始まるファイルの中の行。DB が誤りの場所を返したら、誤りにファイルの中の行を「line <行>: 」の形で付ける。
 	Exec func(ctx context.Context, sql string, line int) error
+	// Transaction は、トランザクションを始めて run を呼び、run が誤りを返さなければ確定する。誤りを返せば取り消す。
+	// run の中の文が、トランザクションの中では流せない（PostgreSQL の CREATE INDEX CONCURRENTLY など）と断られたら、
+	// 取り消してから、囲まずに run をもう一度呼ぶ。取り消したので、前の文を二重に流さない。
+	Transaction func(ctx context.Context, run func() error) error
 	// Close は接続を閉じる。マイグレーションがトランザクションを開いたまま（BEGIN だけで COMMIT が無い）なら、
 	// 流したものを取り消して誤りを返す。閉じると黙って取り消され、スキーマが違って見えるため。
 	Close func(ctx context.Context) error

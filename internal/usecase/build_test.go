@@ -90,6 +90,8 @@ type fakeDB struct {
 	executed  map[string][]string
 	gotReads  []string
 	gotCloses int
+	// gotLog は、流した文と、トランザクションの始まり（begin）と終わり（commit・rollback）を、順に並べたもの。
+	gotLog []string
 }
 
 func (f *fakeDB) Connect(_ context.Context, url domain.DatabaseURL) (usecase.MigrationSession, error) {
@@ -106,6 +108,21 @@ func (f *fakeDB) Connect(_ context.Context, url domain.DatabaseURL) (usecase.Mig
 			}
 
 			f.executed[url.String()] = append(f.executed[url.String()], sql)
+			f.gotLog = append(f.gotLog, sql)
+
+			return nil
+		},
+		Transaction: func(_ context.Context, run func() error) error {
+			f.gotLog = append(f.gotLog, "begin")
+
+			err := run()
+			if err != nil {
+				f.gotLog = append(f.gotLog, "rollback")
+
+				return err
+			}
+
+			f.gotLog = append(f.gotLog, "commit")
 
 			return nil
 		},
@@ -605,6 +622,66 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 	}
 }
 
+func TestBuildUsecaseBuildInTransaction(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// statements と inTransaction は、版ごとの流す文と、1 つのトランザクションで囲むか。
+		statements    map[string][]string
+		inTransaction map[string]bool
+		failOn        string
+		wantErr       error
+		wantErrText   string
+		wantLog       []string
+	}{
+		{
+			name:          "囲む版だけを、文の全部ごと 1 つのトランザクションで流す",
+			statements:    map[string][]string{"1": {"a", "b"}, "2": {"c"}},
+			inTransaction: map[string]bool{"1": true},
+			wantLog:       []string{"begin", "a", "b", "commit", "c"},
+		},
+		{
+			name:          "囲んだ版の文で失敗したら、取り消し、ファイル・版・何番目の文かを付けた誤りを返す",
+			statements:    map[string][]string{"1": {"a", "b"}},
+			inTransaction: map[string]bool{"1": true},
+			failOn:        "b",
+			wantErr:       errExec,
+			wantErrText:   "apply migration: V1__x.sql: version 1: statement 2 of 2: from line 1: exec failed",
+			wantLog:       []string{"begin", "a", "rollback"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+				BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "postgres",
+				DatabaseURL: "postgres://erv:" + password + "@db.example.com/app", OutputDir: "out",
+			})
+			if err != nil {
+				t.Fatalf("NewBuildSetting: %v", err)
+			}
+
+			db := newFakeDB()
+			db.failOn = tt.failOn
+			reader := &fakeMigrationReader{migrations: newMigrationsInTransaction(t, tt.statements, tt.inTransaction)}
+			u := usecase.NewBuildUsecase(
+				&fakeReader{setting: setting},
+				usecase.MigrationReaders{Flyway: reader},
+				usecase.Databases{Docker: &fakeProvider{}, Server: &fakeProvider{}, Runner: db, Schemas: db},
+				&fakeWriter{},
+				db.now,
+			)
+
+			_, err = u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
+			assertBuildError(t, err, tt.wantErr, tt.wantErrText)
+
+			assertCalls(t, "log", db.gotLog, tt.wantLog)
+		})
+	}
+}
+
 func TestBuildUsecaseBuildDeclarativeFailsOnSecondVersion(t *testing.T) {
 	t.Parallel()
 
@@ -913,6 +990,32 @@ func newMigrationsOf(t *testing.T, statements map[string][]string, lines map[str
 	for v, sqls := range statements {
 		m, err := domain.NewMigration(domain.MigrationParams{
 			File: "V" + v + "__x.sql", Version: v, Statements: sqls, StatementLines: lines[v],
+		})
+		if err != nil {
+			t.Fatalf("NewMigration: %v", err)
+		}
+
+		ms = append(ms, m)
+	}
+
+	migrations, err := domain.NewMigrations(ms)
+	if err != nil {
+		t.Fatalf("NewMigrations: %v", err)
+	}
+
+	return migrations
+}
+
+// newMigrationsInTransaction は、版ごとの流す文 statements と、1 つのトランザクションで囲むか inTransaction から Migrations を作る。
+func newMigrationsInTransaction(
+	t *testing.T, statements map[string][]string, inTransaction map[string]bool,
+) domain.Migrations {
+	t.Helper()
+
+	ms := make([]domain.Migration, 0, len(statements))
+	for v, sqls := range statements {
+		m, err := domain.NewMigration(domain.MigrationParams{
+			File: "V" + v + "__x.sql", Version: v, Statements: sqls, InTransaction: inTransaction[v],
 		})
 		if err != nil {
 			t.Fatalf("NewMigration: %v", err)

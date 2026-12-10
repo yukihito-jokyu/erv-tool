@@ -245,14 +245,24 @@ func (u *BuildUsecase) apply(
 }
 
 // run は、1 本の接続で m の文を順に流し、流すのにかかった時間を返す。接続を開く時間と閉じる時間は含めない。
+// m.InTransaction() なら、文の全部を 1 つのトランザクションで囲んで流す。
 func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, m domain.Migration) (time.Duration, error) {
 	session, err := u.databases.Runner.Connect(ctx, url)
 	if err != nil {
 		return 0, err
 	}
 
+	exec := func() error { return execAll(ctx, session, m.Statements(), m.StatementLines()) }
+
 	start := u.now()
-	execErr := execAll(ctx, session, m.Statements(), m.StatementLines())
+
+	var execErr error
+	if m.InTransaction() {
+		execErr = session.Transaction(ctx, exec)
+	} else {
+		execErr = exec()
+	}
+
 	elapsed := u.now().Sub(start)
 	closeErr := session.Close(ctx)
 
