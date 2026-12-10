@@ -515,6 +515,13 @@ func TestPostgresStatementNestsRowChange(t *testing.T) {
 		{sql: "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", want: false},
 		{sql: "INSERT INTO t SELECT * FROM (SELECT 1) s", want: false},
 		{sql: "INSERT INTO t VALUES ('(update')", want: false},
+		{sql: "WITH u AS (update only s.t * as x set v = 1 returning id) SELECT 1", want: true},
+		{sql: `WITH u AS NOT MATERIALIZED (UPDATE "T" SET v = 1 RETURNING id) SELECT 1`, want: true},
+		{sql: "INSERT INTO perms (update, delete, name) VALUES (true, false, 'a')", want: false},
+		{sql: "INSERT INTO perms (insert, merge) VALUES (true, false)", want: false},
+		{sql: "SELECT (update) FROM t", want: false},
+		{sql: "SELECT (delete), (merge) FROM t", want: false},
+		{sql: "CREATE TABLE perms (update boolean, delete boolean)", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.sql, func(t *testing.T) {
@@ -590,6 +597,13 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: "DROP MATERIALIZED VIEW mv", want: names("mv")},
 		{sql: "ALTER TABLE items RENAME TO items_old", want: names("items", "items_old")},
 		{sql: "ALTER TABLE IF EXISTS ONLY items SET SCHEMA s1", want: names("items")},
+		{sql: "ALTER VIEW v RENAME TO w", want: names("v", "w")},
+		{sql: "ALTER TABLE log RENAME COLUMN v TO val", want: names()},
+		{sql: "ALTER TABLE log RENAME v TO val", want: names()},
+		{sql: "ALTER TABLE log RENAME CONSTRAINT log_pkey TO log_pk", want: names()},
+		{sql: "ALTER VIEW v RENAME COLUMN a TO b", want: names()},
+		{sql: "ALTER TYPE mood RENAME VALUE 'sad' TO 'blue'", want: names()},
+		{sql: "ALTER TYPE pair RENAME ATTRIBUTE a TO b", want: names()},
 		{sql: `CREATE TABLE U&"t" (id int)`, want: all},
 		{sql: "ALTER TABLE items ADD COLUMN v int", want: names()},
 		{sql: "ALTER TABLE items SET (fillfactor = 50)", want: names()},
