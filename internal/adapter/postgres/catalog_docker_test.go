@@ -61,6 +61,8 @@ CREATE TABLE sys_checks (
 CREATE TABLE accounts (id integer PRIMARY KEY, email text, deleted boolean);
 CREATE UNIQUE INDEX ux_accounts_live_email ON accounts (email) WHERE NOT deleted;
 CREATE UNIQUE INDEX ux_accounts_email ON accounts (email);
+CREATE TABLE logs ("timestamp" timestamptz, "order" integer, "Mixed Case" text, note text);
+CREATE INDEX ix_logs ON logs ("timestamp", "order" DESC, "Mixed Case" COLLATE "C") INCLUDE (note);
 CREATE TABLE nullables (id integer NOT NULL, unchecked integer);
 INSERT INTO nullables VALUES (1, NULL);
 ALTER TABLE nullables ADD CONSTRAINT nn_nullables_unchecked NOT NULL unchecked NOT VALID;
@@ -143,6 +145,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "パーティションに写されたトリガーを含めず、親にだけ読む", check: checkFixturePartitionTrigger},
 		{name: "検証していない NOT NULL（NOT VALID）は NotNull にしない", check: checkFixtureNotValidNotNull},
 		{name: "部分索引（WHERE 付き）を見分ける", check: checkFixturePartialIndex},
+		{name: "索引の列を、引用符を付けない列の名前で読む", check: checkFixtureQuotedIndexColumns},
 		{name: "ビューを定義とコメント付きで読む", check: checkFixtureView},
 		{name: "マテリアライズドビューを索引付きで読む", check: checkFixtureMaterializedView},
 	}
@@ -333,7 +336,7 @@ func checkIndexAdded(t *testing.T, ss snapshots) {
 
 	ix := table(t, ss["V1_0_17"], "public.order_items").Indexes()
 	if len(ix) != 1 || ix[0].Name() != "ix_order_items_order_id" || ix[0].Unique() ||
-		!slices.Equal(ix[0].Columns(), []string{"order_id"}) {
+		!slices.Equal(indexKeys(ix[0]), []string{"column:order_id"}) {
 		t.Errorf("order_items indexes = %v", ix)
 	}
 }
@@ -459,7 +462,7 @@ func checkOrdersV22(t *testing.T, ss snapshots) {
 
 	ix := table(t, s, "public.orders").Indexes()
 	if len(ix) != 1 || ix[0].Name() != "ix_orders_invoiced_at" ||
-		!slices.Equal(ix[0].Columns(), []string{"invoiced_at"}) {
+		!slices.Equal(indexKeys(ix[0]), []string{"column:invoiced_at"}) {
 		t.Errorf("orders indexes = %v", ix)
 	}
 }
@@ -490,6 +493,7 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 		"public.events",
 		"public.events_2026",
 		"public.ext_refs",
+		"public.logs",
 		"public.nullables",
 		"public.pair_refs",
 		"public.pairs",
@@ -579,7 +583,8 @@ func checkFixtureExpressionIndex(t *testing.T, s domain.Schema) {
 
 	ix := table(t, s, "sales.shops").Indexes()
 	if len(ix) != 2 || ix[0].Name() != "ex_shops_country" || !strings.Contains(ix[0].Definition(), "USING btree") ||
-		ix[1].Name() != "ix_shops_lower" || !slices.Equal(ix[1].Columns(), []string{"lower(region_code)", "id"}) {
+		!slices.Equal(indexKeys(ix[0]), []string{"column:country"}) || ix[1].Name() != "ix_shops_lower" ||
+		!slices.Equal(indexKeys(ix[1]), []string{"expression:lower(region_code)", "column:id"}) {
 		t.Errorf("shops indexes = %v", ix)
 	}
 
@@ -660,6 +665,16 @@ func checkFixturePartialIndex(t *testing.T, s domain.Schema) {
 	}
 }
 
+func checkFixtureQuotedIndexColumns(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	ix := table(t, s, "public.logs").Indexes()
+	if want := []string{"column:timestamp", "column:order", "column:Mixed Case"}; len(ix) != 1 ||
+		!slices.Equal(indexKeys(ix[0]), want) {
+		t.Errorf("logs indexes = %v, want keys %v", ix, want)
+	}
+}
+
 func checkFixtureView(t *testing.T, s domain.Schema) {
 	t.Helper()
 
@@ -677,6 +692,20 @@ func checkFixtureMaterializedView(t *testing.T, s domain.Schema) {
 	if v.Kind() != domain.TableKindMaterializedView || len(v.Indexes()) != 1 {
 		t.Errorf("materialized view = %s %v", v.Kind(), v.Indexes())
 	}
+}
+
+// indexKeys は、索引のキーを「column:<列>」か「expression:<式>」の形で返す。
+func indexKeys(ix domain.Index) []string {
+	keys := make([]string, 0, len(ix.Keys()))
+	for _, k := range ix.Keys() {
+		if k.Column() != "" {
+			keys = append(keys, "column:"+k.Column())
+		} else {
+			keys = append(keys, "expression:"+k.Expression())
+		}
+	}
+
+	return keys
 }
 
 func countSchema(s domain.Schema) schemaCounts {

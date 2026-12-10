@@ -66,7 +66,7 @@ var (
 	ErrSchemaColumnNumberDuplicate = errors.New("schema: column number is duplicated")
 	// ErrSchemaColumnTypeRequired は、列の型が無いことを表す。
 	ErrSchemaColumnTypeRequired = errors.New("schema: column type is required")
-	// ErrSchemaColumnNotFound は、制約が、テーブルに無い列を指していることを表す。
+	// ErrSchemaColumnNotFound は、制約や索引が、テーブルに無い列を指していることを表す。
 	ErrSchemaColumnNotFound = errors.New("schema: column is not found")
 	// ErrSchemaConstraintKindInvalid は、制約の種類が primary_key・unique・foreign_key・check のどれでもないことを表す。
 	ErrSchemaConstraintKindInvalid = errors.New(
@@ -82,6 +82,8 @@ var (
 	ErrSchemaReferencedTableNotFound = errors.New("schema: referenced table is not found")
 	// ErrSchemaIndexColumnsRequired は、索引にキーの列も式も無いことを表す。
 	ErrSchemaIndexColumnsRequired = errors.New("schema: index needs columns")
+	// ErrSchemaIndexKeyInvalid は、索引のキーが、列と式のどちらか一方だけを持つのでないことを表す。
+	ErrSchemaIndexKeyInvalid = errors.New("schema: index key must be either a column or an expression")
 	// ErrSchemaDefinitionRequired は、制約・索引・トリガー・関数の定義が無いことを表す。
 	ErrSchemaDefinitionRequired = errors.New("schema: definition is required")
 	// ErrSchemaExtensionVersionRequired は、拡張の版が無いことを表す。

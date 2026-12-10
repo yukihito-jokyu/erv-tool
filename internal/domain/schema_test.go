@@ -85,8 +85,14 @@ func TestNewSchemaKeepsIndexes(t *testing.T) {
 		t.Fatalf("NewSchema: %v", err)
 	}
 
-	if ix := s.Tables()[1].Indexes()[0]; !ix.Partial() || ix.Unique() {
+	ix := s.Tables()[1].Indexes()[0]
+	if !ix.Partial() || ix.Unique() {
 		t.Errorf("ix_orders_status partial = %v unique = %v, want partial and not unique", ix.Partial(), ix.Unique())
+	}
+
+	keys := names(ix.Keys(), func(k domain.IndexKey) string { return k.Column() + "|" + k.Expression() })
+	if want := []string{"status|", "|lower(status)"}; !slices.Equal(keys, want) {
+		t.Errorf("ix_orders_status keys (column|expression) = %v, want %v", keys, want)
 	}
 }
 
@@ -101,15 +107,16 @@ func TestNewSchemaCopiesSlices(t *testing.T) {
 	}
 
 	tables[0].Constraints[0].Columns[0] = "changed"
+	tables[0].Indexes[0].Keys[0].Column = "changed"
 	s.Tables()[1].Constraints()[0].Columns()[0] = "changed"
-	s.Tables()[1].Indexes()[0].Columns()[0] = "changed"
+	s.Tables()[1].Indexes()[0].Keys()[0] = domain.IndexKey{}
 
 	orders := s.Tables()[1]
 	if got := orders.Constraints()[1].Columns()[0]; got != "id" {
 		t.Errorf("primary key column = %q, want id", got)
 	}
 
-	if got := orders.Indexes()[0].Columns()[0]; got != "status" {
+	if got := orders.Indexes()[0].Keys()[0].Column(); got != "status" {
 		t.Errorf("index column = %q, want status", got)
 	}
 }
@@ -254,8 +261,25 @@ func TestNewSchemaRejects(t *testing.T) {
 		},
 		{
 			name:   "索引に列が無い",
-			modify: func(p *domain.SchemaParams) { p.Tables[0].Indexes[0].Columns = nil },
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Indexes[0].Keys = nil },
 			want:   domain.ErrSchemaIndexColumnsRequired,
+		},
+		{
+			name:   "索引のキーに列も式も無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Indexes[0].Keys[0] = domain.IndexKeyParams{} },
+			want:   domain.ErrSchemaIndexKeyInvalid,
+		},
+		{
+			name: "索引のキーに列と式の両方がある",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].Indexes[0].Keys[0] = domain.IndexKeyParams{Column: "status", Expression: "lower(status)"}
+			},
+			want: domain.ErrSchemaIndexKeyInvalid,
+		},
+		{
+			name:   "索引がテーブルに無い列を指す",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Indexes[0].Keys[0].Column = "missing" },
+			want:   domain.ErrSchemaColumnNotFound,
 		},
 		{
 			name:   "索引の定義が無い",
@@ -379,7 +403,10 @@ func TestNewSchemaAcceptsViews(t *testing.T) {
 			name: "索引のあるマテリアライズドビュー",
 			kind: domain.TableKindMaterializedView,
 			indexes: []domain.IndexParams{
-				{Name: "ix_v", Columns: []string{"id"}, Definition: "CREATE INDEX ix_v ON public.v USING btree (id)"},
+				{
+					Name: "ix_v", Keys: []domain.IndexKeyParams{{Column: "id"}},
+					Definition: "CREATE INDEX ix_v ON public.v USING btree (id)",
+				},
 			},
 		},
 	}
@@ -435,8 +462,8 @@ func validTables() []domain.TableParams {
 				{
 					Name:       "ix_orders_status",
 					Partial:    true,
-					Columns:    []string{"status"},
-					Definition: "CREATE INDEX ix_orders_status ON public.orders (status) WHERE status <> 'x'",
+					Keys:       []domain.IndexKeyParams{{Column: "status"}, {Expression: "lower(status)"}},
+					Definition: "CREATE INDEX ix_orders_status ON public.orders (status, lower(status)) WHERE x",
 				},
 			},
 			Triggers: []domain.TriggerParams{

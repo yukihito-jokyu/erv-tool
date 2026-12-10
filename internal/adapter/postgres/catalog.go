@@ -67,9 +67,14 @@ WHERE con.conrelid IN (` + relationOids + `) AND con.contype IN ('p', 'u', 'f', 
                   WHERE parent.oid = con.conparentid AND parent.conrelid = con.conrelid)`
 
 // indexesOf は索引を読む。主キー・UNIQUE が作る索引は、制約で表すので除く。
+// キーは、列（indkey が列の番号）と式（indkey が 0）を、同じ長さの 2 つの配列で返す。列は引用符を付けない attname で、
+// 式は pg_get_indexdef の形で返す（pg_get_indexdef は列の名前にも引用符を付けるので、列には使わない）。INCLUDE の列は読まない。
 const indexesOf = `
 SELECT i.indrelid, ic.relname, i.indisunique, i.indpred IS NOT NULL,
-       ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true) FROM generate_series(1, i.indnkeyatts) AS k ORDER BY k),
+       ARRAY(SELECT coalesce(a.attname::text, '') FROM generate_series(1, i.indnkeyatts) AS k
+             LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[k - 1] ORDER BY k),
+       ARRAY(SELECT CASE WHEN i.indkey[k - 1] = 0 THEN pg_get_indexdef(i.indexrelid, k, true) ELSE '' END
+             FROM generate_series(1, i.indnkeyatts) AS k ORDER BY k),
        pg_get_indexdef(i.indexrelid)
 FROM pg_index i
 JOIN pg_class ic ON ic.oid = i.indexrelid
@@ -258,13 +263,19 @@ func readConstraints(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.T
 
 func readIndexes(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.TableParams) error {
 	var (
-		oid uint32
-		i   domain.IndexParams
+		oid                  uint32
+		i                    domain.IndexParams
+		columns, expressions []string
 	)
 
-	err := forEach(ctx, tx, indexesOf, []any{&oid, &i.Name, &i.Unique, &i.Partial, &i.Columns, &i.Definition},
+	err := forEach(ctx, tx, indexesOf,
+		[]any{&oid, &i.Name, &i.Unique, &i.Partial, &columns, &expressions, &i.Definition},
 		func() error {
-			i.Columns = slices.Clone(i.Columns)
+			i.Keys = make([]domain.IndexKeyParams, 0, len(columns))
+			for k := range columns {
+				i.Keys = append(i.Keys, domain.IndexKeyParams{Column: columns[k], Expression: expressions[k]})
+			}
+
 			tables[oid].Indexes = append(tables[oid].Indexes, i)
 
 			return nil

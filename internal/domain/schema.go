@@ -95,9 +95,17 @@ type IndexParams struct {
 	Unique bool
 	// Partial は、WHERE の条件で行を絞った部分索引か。一意の部分索引は、条件に合う行の中でだけ一意になる。
 	Partial bool
-	// Columns は、キーの列か式。キーの順に並べる。
-	Columns    []string
+	// Keys は、キーの列か式。キーの順に並べる。INCLUDE の列は含めない。
+	Keys       []IndexKeyParams
 	Definition string
+}
+
+// IndexKeyParams は、索引のキー 1 つの値。列か式のどちらか一方を持つ。
+type IndexKeyParams struct {
+	// Column は、キーの列の名前。式のキーでは空。
+	Column string
+	// Expression は、キーの式（lower(email) など）。列のキーでは空。
+	Expression string
 }
 
 // TriggerParams は、トリガー 1 つの値。DB が内部で作るトリガー（外部キーのものなど）は入れない。
@@ -173,8 +181,14 @@ type Index struct {
 	name       string
 	unique     bool
 	partial    bool
-	columns    []string
+	keys       []IndexKey
 	definition string
+}
+
+// IndexKey は索引のキー 1 つ。列か式のどちらか一方を持つ。
+type IndexKey struct {
+	column     string
+	expression string
 }
 
 // Trigger はトリガー 1 つ。
@@ -375,14 +389,24 @@ func (i Index) Partial() bool {
 	return i.partial
 }
 
-// Columns はキーの列か式をキーの順に返す。
-func (i Index) Columns() []string {
-	return slices.Clone(i.columns)
+// Keys はキーをキーの順に返す。
+func (i Index) Keys() []IndexKey {
+	return slices.Clone(i.keys)
 }
 
 // Definition は定義（CREATE INDEX 文）を返す。
 func (i Index) Definition() string {
 	return i.definition
+}
+
+// Column はキーの列の名前を返す。式のキーでは空。列の名前は、引用符を付けない Column.Name と同じ形。
+func (k IndexKey) Column() string {
+	return k.column
+}
+
+// Expression はキーの式を返す。列のキーでは空。
+func (k IndexKey) Expression() string {
+	return k.expression
 }
 
 // Name は名前を返す。
@@ -485,11 +509,18 @@ func buildTable(name TableName, p TableParams) (Table, error) {
 		return Table{}, err
 	}
 
-	if t.constraints, err = t.newConstraints(p.Constraints); err != nil {
+	t.constraints, err = newSortedByName(
+		"constraint",
+		p.Constraints,
+		ConstraintParams.name,
+		t.newConstraint,
+		Constraint.Name,
+	)
+	if err != nil {
 		return Table{}, err
 	}
 
-	if t.indexes, err = newIndexes(p.Indexes); err != nil {
+	if t.indexes, err = newSortedByName("index", p.Indexes, IndexParams.name, t.newIndex, Index.Name); err != nil {
 		return Table{}, err
 	}
 
@@ -560,24 +591,36 @@ func newColumns(ps []ColumnParams) ([]Column, error) {
 	return columns, nil
 }
 
-func (t Table) newConstraints(ps []ConstraintParams) ([]Constraint, error) {
-	constraints := make([]Constraint, 0, len(ps))
+// newSortedByName は、ps のそれぞれを build で作り、名前の順に並べて、同じ名前が無いかを確かめる。
+// 誤りには、kind と、どの値のものかの名前を付ける。
+func newSortedByName[P, T any](
+	kind string, ps []P, paramName func(P) string, build func(P) (T, error), name func(T) string,
+) ([]T, error) {
+	items := make([]T, 0, len(ps))
 	for _, p := range ps {
-		c, err := t.newConstraint(p)
+		item, err := build(p)
 		if err != nil {
-			return nil, fmt.Errorf("constraint %q: %w", p.Name, err)
+			return nil, fmt.Errorf("%s %q: %w", kind, paramName(p), err)
 		}
 
-		constraints = append(constraints, c)
+		items = append(items, item)
 	}
 
-	slices.SortFunc(constraints, func(a, b Constraint) int { return cmp.Compare(a.name, b.name) })
+	slices.SortFunc(items, func(a, b T) int { return cmp.Compare(name(a), name(b)) })
 
-	if err := noDuplicate(constraints, Constraint.Name); err != nil {
-		return nil, fmt.Errorf("constraint %w", err)
+	if err := noDuplicate(items, name); err != nil {
+		return nil, fmt.Errorf("%s %w", kind, err)
 	}
 
-	return constraints, nil
+	return items, nil
+}
+
+func (p ConstraintParams) name() string {
+	return p.Name
+}
+
+func (p IndexParams) name() string {
+	return p.Name
 }
 
 func (t Table) newConstraint(p ConstraintParams) (Constraint, error) {
@@ -651,37 +694,33 @@ func validateConstraintKeys(p ConstraintParams) error {
 	return nil
 }
 
-func newIndexes(ps []IndexParams) ([]Index, error) {
-	indexes := make([]Index, 0, len(ps))
-	for _, p := range ps {
-		if err := validateIdentifier(p.Name); err != nil {
-			return nil, fmt.Errorf("index %q: %w", p.Name, err)
-		}
-
-		if len(p.Columns) == 0 {
-			return nil, fmt.Errorf("index %s: %w", p.Name, ErrSchemaIndexColumnsRequired)
-		}
-
-		if p.Definition == "" {
-			return nil, fmt.Errorf("index %s: %w", p.Name, ErrSchemaDefinitionRequired)
-		}
-
-		indexes = append(indexes, Index{
-			name:       p.Name,
-			unique:     p.Unique,
-			partial:    p.Partial,
-			columns:    slices.Clone(p.Columns),
-			definition: p.Definition,
-		})
+func (t Table) newIndex(p IndexParams) (Index, error) {
+	if err := validateIdentifier(p.Name); err != nil {
+		return Index{}, err
 	}
 
-	slices.SortFunc(indexes, func(a, b Index) int { return cmp.Compare(a.name, b.name) })
-
-	if err := noDuplicate(indexes, Index.Name); err != nil {
-		return nil, fmt.Errorf("index %w", err)
+	if len(p.Keys) == 0 {
+		return Index{}, ErrSchemaIndexColumnsRequired
 	}
 
-	return indexes, nil
+	if p.Definition == "" {
+		return Index{}, ErrSchemaDefinitionRequired
+	}
+
+	keys := make([]IndexKey, 0, len(p.Keys))
+	for _, k := range p.Keys {
+		if (k.Column == "") == (k.Expression == "") {
+			return Index{}, ErrSchemaIndexKeyInvalid
+		}
+
+		if _, ok := t.column(k.Column); k.Column != "" && !ok {
+			return Index{}, fmt.Errorf("%w: %q", ErrSchemaColumnNotFound, k.Column)
+		}
+
+		keys = append(keys, IndexKey{column: k.Column, expression: k.Expression})
+	}
+
+	return Index{name: p.Name, unique: p.Unique, partial: p.Partial, keys: keys, definition: p.Definition}, nil
 }
 
 func newTriggers(ps []TriggerParams) ([]Trigger, error) {
