@@ -28,7 +28,8 @@ var (
 // 外部キーの相手が無い行（デザインの「注文 104 の取引先 14」）も入れるため、入れるテーブルの外部キーを外してから入れ、
 // 入れた後に同じ定義で付け直す。相手の無い行がある外部キーだけは NOT VALID で付け直し、入れた行は確かめず、
 // この後の書き込みは確かめる。外部キーと、それを受け継いだパーティションの外部キーと、参照される側がパーティションにした表の
-// ときにできる複製の、名前とコメントは、外す前のものに戻す。
+// ときにできる複製の、名前とコメントは、外す前のものに戻す。受け継いだパーティションの外部キーのうち、外す前に検証済みだった
+// ものは、入れた行が満たせば検証済みに戻す。
 // session_replication_role = replica で止める形は、superuser でないと使えず、渡された接続先（database.url）で断られる。
 // NOT NULL・CHECK・UNIQUE は DB にそのまま確かめさせる。テーブルは書いた順に入れ、全部を 1 つのトランザクションで入れる。
 type SampleRowsWriter struct{}
@@ -112,6 +113,8 @@ type foreignKeyLabel struct {
 	table string
 	oid   uint32
 	name  string
+	// validated は convalidated。PostgreSQL 18 では、NOT VALID の外部キーを受け継いだ子だけを検証済みにできる。
+	validated bool
 	// COMMENT は引数（$1）を取れないので、名前とコメントを DB で引用した SQL を、外す前に読むときに作る。
 	commentStatement string
 }
@@ -218,7 +221,48 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 		toOriginal = append(toOriginal, renamed...)
 	}
 
-	return restoreLabels(ctx, tx, toOriginal, labels)
+	if err := restoreLabels(ctx, tx, toOriginal, labels); err != nil {
+		return err
+	}
+
+	return revalidate(ctx, tx, fks, before)
+}
+
+// revalidate は、付け直した外部キーを受け継いだ子孫のパーティションのうち、外す前（before）は検証済みで、今は NOT VALID の
+// ものを検証する。付け直すと、受け継いだものは親と同じく NOT VALID になる（親がもとから NOT VALID のときと、
+// 相手の無い行があって NOT VALID で付け直したとき）。入れた行に相手の無いものがあれば、付け直しと同じく NOT VALID のままにする。
+// 参照される側のための複製は、付け直した外部キーと同じ表が持ち、その外部キーと一緒に検証されるので、ここでは扱わない。
+func revalidate(ctx context.Context, tx pgx.Tx, fks []foreignKey, before map[foreignKeyLabelKey]foreignKeyLabel) error {
+	after, err := foreignKeyLabels(ctx, tx, fks)
+	if err != nil {
+		return err
+	}
+
+	for _, now := range after {
+		old, ok := before[now.key]
+		if !ok || !old.validated || now.validated || now.key.tableOID == now.key.rootTableOID {
+			continue
+		}
+
+		validate := "ALTER TABLE " + now.table + " VALIDATE CONSTRAINT " + pgx.Identifier{now.name}.Sanitize()
+
+		validateErr := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
+			if _, execErr := sp.Exec(ctx, validate); execErr != nil {
+				return fmt.Errorf("validate: %w", execErr)
+			}
+
+			return nil
+		})
+		if validateErr == nil {
+			continue
+		}
+
+		if pgErr, ok := errors.AsType[*pgconn.PgError](validateErr); !ok || pgErr.Code != foreignKeyViolation {
+			return fmt.Errorf("validate foreign key %s on %s: %w", now.name, now.table, validateErr)
+		}
+	}
+
+	return nil
 }
 
 type rename struct {
@@ -386,7 +430,7 @@ func foreignKeyLabels(ctx context.Context, tx pgx.Tx, fks []foreignKey) ([]forei
   FROM pg_constraint c JOIN tree ON c.conparentid = tree.oid
 )
 SELECT t.root_table, t.root_name, c.conrelid, c.confrelid, c.conrelid::regclass::text, c.oid, c.conname,
-  COALESCE(format('COMMENT ON CONSTRAINT %I ON %s IS ', c.conname, c.conrelid::regclass) ||
+  c.convalidated, COALESCE(format('COMMENT ON CONSTRAINT %I ON %s IS ', c.conname, c.conrelid::regclass) ||
     quote_literal(obj_description(c.oid, 'pg_constraint')), '')
 FROM tree t
 JOIN pg_constraint c ON c.oid = t.oid`, tableOIDs, names)
@@ -398,8 +442,7 @@ JOIN pg_constraint c ON c.oid = t.oid`, tableOIDs, names)
 		var l foreignKeyLabel
 
 		scanErr := row.Scan(&l.key.rootTableOID, &l.key.rootName, &l.key.tableOID, &l.key.referencedTableOID,
-			&l.table, &l.oid, &l.name,
-			&l.commentStatement)
+			&l.table, &l.oid, &l.name, &l.validated, &l.commentStatement)
 		if scanErr != nil {
 			return foreignKeyLabel{}, fmt.Errorf("scan: %w", scanErr)
 		}
