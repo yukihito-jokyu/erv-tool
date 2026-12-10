@@ -166,14 +166,14 @@ func (s *migrationSession) transaction(ctx context.Context, run func() error) er
 			return fmt.Errorf("postgres: commit: %w", err)
 		}
 
-		s.rows.apply(domain.PostgresTxCommit, "")
-
-		return nil
+		return s.rows.apply(domain.PostgresTxCommit, "")
 	}
 
 	// run の中の文がトランザクションを閉じていれば（COMMIT を流した後に失敗した）、ROLLBACK は何も取り消さない。
 	if s.conn.PgConn().TxStatus() != txStatusIdle {
-		s.rows.apply(domain.PostgresTxRollback, "")
+		if err := s.rows.apply(domain.PostgresTxRollback, ""); err != nil {
+			return errors.Join(runErr, err)
+		}
 	}
 
 	if _, err := s.conn.Exec(ctx, "ROLLBACK"); err != nil {

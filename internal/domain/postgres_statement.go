@@ -226,8 +226,16 @@ type PostgresNameChange struct {
 	// All は、どの名前の引き方も変えうること（search_path を変える SET、スキーマを作る・消す文、DO など）。
 	All bool
 	// Names は、作るか、消すか、名前やスキーマを変える、pg_class に入るもの（テーブル・ビュー・インデックス・シーケンス・型）
-	// の名前。スキーマを除いた最後の部分を、PostgreSQL が引くときの形（TargetName と同じ形）にしたもの。
-	Names []string
+	// の名前。
+	Names []PostgresRelation
+}
+
+// PostgresRelation は、pg_class に入るものの名前。どちらも、PostgreSQL が引くときの形（TargetName と同じ形）にしたもの。
+type PostgresRelation struct {
+	// Schema は、スキーマ。一時表は pg_temp。分からなければ（search_path のどこかなら）空。
+	Schema string
+	// Name は、スキーマを除いた最後の部分。
+	Name string
 }
 
 // allNamesVerbs は、どの名前の引き方も変えうる文の最初の語。DO・CALL は、中で何をするかが分からない。
@@ -327,7 +335,9 @@ func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 
 // Covers は、c が、文 st の対象のテーブル（TargetName）の引き方を変えうるかを返す。
 func (c PostgresNameChange) Covers(st PostgresStatement) bool {
-	return c.All || (len(c.Names) > 0 && slices.Contains(c.Names, st.TargetName()))
+	name := st.TargetName()
+
+	return c.All || slices.ContainsFunc(c.Names, func(r PostgresRelation) bool { return r.Name == name })
 }
 
 // With は、c と o を合わせた変化を返す。
@@ -979,8 +989,8 @@ func movesName(toks []sqlToken) bool {
 
 // relationNames は、toks[i] から、ものの名前を読んで返す。list なら「,」で区切った名前の並びを読む。
 // 名前が読めなければ ok は偽。
-func relationNames(sql string, toks []sqlToken, i int, list bool) ([]string, bool) {
-	var names []string
+func relationNames(sql string, toks []sqlToken, i int, list bool) ([]PostgresRelation, bool) {
+	var names []PostgresRelation
 
 	for {
 		next := skipTableName(toks, i)
@@ -993,7 +1003,7 @@ func relationNames(sql string, toks []sqlToken, i int, list bool) ([]string, boo
 			return nil, false
 		}
 
-		names = append(names, name)
+		names = append(names, PostgresRelation{Name: name})
 
 		if !list || next >= len(toks) || toks[next].kind != sqlTokenComma {
 			return names, true
@@ -1004,7 +1014,7 @@ func relationNames(sql string, toks []sqlToken, i int, list bool) ([]string, boo
 }
 
 // renamedTo は、ALTER で始まる toks の RENAME TO の後ろの名前を返す。無ければ空。後ろの名前が読めなければ ok は偽。
-func renamedTo(sql string, toks []sqlToken) ([]string, bool) {
+func renamedTo(sql string, toks []sqlToken) ([]PostgresRelation, bool) {
 	for i := 2; i < len(toks); i++ {
 		if toks[i-1].word == "TO" && toks[i-2].word == "RENAME" {
 			return relationNames(sql, toks, i, false)

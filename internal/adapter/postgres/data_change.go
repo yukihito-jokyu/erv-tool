@@ -52,7 +52,7 @@ func (l *rowLog) add(c domain.DataChange) {
 
 // apply は、トランザクションを進める文の step を当てる。name はセーブポイントの名前。
 // 無いセーブポイントの名前なら、PostgreSQL が誤りにするので、何もしない。
-func (l *rowLog) apply(step domain.PostgresTransactionStep, name string) {
+func (l *rowLog) apply(step domain.PostgresTransactionStep, name string) error {
 	switch step {
 	case domain.PostgresTxCommit:
 		l.txStart, l.savepoints = len(l.changes), nil
@@ -72,6 +72,8 @@ func (l *rowLog) apply(step domain.PostgresTransactionStep, name string) {
 
 	case domain.PostgresTxNone, domain.PostgresTxBegin:
 	}
+
+	return nil
 }
 
 // all は、取り消していない変えた行を、流した順に返す。
@@ -132,7 +134,9 @@ func (l *rowLog) step(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (bo
 		return false, nil
 	}
 
-	l.apply(step, name)
+	if err := l.apply(step, name); err != nil {
+		return true, err
+	}
 
 	if uncertain {
 		c, err := domain.NewDataChange(domain.DataChangeParams{Kind: domain.DataChangeUnknown})

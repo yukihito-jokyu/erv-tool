@@ -76,6 +76,40 @@ func TestRowLog(t *testing.T) {
 			want: []int64{3},
 		},
 		{
+			name: "名前の分からないセーブポイントが 1 つだけなら、どの名前の ROLLBACK TO もそこまで戻す",
+			ops: []op{
+				query(false), apply(domain.PostgresTxBegin, ""), add(1), apply(domain.PostgresTxSavepoint, ""), add(2),
+				apply(domain.PostgresTxRollbackTo, "sp"), add(3),
+			},
+			want: []int64{1, 3},
+		},
+		{
+			name: "戻す先が 2 つ以上ありうれば、いちばん古いものまで戻し、戻したかもしれない行を分からないものにする",
+			ops: []op{
+				query(false), apply(domain.PostgresTxBegin, ""), add(1), apply(domain.PostgresTxSavepoint, "a"), add(2),
+				apply(domain.PostgresTxSavepoint, ""), add(3), apply(domain.PostgresTxRollbackTo, "a"), add(4),
+			},
+			want: []int64{1, -1, 4},
+		},
+		{
+			name: "名前の分からない ROLLBACK TO の後に戻しても、分からないものは消さない",
+			ops: []op{
+				query(false), apply(domain.PostgresTxBegin, ""), add(1), apply(domain.PostgresTxSavepoint, "a"), add(2),
+				apply(domain.PostgresTxSavepoint, "b"), add(3), apply(domain.PostgresTxRollbackTo, ""), add(4),
+				apply(domain.PostgresTxRollbackTo, "b"), add(5),
+			},
+			want: []int64{1, -1, 5},
+		},
+		{
+			name: "名前の分からない RELEASE の後は、消したかもしれないセーブポイントまで戻すと分からないものにする",
+			ops: []op{
+				query(false), apply(domain.PostgresTxBegin, ""), apply(domain.PostgresTxSavepoint, "a"), add(1),
+				apply(domain.PostgresTxSavepoint, "a"), add(2), apply(domain.PostgresTxRelease, ""),
+				apply(domain.PostgresTxRollbackTo, "a"), add(3),
+			},
+			want: []int64{-1, 3},
+		},
+		{
 			name: "無いセーブポイントの名前は、何も取り消さない",
 			ops: []op{
 				query(false), apply(domain.PostgresTxBegin, ""), add(1), apply(domain.PostgresTxRollbackTo, "x"),
@@ -97,6 +131,10 @@ func TestRowLog(t *testing.T) {
 
 			for _, c := range l.all() {
 				n, _ := c.Rows()
+				if c.Kind() == domain.DataChangeUnknown {
+					n = -1
+				}
+
 				got = append(got, n)
 			}
 
@@ -108,6 +146,7 @@ func TestRowLog(t *testing.T) {
 }
 
 // rowLogOp は、rowLog への 1 つの操作。query なら startQuery(inTx)、rows > 0 なら rows 行の add、ほかは apply(step, name)。
+// 名前の分からないセーブポイントは、空の名前で表す。
 type rowLogOp struct {
 	query bool
 	inTx  bool
@@ -125,7 +164,9 @@ func (o rowLogOp) do(t *testing.T, l *rowLog) {
 	case o.rows > 0:
 		l.add(mustDataChange(t, o.rows))
 	default:
-		l.apply(o.step, o.name)
+		if err := l.apply(o.step, o.name); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
 	}
 }
 
@@ -183,7 +224,7 @@ func TestPairStatements(t *testing.T) {
 func TestLookupSafety(t *testing.T) {
 	t.Parallel()
 
-	items := domain.PostgresNameChange{Names: []string{"items"}}
+	items := domain.PostgresNameChange{Names: []domain.PostgresRelation{{Schema: "pg_temp", Name: "items"}}}
 
 	tests := []struct {
 		name      string
@@ -203,7 +244,41 @@ func TestLookupSafety(t *testing.T) {
 		{
 			name: "ON COMMIT DROP の一時表に足し、後ろの COMMIT でトランザクションが終わるなら引かない",
 			sql:  "BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO items VALUES (1); COMMIT",
-			want: []bool{false}, wantAtEnd: items,
+			want: []bool{false},
+		},
+		{
+			name: "COMMIT と ROLLBACK の後ろの文は、前のトランザクションの ON COMMIT DROP の一時表を見ない",
+			sql: "BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; COMMIT; INSERT INTO items VALUES (1);" +
+				" BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; ROLLBACK; INSERT INTO items VALUES (2)",
+			atEnd: items, idleAfter: true,
+			want: []bool{true, true},
+		},
+		{
+			name: "ROLLBACK TO で取り消した一時表は見ない",
+			sql: "BEGIN; SAVEPOINT a; CREATE TEMP TABLE items (id int) ON COMMIT DROP; ROLLBACK TO a;" +
+				" INSERT INTO items VALUES (1); COMMIT",
+			idleAfter: true,
+			want:      []bool{true},
+		},
+		{
+			name: "前の問い合わせのセーブポイントまでの ROLLBACK TO では、一時表を取り消したか分からないので引かない",
+			sql: "CREATE TEMP TABLE items (id int) ON COMMIT DROP; ROLLBACK TO a; INSERT INTO items VALUES (1);" +
+				" COMMIT",
+			idleAfter: true,
+			want:      []bool{false},
+		},
+		{
+			name: "スキーマを書いた対象は、ほかのスキーマの一時表があっても引く",
+			sql: "CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO public.items VALUES (1);" +
+				" INSERT INTO pg_temp.items VALUES (1)",
+			idleAfter: true,
+			want:      []bool{true, false},
+		},
+		{
+			name:      "DO の中の SET LOCAL の後ろでトランザクションが終われば引かない",
+			sql:       "DO $$ BEGIN SET LOCAL search_path TO s1; END $$; INSERT INTO items VALUES (1)",
+			idleAfter: true,
+			want:      []bool{false},
 		},
 		{
 			name: "ON COMMIT DROP の一時表は、トランザクションが続いていれば引く",
