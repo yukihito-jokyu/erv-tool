@@ -20,11 +20,10 @@ func TestMigrationRunner(t *testing.T) {
 	server := startServer(t)
 
 	tests := []struct {
-		name       string
-		statements []string
-		wantTables []string
-		wantErr    error
-		// wantErrText は、誤りの文に含まれるもの。
+		name        string
+		statements  []string
+		wantTables  []string
+		wantErr     error
 		wantErrText string
 		// noLine は、誤りに行を付けないこと。
 		noLine bool

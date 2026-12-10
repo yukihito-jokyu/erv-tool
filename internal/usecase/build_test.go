@@ -79,17 +79,14 @@ const step = 10 * time.Millisecond
 // 流した文を接続先（パスワードを除いたもの）ごとに記録し、スキーマを読むと、その接続先に流した文の数だけテーブルを返す。
 // 時計は、文を 1 つ流すごとに step、接続を開く・閉じる・スキーマを読むごとに 1 秒進む。版の時間が流した文だけを測ることを確かめるため。
 type fakeDB struct {
-	// failOn は、流すと誤りになる文。
 	failOn     string
 	connectErr error
 	closeErr   error
 	readErr    error
 
-	clock    time.Time
-	executed map[string][]string
-	// gotReads は、スキーマを読んだ接続先。
-	gotReads []string
-	// gotCloses は、接続を閉じた回数。
+	clock     time.Time
+	executed  map[string][]string
+	gotReads  []string
 	gotCloses int
 }
 
@@ -450,14 +447,13 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name       string
-		format     string
-		failOn     string
-		connectErr error
-		closeErr   error
-		want       []usecase.VersionOutput
-		wantErr    error
-		// wantErrText は、誤りの文に含まれるもの。
+		name        string
+		format      string
+		failOn      string
+		connectErr  error
+		closeErr    error
+		want        []usecase.VersionOutput
+		wantErr     error
 		wantErrText string
 		// wantServer は、作業用の DB を頼んだ回数。
 		wantServer int

@@ -44,7 +44,6 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 	return usecase.MigrationSession{Exec: s.exec, Close: s.close}, nil
 }
 
-// migrationSession は、1 つの版を流す 1 本の接続。
 type migrationSession struct {
 	conn *pgx.Conn
 }
