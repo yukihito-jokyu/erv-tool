@@ -314,6 +314,37 @@ func TestNewSchemaRejects(t *testing.T) {
 	}
 }
 
+func TestNewSchemaAccepts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		modify func(p *domain.SchemaParams)
+	}{
+		{
+			name: "スキーマと名前の区切りの位置だけが違う関数（\"a.b\".c と a.\"b.c\"）",
+			modify: func(p *domain.SchemaParams) {
+				p.Functions = []domain.FunctionParams{
+					{Namespace: "a.b", Name: "c", Definition: "CREATE FUNCTION \"a.b\".c()"},
+					{Namespace: "a", Name: "b.c", Definition: "CREATE FUNCTION a.\"b.c\"()"},
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := domain.SchemaParams{Tables: validTables()}
+			tt.modify(&p)
+
+			if _, err := domain.NewSchema(p); err != nil {
+				t.Errorf("NewSchema: %v", err)
+			}
+		})
+	}
+}
+
 func TestNewSchemaAcceptsViews(t *testing.T) {
 	t.Parallel()
 

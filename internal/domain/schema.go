@@ -753,20 +753,24 @@ func newFunctions(ps []FunctionParams) ([]Function, error) {
 		})
 	}
 
-	slices.SortFunc(functions, func(a, b Function) int {
-		return cmp.Or(cmp.Compare(a.namespace, b.namespace), cmp.Compare(a.name, b.name),
-			cmp.Compare(a.arguments, b.arguments))
-	})
+	slices.SortFunc(functions, Function.compare)
 
-	err := noDuplicate(
-		functions,
-		func(f Function) string { return f.namespace + "." + f.name + "(" + f.arguments + ")" },
-	)
-	if err != nil {
-		return nil, fmt.Errorf("function %w", err)
+	for i := 1; i < len(functions); i++ {
+		if f := functions[i]; f.compare(functions[i-1]) == 0 {
+			return nil, fmt.Errorf("function %q.%q(%s): %w", f.namespace, f.name, f.arguments, ErrSchemaNameDuplicate)
+		}
 	}
 
 	return functions, nil
+}
+
+// compare は、スキーマ・名前・引数の型の組で比べる。文字列をつないで比べると、"a.b".c と a."b.c" が同じになる。
+func (f Function) compare(o Function) int {
+	return cmp.Or(
+		cmp.Compare(f.namespace, o.namespace),
+		cmp.Compare(f.name, o.name),
+		cmp.Compare(f.arguments, o.arguments),
+	)
 }
 
 func newExtensions(ps []ExtensionParams) ([]Extension, error) {
