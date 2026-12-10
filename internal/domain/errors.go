@@ -45,4 +45,27 @@ var (
 	ErrMigrationVersionDuplicate = errors.New("migration: version is duplicated")
 	// ErrMigrationSQLNotUTF8 は、マイグレーションの SQL が UTF-8 でないことを表す。
 	ErrMigrationSQLNotUTF8 = errors.New("migration: sql must be UTF-8")
+
+	// ErrSampleTablesTooMany は、仮の行を入れるテーブルが MaxSampleTables より多いことを表す。
+	ErrSampleTablesTooMany = errors.New("sample rows: too many tables (max 100)")
+	// ErrSampleTableDuplicate は、同じテーブルを 2 回書いたことを表す。
+	ErrSampleTableDuplicate = errors.New("sample rows: table is duplicated")
+	// ErrSampleRowsRequired は、テーブルに仮の行が 1 つも無いことを表す。
+	ErrSampleRowsRequired = errors.New("sample rows: table needs at least one row")
+	// ErrSampleRowsTooMany は、テーブル 1 つの仮の行が MaxSampleRows より多いことを表す。
+	ErrSampleRowsTooMany = errors.New("sample rows: too many rows in a table (max 1000)")
+	// ErrSampleCellsRequired は、仮の行に列が 1 つも無いことを表す。
+	ErrSampleCellsRequired = errors.New("sample rows: row needs at least one column")
+	// ErrSampleCellsTooMany は、仮の行 1 つの列が MaxSampleCells より多いことを表す。
+	ErrSampleCellsTooMany = errors.New("sample rows: too many columns in a row (max 1600)")
+	// ErrSampleColumnDuplicate は、仮の行 1 つに同じ列を 2 回書いたことを表す。
+	ErrSampleColumnDuplicate = errors.New("sample rows: column is duplicated in a row")
+	// ErrSampleNameRequired は、テーブル・スキーマ・列の名前が空であることを表す。
+	ErrSampleNameRequired = errors.New("sample rows: name is required")
+	// ErrSampleNameInvalid は、名前が UTF-8 でないか、NUL を含むか、MaxSampleNameLength 文字より長いことを表す。
+	ErrSampleNameInvalid = errors.New("sample rows: name must be UTF-8 without NUL and up to 64 characters")
+	// ErrSampleValueTooLong は、値が MaxSampleValueBytes バイトより長いことを表す。
+	ErrSampleValueTooLong = errors.New("sample rows: value must be up to 4096 bytes")
+	// ErrSampleValueInvalid は、値が UTF-8 でないか、NUL を含むことを表す。
+	ErrSampleValueInvalid = errors.New("sample rows: value must be UTF-8 without NUL")
 )
