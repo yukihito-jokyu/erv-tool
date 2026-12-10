@@ -87,7 +87,7 @@ func (s PostgresStatement) Target() string {
 	}
 
 	next := qualifiedName(toks, i)
-	if next == i || !targetEnds(toks[0].word, toks, next) {
+	if next == i || !targetEnds(s.sql, toks, next) {
 		return ""
 	}
 
@@ -369,12 +369,18 @@ func skipLead(toks []sqlToken, lead [][]string) (int, bool) {
 	return i, true
 }
 
-// targetEnds は、最初の語が first の文で、テーブルの名前の後ろ toks[next] からが、対象を 1 つに決める形かを返す。
-// TRUNCATE はテーブルが 1 つのとき、COPY は列の並びの後ろが FROM のとき（行を足すとき）だけ真。
-func targetEnds(first string, toks []sqlToken, next int) bool {
-	switch first {
+// targetEnds は、テーブルの名前の後ろ toks[next] からが、対象を 1 つに決める形かを返す。
+// TRUNCATE はテーブルが 1 つのとき（名前の後ろの子のテーブルを含める「*」は飛ばす）、
+// COPY は列の並びの後ろが FROM のとき（行を足すとき）だけ真。sql は toks を読んだ文。
+func targetEnds(sql string, toks []sqlToken, next int) bool {
+	switch toks[0].word {
 	case "TRUNCATE":
+		if next < len(toks) && sql[toks[next].start:toks[next].end] == "*" {
+			next++
+		}
+
 		return next >= len(toks) || toks[next].kind != sqlTokenComma
+
 	case "COPY":
 		if next < len(toks) && toks[next].kind == sqlTokenOpen {
 			next = skipParens(toks, next)
