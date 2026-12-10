@@ -64,8 +64,7 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 }
 
 type migrationSession struct {
-	conn *pgx.Conn
-	// atEnd は、開いているトランザクションが終わるときに、テーブルの名前の引き方がどう変わりうるか（lookupSafety）。
+	conn  *pgx.Conn
 	atEnd domain.PostgresNameChange
 	rows  rowLog
 }

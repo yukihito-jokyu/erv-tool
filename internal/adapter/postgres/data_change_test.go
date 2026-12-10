@@ -190,7 +190,6 @@ func TestLookupSafety(t *testing.T) {
 		sql       string
 		atEnd     domain.PostgresNameChange
 		idleAfter bool
-		// want は、対象のテーブルが読める文（Target が空でない文）ごとの、引いてよいか。
 		want      []bool
 		wantAtEnd domain.PostgresNameChange
 	}{

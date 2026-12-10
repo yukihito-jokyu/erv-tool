@@ -579,9 +579,8 @@ func TestPostgresStatementNameChange(t *testing.T) {
 	names := func(n ...string) domain.PostgresNameChange { return domain.PostgresNameChange{Names: n} }
 
 	tests := []struct {
-		sql  string
-		want domain.PostgresNameChange
-		// wantAtEnd は NameChangeAtTransactionEnd。
+		sql       string
+		want      domain.PostgresNameChange
 		wantAtEnd domain.PostgresNameChange
 	}{
 		{sql: "SET search_path TO s1", want: all},

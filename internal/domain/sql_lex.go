@@ -187,7 +187,6 @@ func uescapeChar(rest string) (byte, bool) {
 	return c, true
 }
 
-// decodeUnicodeEscapes は、body のエスケープ esc を解く（unicodeName）。
 func decodeUnicodeEscapes(body string, esc byte) (string, bool) {
 	var units []rune
 
@@ -258,7 +257,6 @@ func joinSurrogates(units []rune) (string, bool) {
 	return b.String(), true
 }
 
-// isHexDigit は、c が 16 進数の数字かを返す。
 func isHexDigit(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }

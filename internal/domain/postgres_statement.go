@@ -299,7 +299,6 @@ func (s PostgresStatement) TargetName() string {
 	}
 
 	toks := lexPostgres(target)
-	// Target は U&"…" を読まないので、解けないことは無い。
 	name, _ := relationName(target, toks[len(toks)-1])
 
 	return name
