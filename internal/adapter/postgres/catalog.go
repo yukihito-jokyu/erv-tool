@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
 // relationFilter は、読むテーブルとビューを選ぶ。システムのスキーマ（pg_catalog・information_schema・pg_toast など、
@@ -90,6 +91,8 @@ SELECT e.extname, e.extversion, n.nspname
 FROM pg_extension e
 JOIN pg_namespace n ON n.oid = e.extnamespace
 WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'`
+
+var _ usecase.SchemaReader = (*CatalogReader)(nil)
 
 // CatalogReader は、PostgreSQL のカタログから今のスキーマを読む。
 type CatalogReader struct{}

@@ -52,3 +52,8 @@ type Database struct {
 type DatabaseProvider interface {
 	Provide(ctx context.Context, req DatabaseRequest) (Database, error)
 }
+
+// SchemaReader は、DB の今のスキーマを読む。
+type SchemaReader interface {
+	Read(ctx context.Context, url domain.DatabaseURL) (domain.Schema, error)
+}
