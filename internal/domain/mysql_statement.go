@@ -33,6 +33,8 @@ func (r ColumnRename) To() string {
 // MySQLColumnRenames は、1 つの版の MySQL の SQL（statements を順に流すもの）から、列の名前の変更を読む。
 // 読むのは ALTER TABLE の RENAME COLUMN a TO b と CHANGE [COLUMN] a b … で、同じ版の中で続けて変えたもの（a → b → c）は
 // 版の前と後の名前の組（a → c）にまとめる。名前を入れ替えたもの（a → tmp、b → a、tmp → b）も、前と後の組にする。
+// 1 つの ALTER TABLE の中の句は、MySQL と同じく同時に当てる（RENAME COLUMN a TO b, RENAME COLUMN b TO a は入れ替え）。
+// DROP [COLUMN] した名前は、版の前の列をもう指さないので、後で同じ名前で足した列は版の前の列と対応させない。
 // 列の名前は大文字と小文字を区別しない（MySQL と同じ）。テーブルの名前は書いたまま比べ、DB 名で修飾した名前は DB 名を除く。
 // 名前が前と後で同じもの（変えて戻したもの）は返さない。返す順は、版の中で最初に名前を変えた順。
 // 手続きの本体（BEGIN … END）の中の ALTER TABLE も、版を流したときに走ったものとして読む。
@@ -42,15 +44,45 @@ func MySQLColumnRenames(statements []string) []ColumnRename {
 	for _, sql := range statements {
 		toks := lexMySQL(sql)
 		for _, stmt := range splitTokens(toks, sqlTokenSemicolon) {
-			c.alterTable(sql, stmt)
+			for i := range stmt {
+				if startsMySQLStatement(stmt, i) {
+					c.alterTable(sql, stmt[i:])
+				}
+			}
 		}
 	}
 
 	return c.renames()
 }
 
+// startsMySQLStatement は、stmt[i] が文の始まりかを返す。; の後のほかに、手続きの本体の中で文を続けて書ける
+// BEGIN・THEN・ELSE・DO・LOOP・REPEAT の後も文の始まりとする。
+func startsMySQLStatement(stmt []sqlToken, i int) bool {
+	if i == 0 {
+		return true
+	}
+
+	for _, word := range []string{"BEGIN", "THEN", "ELSE", "DO", "LOOP", "REPEAT"} {
+		if wordAt(stmt, i-1, word) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// renameChain は、版の中の列の名前の変更を、版の前の名前（from）と今の名前（to）の組で追う。
+// from が空のものは版の中で足した列、to が空のものは DROP した列で、どちらも返さない。
 type renameChain struct {
 	items []ColumnRename
+	// gone は、版の前の列をもう指さない名前（名前を変えた前の名前と、DROP した名前）。
+	gone []ColumnRename
+}
+
+// columnChange は、ALTER TABLE の句 1 つが変える列。to が空なら DROP。
+type columnChange struct {
+	from string
+	to   string
 }
 
 func (c *renameChain) alterTable(sql string, stmt []sqlToken) {
@@ -78,26 +110,30 @@ func (c *renameChain) alterTable(sql string, stmt []sqlToken) {
 		}
 	}
 
+	var changes []columnChange
+
 	for _, spec := range splitTokens(stmt[next:], sqlTokenComma) {
-		if from, to, ok := renamedColumn(sql, spec); ok {
-			c.rename(table, from, to)
+		if ch, ok := changedColumn(sql, spec); ok {
+			changes = append(changes, ch)
 		}
 	}
+
+	c.apply(table, changes)
 }
 
-func renamedColumn(sql string, spec []sqlToken) (string, string, bool) {
+func changedColumn(sql string, spec []sqlToken) (columnChange, bool) {
 	const renameColumnWords = 2
 
 	switch {
 	case wordAt(spec, 0, "RENAME") && wordAt(spec, 1, "COLUMN"):
 		from, next, ok := mysqlName(sql, spec, renameColumnWords)
 		if !ok || !wordAt(spec, next, "TO") {
-			return "", "", false
+			return columnChange{}, false
 		}
 
 		to, _, ok := mysqlName(sql, spec, next+1)
 
-		return from, to, ok
+		return columnChange{from: from, to: to}, ok
 
 	case wordAt(spec, 0, "CHANGE"):
 		i := 1
@@ -107,35 +143,102 @@ func renamedColumn(sql string, spec []sqlToken) (string, string, bool) {
 
 		from, next, ok := mysqlName(sql, spec, i)
 		if !ok {
-			return "", "", false
+			return columnChange{}, false
 		}
 
 		to, _, ok := mysqlName(sql, spec, next)
 
-		return from, to, ok
+		return columnChange{from: from, to: to}, ok
+
+	case wordAt(spec, 0, "DROP"):
+		i := 1
+		if wordAt(spec, i, "COLUMN") {
+			i++
+		} else if droppedNotColumn(spec) {
+			return columnChange{}, false
+		}
+
+		from, _, ok := mysqlName(sql, spec, i)
+
+		return columnChange{from: from}, ok
 
 	default:
-		return "", "", false
+		return columnChange{}, false
 	}
 }
 
-func (c *renameChain) rename(table, from, to string) {
-	for i, r := range c.items {
-		if r.table == table && strings.EqualFold(r.to, from) {
-			c.items[i].to = to
-
-			return
+// droppedNotColumn は、COLUMN を省いた DROP の句が、列でないもの（索引・キー・制約・パーティション）を消すかを返す。
+func droppedNotColumn(spec []sqlToken) bool {
+	for _, word := range []string{wordIndex, "KEY", "PRIMARY", "FOREIGN", "CHECK", "CONSTRAINT", "PARTITION"} {
+		if wordAt(spec, 1, word) {
+			return true
 		}
 	}
 
-	c.items = append(c.items, ColumnRename{table: table, from: from, to: to})
+	return false
+}
+
+// apply は、1 つの ALTER TABLE の句を同時に当てる。どの句の前の名前も、その文より前の名前として探す。
+func (c *renameChain) apply(table string, changes []columnChange) {
+	type update struct {
+		item int
+		to   string
+	}
+
+	var (
+		updates []update
+		added   []ColumnRename
+	)
+
+	for _, ch := range changes {
+		switch i := c.current(table, ch.from); {
+		case i >= 0:
+			updates = append(updates, update{item: i, to: ch.to})
+		case ch.to == "":
+		case c.isGone(table, ch.from):
+			added = append(added, ColumnRename{table: table, to: ch.to})
+		default:
+			added = append(added, ColumnRename{table: table, from: ch.from, to: ch.to})
+		}
+	}
+
+	for _, u := range updates {
+		c.items[u.item].to = u.to
+	}
+
+	c.items = append(c.items, added...)
+
+	for _, ch := range changes {
+		c.gone = append(c.gone, ColumnRename{table: table, from: ch.from})
+	}
+}
+
+// current は、table の今の名前が name の列を追っていれば、その位置を返す。追っていなければ -1。
+func (c *renameChain) current(table, name string) int {
+	for i, r := range c.items {
+		if r.table == table && r.to != "" && strings.EqualFold(r.to, name) {
+			return i
+		}
+	}
+
+	return -1
+}
+
+func (c *renameChain) isGone(table, name string) bool {
+	for _, g := range c.gone {
+		if g.table == table && strings.EqualFold(g.from, name) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (c *renameChain) renames() []ColumnRename {
 	var out []ColumnRename
 
 	for _, r := range c.items {
-		if r.from != r.to {
+		if r.from != "" && r.to != "" && r.from != r.to {
 			out = append(out, r)
 		}
 	}
@@ -186,12 +289,20 @@ func splitTokens(toks []sqlToken, sep sqlTokenKind) [][]sqlToken {
 
 // lexMySQL は、MySQL の SQL を字句に分ける。文字列（'…' と "…"。\ の次の文字も中の文字）、` で囲んだ名前、
 // コメント（#、後ろが空白か終わりの --、/* */）の読み方は、パラメータを数える countMySQLPlaceholders と同じ。
-// 実行コメント（/*! */）は、ふつうのコメントとして読まない。
+// 実行コメント（/*! */ と、版の番号の付いた /*!80000 */）の中は、コメントとせず SQL として読む。
 func lexMySQL(sql string) []sqlToken {
 	var toks []sqlToken
 
+	inExecutable := false
+
 	i := 0
 	for i < len(sql) {
+		if next, executable := skipMySQLComment(sql, i, inExecutable); next != i {
+			i, inExecutable = next, executable
+
+			continue
+		}
+
 		start := i
 
 		switch c := sql[i]; {
@@ -201,10 +312,6 @@ func lexMySQL(sql string) []sqlToken {
 		case c == '`':
 			i = skipQuoted(sql, i, '`', false)
 			toks = append(toks, sqlToken{kind: sqlTokenQuoted, start: start, end: i})
-		case c == '#', strings.HasPrefix(sql[i:], "--") && startsMySQLDashComment(sql[i+2:]):
-			i = skipLine(sql, i, "\n")
-		case strings.HasPrefix(sql[i:], "/*"):
-			i = skipMySQLBlockComment(sql, i)
 		case isIdentByte(c) || c == '$':
 			for i < len(sql) && (isIdentByte(sql[i]) || sql[i] == '$') {
 				i++
@@ -221,4 +328,29 @@ func lexMySQL(sql string) []sqlToken {
 	}
 
 	return toks
+}
+
+// skipMySQLComment は、sql[i] で始まるコメントの後ろの位置と、その後ろが実行コメントの中かを返す。
+// 実行コメントは、開き（/*! と版の番号）と閉じ（*/）だけを飛ばし、中は SQL として読ませる。番号がサーバーの版より大きいと
+// MySQL は中を読まないが、erv はサーバーの版を知らないので読む側に倒す（countMySQLPlaceholders と同じ）。
+// コメントでなければ i をそのまま返す。
+func skipMySQLComment(sql string, i int, inExecutable bool) (int, bool) {
+	switch {
+	case sql[i] == '#', strings.HasPrefix(sql[i:], "--") && startsMySQLDashComment(sql[i+2:]):
+		return skipLine(sql, i, "\n"), inExecutable
+	case !inExecutable && strings.HasPrefix(sql[i:], "/*!"):
+		i += len("/*!")
+		for i < len(sql) && isDigitByte(sql[i]) {
+			i++
+		}
+
+		return i, true
+
+	case inExecutable && strings.HasPrefix(sql[i:], "*/"):
+		return i + len("*/"), false
+	case strings.HasPrefix(sql[i:], "/*"):
+		return skipMySQLBlockComment(sql, i), inExecutable
+	default:
+		return i, inExecutable
+	}
 }

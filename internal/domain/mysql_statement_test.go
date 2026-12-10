@@ -70,6 +70,59 @@ func TestMySQLColumnRenames(t *testing.T) {
 			want: nil,
 		},
 		{
+			name: "手続きの本体の BEGIN・THEN・ELSE・DO・LOOP・REPEAT の直後",
+			statements: []string{
+				"CREATE PROCEDURE p() BEGIN ALTER TABLE t RENAME COLUMN a TO a2; END ",
+				"CREATE PROCEDURE p() BEGIN DECLARE n int; IF n = 0 THEN ALTER TABLE t RENAME COLUMN b TO b2; " +
+					"ELSE ALTER TABLE t RENAME COLUMN c TO c2; END IF; END ",
+				"CREATE PROCEDURE p() BEGIN WHILE 0 DO ALTER TABLE t CHANGE d d2 int; END WHILE; " +
+					"l: LOOP ALTER TABLE t RENAME COLUMN e TO e2; LEAVE l; END LOOP; " +
+					"REPEAT ALTER TABLE t RENAME COLUMN f TO f2; UNTIL 1 END REPEAT; END ",
+			},
+			want: []string{"t.a -> a2", "t.b -> b2", "t.c -> c2", "t.d -> d2", "t.e -> e2", "t.f -> f2"},
+		},
+		{
+			name:       "文の途中の ALTER TABLE は読まない",
+			statements: []string{"SELECT 'x' AS ALTER TABLE t RENAME COLUMN a TO b;"},
+			want:       nil,
+		},
+		{
+			name: "実行コメントの中は SQL として読む（版の番号の有無を問わない）",
+			statements: []string{
+				"/*!80000 ALTER TABLE t RENAME COLUMN a TO b */;\n/*! ALTER TABLE t CHANGE c d int */;\n" +
+					"ALTER TABLE t /*!80000 RENAME COLUMN e TO f */;",
+			},
+			want: []string{"t.a -> b", "t.c -> d", "t.e -> f"},
+		},
+		{
+			name:       "1 つの ALTER TABLE の中の入れ替えは同時に当てる",
+			statements: []string{"ALTER TABLE t RENAME COLUMN a TO b, RENAME COLUMN b TO a;"},
+			want:       []string{"t.a -> b", "t.b -> a"},
+		},
+		{
+			name:       "1 つの ALTER TABLE の中の句は連鎖させない",
+			statements: []string{"ALTER TABLE t RENAME COLUMN a TO b, CHANGE b c int;"},
+			want:       []string{"t.a -> b", "t.b -> c"},
+		},
+		{
+			name: "DROP した名前は、前の列との対応を切る",
+			statements: []string{
+				"ALTER TABLE t DROP COLUMN y; ALTER TABLE t ADD COLUMN y varchar(10);" +
+					" ALTER TABLE t RENAME COLUMN y TO y2;",
+				"ALTER TABLE t RENAME COLUMN a TO b; ALTER TABLE t DROP b, ADD b int; ALTER TABLE t CHANGE b c int;",
+				"ALTER TABLE t DROP INDEX z, DROP KEY z, DROP PRIMARY KEY, DROP FOREIGN KEY z, DROP CHECK z, " +
+					"DROP CONSTRAINT z; ALTER TABLE t RENAME COLUMN z TO z2;",
+			},
+			want: []string{"t.z -> z2"},
+		},
+		{
+			name: "DROP した列の名前へ、ほかの列の名前を変える",
+			statements: []string{
+				"ALTER TABLE t DROP COLUMN `y`, RENAME COLUMN x TO y; ALTER TABLE t RENAME COLUMN y TO w;",
+			},
+			want: []string{"t.x -> w"},
+		},
+		{
 			name:       "括弧の中のカンマで変更を分けない",
 			statements: []string{"ALTER TABLE t ADD CONSTRAINT ck CHECK (a IN (1, 2)), CHANGE a b enum('x','y')"},
 			want:       []string{"t.a -> b"},
