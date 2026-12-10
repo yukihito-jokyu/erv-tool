@@ -319,7 +319,7 @@ func summarize(
 	setting domain.BuildSetting, migrations domain.Migrations, snapshots domain.Snapshots, elapsed []time.Duration,
 ) []VersionOutput {
 	all := migrations.All()
-	diffs := snapshots.Diffs(setting.MigrationsFormat())
+	diffs := snapshots.Diffs(setting.MigrationsFormat(), setting.Dialect())
 	out := make([]VersionOutput, 0, snapshots.Len())
 
 	for i, s := range snapshots.All() {
