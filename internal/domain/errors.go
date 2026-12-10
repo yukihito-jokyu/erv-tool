@@ -15,6 +15,25 @@ var (
 	ErrSettingPathsNotDeclarative = errors.New("build setting: paths are only for the declarative format")
 	// ErrUnsupportedDialect は、DB の種類が対応していないことを表す。
 	ErrUnsupportedDialect = errors.New("build setting: unsupported dialect")
+	// ErrSettingVersionInvalid は、DB の版が Docker のイメージの tag の形でないことを表す。
+	ErrSettingVersionInvalid = errors.New("build setting: version must be an image tag")
+	// ErrSettingVersionWithURL は、接続先（database.url）と版（database.version）を両方書いたことを表す。
+	// 版は Docker で立てるときにだけ使う。
+	ErrSettingVersionWithURL = errors.New("build setting: version is only used without url")
+
+	// ErrDatabaseURLInvalid は、接続先が DB の種類の scheme を持つ URL でないことを表す。
+	ErrDatabaseURLInvalid = errors.New("database url: must be a URL with the scheme of the dialect and a host")
+	// ErrDatabaseURLNameInQuery は、接続先の DB 名を問い合わせの dbname・database で選んでいることを表す。
+	// pgx はパスより問い合わせの DB 名を優先するので、作業用の DB の名前に替えた接続先が別の DB を指してしまう。
+	ErrDatabaseURLNameInQuery = errors.New("database url: the database name must be in the path, not in the query")
+	// ErrDatabaseOwnerNamespaceInvalid は、持ち主の名前空間の印が長すぎるか、英数字・-・_・. 以外の文字を含むことを表す。
+	ErrDatabaseOwnerNamespaceInvalid = errors.New(
+		"database owner: namespace must be up to 253 letters, digits, '-', '_' or '.'",
+	)
+	// ErrDatabaseOwnerPIDOutOfRange は、持ち主のプロセス番号が 1 から 2147483647 の外にあることを表す。
+	ErrDatabaseOwnerPIDOutOfRange = errors.New("database owner: pid must be between 1 and 2147483647")
+	// ErrDatabaseOwnerInvalid は、持ち主が「<名前空間>:<プロセス番号>」の形でないことを表す。
+	ErrDatabaseOwnerInvalid = errors.New("database owner: must be <namespace>:<pid>")
 
 	// ErrMigrationFileRequired は、マイグレーションのファイルのパスが無いことを表す。
 	ErrMigrationFileRequired = errors.New("migration: file is required")

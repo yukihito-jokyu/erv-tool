@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ const (
 	FieldMigrationsPaths  = "migrations.paths"
 	FieldDatabaseDialect  = "database.dialect"
 	FieldDatabaseURL      = "database.url"
+	FieldDatabaseVersion  = "database.version"
 	FieldOutputDir        = "output.dir"
 )
 
@@ -41,6 +43,9 @@ const (
 	DialectPostgres Dialect = "postgres"
 	DialectMySQL    Dialect = "mysql"
 )
+
+// imageTag は Docker のイメージの tag の文法。
+var imageTag = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 
 // FieldMigrationsPath は、migrations.paths の i 番目（0 から数える）の項目名を返す。
 func FieldMigrationsPath(i int) string {
@@ -71,6 +76,7 @@ type BuildSettingParams struct {
 	MigrationsPaths  []string
 	Dialect          string
 	DatabaseURL      string
+	DatabaseVersion  string
 	OutputDir        string
 }
 
@@ -81,7 +87,8 @@ type BuildSetting struct {
 	migrationsFormat MigrationFormat
 	migrationsPaths  []string
 	dialect          Dialect
-	databaseURL      string
+	databaseURL      DatabaseURL
+	databaseVersion  string
 	outputDir        string
 }
 
@@ -93,13 +100,21 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 		validateMigrationFormat(p.MigrationsFormat),
 	}
 	errs = append(errs, validateMigrationsPaths(MigrationFormat(p.MigrationsFormat), p.MigrationsPaths)...)
+	databaseURL, urlErr := parseDatabaseURL(p.Dialect, p.DatabaseURL)
 	errs = append(errs,
 		validateDialect(p.Dialect),
+		urlErr,
+		validateDatabaseVersion(p.DatabaseVersion, p.DatabaseURL),
 		validateRelativeDir(FieldOutputDir, p.OutputDir),
 	)
 
 	if err := errors.Join(errs...); err != nil {
 		return BuildSetting{}, err
+	}
+
+	version := p.DatabaseVersion
+	if version == "" && databaseURL.IsZero() {
+		version = defaultVersion(Dialect(p.Dialect))
 	}
 
 	return BuildSetting{
@@ -108,7 +123,8 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 		migrationsFormat: MigrationFormat(p.MigrationsFormat),
 		migrationsPaths:  slices.Clone(p.MigrationsPaths),
 		dialect:          Dialect(p.Dialect),
-		databaseURL:      p.DatabaseURL,
+		databaseURL:      databaseURL,
+		databaseVersion:  version,
 		outputDir:        p.OutputDir,
 	}, nil
 }
@@ -134,14 +150,20 @@ func (s BuildSetting) Dialect() Dialect {
 	return s.dialect
 }
 
-// DatabaseURL は既にある DB の接続先を返す。空なら Docker で立てる。
-func (s BuildSetting) DatabaseURL() string {
+// DatabaseURL は既にある DB の接続先を返す。無ければ（IsZero）Docker で立てる。
+func (s BuildSetting) DatabaseURL() DatabaseURL {
 	return s.databaseURL
+}
+
+// DatabaseVersion は、Docker で立てる DB の版（公式イメージの tag）を返す。
+// 書いていなければ DB の種類の既定の版を返す。接続先を渡したときは空。
+func (s BuildSetting) DatabaseVersion() string {
+	return s.databaseVersion
 }
 
 // UsesDocker は、DB を Docker で立てるかどうかを返す。
 func (s BuildSetting) UsesDocker() bool {
-	return s.databaseURL == ""
+	return s.databaseURL.IsZero()
 }
 
 // OutputPath は書き出す先のフォルダのパスを返す。
@@ -202,6 +224,45 @@ func validateMigrationsPaths(format MigrationFormat, paths []string) []error {
 	}
 
 	return errs
+}
+
+// parseDatabaseURL は、接続先を読む。空なら Docker で立てるので誤りにしない。
+// DB の種類が誤りなら、どの scheme か決められないので確かめない。
+func parseDatabaseURL(dialect, raw string) (DatabaseURL, error) {
+	if _, supported := databaseURLSchemes[Dialect(dialect)]; raw == "" || !supported {
+		return DatabaseURL{}, nil
+	}
+
+	u, err := NewDatabaseURL(Dialect(dialect), raw)
+	if err != nil {
+		return DatabaseURL{}, &FieldError{Field: FieldDatabaseURL, Err: err}
+	}
+
+	return u, nil
+}
+
+// validateDatabaseVersion は、版が Docker のイメージの tag の文法（英数字・_ で始まり、英数字・_・.・- が 128 文字まで）かを確かめる。
+// 版は Docker で立てるときにだけ使うので、接続先と一緒には書けない。
+func validateDatabaseVersion(version, url string) error {
+	switch {
+	case version == "":
+		return nil
+	case url != "":
+		return &FieldError{Field: FieldDatabaseVersion, Err: ErrSettingVersionWithURL}
+	case !imageTag.MatchString(version):
+		return &FieldError{Field: FieldDatabaseVersion, Err: ErrSettingVersionInvalid}
+	default:
+		return nil
+	}
+}
+
+// defaultVersion は、DB の種類ごとの既定の版を返す。MySQL は #13 で決める。
+func defaultVersion(dialect Dialect) string {
+	if dialect == DialectPostgres {
+		return DefaultPostgresVersion
+	}
+
+	return ""
 }
 
 func validateDialect(dialect string) error {

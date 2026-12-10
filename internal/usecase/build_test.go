@@ -15,6 +15,8 @@ var (
 	errRead           = errors.New("read failed")
 	errReadMigrations = errors.New("read migrations failed")
 	errWrite          = errors.New("write failed")
+	errProvide        = errors.New("provide failed")
+	errRelease        = errors.New("release failed")
 )
 
 type fakeReader struct {
@@ -53,6 +55,33 @@ func (f *fakeWriter) Write(_ context.Context, outputPath string) error {
 	return f.err
 }
 
+// password は、テストの接続先のパスワード。
+const password = "secret"
+
+// fakeProvider は、頼まれた DB を「<種類> <版> <接続先>」の形で記録し、後片付けの回数と、そのときの ctx の誤りを記録する。
+type fakeProvider struct {
+	provideErr error
+	releaseErr error
+	gotCalls   []string
+	released   int
+	// releaseCtxErr は、後片付けのときの ctx.Err()。
+	releaseCtxErr error
+}
+
+func (f *fakeProvider) Provide(_ context.Context, req usecase.DatabaseRequest) (usecase.Database, error) {
+	f.gotCalls = append(f.gotCalls, strings.Join([]string{string(req.Dialect), req.Version, req.URL.String()}, " "))
+	if f.provideErr != nil {
+		return usecase.Database{}, f.provideErr
+	}
+
+	return usecase.Database{URL: req.URL, Release: func(ctx context.Context) error {
+		f.released++
+		f.releaseCtxErr = ctx.Err()
+
+		return f.releaseErr
+	}}, nil
+}
+
 func TestBuildUsecaseBuild(t *testing.T) {
 	t.Parallel()
 
@@ -75,10 +104,14 @@ func TestBuildUsecaseBuild(t *testing.T) {
 		readErr            error
 		readMigrationsErr  error
 		writeErr           error
+		provideErr         error
+		releaseErr         error
 		want               usecase.BuildOutput
 		wantErr            error
 		wantMigrationCalls []string
+		wantProvideCalls   []string
 		wantWriteCalls     []string
+		wantReleased       int
 	}{
 		{
 			name: "設定とマイグレーションを読んで書き出す",
@@ -88,7 +121,9 @@ func TestBuildUsecaseBuild(t *testing.T) {
 				OutputPath:     "/repo/erv-site",
 			},
 			wantMigrationCalls: []string{"/repo/db/migration postgres"},
+			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
 			wantWriteCalls:     []string{"/repo/erv-site"},
+			wantReleased:       1,
 		},
 		{
 			name:    "設定を読めないとマイグレーションを読まず書き出さない",
@@ -107,11 +142,39 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			wantMigrationCalls: []string{"/repo/db/migration postgres"},
 		},
 		{
-			name:               "書き出しの誤りを返す",
+			name:               "書き出しの誤りを返し、DB は消す",
 			writeErr:           errWrite,
 			wantErr:            errWrite,
 			wantMigrationCalls: []string{"/repo/db/migration postgres"},
+			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
 			wantWriteCalls:     []string{"/repo/erv-site"},
+			wantReleased:       1,
+		},
+		{
+			name:               "DB を用意できないと書き出さない",
+			provideErr:         errProvide,
+			wantErr:            errProvide,
+			wantMigrationCalls: []string{"/repo/db/migration postgres"},
+			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
+		},
+		{
+			name:               "DB を消せない誤りを返す",
+			releaseErr:         errRelease,
+			wantErr:            errRelease,
+			wantMigrationCalls: []string{"/repo/db/migration postgres"},
+			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
+			wantWriteCalls:     []string{"/repo/erv-site"},
+			wantReleased:       1,
+		},
+		{
+			name:               "書き出しと後片付けの誤りを両方返す",
+			writeErr:           errWrite,
+			releaseErr:         errRelease,
+			wantErr:            errRelease,
+			wantMigrationCalls: []string{"/repo/db/migration postgres"},
+			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
+			wantWriteCalls:     []string{"/repo/erv-site"},
+			wantReleased:       1,
 		},
 	}
 	for _, tt := range tests {
@@ -125,7 +188,13 @@ func TestBuildUsecaseBuild(t *testing.T) {
 
 			migrationReader := &fakeMigrationReader{migrations: migrations, err: tt.readMigrationsErr}
 			writer := &fakeWriter{err: tt.writeErr}
-			u := usecase.NewBuildUsecase(reader, usecase.MigrationReaders{Flyway: migrationReader}, writer)
+			docker := &fakeProvider{provideErr: tt.provideErr, releaseErr: tt.releaseErr}
+			u := usecase.NewBuildUsecase(
+				reader,
+				usecase.MigrationReaders{Flyway: migrationReader},
+				usecase.DatabaseProviders{Docker: docker, Server: &fakeProvider{}},
+				writer,
+			)
 
 			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "conf/erv.yaml"})
 			if !errors.Is(err, tt.wantErr) {
@@ -139,7 +208,107 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			assertCalls(t, "read paths", reader.gotPaths, []string{"conf/erv.yaml"})
 			assertCalls(t, "migration calls", migrationReader.gotCalls, tt.wantMigrationCalls)
 			assertCalls(t, "write paths", writer.gotPaths, tt.wantWriteCalls)
+			assertCalls(t, "provide calls", docker.gotCalls, tt.wantProvideCalls)
+			assertDatabaseUse(t, err, tt.writeErr, docker.released, tt.wantReleased)
 		})
+	}
+}
+
+func TestBuildUsecaseBuildPicksDatabaseProvider(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		url        string
+		version    string
+		wantDocker []string
+		wantServer []string
+	}{
+		{name: "接続先が無ければ Docker で既定の版を立てる", wantDocker: []string{"postgres " + domain.DefaultPostgresVersion + " "}},
+		{name: "版を選ぶ", version: "17.12-alpine3.24", wantDocker: []string{"postgres 17.12-alpine3.24 "}},
+		{
+			name:       "接続先があれば Docker を使わない",
+			url:        "postgres://erv:" + password + "@db.example.com/app",
+			wantServer: []string{"postgres  postgres://db.example.com/app"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+				BaseDir:          "/repo",
+				MigrationsDir:    "db",
+				MigrationsFormat: "flyway",
+				Dialect:          "postgres",
+				DatabaseURL:      tt.url,
+				DatabaseVersion:  tt.version,
+				OutputDir:        "erv-site",
+			})
+			if err != nil {
+				t.Fatalf("NewBuildSetting: %v", err)
+			}
+
+			docker, server := &fakeProvider{}, &fakeProvider{}
+			u := usecase.NewBuildUsecase(
+				&fakeReader{setting: setting},
+				usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: newMigrations(t, "1")}},
+				usecase.DatabaseProviders{Docker: docker, Server: server},
+				&fakeWriter{},
+			)
+
+			if _, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"}); err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			assertCalls(t, "docker calls", docker.gotCalls, tt.wantDocker)
+			assertCalls(t, "server calls", server.gotCalls, tt.wantServer)
+
+			if docker.released+server.released != 1 {
+				t.Errorf("released = %d + %d, want 1", docker.released, server.released)
+			}
+		})
+	}
+}
+
+// cancelingWriter は、書き出しの途中で ctx が切れた（SIGINT を受けた）ときを模す。
+type cancelingWriter struct {
+	cancel context.CancelFunc
+}
+
+func (w *cancelingWriter) Write(context.Context, string) error {
+	w.cancel()
+
+	return nil
+}
+
+func TestBuildUsecaseBuildReleasesAfterCancel(t *testing.T) {
+	t.Parallel()
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "postgres", OutputDir: "out",
+	})
+	if err != nil {
+		t.Fatalf("NewBuildSetting: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	docker := &fakeProvider{}
+	u := usecase.NewBuildUsecase(
+		&fakeReader{setting: setting},
+		usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: newMigrations(t, "1")}},
+		usecase.DatabaseProviders{Docker: docker, Server: &fakeProvider{}},
+		&cancelingWriter{cancel: cancel},
+	)
+
+	if _, err := u.Build(ctx, usecase.BuildInput{ConfigPath: "erv.yaml"}); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+
+	if docker.released != 1 || docker.releaseCtxErr != nil {
+		t.Errorf("released = %d, release ctx err = %v, want 1 and nil", docker.released, docker.releaseCtxErr)
 	}
 }
 
@@ -203,6 +372,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 					Prisma:        prisma,
 					Declarative:   declarative,
 				},
+				usecase.DatabaseProviders{Docker: &fakeProvider{}, Server: &fakeProvider{}},
 				&fakeWriter{},
 			)
 
@@ -222,6 +392,18 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 			assertCalls(t, "prisma calls", prisma.gotCalls, tt.wantPrisma)
 			assertCalls(t, "declarative calls", declarative.gotCalls, tt.wantDeclarative)
 		})
+	}
+}
+
+func assertDatabaseUse(t *testing.T, err, writeErr error, released, wantReleased int) {
+	t.Helper()
+
+	if writeErr != nil && !errors.Is(err, writeErr) {
+		t.Errorf("err = %v, want also %v", err, writeErr)
+	}
+
+	if released != wantReleased {
+		t.Errorf("released = %d, want %d", released, wantReleased)
 	}
 }
 

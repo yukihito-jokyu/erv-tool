@@ -3,6 +3,7 @@ package domain_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -137,6 +138,60 @@ func TestNewBuildSetting(t *testing.T) {
 			modify: func(p *domain.BuildSettingParams) { p.Dialect = "oracle" },
 			want:   []domain.FieldError{{Field: domain.FieldDatabaseDialect, Err: domain.ErrUnsupportedDialect}},
 		},
+		{name: "接続先の scheme が postgresql", modify: func(p *domain.BuildSettingParams) {
+			p.DatabaseURL = "postgresql://erv:secret@localhost:5432/db?sslmode=disable"
+		}},
+		{name: "版が tag", modify: func(p *domain.BuildSettingParams) { p.DatabaseVersion = "17" }},
+		{
+			name:   "版が 128 文字",
+			modify: func(p *domain.BuildSettingParams) { p.DatabaseVersion = strings.Repeat("1", 128) },
+		},
+		{
+			name:   "接続先の scheme が DB の種類と合わない",
+			modify: func(p *domain.BuildSettingParams) { p.DatabaseURL = "mysql://localhost/db" },
+			want:   []domain.FieldError{{Field: domain.FieldDatabaseURL, Err: domain.ErrDatabaseURLInvalid}},
+		},
+		{
+			name:   "接続先にホストが無い",
+			modify: func(p *domain.BuildSettingParams) { p.DatabaseURL = "postgres:///db" },
+			want:   []domain.FieldError{{Field: domain.FieldDatabaseURL, Err: domain.ErrDatabaseURLInvalid}},
+		},
+		{
+			name:   "接続先が URL の形でない",
+			modify: func(p *domain.BuildSettingParams) { p.DatabaseURL = "host=localhost password=secret" },
+			want:   []domain.FieldError{{Field: domain.FieldDatabaseURL, Err: domain.ErrDatabaseURLInvalid}},
+		},
+		{
+			name: "DB の種類が対応外なら接続先を確かめない",
+			modify: func(p *domain.BuildSettingParams) {
+				p.Dialect = "oracle"
+				p.DatabaseURL = "oracle://localhost/db"
+			},
+			want: []domain.FieldError{{Field: domain.FieldDatabaseDialect, Err: domain.ErrUnsupportedDialect}},
+		},
+		{
+			name: "接続先と版を両方書く",
+			modify: func(p *domain.BuildSettingParams) {
+				p.DatabaseURL = "postgres://localhost/db"
+				p.DatabaseVersion = "17"
+			},
+			want: []domain.FieldError{{Field: domain.FieldDatabaseVersion, Err: domain.ErrSettingVersionWithURL}},
+		},
+		{
+			name:   "版が tag の文法に合わない",
+			modify: func(p *domain.BuildSettingParams) { p.DatabaseVersion = "18:latest" },
+			want:   []domain.FieldError{{Field: domain.FieldDatabaseVersion, Err: domain.ErrSettingVersionInvalid}},
+		},
+		{
+			name:   "版が 128 文字を超える",
+			modify: func(p *domain.BuildSettingParams) { p.DatabaseVersion = strings.Repeat("1", 129) },
+			want:   []domain.FieldError{{Field: domain.FieldDatabaseVersion, Err: domain.ErrSettingVersionInvalid}},
+		},
+		{
+			name:   "版が - で始まる",
+			modify: func(p *domain.BuildSettingParams) { p.DatabaseVersion = "-17" },
+			want:   []domain.FieldError{{Field: domain.FieldDatabaseVersion, Err: domain.ErrSettingVersionInvalid}},
+		},
 		{
 			name:   "誤りを全部返す",
 			modify: func(p *domain.BuildSettingParams) { *p = domain.BuildSettingParams{BaseDir: "/repo"} },
@@ -177,6 +232,7 @@ func TestBuildSettingAccessors(t *testing.T) {
 		Format         domain.MigrationFormat
 		Dialect        domain.Dialect
 		DatabaseURL    string
+		Version        string
 		UsesDocker     bool
 		OutputPath     string
 	}
@@ -193,6 +249,7 @@ func TestBuildSettingAccessors(t *testing.T) {
 				MigrationsPath: "/repo/db/migration",
 				Format:         domain.MigrationFormatFlyway,
 				Dialect:        domain.DialectPostgres,
+				Version:        domain.DefaultPostgresVersion,
 				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",
 			},
@@ -204,6 +261,7 @@ func TestBuildSettingAccessors(t *testing.T) {
 				MigrationsPath: "/repo/db/migration",
 				Format:         domain.MigrationFormatGolangMigrate,
 				Dialect:        domain.DialectPostgres,
+				Version:        domain.DefaultPostgresVersion,
 				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",
 			},
@@ -215,6 +273,7 @@ func TestBuildSettingAccessors(t *testing.T) {
 				MigrationsPath: "/repo/db/migration",
 				Format:         domain.MigrationFormatGoose,
 				Dialect:        domain.DialectPostgres,
+				Version:        domain.DefaultPostgresVersion,
 				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",
 			},
@@ -226,6 +285,7 @@ func TestBuildSettingAccessors(t *testing.T) {
 				MigrationsPath: "/repo/db/migration",
 				Format:         domain.MigrationFormatLiquibase,
 				Dialect:        domain.DialectPostgres,
+				Version:        domain.DefaultPostgresVersion,
 				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",
 			},
@@ -237,6 +297,7 @@ func TestBuildSettingAccessors(t *testing.T) {
 				MigrationsPath: "/repo/db/migration",
 				Format:         domain.MigrationFormatDeclarative,
 				Dialect:        domain.DialectPostgres,
+				Version:        domain.DefaultPostgresVersion,
 				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",
 			},
@@ -248,6 +309,7 @@ func TestBuildSettingAccessors(t *testing.T) {
 				MigrationsPath: "/repo/db/migration",
 				Format:         domain.MigrationFormatPrisma,
 				Dialect:        domain.DialectPostgres,
+				Version:        domain.DefaultPostgresVersion,
 				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",
 			},
@@ -256,7 +318,7 @@ func TestBuildSettingAccessors(t *testing.T) {
 			name: "接続先あり・mysql",
 			modify: func(p *domain.BuildSettingParams) {
 				p.Dialect = "mysql"
-				p.DatabaseURL = "mysql://localhost/db"
+				p.DatabaseURL = "mysql://erv:secret@localhost/db"
 			},
 			want: view{
 				MigrationsPath: "/repo/db/migration",
@@ -264,6 +326,29 @@ func TestBuildSettingAccessors(t *testing.T) {
 				Dialect:        domain.DialectMySQL,
 				DatabaseURL:    "mysql://localhost/db",
 				UsesDocker:     false,
+				OutputPath:     "/repo/erv-site",
+			},
+		},
+		{
+			name:   "版を選ぶ",
+			modify: func(p *domain.BuildSettingParams) { p.DatabaseVersion = "17.12-alpine3.24" },
+			want: view{
+				MigrationsPath: "/repo/db/migration",
+				Format:         domain.MigrationFormatFlyway,
+				Dialect:        domain.DialectPostgres,
+				Version:        "17.12-alpine3.24",
+				UsesDocker:     true,
+				OutputPath:     "/repo/erv-site",
+			},
+		},
+		{
+			name:   "mysql の既定の版はまだ無い（#13）",
+			modify: func(p *domain.BuildSettingParams) { p.Dialect = "mysql" },
+			want: view{
+				MigrationsPath: "/repo/db/migration",
+				Format:         domain.MigrationFormatFlyway,
+				Dialect:        domain.DialectMySQL,
+				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",
 			},
 		},
@@ -284,7 +369,8 @@ func TestBuildSettingAccessors(t *testing.T) {
 				MigrationsPath: s.MigrationsPath(),
 				Format:         s.MigrationsFormat(),
 				Dialect:        s.Dialect(),
-				DatabaseURL:    s.DatabaseURL(),
+				DatabaseURL:    s.DatabaseURL().String(),
+				Version:        s.DatabaseVersion(),
 				UsesDocker:     s.UsesDocker(),
 				OutputPath:     s.OutputPath(),
 			}

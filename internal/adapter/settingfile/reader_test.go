@@ -47,6 +47,12 @@ func TestReaderReadValid(t *testing.T) {
 			wantDialect:    domain.DialectPostgres,
 			wantUsesDocker: false,
 		},
+		{
+			name:           "版がある",
+			yaml:           strings.Replace(validYAML, `url: ""`, "version: 17.12-alpine3.24", 1),
+			wantDialect:    domain.DialectPostgres,
+			wantUsesDocker: true,
+		},
 		{name: "先頭に文書の始まりの印がある", yaml: "---\n" + validYAML, wantDialect: domain.DialectPostgres, wantUsesDocker: true},
 		{name: "末尾に文書の終わりの印がある", yaml: validYAML + "...\n", wantDialect: domain.DialectPostgres, wantUsesDocker: true},
 		{name: "末尾の中身の無い文書は数えない", yaml: validYAML + "---\n", wantDialect: domain.DialectPostgres, wantUsesDocker: true},
@@ -184,7 +190,7 @@ func TestReaderReadInvalid(t *testing.T) {
 				"erv.yaml:3:11: migrations.format: " + wantFormats,
 				"erv.yaml:5:12: database.dialect: must be postgres or mysql",
 				"erv.yaml:6:3: database.port: unknown field",
-				"erv.yaml:8:8: output.dir: must be a string",
+				"erv.yaml:8:8: output.dir: must be a string; quote it like \"3\"",
 				"erv.yaml:9:1: extra: unknown field",
 			},
 			wantErrs: []error{
@@ -194,6 +200,45 @@ func TestReaderReadInvalid(t *testing.T) {
 				ErrUnknownField,
 				ErrNotString,
 			},
+		},
+		{
+			name: "接続先と版の誤りを、パスワードを出さずに返す",
+			yaml: "migrations:\n  dir: db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\n  url: mysql://erv:s3cret@localhost/db\n  version: 'a:b'\n" +
+				"output:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:6:8: database.url: must be a URL with a host and the scheme of database.dialect",
+				"erv.yaml:7:12: database.version: is only used without database.url",
+			},
+			wantErrs: []error{domain.ErrDatabaseURLInvalid, domain.ErrSettingVersionWithURL},
+		},
+		{
+			name: "接続先の DB 名を問い合わせで選ぶと、パスに書くよう返す",
+			yaml: "migrations:\n  dir: db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\n  url: postgres://erv:s3cret@localhost/app?dbname=prod\n" +
+				"output:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:6:8: database.url: must name the database in the path, not in the dbname or database query",
+			},
+			wantErrs: []error{domain.ErrDatabaseURLNameInQuery},
+		},
+		{
+			name: "版を数で書くと、元の書き方のまま引用符で囲むよう添える",
+			yaml: "migrations:\n  dir: db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\n  version: 18.10\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:6:12: database.version: must be a string; quote it like \"18.10\"",
+			},
+			wantErrs: []error{ErrNotString},
+		},
+		{
+			name: "版が tag の文法に合わない",
+			yaml: "migrations:\n  dir: db\n  format: flyway\n" +
+				"database:\n  dialect: postgres\n  version: 'a:b'\noutput:\n  dir: out\n",
+			wantLines: []string{
+				"erv.yaml:6:12: database.version: must be a tag of the official image (e.g. 18.7-alpine3.24)",
+			},
+			wantErrs: []error{domain.ErrSettingVersionInvalid},
 		},
 		{
 			name: "節の型の誤りは、その中の欠けた項目を重ねない",

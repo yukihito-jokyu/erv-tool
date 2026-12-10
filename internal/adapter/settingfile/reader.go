@@ -67,6 +67,7 @@ var schema = []section{
 	{key: "database", leaves: []leaf{
 		{key: "dialect", field: domain.FieldDatabaseDialect},
 		{key: "url", field: domain.FieldDatabaseURL},
+		{key: "version", field: domain.FieldDatabaseVersion},
 	}},
 	{key: "output", leaves: []leaf{
 		{key: "dir", field: domain.FieldOutputDir},
@@ -80,6 +81,10 @@ var domainDescriptions = map[error]string{
 	domain.ErrSettingPathsNotDeclarative: "is only used with format declarative",
 	domain.ErrUnsupportedMigrationFormat: "must be flyway, golang-migrate, goose, liquibase, prisma or declarative",
 	domain.ErrUnsupportedDialect:         "must be postgres or mysql",
+	domain.ErrDatabaseURLInvalid:         "must be a URL with a host and the scheme of database.dialect",
+	domain.ErrDatabaseURLNameInQuery:     "must name the database in the path, not in the dbname or database query",
+	domain.ErrSettingVersionInvalid:      "must be a tag of the official image (e.g. 18.7-alpine3.24)",
+	domain.ErrSettingVersionWithURL:      "is only used without database.url",
 }
 
 var syntaxLine = regexp.MustCompile(`^yaml: line (\d+): (.*)$`)
@@ -196,6 +201,7 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 		MigrationsPaths:  w.lists[domain.FieldMigrationsPaths],
 		Dialect:          w.values[domain.FieldDatabaseDialect],
 		DatabaseURL:      w.values[domain.FieldDatabaseURL],
+		DatabaseVersion:  w.values[domain.FieldDatabaseVersion],
 		OutputDir:        w.values[domain.FieldOutputDir],
 	})
 	w.addDomainErrorsSkippingRequiredOnTypeError(err)
@@ -366,8 +372,18 @@ func (w *walker) walkLeafNullAtKey(field string, k, v *yaml.Node) {
 	case v.Kind == yaml.AliasNode:
 		w.addTypeError(position{line: v.Line, column: v.Column}, field, ErrAlias)
 	default:
-		w.addTypeError(position{line: v.Line, column: v.Column}, field, ErrNotString)
+		w.addTypeError(position{line: v.Line, column: v.Column}, field, notString(v))
 	}
+}
+
+// notString は、文字列でない値の誤りを返す。数や真偽値（18、true など）は、書いたままの形で引用符で囲むよう添える。
+// YAML は 18.10 を数の 18.1 と読むので、版などの文字列は引用符が要る。
+func notString(v *yaml.Node) error {
+	if v.Kind != yaml.ScalarNode {
+		return ErrNotString
+	}
+
+	return fmt.Errorf("%w; quote it like %q", ErrNotString, v.Value)
 }
 
 // walkListLeafNullAtKey は、文字列の列の値を読む。null の値（項目名だけ）は欠けとし、項目名の場所で返す。
@@ -392,7 +408,7 @@ func (w *walker) walkListLeafNullAtKey(l leaf, k, v *yaml.Node) {
 			case item.Kind == yaml.AliasNode:
 				w.addTypeError(pos, field, ErrAlias)
 			default:
-				w.addTypeError(pos, field, ErrNotString)
+				w.addTypeError(pos, field, notString(item))
 			}
 		}
 
