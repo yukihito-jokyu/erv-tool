@@ -71,6 +71,11 @@ CREATE INDEX ix_logs ON logs ("timestamp", "order" DESC, "Mixed Case" COLLATE "C
 CREATE TABLE nullables (id integer NOT NULL, unchecked integer);
 INSERT INTO nullables VALUES (1, NULL);
 ALTER TABLE nullables ADD CONSTRAINT nn_nullables_unchecked NOT NULL unchecked NOT VALID;
+CREATE TABLE ext_parted (id integer) PARTITION BY RANGE (id);
+CREATE TRIGGER trg_ext_parted AFTER INSERT ON ext_parted FOR EACH ROW EXECUTE FUNCTION touch();
+CREATE TABLE ext_parted_1 PARTITION OF ext_parted FOR VALUES FROM (0) TO (10) PARTITION BY RANGE (id);
+CREATE TABLE ext_parted_1a PARTITION OF ext_parted_1 FOR VALUES FROM (0) TO (5);
+ALTER EXTENSION citext ADD TABLE ext_parted;
 `
 
 // schemaCounts は、1 つの版のスキーマの数の要約。
@@ -147,7 +152,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "拡張が入れた表と、それを指す外部キーを含めない", check: checkFixtureExtensionTable},
 		{name: "外部キーの側で同じ列を 2 度使う外部キーを読む", check: checkFixtureRepeatedForeignKeyColumn},
 		{name: "CHECK の列にシステムの列と行全体を含めない", check: checkFixtureSystemColumnCheck},
-		{name: "パーティションに写されたトリガーを含めず、親にだけ読む", check: checkFixturePartitionTrigger},
+		{name: "パーティションに写されたトリガーを、読む親にだけ読む", check: checkFixturePartitionTrigger},
 		{name: "パーティションと継承の親を読み、読まない表の親は含めない", check: checkFixtureParents},
 		{name: "検証していない NOT NULL（NOT VALID）は NotNull にしない", check: checkFixtureNotValidNotNull},
 		{name: "部分索引（WHERE 付き）を見分ける", check: checkFixturePartialIndex},
@@ -502,6 +507,8 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 		"public.events_2026",
 		"public.events_2026_q1",
 		"public.ext_child",
+		"public.ext_parted_1",
+		"public.ext_parted_1a",
 		"public.ext_refs",
 		"public.logs",
 		"public.multi",
@@ -651,6 +658,15 @@ func checkFixturePartitionTrigger(t *testing.T, s domain.Schema) {
 
 	if tr := table(t, s, "public.events_2026").Triggers(); len(tr) != 0 {
 		t.Errorf("events_2026 triggers = %v, want none (cloned from events)", tr)
+	}
+
+	// 親（拡張が入れた表）を読まないときは、写されたトリガーを、読む表のうち一番上の子に出す。
+	if tr := table(t, s, "public.ext_parted_1").Triggers(); len(tr) != 1 || tr[0].Name() != "trg_ext_parted" {
+		t.Errorf("ext_parted_1 triggers = %v, want trg_ext_parted (its parent is not read)", tr)
+	}
+
+	if tr := table(t, s, "public.ext_parted_1a").Triggers(); len(tr) != 0 {
+		t.Errorf("ext_parted_1a triggers = %v, want none (cloned from ext_parted_1)", tr)
 	}
 }
 

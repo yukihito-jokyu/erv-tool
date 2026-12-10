@@ -95,12 +95,21 @@ WHERE i.indrelid IN (` + relationOids + `)
                   WHERE con.conindid = i.indexrelid AND con.contype IN ('p', 'u'))`
 
 // triggersOf はトリガーを読む。外部キーなどのために DB が作るトリガー（tgisinternal）は除く。
-// パーティションにした表のトリガーは、パーティションごとに写される（tgparentid が親のトリガー）。
-// 写したものを 14 は tgisinternal にし、15 からはしないので、版に依らず親にだけ出すよう、写したものを除く。
+// パーティションにした表のトリガーは、パーティションごとに写される（tgparentid が親のトリガー）。写したものは、親のトリガーの
+// 表を読むときは除き、親にだけ出す。親の表を読まないとき（拡張が入れた表など）は、写したものを子のトリガーとして出す。
+// 多段のパーティションでは、読む表のうち一番上のものに出る。
+// 写したものを 14 は tgisinternal にし、15 からはしない。版に依らず同じに読むよう、tgisinternal の写したものも見る。
+// ただし、外部キーや遅らせる UNIQUE のために DB が作るトリガーも写されるので、制約のトリガー（contype t）でない制約の
+// ものは除く。
 const triggersOf = `
 SELECT t.tgrelid, t.tgname, pg_get_triggerdef(t.oid, true)
 FROM pg_trigger t
-WHERE t.tgrelid IN (` + relationOids + `) AND NOT t.tgisinternal AND t.tgparentid = 0`
+WHERE t.tgrelid IN (` + relationOids + `)
+  AND (NOT t.tgisinternal
+       OR (t.tgparentid <> 0 AND NOT EXISTS (SELECT 1 FROM pg_constraint tc
+                                             WHERE tc.oid = t.tgconstraint AND tc.contype <> 't')))
+  AND NOT EXISTS (SELECT 1 FROM pg_trigger parent
+                  WHERE parent.oid = t.tgparentid AND parent.tgrelid IN (` + relationOids + `))`
 
 // userFunctions は、関数とプロシージャを読む。集約・ウィンドウ関数は pg_get_functiondef が定義を返せないので読まない。
 const userFunctions = `
