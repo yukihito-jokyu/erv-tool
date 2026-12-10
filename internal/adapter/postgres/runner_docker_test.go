@@ -213,6 +213,13 @@ func TestMigrationRunnerTransaction(t *testing.T) {
 			wantTables: []string{"public.t", "public.u"},
 		},
 		{
+			name: "BEGIN ATOMIC の中の t.end を本体の END と見なさず、関数を 1 つの文で流す",
+			sql: "CREATE TABLE t (\"end\" int);\n" +
+				"CREATE FUNCTION f() RETURNS SETOF int LANGUAGE sql BEGIN ATOMIC\n  SELECT t.end FROM t;\nEND;\n" +
+				"CREATE TABLE u (id int);\n",
+			wantTables: []string{"public.t", "public.u"},
+		},
+		{
 			name:        "途中で失敗した版は、前の文も取り消され、何も残らない",
 			sql:         "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n\nSELECT * FROM nope;\n",
 			wantErrText: `statement 3 of 3: line 4: ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,

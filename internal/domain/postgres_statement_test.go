@@ -96,6 +96,27 @@ func TestSplitPostgresSQL(t *testing.T) {
 			wantLines: []int{1, 6},
 		},
 		{
+			name: "BEGIN ATOMIC の中の . の後ろの end と case は、END と CASE として数えない",
+			sql: "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC\n" +
+				"  SELECT t.end, t . end, t.case FROM t;\nEND;\nSELECT 2;",
+			want: []string{
+				"CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC\n" +
+					"  SELECT t.end, t . end, t.case FROM t;\nEND;\n",
+				"SELECT 2;",
+			},
+			wantLines: []int{1, 4},
+		},
+		{
+			name: "BEGIN ATOMIC の中の引用した \"end\" は、END として数えない",
+			sql: "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC\n" +
+				"  SELECT \"end\" FROM t;\nEND;\nSELECT 2;",
+			want: []string{
+				"CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC\n  SELECT \"end\" FROM t;\nEND;\n",
+				"SELECT 2;",
+			},
+			wantLines: []int{1, 4},
+		},
+		{
 			name:      "トランザクションの BEGIN は、BEGIN ATOMIC として数えない",
 			sql:       "BEGIN;\nCREATE TABLE a (id int);\nCOMMIT;\n",
 			want:      []string{"BEGIN;\n", "CREATE TABLE a (id int);\n", "COMMIT;\n"},

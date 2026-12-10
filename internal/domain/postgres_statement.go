@@ -67,8 +67,9 @@ type postgresSplitter struct {
 	// depth は閉じていない括弧の数、atomic は閉じていない BEGIN ATOMIC と、その中の CASE の数。
 	depth  int
 	atomic int
-	// prev は、すぐ前の字句が語ならその語。語でなければ空。
-	prev string
+	// prev は、すぐ前の字句が語ならその語。語でなければ空。afterDot は、すぐ前の字句が「.」であること。
+	prev     string
+	afterDot bool
 	// tokens は、文の中の字句の数。
 	tokens int
 	// copyAt は、文が COPY で始まるなら、その sql の中の位置。fromStdin は、その文が括弧の外に FROM STDIN を持つこと。
@@ -115,6 +116,11 @@ func (sp *postgresSplitter) next(i int) int {
 		sp.word(i, sql[i:end])
 
 		return end
+
+	case c == '.':
+		sp.prev, sp.afterDot = "", true
+
+		return i + 1
 
 	case c == '(':
 		sp.depth++
@@ -163,7 +169,7 @@ func (sp *postgresSplitter) emit(end int) {
 
 // token は、語でない字句を読んだ後に呼び、その後ろの位置 end をそのまま返す。
 func (sp *postgresSplitter) token(end int) int {
-	sp.prev = ""
+	sp.prev, sp.afterDot = "", false
 
 	return end
 }
@@ -182,7 +188,9 @@ func (sp *postgresSplitter) word(i int, w string) {
 		sp.fromStdin = true
 	}
 
+	// 「.」の後ろの語（t.end など）は名前なので、END や CASE として数えない。
 	switch {
+	case sp.afterDot:
 	case sp.atomic == 0 && strings.EqualFold(sp.prev, "begin") && strings.EqualFold(w, "atomic"):
 		sp.atomic = 1
 	case sp.atomic > 0 && strings.EqualFold(w, "case"):
@@ -191,7 +199,7 @@ func (sp *postgresSplitter) word(i int, w string) {
 		sp.atomic--
 	}
 
-	sp.prev = w
+	sp.prev, sp.afterDot = w, false
 }
 
 // SQLLineAt は、position（text の 1 から数えた文字の位置）が text の何行目かを返す。
