@@ -159,6 +159,10 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 	const foreignKeyCheck = "SELECT conrelid::regclass, conname, convalidated, obj_description(oid, 'pg_constraint')" +
 		" FROM pg_constraint WHERE contype = 'f' ORDER BY conrelid::regclass::text, conname"
 
+	const definitionCheck = "SELECT conrelid::regclass, conname, pg_get_constraintdef(oid)," +
+		" obj_description(oid, 'pg_constraint') FROM pg_constraint WHERE contype = 'f'" +
+		" ORDER BY conrelid::regclass::text, conname"
+
 	pt := domain.SampleTableParams{
 		Name: "pt",
 		Rows: [][]domain.SampleCellParams{cells("id", "2", "k", "1", "p", "9")},
@@ -347,15 +351,42 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
 				{Name: "sw_1", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "a", "1", "b", "1")}},
 			},
-			check: "SELECT conrelid::regclass, conname, pg_get_constraintdef(oid)," +
-				" obj_description(oid, 'pg_constraint') FROM pg_constraint WHERE contype = 'f'" +
-				" ORDER BY conrelid::regclass::text, conname",
+			check: definitionCheck,
 			want: []string{
 				`(sw,fk_a,"FOREIGN KEY (a) REFERENCES par(id)",)`,
 				`(sw,fk_b,"FOREIGN KEY (b) REFERENCES par(id)",)`,
 				`(sw_1,fk_a,"FOREIGN KEY (b) REFERENCES par(id)",bの子)`,
 				`(sw_1,fk_b,"FOREIGN KEY (a) REFERENCES par(id)",aの子)`,
 			},
+		},
+		{
+			name: "子が親の外部キーと同じ名前の自分の外部キーを持っていても、親に書いた行を入れて名前を戻す",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE p (id int, k int, a int, b int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk FOREIGN KEY (a) REFERENCES par (id)) PARTITION BY LIST (k);" +
+				"CREATE TABLE c (id int NOT NULL, k int NOT NULL, a int, b int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_own FOREIGN KEY (a) REFERENCES par (id)," +
+				" CONSTRAINT fk FOREIGN KEY (b) REFERENCES par (id));" +
+				"ALTER TABLE p ATTACH PARTITION c FOR VALUES IN (1)",
+			tables: []domain.SampleTableParams{
+				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+				{Name: "p", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "a", "1", "b", "1")}},
+			},
+			check: definitionCheck,
+			want: []string{
+				`(c,fk,"FOREIGN KEY (b) REFERENCES par(id)",)`,
+				`(c,fk_own,"FOREIGN KEY (a) REFERENCES par(id)",)`,
+				`(p,fk,"FOREIGN KEY (a) REFERENCES par(id)",)`,
+			},
+		},
+		{
+			name: "子が親から受け継いだ外部キーと同じ定義の自分の外部キーも持つとき、2 つのまま付け直す",
+			setup: ownForeignKeySetup + "ALTER TABLE pt ADD CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES par (id);" +
+				"ALTER TABLE pt_1_a ADD CONSTRAINT fk_dup FOREIGN KEY (p) REFERENCES par (id)",
+			tables: []domain.SampleTableParams{pt},
+			check: "SELECT conrelid::regclass, conname, conparentid = 0 FROM pg_constraint WHERE contype = 'f'" +
+				" ORDER BY conrelid::regclass::text, conname",
+			want: []string{"(pt,fk_pt,t)", "(pt_1,fk_pt,f)", "(pt_1_a,fk_dup,t)", "(pt_1_a,fk_pt,f)"},
 		},
 	}
 	for _, tt := range tests {

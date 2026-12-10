@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -197,37 +196,27 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 		}
 	}
 
+	before := map[foreignKeyLabelKey]foreignKeyLabel{}
+	for _, l := range labels {
+		before[l.key] = l
+	}
+
+	var toOriginal []rename
+
 	for _, fk := range fks {
 		if restoreErr := fk.restore(ctx, tx); restoreErr != nil {
 			return restoreErr
 		}
-	}
 
-	return restoreLabels(ctx, tx, fks, labels)
-}
-
-// restoreLabels は、付け直した外部キーとそれを受け継いだものを、外す前の名前とコメント（before）に戻す。
-func restoreLabels(ctx context.Context, tx pgx.Tx, fks []foreignKey, before []foreignKeyLabel) error {
-	after, err := foreignKeyLabels(ctx, tx, fks)
-	if err != nil {
-		return err
-	}
-
-	if renameErr := restoreNames(ctx, tx, before, after); renameErr != nil {
-		return renameErr
-	}
-
-	for _, l := range before {
-		if l.commentStatement == "" {
-			continue
+		renamed, renameErr := renameAside(ctx, tx, fk, before)
+		if renameErr != nil {
+			return renameErr
 		}
 
-		if _, execErr := tx.Exec(ctx, l.commentStatement); execErr != nil {
-			return fmt.Errorf("restore comment of foreign key %s on %s: %w", l.name, l.table, execErr)
-		}
+		toOriginal = append(toOriginal, renamed...)
 	}
 
-	return nil
+	return restoreLabels(ctx, tx, toOriginal, labels)
 }
 
 type rename struct {
@@ -236,35 +225,61 @@ type rename struct {
 	to    string
 }
 
-func (r rename) statement() string {
-	return "ALTER TABLE " + r.table + " RENAME CONSTRAINT " + pgx.Identifier{r.from}.Sanitize() +
-		" TO " + pgx.Identifier{r.to}.Sanitize()
-}
-
-// restoreNames は、付け直して名前が変わったもの（after）を、外す前の名前（before）に戻す。
-// 子は同じ表の 2 つの外部キーの名前を入れ替えて持てるので、いったん全部を重ならない仮の名前に変えてから戻す。
-func restoreNames(ctx context.Context, tx pgx.Tx, before, after []foreignKeyLabel) error {
-	current := map[foreignKeyLabelKey]foreignKeyLabel{}
-	for _, l := range after {
-		current[l.key] = l
+func (r rename) exec(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, "ALTER TABLE "+r.table+" RENAME CONSTRAINT "+pgx.Identifier{r.from}.Sanitize()+
+		" TO "+pgx.Identifier{r.to}.Sanitize())
+	if err != nil {
+		return fmt.Errorf("rename foreign key %s on %s to %s: %w", r.from, r.table, r.to, err)
 	}
 
-	var toTemporary, toOriginal []rename
+	return nil
+}
 
-	for _, old := range before {
-		now, ok := current[old.key]
+// renameAside は、付け直した fk を子孫のパーティションが受け継いだもののうち、名前が外す前（before）と変わったものを、
+// 重ならない仮の名前に変える。変わった名前は、同じ子が持っていた別の外部キーの名前（この後に付け直すものや、
+// 入れ替えて持っていたもの）と重なることがあるため。返すのは、仮の名前を外す前の名前に戻す rename。
+func renameAside(
+	ctx context.Context, tx pgx.Tx, fk foreignKey, before map[foreignKeyLabelKey]foreignKeyLabel,
+) ([]rename, error) {
+	after, err := foreignKeyLabels(ctx, tx, []foreignKey{fk})
+	if err != nil {
+		return nil, err
+	}
+
+	var toOriginal []rename
+
+	for _, now := range after {
+		old, ok := before[now.key]
 		if !ok || now.name == old.name {
 			continue
 		}
 
 		temporary := fmt.Sprintf("erv_rename_%d", now.oid)
-		toTemporary = append(toTemporary, rename{table: old.table, from: now.name, to: temporary})
-		toOriginal = append(toOriginal, rename{table: old.table, from: temporary, to: old.name})
+		if renameErr := (rename{table: now.table, from: now.name, to: temporary}).exec(ctx, tx); renameErr != nil {
+			return nil, renameErr
+		}
+
+		toOriginal = append(toOriginal, rename{table: now.table, from: temporary, to: old.name})
 	}
 
-	for _, r := range slices.Concat(toTemporary, toOriginal) {
-		if _, err := tx.Exec(ctx, r.statement()); err != nil {
-			return fmt.Errorf("rename foreign key %s on %s to %s: %w", r.from, r.table, r.to, err)
+	return toOriginal, nil
+}
+
+// restoreLabels は、付け直した外部キーとそれを受け継いだものを、外す前の名前とコメント（labels）に戻す。
+func restoreLabels(ctx context.Context, tx pgx.Tx, toOriginal []rename, labels []foreignKeyLabel) error {
+	for _, r := range toOriginal {
+		if err := r.exec(ctx, tx); err != nil {
+			return err
+		}
+	}
+
+	for _, l := range labels {
+		if l.commentStatement == "" {
+			continue
+		}
+
+		if _, err := tx.Exec(ctx, l.commentStatement); err != nil {
+			return fmt.Errorf("restore comment of foreign key %s on %s: %w", l.name, l.table, err)
 		}
 	}
 
