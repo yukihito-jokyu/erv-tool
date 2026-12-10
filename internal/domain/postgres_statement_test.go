@@ -85,7 +85,7 @@ func TestSplitPostgresSQL(t *testing.T) {
 			wantLines: []int{1, 2},
 		},
 		{
-			name: "BEGIN ATOMIC から END の間の ; では分けない。中の CASE … END も数える",
+			name: "BEGIN ATOMIC から END の間の ; では分けない。中の CASE … END の END では閉じない",
 			sql: "CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql\nBEGIN ATOMIC\n" +
 				"  SELECT CASE WHEN a > 0 THEN 1 ELSE 0 END;\n  SELECT 2;\nEND;\nSELECT 3;",
 			want: []string{
@@ -115,6 +115,77 @@ func TestSplitPostgresSQL(t *testing.T) {
 				"SELECT 2;",
 			},
 			wantLines: []int{1, 4},
+		},
+		{
+			name: "BEGIN ATOMIC の中の AS の後ろの end と case は、別名なので本体を閉じる END として数えない",
+			sql: "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1 AS end; END;\n" +
+				"CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1 AS case; SELECT 2 AS END FROM t; END;\n" +
+				"SELECT 3;",
+			want: []string{
+				"CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1 AS end; END;\n",
+				"CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1 AS case; SELECT 2 AS END FROM t; END;\n",
+				"SELECT 3;",
+			},
+			wantLines: []int{1, 2, 3},
+		},
+		{
+			name: "BEGIN ATOMIC の中の AS の無い別名の end と case は、本体を閉じる END として数えない",
+			sql: "CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC\n" +
+				"  SELECT a end FROM t;\n  SELECT a case FROM t;\n" +
+				"  SELECT CASE WHEN a > 0 THEN a END end FROM t;\nEND;\nSELECT 2;",
+			want: []string{
+				"CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC\n" +
+					"  SELECT a end FROM t;\n  SELECT a case FROM t;\n" +
+					"  SELECT CASE WHEN a > 0 THEN a END end FROM t;\nEND;\n",
+				"SELECT 2;",
+			},
+			wantLines: []int{1, 6},
+		},
+		{
+			name: "BEGIN ATOMIC の本体は、文の後ろの END（間にコメントがあってもよい）か、空の本体の END で閉じる",
+			sql: "CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1; /* c */ END;\n" +
+				"CREATE PROCEDURE q() LANGUAGE sql BEGIN ATOMIC END;\nSELECT 2;",
+			want: []string{
+				"CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1; /* c */ END;\n",
+				"CREATE PROCEDURE q() LANGUAGE sql BEGIN ATOMIC END;\n",
+				"SELECT 2;",
+			},
+			wantLines: []int{1, 2, 3},
+		},
+		{
+			name: "CREATE OR REPLACE FUNCTION と CREATE OR REPLACE PROCEDURE の BEGIN ATOMIC も本体の始まり",
+			sql: "CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;\n" +
+				"CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END;\nSELECT 3;",
+			want: []string{
+				"CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;\n",
+				"CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END;\n",
+				"SELECT 3;",
+			},
+			wantLines: []int{1, 2, 3},
+		},
+		{
+			name: "関数と手続きの定義でない文の begin atomic（表 begin の別名 atomic、列 begin の型 atomic）は、本体の始まりと見なさない",
+			sql: "CREATE TABLE begin (id int); SELECT * FROM begin atomic; " +
+				"CREATE INDEX CONCURRENTLY idx_begin_id ON begin (id);\n" +
+				"CREATE TYPE atomic AS (v int); CREATE TABLE t (begin atomic); " +
+				"CREATE INDEX CONCURRENTLY idx_t_begin ON t (begin);\nSELECT begin atomic FROM t; SELECT 2;",
+			want: []string{
+				"CREATE TABLE begin (id int); ", "SELECT * FROM begin atomic; ",
+				"CREATE INDEX CONCURRENTLY idx_begin_id ON begin (id);\n",
+				"CREATE TYPE atomic AS (v int); ", "CREATE TABLE t (begin atomic); ",
+				"CREATE INDEX CONCURRENTLY idx_t_begin ON t (begin);\n",
+				"SELECT begin atomic FROM t; ", "SELECT 2;",
+			},
+			wantLines: []int{1, 1, 1, 2, 2, 2, 3, 3},
+		},
+		{
+			name: "関数の定義の括弧の中の begin atomic（引数 begin の型 atomic）は、本体の始まりと見なさない",
+			sql:  "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1;\nSELECT 2;",
+			want: []string{
+				"CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql RETURN 1;\n",
+				"SELECT 2;",
+			},
+			wantLines: []int{1, 2},
 		},
 		{
 			name:      "トランザクションの BEGIN は、BEGIN ATOMIC として数えない",
