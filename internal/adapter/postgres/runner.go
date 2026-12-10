@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -67,7 +66,7 @@ func (s *migrationSession) exec(ctx context.Context, sql string) error {
 			"so a statement that cannot run in a transaction block must be the only one in it", err)
 	}
 
-	if line := lineAt(sql, pgErr.Position); line > 0 {
+	if line := domain.SQLLineAt(sql, int(pgErr.Position)); line > 0 {
 		err = fmt.Errorf("line %d: %w", line, err)
 	}
 
@@ -88,37 +87,4 @@ func (s *migrationSession) close(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// lineAt は、PostgreSQL が返した誤りの場所 position（sql の 1 から数えた文字の位置）が、sql の何行目かを返す。
-// 改行は \n・\r\n・\r のどれでもよく、改行の文字はその前の行に数える。
-// 入力の終わりで起きた誤りでは、position が文字数 + 1 になる。そのときは最後の文字の行（空なら 1）を返す。
-// 場所が無い（0）か、それより後ろなら 0 を返す。PL/pgSQL の関数の中で起きた誤りなどは、場所が無い。
-func lineAt(sql string, position int32) int {
-	if position <= 0 {
-		return 0
-	}
-
-	line, last := 1, 1
-
-	var n int32
-
-	for i, r := range sql {
-		n++
-		if n == position {
-			return line
-		}
-
-		last = line
-
-		if r == '\n' || (r == '\r' && !strings.HasPrefix(sql[i+1:], "\n")) {
-			line++
-		}
-	}
-
-	if position == n+1 {
-		return last
-	}
-
-	return 0
 }
