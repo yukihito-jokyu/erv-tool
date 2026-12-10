@@ -70,6 +70,7 @@ tasks:
     cmds:
       - go build -trimpath -ldflags "-s -w -X main.version={{.VERSION}}" -o "{{.OUT}}/{{.NAME}}/{{.EXE}}" ./cmd/erv
       # 実行ビットは Release からの取得で落ちるので固めて配る。Nix の環境に zip は無いので、python の標準の zipfile で作る
+      # 持ち主は 0/0 にして名前を入れない。作った人の uid が残ると、root で展開したときの持ち主がその uid になる
       - >-
-        {{if eq .GOOS "windows"}}cd "{{.OUT}}/{{.NAME}}" && python3 -m zipfile -c "../{{.NAME}}.zip" "{{.EXE}}"{{else}}tar -czf "{{.OUT}}/{{.NAME}}.tar.gz" -C "{{.OUT}}/{{.NAME}}" "{{.EXE}}"{{end}}
+        {{if eq .GOOS "windows"}}cd "{{.OUT}}/{{.NAME}}" && python3 -m zipfile -c "../{{.NAME}}.zip" "{{.EXE}}"{{else}}tar -czf "{{.OUT}}/{{.NAME}}.tar.gz" --owner=0 --group=0 --numeric-owner -C "{{.OUT}}/{{.NAME}}" "{{.EXE}}"{{end}}
       - rm -rf "{{.OUT}}/{{.NAME}}"
