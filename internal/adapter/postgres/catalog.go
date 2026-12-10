@@ -68,7 +68,7 @@ WHERE con.conrelid IN (` + relationOids + `) AND con.contype IN ('p', 'u', 'f', 
 
 // indexesOf は索引を読む。主キー・UNIQUE が作る索引は、制約で表すので除く。
 const indexesOf = `
-SELECT i.indrelid, ic.relname, i.indisunique,
+SELECT i.indrelid, ic.relname, i.indisunique, i.indpred IS NOT NULL,
        ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true) FROM generate_series(1, i.indnkeyatts) AS k ORDER BY k),
        pg_get_indexdef(i.indexrelid)
 FROM pg_index i
@@ -262,7 +262,7 @@ func readIndexes(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.Table
 		i   domain.IndexParams
 	)
 
-	err := forEach(ctx, tx, indexesOf, []any{&oid, &i.Name, &i.Unique, &i.Columns, &i.Definition},
+	err := forEach(ctx, tx, indexesOf, []any{&oid, &i.Name, &i.Unique, &i.Partial, &i.Columns, &i.Definition},
 		func() error {
 			i.Columns = slices.Clone(i.Columns)
 			tables[oid].Indexes = append(tables[oid].Indexes, i)

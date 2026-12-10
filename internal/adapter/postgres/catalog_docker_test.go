@@ -58,6 +58,9 @@ CREATE TABLE sys_checks (
     CONSTRAINT ck_sys_checks_oid_id CHECK (tableoid <> 0 AND id > 0),
     CONSTRAINT ck_sys_checks_row CHECK (sys_checks IS NOT NULL)
 );
+CREATE TABLE accounts (id integer PRIMARY KEY, email text, deleted boolean);
+CREATE UNIQUE INDEX ux_accounts_live_email ON accounts (email) WHERE NOT deleted;
+CREATE UNIQUE INDEX ux_accounts_email ON accounts (email);
 CREATE TABLE nullables (id integer NOT NULL, unchecked integer);
 INSERT INTO nullables VALUES (1, NULL);
 ALTER TABLE nullables ADD CONSTRAINT nn_nullables_unchecked NOT NULL unchecked NOT VALID;
@@ -139,6 +142,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "CHECK の列にシステムの列と行全体を含めない", check: checkFixtureSystemColumnCheck},
 		{name: "パーティションに写されたトリガーを含めず、親にだけ読む", check: checkFixturePartitionTrigger},
 		{name: "検証していない NOT NULL（NOT VALID）は NotNull にしない", check: checkFixtureNotValidNotNull},
+		{name: "部分索引（WHERE 付き）を見分ける", check: checkFixturePartialIndex},
 		{name: "ビューを定義とコメント付きで読む", check: checkFixtureView},
 		{name: "マテリアライズドビューを索引付きで読む", check: checkFixtureMaterializedView},
 	}
@@ -481,9 +485,19 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 	t.Helper()
 
 	want := []string{
-		"public.event_refs", "public.events", "public.events_2026", "public.ext_refs", "public.nullables",
-		"public.pair_refs", "public.pairs", "public.shop_counts", "public.sys_checks",
-		"sales.regions", "sales.shop_names", "sales.shops",
+		"public.accounts",
+		"public.event_refs",
+		"public.events",
+		"public.events_2026",
+		"public.ext_refs",
+		"public.nullables",
+		"public.pair_refs",
+		"public.pairs",
+		"public.shop_counts",
+		"public.sys_checks",
+		"sales.regions",
+		"sales.shop_names",
+		"sales.shops",
 	}
 	if got := tableNames(s); !slices.Equal(got, want) {
 		t.Errorf("tables = %v, want %v", got, want)
@@ -633,6 +647,16 @@ func checkFixtureNotValidNotNull(t *testing.T, s domain.Schema) {
 
 	if column(t, s, "public.nullables", "unchecked").NotNull() {
 		t.Error("nullables.unchecked (NOT NULL NOT VALID with a NULL row) is NotNull")
+	}
+}
+
+func checkFixturePartialIndex(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	ix := table(t, s, "public.accounts").Indexes()
+	if len(ix) != 2 || ix[0].Name() != "ux_accounts_email" || ix[0].Partial() || !ix[0].Unique() ||
+		ix[1].Name() != "ux_accounts_live_email" || !ix[1].Partial() || !ix[1].Unique() {
+		t.Errorf("accounts indexes = %v", ix)
 	}
 }
 

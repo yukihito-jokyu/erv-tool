@@ -93,6 +93,8 @@ type ConstraintParams struct {
 type IndexParams struct {
 	Name   string
 	Unique bool
+	// Partial は、WHERE の条件で行を絞った部分索引か。一意の部分索引は、条件に合う行の中でだけ一意になる。
+	Partial bool
 	// Columns は、キーの列か式。キーの順に並べる。
 	Columns    []string
 	Definition string
@@ -170,6 +172,7 @@ type Constraint struct {
 type Index struct {
 	name       string
 	unique     bool
+	partial    bool
 	columns    []string
 	definition string
 }
@@ -365,6 +368,11 @@ func (i Index) Name() string {
 // Unique は一意の索引かを返す。
 func (i Index) Unique() bool {
 	return i.unique
+}
+
+// Partial は、WHERE の条件で行を絞った部分索引かを返す。一意の部分索引は、条件に合う行の中でだけ一意になる。
+func (i Index) Partial() bool {
+	return i.partial
 }
 
 // Columns はキーの列か式をキーの順に返す。
@@ -659,7 +667,11 @@ func newIndexes(ps []IndexParams) ([]Index, error) {
 		}
 
 		indexes = append(indexes, Index{
-			name: p.Name, unique: p.Unique, columns: slices.Clone(p.Columns), definition: p.Definition,
+			name:       p.Name,
+			unique:     p.Unique,
+			partial:    p.Partial,
+			columns:    slices.Clone(p.Columns),
+			definition: p.Definition,
 		})
 	}
 

@@ -77,6 +77,19 @@ func TestNewSchemaSortsAndKeepsValues(t *testing.T) {
 	}
 }
 
+func TestNewSchemaKeepsIndexes(t *testing.T) {
+	t.Parallel()
+
+	s, err := domain.NewSchema(domain.SchemaParams{Tables: validTables()})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	if ix := s.Tables()[1].Indexes()[0]; !ix.Partial() || ix.Unique() {
+		t.Errorf("ix_orders_status partial = %v unique = %v, want partial and not unique", ix.Partial(), ix.Unique())
+	}
+}
+
 func TestNewSchemaCopiesSlices(t *testing.T) {
 	t.Parallel()
 
@@ -420,8 +433,10 @@ func validTables() []domain.TableParams {
 			},
 			Indexes: []domain.IndexParams{
 				{
-					Name: "ix_orders_status", Columns: []string{"status"},
-					Definition: "CREATE INDEX ix_orders_status ON public.orders USING btree (status)",
+					Name:       "ix_orders_status",
+					Partial:    true,
+					Columns:    []string{"status"},
+					Definition: "CREATE INDEX ix_orders_status ON public.orders (status) WHERE status <> 'x'",
 				},
 			},
 			Triggers: []domain.TriggerParams{
