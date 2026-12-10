@@ -45,6 +45,10 @@ jobs:
       - name: Download PostgreSQL image
         run: |
           tag="$(sed -n 's/^const DefaultPostgresVersion = "\(.*\)"$/\1/p' internal/domain/database.go)"
+          if [ -z "$tag" ]; then
+            echo "::error file=internal/domain/database.go::cannot read DefaultPostgresVersion; fix the sed above"
+            exit 1
+          fi
           docker pull "postgres:$tag"
       - name: Run Docker integration tests
         run: nix develop .#ci -c task test:docker
