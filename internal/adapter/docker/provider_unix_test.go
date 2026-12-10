@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -199,7 +200,8 @@ func TestProviderLetsRunFinishOnCancel(t *testing.T) {
 
 // TestProviderBoundsRunOnlyAfterSignal は、docker run を待つ時間に上限を付けるのが、合図（ctx の取り消し）を
 // 受けた後だけであることを確かめる。上限は 300 ミリ秒にし、偽の docker run はそれより長くかける。
-// 合図を受けた行は、止めずに終わりまで待ったときと見分けやすいよう、docker run を 5 秒にする。
+// 上限で止めたことは、経過時間でなく、命令の記録に run-finished が無いことと誤りの文面で確かめる。
+// 経過時間には偽の docker を起こす時間が入り、CPU を取り合うと数秒から数十秒に延びるからである。
 func TestProviderBoundsRunOnlyAfterSignal(t *testing.T) {
 	t.Parallel()
 
@@ -208,6 +210,7 @@ func TestProviderBoundsRunOnlyAfterSignal(t *testing.T) {
 		runSleep string
 		cancel   bool
 		wantErr  error
+		wantMsg  string
 		want     []string
 	}{
 		{
@@ -220,6 +223,7 @@ func TestProviderBoundsRunOnlyAfterSignal(t *testing.T) {
 			runSleep: "5",
 			cancel:   true,
 			wantErr:  context.Canceled,
+			wantMsg:  "did not finish within",
 			want:     []string{"ps", "image", "run", "rm"},
 		},
 	}
@@ -243,19 +247,13 @@ func TestProviderBoundsRunOnlyAfterSignal(t *testing.T) {
 				cancelOnCall(f.log, "run", cancel)
 			}
 
-			start := time.Now()
-
 			_, err := p.Provide(ctx, usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
-			if !errors.Is(err, tt.wantErr) {
-				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			if !errors.Is(err, tt.wantErr) || (err != nil && !strings.Contains(err.Error(), tt.wantMsg)) {
+				t.Fatalf("err = %v, want %v containing %q", err, tt.wantErr, tt.wantMsg)
 			}
 
 			if got := f.calls(t); !slices.Equal(got, tt.want) {
 				t.Errorf("calls = %v, want %v", got, tt.want)
-			}
-
-			if elapsed := time.Since(start); tt.cancel && elapsed > 3*time.Second {
-				t.Errorf("Provide took %v, want to stop about %v after the signal", elapsed, p.signalGrace)
 			}
 		})
 	}
@@ -319,7 +317,15 @@ func newFake(t *testing.T) fake {
 	dir := t.TempDir()
 	docker := filepath.Join(dir, "docker")
 
-	if err := os.WriteFile(docker, []byte(fakeDocker), 0o700); err != nil { //nolint:gosec // テストの偽の docker は実行できる必要がある
+	// 書き込みの間は fork させない。並べて動くテストが fork した子に書き込み中のファイルが引き継がれると、
+	// Linux ではこのファイルの exec が text file busy で失敗する（golang/go#22315）。
+	syscall.ForkLock.RLock()
+
+	err := os.WriteFile(docker, []byte(fakeDocker), 0o700) //nolint:gosec // テストの偽の docker は実行できる必要がある
+
+	syscall.ForkLock.RUnlock()
+
+	if err != nil {
 		t.Fatal(err)
 	}
 
