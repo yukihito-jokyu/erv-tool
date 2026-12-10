@@ -144,7 +144,8 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 				"CREATE INDEX ix_logs_2026_at ON logs_2026 (at);\n" +
 				"CREATE TABLE base_t (id int, note text);\n" +
 				"CREATE TABLE child_t (extra int) INHERITS (base_t);\n",
-			"V2__attach.sql": "ALTER TABLE logs ATTACH PARTITION logs_2026 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');\n" +
+			"V2__attach.sql": "ALTER TABLE logs ATTACH PARTITION logs_2026\n" +
+				"  FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');\n" +
 				"ALTER TABLE logs RENAME msg TO message;\n" +
 				"ALTER TABLE logs ADD COLUMN level int;\n" +
 				"CREATE INDEX ix_logs_id ON logs (id);\n" +
