@@ -63,6 +63,8 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 
 type migrationSession struct {
 	conn *pgx.Conn
+	// local は、開いているトランザクションの中で SET LOCAL（か set_config）を流したかもしれないこと。
+	local bool
 }
 
 // exec は、sql を simple query の 1 つの問い合わせとして送る。sql に複数の文があれば、PostgreSQL が 1 つの暗黙の
@@ -77,12 +79,20 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) ([]do
 		}
 	}
 
+	local := s.local && s.conn.PgConn().TxStatus() != txStatusIdle
+
 	tags, err := execTags(ctx, s.conn.PgConn(), sql)
 	if err != nil {
 		return nil, execError(err, sql, line)
 	}
 
-	return dataChanges(ctx, s.conn, sql, tags)
+	stmts := pairStatements(sql, tags)
+
+	var lookupSafe []bool
+
+	lookupSafe, s.local = lookupSafety(stmts, local, s.conn.PgConn().TxStatus() == txStatusIdle)
+
+	return dataChanges(ctx, s.conn, stmts, tags, lookupSafe)
 }
 
 // execTags は、sql を simple query で送り、文ごとのコマンドタグを返す。

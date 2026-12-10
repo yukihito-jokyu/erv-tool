@@ -19,21 +19,22 @@ const resolveTableSQL = `SELECT n.nspname, c.relname
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.oid = pg_catalog.to_regclass($1)`
 
-// dataChanges は、sql を流した結果のコマンドタグ tags（空の結果を除いたもの）から、文が変えた行を返す。
+// dataChanges は、1 つの問い合わせを流した結果のコマンドタグ tags（空の結果を除いたもの）から、文が変えた行を返す。
+// stmts は、tags と組んだ文（pairStatements）。組めなければ nil。
 // 行数は、文ごとに PostgreSQL が返すコマンドタグ（INSERT 0 4・UPDATE 4 など）から取る。
-// テーブルは、文の先頭に書いた対象（INSERT INTO <テーブル> など）を、同じ接続で pg_class から引く。
-// 文と結果を組めないとき（pairStatements）と、対象が読めない文（WITH … INSERT など）は、テーブルを分からないものにする。
+// テーブルは、文の先頭に書いた対象（INSERT INTO <テーブル> など）を、流した後に同じ接続で pg_class から引く。
+// 組めないとき、対象が読めない文（WITH … INSERT など）と、流した後に引くと違うかもしれない文（lookupSafe が偽）は、
+// テーブルを分からないものにする。
 // 行数を返さない TRUNCATE は行数を分からないものに、中で行を変えたかを返さない DO・CALL と、
 // 足したか直したかを返さない INSERT … ON CONFLICT DO UPDATE は DataChangeUnknown にする。
 // 0 行の文と、行を変えない文（SELECT など）は返さない。
 func dataChanges(
 	ctx context.Context,
 	conn *pgx.Conn,
-	sql string,
+	stmts []domain.PostgresStatement,
 	tags []pgconn.CommandTag,
+	lookupSafe []bool,
 ) ([]domain.DataChange, error) {
-	stmts := pairStatements(sql, tags)
-
 	var changes []domain.DataChange
 
 	for i, tag := range tags {
@@ -47,7 +48,7 @@ func dataChanges(
 			continue
 		}
 
-		if stmt != nil && stmt.Target() != "" {
+		if stmt != nil && lookupSafe[i] && stmt.Target() != "" {
 			table, err := resolveTable(ctx, conn, stmt.Target())
 			if err != nil {
 				return nil, err
@@ -65,6 +66,46 @@ func dataChanges(
 	}
 
 	return changes, nil
+}
+
+// lookupSafety は、1 つの問い合わせの文 stmts ごとに、流した後にテーブルを引いても、流したときと同じものを引くかを返す。
+// 後ろの文が名前の引き方を変えうる（NameChange が All か、対象と同じ名前を持つ）か、SET LOCAL が効いているときに流した
+// 文の後ろでトランザクションが終わる（後ろに COMMIT などがあるか、問い合わせの後でトランザクションの外にいる）なら偽。
+// local は、問い合わせの前から SET LOCAL が効いているかもしれないこと、idleAfter は、問い合わせの後でトランザクションの外に
+// いること。問い合わせの後も SET LOCAL が効いているかもしれないかを localAfter で返す。
+func lookupSafety(stmts []domain.PostgresStatement, local, idleAfter bool) ([]bool, bool) {
+	safe := make([]bool, len(stmts))
+	localAt := make([]bool, len(stmts))
+
+	for i, st := range stmts {
+		localAt[i] = local
+		local = local || st.SetsLocal()
+	}
+
+	all, ended := false, idleAfter
+	names := map[string]bool{}
+
+	for i := len(stmts) - 1; i >= 0; i-- {
+		safe[i] = !all && (len(names) == 0 || !names[stmts[i].TargetName()]) && (!ended || !localAt[i])
+
+		change := stmts[i].NameChange()
+		all = all || change.All
+
+		for _, n := range change.Names {
+			names[n] = true
+		}
+
+		ended = ended || endsTransaction(stmts[i])
+	}
+
+	return safe, local && !idleAfter
+}
+
+// endsTransaction は、st がトランザクションを閉じる文（COMMIT・ROLLBACK など）かを返す。
+func endsTransaction(st domain.PostgresStatement) bool {
+	v := st.Verb()
+
+	return st.ControlsTransaction() && v != "BEGIN" && v != "START"
 }
 
 // rowTagVerbs は、行を変えたことを返すコマンドタグの最初の語。

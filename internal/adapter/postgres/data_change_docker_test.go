@@ -76,6 +76,17 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"unknown ? ?", "insert ? 1", "delete public.t ?", "unknown ? ?", "unknown ? ?"},
 		},
 		{
+			name: "1 つの問い合わせの後ろの文が名前の引き方を変えたら、前の文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE s1.items (id int); CREATE TABLE items (id int);",
+				"INSERT INTO items VALUES (1); SET search_path TO s1; INSERT INTO items VALUES (2), (3);",
+				"SET search_path TO public, s1;",
+				"BEGIN; SET LOCAL search_path TO s1; INSERT INTO items VALUES (4); COMMIT;",
+				"INSERT INTO items VALUES (5), (6), (7); DROP TABLE public.items;",
+			},
+			want: []string{"insert ? 1", "insert s1.items 2", "insert ? 1", "insert ? 3"},
+		},
+		{
 			name: "空の文を飛ばして文と結果を組み、COPY … TO は数えない",
 			statements: []string{
 				table,

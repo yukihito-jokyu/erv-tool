@@ -487,6 +487,86 @@ func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementNameChange(t *testing.T) {
+	t.Parallel()
+
+	all := domain.PostgresNameChange{All: true}
+	names := func(n ...string) domain.PostgresNameChange { return domain.PostgresNameChange{Names: n} }
+
+	tests := []struct {
+		sql  string
+		want domain.PostgresNameChange
+		// wantLocal は SetsLocal。
+		wantLocal bool
+	}{
+		{sql: "SET search_path TO s1", want: all},
+		{sql: "set local search_path = s1", want: all, wantLocal: true},
+		{sql: "RESET search_path", want: all},
+		{sql: "DISCARD ALL", want: all},
+		{sql: "IMPORT FOREIGN SCHEMA s FROM SERVER f INTO public", want: all},
+		{sql: "DO $$ BEGIN SET search_path TO s1; END $$", want: all},
+		{sql: "CALL p()", want: all},
+		{sql: "SELECT pg_catalog.set_config('search_path', 's1', true)", want: all, wantLocal: true},
+		{sql: "CREATE SCHEMA s1", want: all},
+		{sql: "DROP SCHEMA s1 CASCADE", want: all},
+		{sql: "CREATE EXTENSION IF NOT EXISTS citext", want: all},
+		{sql: "DROP OWNED BY r", want: all},
+		{sql: `CREATE TABLE s."Items" (id int)`, want: names("Items")},
+		{sql: "CREATE OR REPLACE TEMP VIEW Items_V AS SELECT 1", want: names("items_v")},
+		{sql: "create unique index concurrently if not exists ix on t (a)", want: names("ix")},
+		{sql: "CREATE INDEX ON t (a)", want: names()},
+		{sql: "DROP TABLE IF EXISTS public.items, s.other CASCADE", want: names("items", "other")},
+		{sql: "DROP MATERIALIZED VIEW mv", want: names("mv")},
+		{sql: "ALTER TABLE items RENAME TO items_old", want: names("items", "items_old")},
+		{sql: "ALTER TABLE IF EXISTS ONLY items SET SCHEMA s1", want: names("items")},
+		{sql: `CREATE TABLE U&"t" (id int)`, want: all},
+		{sql: "ALTER TABLE items ADD COLUMN v int", want: names()},
+		{sql: "ALTER TABLE items SET (fillfactor = 50)", want: names()},
+		{sql: "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'", want: names()},
+		{sql: "DROP TRIGGER IF EXISTS tr ON t", want: names()},
+		{sql: "INSERT INTO items VALUES (1)", want: names()},
+		{sql: "SELECT setval('items_id_seq', 1)", want: names()},
+		{sql: "COMMIT", want: names()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			st := domain.SplitPostgresSQL(tt.sql)[0]
+			if got := st.NameChange(); got.All != tt.want.All || !slices.Equal(got.Names, tt.want.Names) {
+				t.Errorf("NameChange(%q) = %+v, want %+v", tt.sql, got, tt.want)
+			}
+
+			if got := st.SetsLocal(); got != tt.wantLocal {
+				t.Errorf("SetsLocal(%q) = %v, want %v", tt.sql, got, tt.wantLocal)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementTargetName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want string
+	}{
+		{sql: "INSERT INTO Items VALUES (1)", want: "items"},
+		{sql: `UPDATE s."Order ""x""" SET a = 1`, want: `Order "x"`},
+		{sql: "INSERT INTO Ä VALUES (1)", want: "Ä"},
+		{sql: "SELECT 1", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].TargetName(); got != tt.want {
+				t.Errorf("TargetName(%q) = %q, want %q", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementTarget(t *testing.T) {
 	t.Parallel()
 

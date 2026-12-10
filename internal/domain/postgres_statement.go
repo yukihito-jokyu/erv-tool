@@ -145,6 +145,86 @@ func (s PostgresStatement) AnalyzesRowChange() bool {
 	return slices.Contains(rowChangeVerbs, toks[i].word) || toks[i].word == "EXECUTE" || s.NestsRowChange()
 }
 
+// PostgresNameChange は、文が、テーブルの名前の引き方をどう変えうるか。
+type PostgresNameChange struct {
+	// All は、どの名前の引き方も変えうること（search_path を変える SET、スキーマを作る・消す文、DO など）。
+	All bool
+	// Names は、作るか、消すか、名前やスキーマを変える、pg_class に入るもの（テーブル・ビュー・インデックス・シーケンス・型）
+	// の名前。スキーマを除いた最後の部分を、PostgreSQL が引くときの形（TargetName と同じ形）にしたもの。
+	Names []string
+}
+
+// allNamesVerbs は、どの名前の引き方も変えうる文の最初の語。DO・CALL は、中で何をするかが分からない。
+var allNamesVerbs = []string{wordSet, "RESET", "DISCARD", "IMPORT", "DO", "CALL"}
+
+// relationKinds は、CREATE・DROP・ALTER の後ろの、pg_class に入るものの種類の語。
+var relationKinds = []string{wordTable, "VIEW", "INDEX", "SEQUENCE", "TYPE"}
+
+// allNamesKinds は、CREATE・DROP・ALTER の後ろの、どのテーブルを作るか消すかが名前から分からないものの種類の語。
+var allNamesKinds = []string{"SCHEMA", "EXTENSION", "OWNED"}
+
+// objectModifiers は、CREATE・DROP・ALTER と、ものの種類の語の間に書ける語。
+var objectModifiers = []string{
+	"OR",
+	"REPLACE",
+	"TEMP",
+	"TEMPORARY",
+	"UNLOGGED",
+	"GLOBAL",
+	"LOCAL",
+	"RECURSIVE",
+	"MATERIALIZED",
+	"FOREIGN",
+	"UNIQUE",
+}
+
+// namePrefixes は、ものの種類の語と、ものの名前の間に書ける語。
+var namePrefixes = []string{"IF", "NOT", "EXISTS", "CONCURRENTLY", wordOnly}
+
+// NameChange は、文が、テーブルの名前の引き方をどう変えうるかを返す。
+// 1 つの問い合わせの後ろにこういう文があると、流した後に引いた前の文のテーブルは、流したときのものと違うかもしれない。
+// 最初の語が allNamesVerbs のどれかか、set_config を呼ぶか、スキーマ・拡張を作る・消す・変える文は、All を真にする。
+// pg_class に入るものを作る・消す文と、その名前かスキーマを変える ALTER（RENAME・SET SCHEMA）は、Names にその名前を入れる。
+// 名前が読めなければ All を真にする。
+func (s PostgresStatement) NameChange() PostgresNameChange {
+	toks := lexPostgres(s.sql)
+	if len(toks) == 0 {
+		return PostgresNameChange{}
+	}
+
+	verb := toks[0].word
+	if slices.Contains(allNamesVerbs, verb) || callsSetConfig(toks) {
+		return PostgresNameChange{All: true}
+	}
+
+	if verb != "CREATE" && verb != "DROP" && verb != wordAlter {
+		return PostgresNameChange{}
+	}
+
+	return relationChange(s.sql, toks)
+}
+
+// TargetName は、Target のテーブルの名前の最後の部分（スキーマを除いたもの）を、PostgreSQL が引くときの形
+// （引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）で返す。読めなければ空。
+func (s PostgresStatement) TargetName() string {
+	target := s.Target()
+	if target == "" {
+		return ""
+	}
+
+	toks := lexPostgres(target)
+
+	return relationName(target, toks[len(toks)-1])
+}
+
+// SetsLocal は、文が、トランザクションの終わりまでだけ効く設定を変えうる（SET LOCAL か set_config を呼ぶ）かを返す。
+// トランザクションが終わると設定が戻るので、その前に流した文のテーブルを、終わった後に引くと違うかもしれない。
+func (s PostgresStatement) SetsLocal() bool {
+	toks := lexPostgres(s.sql)
+
+	return (len(toks) > 1 && toks[0].word == wordSet && toks[1].word == "LOCAL") || callsSetConfig(toks)
+}
+
 // maxTargetTokens は、Target が読む、文の先頭の字句の数の上限。
 // COPY の列の並び（テーブルの列は 1600 まで。名前と「,」で 3200 字句）の後ろの FROM まで読める数にする。
 const maxTargetTokens = 3300
@@ -153,6 +233,9 @@ const (
 	wordInto   = "INTO"
 	wordCopy   = "COPY"
 	wordWith   = "WITH"
+	wordSet    = "SET"
+	wordAlter  = "ALTER"
+	wordTable  = "TABLE"
 	wordInsert = "INSERT"
 	wordUpdate = "UPDATE"
 	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
@@ -166,7 +249,7 @@ var targetLeads = map[string][][]string{
 	wordUpdate: {{wordOnly, ""}},
 	"DELETE":   {{"FROM"}, {wordOnly, ""}},
 	"MERGE":    {{wordInto}, {wordOnly, ""}},
-	"TRUNCATE": {{"TABLE", ""}, {wordOnly, ""}},
+	"TRUNCATE": {{wordTable, ""}, {wordOnly, ""}},
 	wordCopy:   {},
 }
 
@@ -569,4 +652,119 @@ func explainOptions(toks []sqlToken) (bool, int) {
 	}
 
 	return analyze, end
+}
+
+// callsSetConfig は、toks に set_config の語があるかを返す。
+func callsSetConfig(toks []sqlToken) bool {
+	return slices.ContainsFunc(toks, func(t sqlToken) bool { return t.word == "SET_CONFIG" })
+}
+
+// movesName は、ALTER で始まる toks が、ものの名前かスキーマを変える（RENAME か SET SCHEMA を持つ）かを返す。
+func movesName(toks []sqlToken) bool {
+	for i := 1; i < len(toks); i++ {
+		if toks[i].word == "RENAME" || (toks[i].word == "SCHEMA" && toks[i-1].word == wordSet) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// relationNames は、toks[i] から、ものの名前を読んで返す。list なら「,」で区切った名前の並びを読む。
+// 名前が読めなければ ok は偽。
+func relationNames(sql string, toks []sqlToken, i int, list bool) ([]string, bool) {
+	var names []string
+
+	for {
+		next := qualifiedName(toks, i)
+		if next == i {
+			return nil, false
+		}
+
+		names = append(names, relationName(sql, toks[next-1]))
+
+		if !list || next >= len(toks) || toks[next].kind != sqlTokenComma {
+			return names, true
+		}
+
+		i = next + 1
+	}
+}
+
+// renamedTo は、ALTER で始まる toks の RENAME … TO の後ろの名前を返す。無ければ found は偽。
+func renamedTo(sql string, toks []sqlToken) (string, bool) {
+	renamed := false
+
+	for i, t := range toks {
+		switch {
+		case t.word == "RENAME":
+			renamed = true
+		case renamed && t.word == "TO" && i+1 < len(toks) && isNameToken(toks[i+1]):
+			return relationName(sql, toks[i+1]), true
+		}
+	}
+
+	return "", false
+}
+
+// relationName は、名前の字句 tok を、PostgreSQL が引くときの形にする。引用符で囲んだものは引用符を解き（「""」は「"」）、
+// 引用符の無いものは ASCII の英字を小文字にする（PostgreSQL は、UTF-8 では ASCII の外の文字を小文字にしない）。
+func relationName(sql string, tok sqlToken) string {
+	text := sql[tok.start:tok.end]
+	if tok.kind == sqlTokenQuoted {
+		return strings.ReplaceAll(text[1:len(text)-1], `""`, `"`)
+	}
+
+	b := []byte(text)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+
+	return string(b)
+}
+
+// relationChange は、CREATE・DROP・ALTER で始まる toks が、名前の引き方をどう変えうるかを返す（NameChange）。
+func relationChange(sql string, toks []sqlToken) PostgresNameChange {
+	verb := toks[0].word
+
+	i := 1
+	for i < len(toks) && slices.Contains(objectModifiers, toks[i].word) {
+		i++
+	}
+
+	switch {
+	case i >= len(toks):
+		return PostgresNameChange{}
+	case slices.Contains(allNamesKinds, toks[i].word):
+		return PostgresNameChange{All: true}
+	case !slices.Contains(relationKinds, toks[i].word), verb == wordAlter && !movesName(toks):
+		return PostgresNameChange{}
+	}
+
+	kind := toks[i].word
+
+	i++
+	for i < len(toks) && slices.Contains(namePrefixes, toks[i].word) {
+		i++
+	}
+
+	// CREATE INDEX ON <テーブル> は、名前を書かない。PostgreSQL が付ける名前は、テーブルの名前と違う。
+	if verb == "CREATE" && kind == "INDEX" && i < len(toks) && toks[i].word == "ON" {
+		return PostgresNameChange{}
+	}
+
+	names, ok := relationNames(sql, toks, i, verb == "DROP")
+	if !ok {
+		return PostgresNameChange{All: true}
+	}
+
+	if verb == wordAlter {
+		if renamed, found := renamedTo(sql, toks); found {
+			names = append(names, renamed)
+		}
+	}
+
+	return PostgresNameChange{Names: names}
 }
