@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
@@ -122,14 +124,95 @@ func (o rowLogOp) do(t *testing.T, l *rowLog) {
 	case o.query:
 		l.startQuery(o.inTx)
 	case o.rows > 0:
-		c, err := domain.NewDataChange(domain.DataChangeParams{Kind: domain.DataChangeInsert, Rows: o.rows})
-		if err != nil {
-			t.Fatalf("NewDataChange: %v", err)
-		}
-
-		l.add(c)
-
+		l.add(mustDataChange(t, o.rows))
 	default:
 		l.apply(o.step, o.name)
 	}
+}
+
+func TestPairStatements(t *testing.T) {
+	t.Parallel()
+
+	tags := func(s ...string) []pgconn.CommandTag {
+		out := make([]pgconn.CommandTag, 0, len(s))
+		for _, tag := range s {
+			out = append(out, pgconn.NewCommandTag(tag))
+		}
+
+		return out
+	}
+
+	tests := []struct {
+		name string
+		sql  string
+		tags []pgconn.CommandTag
+		// want は、組めたときの文の数。組めなければ -1。
+		want int
+	}{
+		{
+			name: "空の文を除いて組む",
+			sql:  "INSERT INTO t VALUES (1);; COPY t TO '/x';",
+			tags: tags("INSERT 0 1", "COPY 1"),
+			want: 2,
+		},
+		{
+			name: "WITH・EXECUTE は、どの行を変えたタグとも組む",
+			sql:  "WITH x AS (SELECT 1) INSERT INTO t SELECT 1; EXECUTE q;",
+			tags: tags("INSERT 0 1", "UPDATE 2"),
+			want: 2,
+		},
+		{name: "数が合わなければ組まない", sql: "INSERT INTO t VALUES (1); SELECT 1;", tags: tags("INSERT 0 1"), want: -1},
+		{
+			name: "行を変えたタグの語が文と違えば組まない",
+			sql:  "SELECT 1; INSERT INTO t VALUES (1);",
+			tags: tags("INSERT 0 1", "SELECT 1"),
+			want: -1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := pairStatements(tt.sql, tt.tags)
+			if (got == nil && tt.want != -1) || (got != nil && len(got) != tt.want) {
+				t.Errorf("pairStatements(%q) = %d statements (nil %v), want %d", tt.sql, len(got), got == nil, tt.want)
+			}
+		})
+	}
+}
+
+func TestUnpairedTags(t *testing.T) {
+	t.Parallel()
+
+	// 文と組めない COPY は、COPY … TO かもしれないので insert に数えず、unknown にする。
+	p, ok := dataChangeOf(pgconn.NewCommandTag("COPY 2"), nil)
+	if !ok || p.Kind != domain.DataChangeUnknown || p.Rows != 0 {
+		t.Errorf("dataChangeOf(COPY 2, nil) = %+v %v, want unknown without rows", p, ok)
+	}
+
+	// 文と組めない ROLLBACK は、ROLLBACK TO かもしれないので、ROLLBACK として当て、取り消しすぎたかもしれないものを足す。
+	var l rowLog
+
+	l.startQuery(false)
+	l.add(mustDataChange(t, 1))
+
+	if stepped, err := l.step(pgconn.NewCommandTag("ROLLBACK"), nil); !stepped || err != nil {
+		t.Fatalf("step(ROLLBACK, nil) = %v %v, want stepped", stepped, err)
+	}
+
+	if got := l.all(); len(got) != 1 || got[0].Kind() != domain.DataChangeUnknown {
+		t.Errorf("after unpaired ROLLBACK = %+v, want one unknown", got)
+	}
+}
+
+// mustDataChange は、rows 行を足した DataChange を作る。
+func mustDataChange(t *testing.T, rows int64) domain.DataChange {
+	t.Helper()
+
+	c, err := domain.NewDataChange(domain.DataChangeParams{Kind: domain.DataChangeInsert, Rows: rows})
+	if err != nil {
+		t.Fatalf("NewDataChange: %v", err)
+	}
+
+	return c
 }

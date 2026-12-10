@@ -242,7 +242,10 @@ func TestMigrationRunnerExecDiscardsRows(t *testing.T) {
 
 	runtime.ReadMemStats(&after)
 
-	if got := after.TotalAlloc - before.TotalAlloc; got > maxAlloc {
+	got := after.TotalAlloc - before.TotalAlloc
+	t.Logf("Exec allocated %d MB", got>>20)
+
+	if got > maxAlloc {
 		t.Errorf("Exec allocated %d MB, want at most %d MB", got>>20, maxAlloc>>20)
 	}
 }
