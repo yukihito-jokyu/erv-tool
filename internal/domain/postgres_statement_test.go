@@ -270,6 +270,17 @@ func TestSplitPostgresSQLControlsTransaction(t *testing.T) {
 			sql:  "DO $$ BEGIN PERFORM 1; END $$;\nSELECT 1 AS begin, 'commit';\nCREATE TABLE \"end\" (id int);\n",
 			want: []bool{false, false, false},
 		},
+		{
+			name: "ROLLBACK TO と SAVEPOINT・RELEASE は、トランザクションを閉じない",
+			sql: "SAVEPOINT sp;\nROLLBACK TO sp;\nROLLBACK TO SAVEPOINT sp;\nrollback work to sp;\n" +
+				"ROLLBACK TRANSACTION TO SAVEPOINT sp;\nRELEASE SAVEPOINT sp;\n",
+			want: []bool{false, false, false, false, false, false},
+		},
+		{
+			name: "ROLLBACK WORK・ROLLBACK AND CHAIN・ROLLBACK PREPARED は、トランザクションを開け閉めする文",
+			sql:  "ROLLBACK WORK;\nROLLBACK TRANSACTION;\nROLLBACK AND CHAIN;\nROLLBACK PREPARED 'x';\n",
+			want: []bool{true, true, true, true},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -198,6 +198,12 @@ func TestMigrationRunnerTransaction(t *testing.T) {
 			wantTables: []string{"public.a"},
 		},
 		{
+			name: "SAVEPOINT と ROLLBACK TO SAVEPOINT の版も囲み、ROLLBACK TO はその間だけを取り消す",
+			sql: "CREATE TABLE a (id int);\nSAVEPOINT sp1;\nCREATE TABLE b (id int);\n" +
+				"ROLLBACK TO SAVEPOINT sp1;\nCREATE TABLE c (id int);\n",
+			wantTables: []string{"public.a", "public.c"},
+		},
+		{
 			name:        "途中で失敗した版は、前の文も取り消され、何も残らない",
 			sql:         "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n\nSELECT * FROM nope;\n",
 			wantErrText: `statement 3 of 3: line 4: ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,

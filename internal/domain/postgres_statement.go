@@ -1,9 +1,6 @@
 package domain
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 // PostgresStatement は、SQL を PostgreSQL の文に分けた 1 つ。
 type PostgresStatement struct {
@@ -32,13 +29,12 @@ func (s PostgresStatement) CopyFromStdinLine() int {
 }
 
 // ControlsTransaction は、文がトランザクションを開け閉めする（BEGIN・START TRANSACTION・COMMIT・ROLLBACK・END・ABORT で
-// 始まる）かを返す。先頭の語だけで見るので、BEGIN ATOMIC … END の関数、CASE … END、DO の本体の BEGIN … END は入らない。
+// 始まる）かを返す。文の先頭の語で見るので、BEGIN ATOMIC … END の関数、CASE … END、DO の本体の BEGIN … END は入らない。
+// ROLLBACK [WORK | TRANSACTION] TO は、セーブポイントまで戻すだけでトランザクションを閉じないので入らない。
+// SAVEPOINT・RELEASE も入らない。
 func (s PostgresStatement) ControlsTransaction() bool {
 	return s.controlsTx
 }
-
-// transactionControlWords は、文の先頭にあればトランザクションを開け閉めする語。
-var transactionControlWords = []string{"begin", "start", "commit", "rollback", "end", "abort"}
 
 // SplitPostgresSQL は、sql を PostgreSQL の文に分ける。文は「;」で終わる。
 // 文字列（'…'・E'…'）、引用符で囲んだ名前、コメント（-- と、入れ子にできる /* */）、ドル引用符（$$…$$・$tag$…$tag$）、
@@ -79,8 +75,8 @@ type postgresSplitter struct {
 	copyAt    int
 	isCopy    bool
 	fromStdin bool
-	// controlsTx は、文の先頭の語がトランザクションを開け閉めする語であること。
-	controlsTx bool
+	// head は、文の先頭から続く語（小文字、maxHeadWords まで）。語でない字句の後ろの語は入れない。
+	head []string
 }
 
 // next は、sql[i] から始まる字句を 1 つ読み、その後ろの位置を返す。
@@ -158,7 +154,7 @@ func (sp *postgresSplitter) emit(end int) {
 	}
 
 	sp.stmts = append(sp.stmts, PostgresStatement{
-		sql: text, line: sp.line, copyLine: copyLine, controlsTx: sp.controlsTx,
+		sql: text, line: sp.line, copyLine: copyLine, controlsTx: controlsTransaction(sp.head),
 	})
 	sp.line += countLineBreaks(text)
 	sp.start = end
@@ -172,15 +168,14 @@ func (sp *postgresSplitter) token(end int) int {
 	return end
 }
 
-// word は、sql[i] から始まる語 w を読んだ後に呼ぶ。COPY … FROM STDIN とトランザクションを開け閉めする文を見分け、BEGIN ATOMIC と、その中の CASE と END を数える。
+// word は、sql[i] から始まる語 w を読んだ後に呼ぶ。COPY … FROM STDIN を見分け、文の先頭の語を集め、BEGIN ATOMIC と、その中の CASE と END を数える。
 func (sp *postgresSplitter) word(i int, w string) {
 	if sp.tokens == 1 && strings.EqualFold(w, "copy") {
 		sp.isCopy, sp.copyAt = true, i
 	}
 
-	if sp.tokens == 1 &&
-		slices.ContainsFunc(transactionControlWords, func(c string) bool { return strings.EqualFold(w, c) }) {
-		sp.controlsTx = true
+	if len(sp.head) == sp.tokens-1 && len(sp.head) < maxHeadWords {
+		sp.head = append(sp.head, strings.ToLower(w))
 	}
 
 	if sp.isCopy && sp.depth == 0 && strings.EqualFold(sp.prev, "from") && strings.EqualFold(w, "stdin") {
@@ -229,6 +224,29 @@ func SQLLineAt(text string, position int) int {
 
 	return 0
 }
+
+// controlsTransaction は、文の先頭から続く語 head（小文字）から、文がトランザクションを開け閉めするかを返す。
+func controlsTransaction(head []string) bool {
+	if len(head) == 0 {
+		return false
+	}
+
+	switch rest := head[1:]; head[0] {
+	case "begin", "start", "commit", "end", "abort":
+		return true
+	case "rollback":
+		if len(rest) > 0 && (rest[0] == "work" || rest[0] == "transaction") {
+			rest = rest[1:]
+		}
+
+		return len(rest) == 0 || rest[0] != "to"
+	}
+
+	return false
+}
+
+// maxHeadWords は、controlsTransaction が見る、文の先頭の語の数。ROLLBACK WORK TO の 3 つ。
+const maxHeadWords = 3
 
 // countLineBreaks は、text の改行（\n・\r\n・\r）の数を返す。
 func countLineBreaks(text string) int {
