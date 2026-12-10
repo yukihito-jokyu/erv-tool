@@ -17,6 +17,10 @@ var (
 	ErrSampleTableNotFound = errors.New("postgres: table not found")
 	// ErrSampleNameTooLong は、スキーマ・テーブル・列の名前が maxIdentifierBytes バイトより長いことを表す。
 	ErrSampleNameTooLong = errors.New("postgres: name must be at most 63 bytes")
+	// ErrSampleUnmatchedPartitioned は、PostgreSQL 17 以前で、パーティションにした表に外部キーの相手が無い行を入れようとしたことを表す。
+	ErrSampleUnmatchedPartitioned = errors.New(
+		"postgres: rows without a referenced row cannot go into a partitioned table before PostgreSQL 18",
+	)
 )
 
 // SampleRowsWriter は、仮の行を使い捨ての DB に入れる。
@@ -95,6 +99,8 @@ type foreignKey struct {
 	table      string
 	name       string
 	definition string
+	// partitioned は、外部キーのテーブルがパーティションにした表かどうか。
+	partitioned bool
 }
 
 func (fk foreignKey) dropStatement() string {
@@ -115,7 +121,7 @@ const foreignKeyViolation = "23503"
 func (fk foreignKey) restore(ctx context.Context, tx pgx.Tx) error {
 	err := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
 		if _, execErr := sp.Exec(ctx, fk.addStatement(fk.definition)); execErr != nil {
-			return fmt.Errorf("add: %w", execErr)
+			return fmt.Errorf("add with validation: %w", execErr)
 		}
 
 		return nil
@@ -128,11 +134,19 @@ func (fk foreignKey) restore(ctx context.Context, tx pgx.Tx) error {
 		return fmt.Errorf("restore foreign key %s on %s: %w", fk.name, fk.table, err)
 	}
 
-	if _, execErr := tx.Exec(ctx, fk.addStatement(fk.definition+" NOT VALID")); execErr != nil {
-		return fmt.Errorf("restore foreign key %s on %s as NOT VALID: %w", fk.name, fk.table, execErr)
+	_, execErr := tx.Exec(ctx, fk.addStatement(fk.definition+" NOT VALID"))
+	if execErr == nil {
+		return nil
 	}
 
-	return nil
+	// PostgreSQL 17 以前は、パーティションにした表に NOT VALID の外部キーを付けられない。
+	// どの行に相手が無いかが分かるよう、検証で断られたときの誤りを付ける。
+	if fk.partitioned {
+		return fmt.Errorf("%w: PostgreSQL %s: table %s: foreign key %s: %w",
+			ErrSampleUnmatchedPartitioned, tx.Conn().PgConn().ParameterStatus("server_version"), fk.table, fk.name, err)
+	}
+
+	return fmt.Errorf("restore foreign key %s on %s as NOT VALID: %w", fk.name, fk.table, execErr)
 }
 
 func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) error {
@@ -200,8 +214,9 @@ func foreignKeys(ctx context.Context, tx pgx.Tx, oids []uint32) ([]foreignKey, e
   UNION
   SELECT p.oid, p.conparentid FROM pg_constraint p JOIN up ON p.oid = up.conparentid
 )
-SELECT c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid)
+SELECT c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid), r.relkind = 'p'
 FROM pg_constraint c
+JOIN pg_class r ON r.oid = c.conrelid
 WHERE c.oid IN (SELECT oid FROM up WHERE conparentid = 0)
 ORDER BY c.conrelid, c.conname`, oids)
 	if err != nil {
@@ -210,7 +225,7 @@ ORDER BY c.conrelid, c.conname`, oids)
 
 	fks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignKey, error) {
 		var fk foreignKey
-		if scanErr := row.Scan(&fk.table, &fk.name, &fk.definition); scanErr != nil {
+		if scanErr := row.Scan(&fk.table, &fk.name, &fk.definition, &fk.partitioned); scanErr != nil {
 			return foreignKey{}, fmt.Errorf("scan: %w", scanErr)
 		}
 
