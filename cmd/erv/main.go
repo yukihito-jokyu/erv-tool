@@ -15,6 +15,7 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/docker"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/gitschema"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/migrationfs"
+	"github.com/yukihito-jokyu/erv-tool/internal/adapter/mysql"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/postgres"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/settingfile"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/sitefs"
@@ -58,10 +59,19 @@ func run() int {
 			Declarative:   gitschema.NewReader("git", config.Environ()),
 		},
 		usecase.Databases{
-			Docker:  docker.NewProvider("docker", config.Environ(), owner, process.Alive),
-			Server:  postgres.NewWorkDatabaseProvider(),
-			Runner:  postgres.NewMigrationRunner(),
-			Schemas: postgres.NewCatalogReader(),
+			Docker: docker.NewProvider("docker", config.Environ(), owner, process.Alive),
+			Dialects: map[domain.Dialect]usecase.DialectDatabases{
+				domain.DialectPostgres: {
+					Server:  postgres.NewWorkDatabaseProvider(),
+					Runner:  postgres.NewMigrationRunner(),
+					Schemas: postgres.NewCatalogReader(),
+				},
+				domain.DialectMySQL: {
+					Server:  mysql.NewWorkDatabaseProvider(),
+					Runner:  mysql.NewMigrationRunner(),
+					Schemas: mysql.NewCatalogReader(),
+				},
+			},
 		},
 		sitefs.NewWriter(),
 		time.Now,
