@@ -29,6 +29,18 @@ SELECT c.oid, n.nspname, c.relname, c.relkind::text,
 
 const relationOids = `SELECT c.oid` + relationFilter
 
+// parentsOf は、パーティションと継承の親を、INHERITS に書いた順（inhseqno）に読む。
+// pg_inherits には索引の親子も入るが、読むテーブルどうしのものだけを読む。読まない表（拡張が入れた表など）の親は、
+// スキーマに無いので含めない。
+const parentsOf = `
+SELECT inh.inhrelid, c.relispartition, pn.nspname, pc.relname
+FROM pg_inherits inh
+JOIN pg_class c ON c.oid = inh.inhrelid
+JOIN pg_class pc ON pc.oid = inh.inhparent
+JOIN pg_namespace pn ON pn.oid = pc.relnamespace
+WHERE inh.inhrelid IN (` + relationOids + `) AND inh.inhparent IN (` + relationOids + `)
+ORDER BY inh.inhrelid, inh.inhseqno`
+
 // columnsOf は、テーブルの列を読む。消した列（attisdropped）とシステムの列（attnum が 0 以下）は除く。
 // 生成列の式も pg_attrdef に入るが、既定値ではないので既定値にしない。
 // NOT NULL は検証したものだけにする。PostgreSQL 18 の NOT NULL NOT VALID は、NULL の行が残っていても attnotnull が真になり、
@@ -164,7 +176,7 @@ func readCatalog(ctx context.Context, tx pgx.Tx) (domain.SchemaParams, error) {
 	}
 
 	for _, read := range []func(context.Context, pgx.Tx, map[uint32]*domain.TableParams) error{
-		readColumns, readConstraints, readIndexes, readTriggers,
+		readParents, readColumns, readConstraints, readIndexes, readTriggers,
 	} {
 		if readErr := read(ctx, tx, tables); readErr != nil {
 			return domain.SchemaParams{}, readErr
@@ -213,6 +225,31 @@ func readTables(ctx context.Context, tx pgx.Tx) (map[uint32]*domain.TableParams,
 	}
 
 	return tables, oids, nil
+}
+
+func readParents(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.TableParams) error {
+	var (
+		oid         uint32
+		isPartition bool
+		parent      domain.TableNameParams
+	)
+
+	err := forEach(ctx, tx, parentsOf, []any{&oid, &isPartition, &parent.Namespace, &parent.Name}, func() error {
+		t := tables[oid]
+		t.Parents = append(t.Parents, parent)
+
+		t.ParentKind = domain.ParentKindInheritance
+		if isPartition {
+			t.ParentKind = domain.ParentKindPartition
+		}
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("parents: %w", err)
+	}
+
+	return nil
 }
 
 func readColumns(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.TableParams) error {

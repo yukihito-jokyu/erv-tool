@@ -31,7 +31,7 @@ CREATE TABLE sales.shops (
 );
 CREATE INDEX ix_shops_lower ON sales.shops (lower(region_code), id);
 CREATE TABLE events (id integer, at date, PRIMARY KEY (id, at)) PARTITION BY RANGE (at);
-CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01') PARTITION BY RANGE (at);
 CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
 CREATE TRIGGER trg_events AFTER INSERT ON events FOR EACH ROW EXECUTE FUNCTION touch();
 CREATE TABLE event_refs (
@@ -50,6 +50,11 @@ CREATE FUNCTION add(a bigint) RETURNS bigint LANGUAGE sql AS 'SELECT a';
 CREATE TABLE ext_owned (id integer PRIMARY KEY);
 ALTER EXTENSION citext ADD TABLE ext_owned;
 CREATE TABLE ext_refs (id integer PRIMARY KEY, ext_id integer REFERENCES ext_owned (id));
+CREATE TABLE ext_child (note text) INHERITS (ext_owned);
+CREATE TABLE base_a (a integer);
+CREATE TABLE base_b (b integer);
+CREATE TABLE multi (c integer) INHERITS (base_b, base_a);
+CREATE TABLE events_2026_q1 PARTITION OF events_2026 FOR VALUES FROM ('2026-01-01') TO ('2026-04-01');
 CREATE TABLE pairs (x integer, y integer, PRIMARY KEY (x, y));
 CREATE TABLE pair_refs (a integer, CONSTRAINT fk_pair_refs_a_a FOREIGN KEY (a, a) REFERENCES pairs (x, y));
 CREATE TABLE sys_checks (
@@ -143,6 +148,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "外部キーの側で同じ列を 2 度使う外部キーを読む", check: checkFixtureRepeatedForeignKeyColumn},
 		{name: "CHECK の列にシステムの列と行全体を含めない", check: checkFixtureSystemColumnCheck},
 		{name: "パーティションに写されたトリガーを含めず、親にだけ読む", check: checkFixturePartitionTrigger},
+		{name: "パーティションと継承の親を読み、読まない表の親は含めない", check: checkFixtureParents},
 		{name: "検証していない NOT NULL（NOT VALID）は NotNull にしない", check: checkFixtureNotValidNotNull},
 		{name: "部分索引（WHERE 付き）を見分ける", check: checkFixturePartialIndex},
 		{name: "索引の列を、引用符を付けない列の名前で読む", check: checkFixtureQuotedIndexColumns},
@@ -489,11 +495,16 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 
 	want := []string{
 		"public.accounts",
+		"public.base_a",
+		"public.base_b",
 		"public.event_refs",
 		"public.events",
 		"public.events_2026",
+		"public.events_2026_q1",
+		"public.ext_child",
 		"public.ext_refs",
 		"public.logs",
+		"public.multi",
 		"public.nullables",
 		"public.pair_refs",
 		"public.pairs",
@@ -672,6 +683,30 @@ func checkFixtureQuotedIndexColumns(t *testing.T, s domain.Schema) {
 	if want := []string{"column:timestamp", "column:order", "column:Mixed Case"}; len(ix) != 1 ||
 		!slices.Equal(indexKeys(ix[0]), want) {
 		t.Errorf("logs indexes = %v, want keys %v", ix, want)
+	}
+}
+
+func checkFixtureParents(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	want := map[string]string{
+		"public.events":         " ",
+		"public.events_2026":    "partition public.events",
+		"public.events_2026_q1": "partition public.events_2026",
+		"public.multi":          "inheritance public.base_b,public.base_a",
+		"public.ext_child":      " ",
+	}
+	for name, parents := range want {
+		tb := table(t, s, name)
+
+		got := make([]string, 0, len(tb.Parents()))
+		for _, p := range tb.Parents() {
+			got = append(got, p.String())
+		}
+
+		if g := string(tb.ParentKind()) + " " + strings.Join(got, ","); g != parents {
+			t.Errorf("%s parents = %q, want %q", name, g, parents)
+		}
 	}
 }
 

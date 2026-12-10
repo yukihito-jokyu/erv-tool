@@ -60,6 +60,13 @@ var (
 	ErrSchemaViewDefinitionRequired = errors.New("schema: view definition is required")
 	// ErrSchemaViewHasKeys は、ビューに制約があるか、マテリアライズドでないビューに索引があることを表す。
 	ErrSchemaViewHasKeys = errors.New("schema: a view has no constraints, and only a materialized view has indexes")
+	// ErrSchemaParentsInvalid は、親の数がつながりの種類と合わないか（パーティションは 1 つ、継承は 1 つ以上、ほかは無し）、
+	// つながりの種類が partition・inheritance のどちらでもないか、テーブルでないものに親があることを表す。
+	ErrSchemaParentsInvalid = errors.New(
+		"schema: a partition has one parent, an inheriting table has one or more, and others have none",
+	)
+	// ErrSchemaParentNotFound は、親のテーブルがスキーマに無いか、テーブルでないことを表す。
+	ErrSchemaParentNotFound = errors.New("schema: parent table is not found")
 	// ErrSchemaColumnNumberOutOfRange は、列の内部の番号が 1 から 32767 の外にあることを表す。
 	ErrSchemaColumnNumberOutOfRange = errors.New("schema: column number must be between 1 and 32767")
 	// ErrSchemaColumnNumberDuplicate は、1 つのテーブルに同じ内部の番号の列が2つ以上あることを表す。

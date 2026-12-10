@@ -27,6 +27,17 @@ const (
 	TableKindMaterializedView TableKind = "materialized_view"
 )
 
+// ParentKind は、親のテーブルとのつながりの種類。親の無いテーブルでは空。
+// 全体の ER 図と差分で、パーティションや継承の子を親にまとめるのに使う。
+type ParentKind string
+
+const (
+	// ParentKindPartition は、パーティション（PARTITION OF）。親は 1 つ。
+	ParentKindPartition ParentKind = "partition"
+	// ParentKindInheritance は、継承（INHERITS）。親は 1 つ以上。
+	ParentKindInheritance ParentKind = "inheritance"
+)
+
 // ConstraintKind は、制約の種類。NOT NULL は列の NotNull で持ち、制約にしない。
 type ConstraintKind string
 
@@ -55,11 +66,21 @@ type TableParams struct {
 	Kind      TableKind
 	Comment   string
 	// Definition は、ビューの定義（SELECT 文）。テーブルでは空。
-	Definition  string
+	Definition string
+	// Parents は、親のテーブル。パーティションなら 1 つ、継承なら INHERITS に書いた順。親が無ければ空。
+	Parents []TableNameParams
+	// ParentKind は、親とのつながりの種類。親が無ければ空。
+	ParentKind  ParentKind
 	Columns     []ColumnParams
 	Constraints []ConstraintParams
 	Indexes     []IndexParams
 	Triggers    []TriggerParams
+}
+
+// TableNameParams は、テーブルの名前の値。
+type TableNameParams struct {
+	Namespace string
+	Name      string
 }
 
 // ColumnParams は、列 1 つの値。
@@ -150,6 +171,8 @@ type Table struct {
 	kind        TableKind
 	comment     string
 	definition  string
+	parents     []TableName
+	parentKind  ParentKind
 	columns     []Column
 	constraints []Constraint
 	indexes     []Index
@@ -291,6 +314,16 @@ func (t Table) Comment() string {
 // Definition はビューの定義を返す。テーブルでは空。
 func (t Table) Definition() string {
 	return t.definition
+}
+
+// Parents は親のテーブルを返す。パーティションなら 1 つ、継承なら INHERITS に書いた順。親が無ければ空。
+func (t Table) Parents() []TableName {
+	return slices.Clone(t.parents)
+}
+
+// ParentKind は、親とのつながりの種類を返す。親が無ければ空。
+func (t Table) ParentKind() ParentKind {
+	return t.parentKind
 }
 
 // Columns は列を内部の番号の順に返す。
@@ -505,6 +538,10 @@ func buildTable(name TableName, p TableParams) (Table, error) {
 		return Table{}, err
 	}
 
+	if t.parents, t.parentKind, err = t.newParents(p.Parents, p.ParentKind); err != nil {
+		return Table{}, err
+	}
+
 	if t.columns, err = newColumns(p.Columns); err != nil {
 		return Table{}, err
 	}
@@ -553,6 +590,40 @@ func (t Table) validateKind(constraints, indexes int) error {
 	}
 
 	return nil
+}
+
+// newParents は、親の数が、つながりの種類と合っているかを確かめる。親を持てるのはテーブルだけ。
+func (t Table) newParents(ps []TableNameParams, kind ParentKind) ([]TableName, ParentKind, error) {
+	var valid bool
+
+	switch kind {
+	case "":
+		valid = len(ps) == 0
+	case ParentKindPartition:
+		valid = len(ps) == 1
+	case ParentKindInheritance:
+		valid = len(ps) > 0
+	}
+
+	if !valid || (len(ps) > 0 && t.kind != TableKindTable) {
+		return nil, "", fmt.Errorf("%w: %q with %d parents", ErrSchemaParentsInvalid, kind, len(ps))
+	}
+
+	parents := make([]TableName, 0, len(ps))
+	for _, p := range ps {
+		name, err := newTableName(p.Namespace, p.Name)
+		if err != nil {
+			return nil, "", fmt.Errorf("parent: %w", err)
+		}
+
+		parents = append(parents, name)
+	}
+
+	if err := noDuplicate(parents, func(n TableName) TableName { return n }); err != nil {
+		return nil, "", fmt.Errorf("parent %w", err)
+	}
+
+	return parents, kind, nil
 }
 
 func newColumns(ps []ColumnParams) ([]Column, error) {
@@ -746,7 +817,7 @@ func newTriggers(ps []TriggerParams) ([]Trigger, error) {
 	return triggers, nil
 }
 
-// validateTables は、名前の順に並んだ tables に同じ名前が無く、外部キーの指す先のテーブルと列があるかを確かめる。
+// validateTables は、名前の順に並んだ tables に同じ名前が無く、親のテーブルと、外部キーの指す先のテーブルと列があるかを確かめる。
 func validateTables(tables []Table) error {
 	for i := 1; i < len(tables); i++ {
 		if tables[i].name == tables[i-1].name {
@@ -760,14 +831,29 @@ func validateTables(tables []Table) error {
 	}
 
 	for _, t := range tables {
-		for _, c := range t.constraints {
-			if c.referencedTable.isZero() {
-				continue
-			}
+		if err := t.validateLinks(byName); err != nil {
+			return fmt.Errorf("table %s: %w", t.name, err)
+		}
+	}
 
-			if err := validateReference(byName, c); err != nil {
-				return fmt.Errorf("table %s: constraint %s: %w", t.name, c.name, err)
-			}
+	return nil
+}
+
+// validateLinks は、親のテーブルと、外部キーの指す先のテーブルと列が byName にあるかを確かめる。
+func (t Table) validateLinks(byName map[TableName]Table) error {
+	for _, parent := range t.parents {
+		if p, ok := byName[parent]; !ok || p.kind != TableKindTable {
+			return fmt.Errorf("%w: %s", ErrSchemaParentNotFound, parent)
+		}
+	}
+
+	for _, c := range t.constraints {
+		if c.referencedTable.isZero() {
+			continue
+		}
+
+		if err := validateReference(byName, c); err != nil {
+			return fmt.Errorf("constraint %s: %w", c.name, err)
 		}
 	}
 
@@ -869,12 +955,13 @@ func validateIdentifier(name string) error {
 }
 
 // noDuplicate は、items の key に同じものが無いかを確かめる。誤りは「<key>: ErrSchemaNameDuplicate」の形。
-func noDuplicate[T any](items []T, key func(T) string) error {
-	seen := make(map[string]bool, len(items))
+// key は文字列をつないだものにせず、組のまま比べる（"a.b".c と a."b.c" を別のものにする）。
+func noDuplicate[T any, K comparable](items []T, key func(T) K) error {
+	seen := make(map[K]bool, len(items))
 	for _, item := range items {
 		k := key(item)
 		if seen[k] {
-			return fmt.Errorf("%s: %w", k, ErrSchemaNameDuplicate)
+			return fmt.Errorf("%v: %w", k, ErrSchemaNameDuplicate)
 		}
 
 		seen[k] = true

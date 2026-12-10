@@ -96,6 +96,44 @@ func TestNewSchemaKeepsIndexes(t *testing.T) {
 	}
 }
 
+func TestNewSchemaKeepsParents(t *testing.T) {
+	t.Parallel()
+
+	p := domain.SchemaParams{Tables: validTables()}
+	p.Tables = append(p.Tables,
+		domain.TableParams{
+			Namespace: "public", Name: "orders_2026", Kind: domain.TableKindTable,
+			Parents:    []domain.TableNameParams{{Namespace: "public", Name: "orders"}},
+			ParentKind: domain.ParentKindPartition,
+		},
+		domain.TableParams{
+			Namespace: "public", Name: "vip_orders", Kind: domain.TableKindTable,
+			Parents: []domain.TableNameParams{
+				{Namespace: "public", Name: "orders"}, {Namespace: "public", Name: "customers"},
+			},
+			ParentKind: domain.ParentKindInheritance,
+		},
+	)
+
+	s, err := domain.NewSchema(p)
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	got := names(s.Tables(), func(tb domain.Table) string {
+		return tb.Name().Name() + " " + string(tb.ParentKind()) + " " +
+			strings.Join(names(tb.Parents(), domain.TableName.String), ",")
+	})
+
+	want := []string{
+		"customers  ", "orders  ", "orders_2026 partition public.orders",
+		"vip_orders inheritance public.orders,public.customers",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("tables = %q, want %q (parents in the given order)", got, want)
+	}
+}
+
 func TestNewSchemaCopiesSlices(t *testing.T) {
 	t.Parallel()
 
@@ -178,6 +216,80 @@ func TestNewSchemaRejects(t *testing.T) {
 				p.Tables[0].Constraints = nil
 			},
 			want: domain.ErrSchemaViewHasKeys,
+		},
+		{
+			name: "パーティションの親が 2 つ",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].ParentKind = domain.ParentKindPartition
+				p.Tables[0].Parents = []domain.TableNameParams{
+					{Namespace: "public", Name: "customers"}, {Namespace: "public", Name: "customers2"},
+				}
+			},
+			want: domain.ErrSchemaParentsInvalid,
+		},
+		{
+			name:   "継承の親が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].ParentKind = domain.ParentKindInheritance },
+			want:   domain.ErrSchemaParentsInvalid,
+		},
+		{
+			name: "親があるのに種類が無い",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].Parents = []domain.TableNameParams{{Namespace: "public", Name: "customers"}}
+			},
+			want: domain.ErrSchemaParentsInvalid,
+		},
+		{
+			name: "親の種類が無いもの",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].ParentKind = "attach"
+				p.Tables[0].Parents = []domain.TableNameParams{{Namespace: "public", Name: "customers"}}
+			},
+			want: domain.ErrSchemaParentsInvalid,
+		},
+		{
+			name: "ビューに親がある",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Kind, p.Tables[1].Definition = domain.TableKindView, "SELECT 1"
+				p.Tables[1].ParentKind = domain.ParentKindInheritance
+				p.Tables[1].Parents = []domain.TableNameParams{{Namespace: "public", Name: "orders"}}
+			},
+			want: domain.ErrSchemaParentsInvalid,
+		},
+		{
+			name: "同じ親が 2 度",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].ParentKind = domain.ParentKindInheritance
+				p.Tables[0].Parents = []domain.TableNameParams{
+					{Namespace: "public", Name: "customers"}, {Namespace: "public", Name: "customers"},
+				}
+			},
+			want: domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name: "親の名前が空",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].ParentKind = domain.ParentKindInheritance
+				p.Tables[0].Parents = []domain.TableNameParams{{Namespace: "public"}}
+			},
+			want: domain.ErrSchemaNameRequired,
+		},
+		{
+			name: "親のテーブルが無い",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].ParentKind = domain.ParentKindPartition
+				p.Tables[0].Parents = []domain.TableNameParams{{Namespace: "public", Name: "clients"}}
+			},
+			want: domain.ErrSchemaParentNotFound,
+		},
+		{
+			name: "親がビュー",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Kind, p.Tables[1].Definition = domain.TableKindView, "SELECT 1"
+				p.Tables[0].ParentKind = domain.ParentKindInheritance
+				p.Tables[0].Parents = []domain.TableNameParams{{Namespace: "public", Name: "customers"}}
+			},
+			want: domain.ErrSchemaParentNotFound,
 		},
 		{
 			name:   "列の内部の番号が 0",
@@ -364,6 +476,20 @@ func TestNewSchemaAccepts(t *testing.T) {
 				p.Functions = []domain.FunctionParams{
 					{Namespace: "a.b", Name: "c", Definition: "CREATE FUNCTION \"a.b\".c()"},
 					{Namespace: "a", Name: "b.c", Definition: "CREATE FUNCTION a.\"b.c\"()"},
+				}
+			},
+		},
+		{
+			name: "スキーマと名前の区切りの位置だけが違う 2 つの親",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables = append(p.Tables,
+					domain.TableParams{Namespace: "a.b", Name: "c", Kind: domain.TableKindTable},
+					domain.TableParams{Namespace: "a", Name: "b.c", Kind: domain.TableKindTable},
+				)
+				p.Tables[0].ParentKind = domain.ParentKindInheritance
+				p.Tables[0].Parents = []domain.TableNameParams{
+					{Namespace: "a.b", Name: "c"},
+					{Namespace: "a", Name: "b.c"},
 				}
 			},
 		},
