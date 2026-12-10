@@ -169,10 +169,66 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		{
 			name: "EXPLAIN ANALYZE で行を変える文は unknown にする。ANALYZE の無い EXPLAIN は数えない",
 			statements: []string{
-				table, "EXPLAIN ANALYZE INSERT INTO t VALUES (1, 1);", "EXPLAIN (ANALYZE, COSTS OFF) DELETE FROM t;",
-				"EXPLAIN INSERT INTO t VALUES (2, 1);", "EXPLAIN (ANALYZE false) INSERT INTO t VALUES (3, 1);",
+				table,
+				"EXPLAIN ANALYZE INSERT INTO t VALUES (1, 1);",
+				"EXPLAIN (ANALYZE, COSTS OFF) DELETE FROM t;",
+				"EXPLAIN INSERT INTO t VALUES (2, 1);",
+				"EXPLAIN (ANALYZE false) INSERT INTO t VALUES (3, 1);",
+				"EXPLAIN (ANALYZE 'false') INSERT INTO t VALUES (4, 1);",
+				"EXPLAIN (ANALYZE 'Off') INSERT INTO t VALUES (5, 1);",
 			},
 			want: []string{"unknown ? ?", "unknown ? ?"},
+		},
+		{
+			name: "ON COMMIT DROP の一時表に足した行は、問い合わせの後に引けないのでテーブルを分からないものにする",
+			statements: []string{
+				"CREATE TABLE items (id int);",
+				"CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO items VALUES (1), (2);",
+				"BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO items VALUES (3); COMMIT;",
+			},
+			want: []string{"insert ? 2", "insert ? 1"},
+		},
+		{
+			name: "一時表は、流すたびに変わる番号を付けずに pg_temp と書く",
+			statements: []string{
+				"CREATE TABLE items (id int);",
+				"CREATE TEMP TABLE items (id int) ON COMMIT DROP;",
+				"INSERT INTO items VALUES (1), (2);",
+				"CREATE TEMP TABLE tt (id int); INSERT INTO tt VALUES (3), (4), (5);",
+			},
+			inTransaction: true,
+			want:          []string{"insert pg_temp.items 2", "insert pg_temp.tt 3"},
+		},
+		{
+			name: "後ろの SELECT … INTO が同じ名前のテーブルを作ったら、前の文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE TABLE items (id int);",
+				"INSERT INTO items VALUES (1); SELECT * INTO TEMP items FROM items;",
+			},
+			want: []string{"insert ? 1"},
+		},
+		{
+			name: "U&\"…\" の名前を解き、名前の変化とセーブポイントに使う",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE SCHEMA s2; CREATE TABLE s1.other (id int); CREATE TABLE s2.u (id int);",
+				`SET search_path TO s1, s2; INSERT INTO u VALUES (1); ALTER TABLE s1.other RENAME TO U&"u";`,
+				`BEGIN; INSERT INTO s2.u VALUES (2); SAVEPOINT U&"!0075sp" UESCAPE '!'; INSERT INTO s2.u VALUES (3);` +
+					" ROLLBACK TO usp; COMMIT;",
+			},
+			want: []string{"insert ? 1", "insert s2.u 1"},
+		},
+		{
+			name: "後ろの SET は、名前の引き方を変える設定のときだけ、前の文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE TABLE items (id int);",
+				"BEGIN; SET LOCAL lock_timeout = '5s'; INSERT INTO items VALUES (1); COMMIT;",
+				"INSERT INTO items VALUES (2), (3); SET statement_timeout = 0;",
+				"INSERT INTO items VALUES (4); RESET ROLE;",
+				"INSERT INTO items VALUES (5); DO $$ BEGIN NULL; END $$;",
+			},
+			want: []string{
+				"insert public.items 1", "insert public.items 2", "insert ? 1", "insert ? 1", "unknown ? ?",
+			},
 		},
 		{
 			name:          "囲んだために断られて流し直した版は、取り消した分を数えない",

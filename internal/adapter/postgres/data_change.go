@@ -205,36 +205,37 @@ func dataChange(
 }
 
 // lookupSafety は、1 つの問い合わせの文 stmts ごとに、流した後にテーブルを引いても、流したときと同じものを引くかを返す。
-// 後ろの文が名前の引き方を変えうる（NameChange が All か、対象と同じ名前を持つ）か、SET LOCAL が効いているときに流した
-// 文の後ろでトランザクションが終わる（後ろに COMMIT などがあるか、問い合わせの後でトランザクションの外にいる）なら偽。
-// local は、問い合わせの前から SET LOCAL が効いているかもしれないこと、idleAfter は、問い合わせの後でトランザクションの外に
-// いること。問い合わせの後も SET LOCAL が効いているかもしれないかを localAfter で返す。
-func lookupSafety(stmts []domain.PostgresStatement, local, idleAfter bool) ([]bool, bool) {
+// 後ろの文が対象の名前の引き方を変えうる（NameChange が対象を覆う）か、トランザクションが終わるときに対象の名前の
+// 引き方が変わりうる（前に流した SET LOCAL や ON COMMIT DROP の一時表。NameChangeAtTransactionEnd）ときに、文の後ろで
+// トランザクションが終わる（後ろに COMMIT などがあるか、問い合わせの後でトランザクションの外にいる）なら偽。
+// atEnd は、問い合わせの前から、トランザクションが終わるときに変わりうるもの、idleAfter は、問い合わせの後でトランザクションの
+// 外にいること。問い合わせの後も、トランザクションが終わるときに変わりうるものを返す。
+func lookupSafety(
+	stmts []domain.PostgresStatement, atEnd domain.PostgresNameChange, idleAfter bool,
+) ([]bool, domain.PostgresNameChange) {
 	safe := make([]bool, len(stmts))
-	localAt := make([]bool, len(stmts))
+	atEndAt := make([]domain.PostgresNameChange, len(stmts))
 
 	for i, st := range stmts {
-		localAt[i] = local
-		local = local || st.SetsLocal()
+		atEndAt[i] = atEnd
+		atEnd = atEnd.With(st.NameChangeAtTransactionEnd())
 	}
 
-	all, ended := false, idleAfter
-	names := map[string]bool{}
+	var later domain.PostgresNameChange
+
+	ended := idleAfter
 
 	for i := len(stmts) - 1; i >= 0; i-- {
-		safe[i] = !all && (len(names) == 0 || !names[stmts[i].TargetName()]) && (!ended || !localAt[i])
-
-		change := stmts[i].NameChange()
-		all = all || change.All
-
-		for _, n := range change.Names {
-			names[n] = true
-		}
-
+		safe[i] = !later.Covers(stmts[i]) && (!ended || !atEndAt[i].Covers(stmts[i]))
+		later = later.With(stmts[i].NameChange())
 		ended = ended || endsTransaction(stmts[i])
 	}
 
-	return safe, local && !idleAfter
+	if idleAfter {
+		return safe, domain.PostgresNameChange{}
+	}
+
+	return safe, atEnd
 }
 
 // endsTransaction は、st がトランザクションを閉じる文（COMMIT・ROLLBACK など）かを返す。

@@ -65,8 +65,8 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 
 type migrationSession struct {
 	conn *pgx.Conn
-	// local は、開いているトランザクションの中で SET LOCAL（か set_config）を流したかもしれないこと。
-	local bool
+	// atEnd は、開いているトランザクションが終わるときに、テーブルの名前の引き方がどう変わりうるか（lookupSafety）。
+	atEnd domain.PostgresNameChange
 	rows  rowLog
 }
 
@@ -91,9 +91,13 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 
 	stmts := pairStatements(sql, tags)
 
+	if !inTx {
+		s.atEnd = domain.PostgresNameChange{}
+	}
+
 	var lookupSafe []bool
 
-	lookupSafe, s.local = lookupSafety(stmts, s.local && inTx, s.conn.PgConn().TxStatus() == txStatusIdle)
+	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, s.conn.PgConn().TxStatus() == txStatusIdle)
 
 	s.rows.startQuery(inTx)
 

@@ -553,6 +553,11 @@ func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
 		{sql: "EXPLAIN INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN (ANALYZE false) INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN (ANALYZE off, COSTS OFF) DELETE FROM t", want: false},
+		{sql: "EXPLAIN (ANALYZE 'false') INSERT INTO t VALUES (1)", want: false},
+		{sql: "EXPLAIN (ANALYZE 'Off') INSERT INTO t VALUES (1)", want: false},
+		{sql: `EXPLAIN (ANALYZE "false") INSERT INTO t VALUES (1)`, want: false},
+		{sql: "EXPLAIN (ANALYZE 'true') INSERT INTO t VALUES (1)", want: true},
+		{sql: "EXPLAIN (ANALYZE 'on') INSERT INTO t VALUES (1)", want: true},
 		{sql: "EXPLAIN ANALYZE SELECT * FROM t", want: false},
 		{sql: "INSERT INTO t VALUES (1)", want: false},
 	}
@@ -576,17 +581,34 @@ func TestPostgresStatementNameChange(t *testing.T) {
 	tests := []struct {
 		sql  string
 		want domain.PostgresNameChange
-		// wantLocal は SetsLocal。
-		wantLocal bool
+		// wantAtEnd は NameChangeAtTransactionEnd。
+		wantAtEnd domain.PostgresNameChange
 	}{
 		{sql: "SET search_path TO s1", want: all},
-		{sql: "set local search_path = s1", want: all, wantLocal: true},
+		{sql: "set local search_path = s1", want: all, wantAtEnd: all},
+		{sql: `SET "search_path" TO s1`, want: all},
+		{sql: "SET SESSION SCHEMA 's1'", want: all},
+		{sql: "SET LOCAL ROLE r", want: all, wantAtEnd: all},
+		{sql: "SET SESSION AUTHORIZATION r", want: all},
+		{sql: "SET LOCAL SESSION AUTHORIZATION r", want: all, wantAtEnd: all},
+		{sql: "SET statement_timeout = 0", want: names()},
+		{sql: "SET LOCAL lock_timeout = '5s'", want: names(), wantAtEnd: names()},
+		{sql: "SET SESSION statement_timeout TO 0", want: names()},
+		{sql: "SET TIME ZONE 'UTC'", want: names()},
+		{sql: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", want: names()},
+		{sql: "SET CONSTRAINTS ALL DEFERRED", want: names()},
+		{sql: "SET myapp.search_path = 1", want: names()},
+		{sql: "SET", want: all},
 		{sql: "RESET search_path", want: all},
+		{sql: "RESET ALL", want: all},
+		{sql: "RESET ROLE", want: all},
+		{sql: "RESET SESSION AUTHORIZATION", want: all},
+		{sql: "RESET statement_timeout", want: names()},
 		{sql: "DISCARD ALL", want: all},
 		{sql: "IMPORT FOREIGN SCHEMA s FROM SERVER f INTO public", want: all},
 		{sql: "DO $$ BEGIN SET search_path TO s1; END $$", want: all},
 		{sql: "CALL p()", want: all},
-		{sql: "SELECT pg_catalog.set_config('search_path', 's1', true)", want: all, wantLocal: true},
+		{sql: "SELECT pg_catalog.set_config('search_path', 's1', true)", want: all, wantAtEnd: all},
 		{sql: "CREATE SCHEMA s1", want: all},
 		{sql: "DROP SCHEMA s1 CASCADE", want: all},
 		{sql: "CREATE EXTENSION IF NOT EXISTS citext", want: all},
@@ -595,6 +617,13 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: "CREATE OR REPLACE TEMP VIEW Items_V AS SELECT 1", want: names("items_v")},
 		{sql: "create unique index concurrently if not exists ix on t (a)", want: names("ix")},
 		{sql: "CREATE INDEX ON t (a)", want: names()},
+		{sql: "CREATE TEMP TABLE items (id int) ON COMMIT DROP", want: names("items"), wantAtEnd: names("items")},
+		{
+			sql:       "CREATE GLOBAL TEMPORARY TABLE IF NOT EXISTS Items ON COMMIT DROP AS SELECT 1",
+			want:      names("items"),
+			wantAtEnd: names("items"),
+		},
+		{sql: "CREATE TEMP TABLE items (id int) ON COMMIT DELETE ROWS", want: names("items")},
 		{sql: "DROP TABLE IF EXISTS public.items, s.other CASCADE", want: names("items", "other")},
 		{sql: "DROP MATERIALIZED VIEW mv", want: names("mv")},
 		{sql: "ALTER TABLE items RENAME TO items_old", want: names("items", "items_old")},
@@ -606,7 +635,21 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: "ALTER VIEW v RENAME COLUMN a TO b", want: names()},
 		{sql: "ALTER TYPE mood RENAME VALUE 'sad' TO 'blue'", want: names()},
 		{sql: "ALTER TYPE pair RENAME ATTRIBUTE a TO b", want: names()},
-		{sql: `CREATE TABLE U&"t" (id int)`, want: all},
+		{sql: `CREATE TABLE U&"T" (id int)`, want: names("T")},
+		{sql: `ALTER TABLE s1.other RENAME TO U&"t"`, want: names("other", "t")},
+		{sql: `ALTER TABLE s1.other RENAME TO U&"!0074" UESCAPE '!'`, want: names("other", "t")},
+		{sql: `DROP TABLE U&"\0074", U&"a""b"`, want: names("t", `a"b`)},
+		{sql: `ALTER TABLE other RENAME TO U&"\zz"`, want: all},
+		{sql: "SELECT * INTO TEMP items FROM t", want: names("items")},
+		{sql: "select 1 into temporary table s.Items", want: names("items")},
+		{sql: "WITH x AS (SELECT 1) SELECT * INTO UNLOGGED y FROM x", want: names("y")},
+		{sql: "SELECT * INTO", want: all},
+		{sql: "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", want: names()},
+		{sql: "WITH x AS (SELECT 1) MERGE INTO t USING x ON true WHEN MATCHED THEN DELETE", want: names()},
+		{sql: "SELECT (SELECT 1) FROM t", want: names()},
+		{sql: "EXPLAIN ANALYZE CREATE TABLE c AS SELECT 1", want: names("c")},
+		{sql: "EXPLAIN (ANALYZE) SELECT 1 INTO c", want: names("c")},
+		{sql: "EXPLAIN CREATE TABLE c AS SELECT 1", want: names()},
 		{sql: "ALTER TABLE items ADD COLUMN v int", want: names()},
 		{sql: "ALTER TABLE items SET (fillfactor = 50)", want: names()},
 		{sql: "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'", want: names()},
@@ -624,8 +667,64 @@ func TestPostgresStatementNameChange(t *testing.T) {
 				t.Errorf("NameChange(%q) = %+v, want %+v", tt.sql, got, tt.want)
 			}
 
-			if got := st.SetsLocal(); got != tt.wantLocal {
-				t.Errorf("SetsLocal(%q) = %v, want %v", tt.sql, got, tt.wantLocal)
+			got := st.NameChangeAtTransactionEnd()
+			if got.All != tt.wantAtEnd.All || !slices.Equal(got.Names, tt.wantAtEnd.Names) {
+				t.Errorf("NameChangeAtTransactionEnd(%q) = %+v, want %+v", tt.sql, got, tt.wantAtEnd)
+			}
+		})
+	}
+}
+
+func TestPostgresNameChangeCovers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		change domain.PostgresNameChange
+		sql    string
+		want   bool
+	}{
+		{name: "変えないものは覆わない", sql: "INSERT INTO items VALUES (1)", want: false},
+		{
+			name:   "All はどの対象も覆う",
+			change: domain.PostgresNameChange{All: true},
+			sql:    "INSERT INTO s.x VALUES (1)",
+			want:   true,
+		},
+		{
+			name: "同じ名前は、スキーマが違っても覆う",
+			change: domain.PostgresNameChange{
+				Names: []string{"items"},
+			},
+			sql:  "INSERT INTO s.Items VALUES (1)",
+			want: true,
+		},
+		{
+			name:   "違う名前は覆わない",
+			change: domain.PostgresNameChange{Names: []string{"items"}}, sql: "INSERT INTO log VALUES (1)", want: false,
+		},
+		{
+			name: "足したものも覆う",
+			change: domain.PostgresNameChange{
+				Names: []string{"a"},
+			}.With(
+				domain.PostgresNameChange{Names: []string{"log"}},
+			),
+			sql:  "INSERT INTO log VALUES (1)",
+			want: true,
+		},
+		{
+			name:   "All を足せば All",
+			change: domain.PostgresNameChange{Names: []string{"a"}}.With(domain.PostgresNameChange{All: true}),
+			sql:    "INSERT INTO log VALUES (1)", want: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.change.Covers(domain.SplitPostgresSQL(tt.sql)[0]); got != tt.want {
+				t.Errorf("%+v.Covers(%q) = %v, want %v", tt.change, tt.sql, got, tt.want)
 			}
 		})
 	}
@@ -679,6 +778,15 @@ func TestPostgresStatementTransactionStep(t *testing.T) {
 		{sql: "ROLLBACK TO sp1", want: domain.PostgresTxRollbackTo, wantName: "sp1"},
 		{sql: "ROLLBACK WORK TO SAVEPOINT sp1", want: domain.PostgresTxRollbackTo, wantName: "sp1"},
 		{sql: `ROLLBACK TRANSACTION TO "A"`, want: domain.PostgresTxRollbackTo, wantName: "A"},
+		{sql: `SAVEPOINT U&"usp"`, want: domain.PostgresTxSavepoint, wantName: "usp"},
+		{sql: `SAVEPOINT U&"!0055sp" UESCAPE '!'`, want: domain.PostgresTxSavepoint, wantName: "Usp"},
+		{sql: `SAVEPOINT U&"a""b\\"`, want: domain.PostgresTxSavepoint, wantName: `a"b\`},
+		{
+			sql:      `ROLLBACK WORK TO SAVEPOINT U&"\D83D\DE00" UESCAPE '\'`,
+			want:     domain.PostgresTxRollbackTo,
+			wantName: "\U0001F600",
+		},
+		{sql: `RELEASE U&"\+01F600"`, want: domain.PostgresTxRelease, wantName: "\U0001F600"},
 		{sql: "COMMIT PREPARED 'x'", want: domain.PostgresTxNone},
 		{sql: "ROLLBACK PREPARED 'x'", want: domain.PostgresTxNone},
 		{sql: "PREPARE q AS SELECT 1", want: domain.PostgresTxNone},

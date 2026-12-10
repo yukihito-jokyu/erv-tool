@@ -180,6 +180,91 @@ func TestPairStatements(t *testing.T) {
 	}
 }
 
+func TestLookupSafety(t *testing.T) {
+	t.Parallel()
+
+	items := domain.PostgresNameChange{Names: []string{"items"}}
+
+	tests := []struct {
+		name      string
+		sql       string
+		atEnd     domain.PostgresNameChange
+		idleAfter bool
+		// want は、対象のテーブルが読める文（Target が空でない文）ごとの、引いてよいか。
+		want      []bool
+		wantAtEnd domain.PostgresNameChange
+	}{
+		{
+			name: "ON COMMIT DROP の一時表に足し、問い合わせの後にトランザクションが終わっていれば引かない",
+			sql: "CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO items VALUES (1);" +
+				" INSERT INTO log VALUES (1)",
+			idleAfter: true,
+			want:      []bool{false, true},
+		},
+		{
+			name: "ON COMMIT DROP の一時表に足し、後ろの COMMIT でトランザクションが終わるなら引かない",
+			sql:  "BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO items VALUES (1); COMMIT",
+			want: []bool{false}, wantAtEnd: items,
+		},
+		{
+			name: "ON COMMIT DROP の一時表は、トランザクションが続いていれば引く",
+			sql:  "CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO items VALUES (1)",
+			want: []bool{true}, wantAtEnd: items,
+		},
+		{
+			name: "前の問い合わせの ON COMMIT DROP の一時表も見る",
+			sql:  "INSERT INTO items VALUES (1); COMMIT", atEnd: items, idleAfter: true,
+			want: []bool{false},
+		},
+		{
+			name: "後ろの SELECT … INTO が同じ名前を作れば引かない",
+			sql:  "INSERT INTO items VALUES (1); SELECT * INTO TEMP items FROM items", idleAfter: true,
+			want: []bool{false},
+		},
+		{
+			name: "名前の引き方を変えない SET LOCAL の後ろの COMMIT では、テーブルを引く",
+			sql:  "BEGIN; SET LOCAL lock_timeout = '5s'; INSERT INTO t VALUES (1); COMMIT", idleAfter: true,
+			want: []bool{true},
+		},
+		{
+			name: "SET LOCAL search_path の後ろで COMMIT すれば引かない",
+			sql:  "BEGIN; SET LOCAL search_path TO s1; INSERT INTO t VALUES (1); COMMIT", idleAfter: true,
+			want: []bool{false},
+		},
+		{
+			name: "後ろの SET が search_path を変えるなら引かず、名前の引き方を変えない設定なら引く",
+			sql: "INSERT INTO t VALUES (1); SET search_path TO s1;" +
+				" INSERT INTO t VALUES (2); SET statement_timeout = 0",
+			idleAfter: true,
+			want:      []bool{false, true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			stmts := domain.SplitPostgresSQL(tt.sql)
+			safe, atEnd := lookupSafety(stmts, tt.atEnd, tt.idleAfter)
+
+			var got []bool
+
+			for i, st := range stmts {
+				if st.Target() != "" {
+					got = append(got, safe[i])
+				}
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("lookupSafety(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+
+			if atEnd.All != tt.wantAtEnd.All || !slices.Equal(atEnd.Names, tt.wantAtEnd.Names) {
+				t.Errorf("lookupSafety(%q) atEnd = %+v, want %+v", tt.sql, atEnd, tt.wantAtEnd)
+			}
+		})
+	}
+}
+
 func TestUnpairedTags(t *testing.T) {
 	t.Parallel()
 

@@ -293,12 +293,28 @@ func (s PostgresStatement) TargetName() string {
 	return relationName(target, toks[len(toks)-1])
 }
 
-// SetsLocal は、文が、トランザクションの終わりまでだけ効く設定を変えうる（SET LOCAL か set_config を呼ぶ）かを返す。
-// トランザクションが終わると設定が戻るので、その前に流した文のテーブルを、終わった後に引くと違うかもしれない。
-func (s PostgresStatement) SetsLocal() bool {
+// NameChangeAtTransactionEnd は、文を流したトランザクションが終わるときに、テーブルの名前の引き方がどう変わりうるかを返す。
+// トランザクションが終わると戻る設定（SET LOCAL）や消えるテーブルがあると、その前に流した文のテーブルを、終わった後に引くと違うかもしれない。
+func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 	toks := lexPostgres(s.sql)
 
-	return (len(toks) > 1 && toks[0].word == wordSet && toks[1].word == "LOCAL") || callsSetConfig(toks)
+	return PostgresNameChange{
+		All: (len(toks) > 1 && toks[0].word == wordSet && toks[1].word == "LOCAL") || callsSetConfig(toks),
+	}
+}
+
+// Covers は、c が、文 st の対象のテーブル（TargetName）の引き方を変えうるかを返す。
+func (c PostgresNameChange) Covers(st PostgresStatement) bool {
+	return c.All || (len(c.Names) > 0 && slices.Contains(c.Names, st.TargetName()))
+}
+
+// With は、c と o を合わせた変化を返す。
+func (c PostgresNameChange) With(o PostgresNameChange) PostgresNameChange {
+	if c.All || o.All {
+		return PostgresNameChange{All: true}
+	}
+
+	return PostgresNameChange{Names: slices.Concat(c.Names, o.Names)}
 }
 
 // maxTargetTokens は、Target が読む、文の先頭の字句の数の上限。
