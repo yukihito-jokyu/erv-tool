@@ -100,6 +100,16 @@ var (
 	ErrSampleValueTooLong = errors.New("sample rows: value must be up to 4096 bytes")
 	// ErrSampleValueInvalid は、値が UTF-8 でないか、NUL を含むことを表す。
 	ErrSampleValueInvalid = errors.New("sample rows: value must be UTF-8 without NUL")
+	// ErrSQLStageUnsupported は、SQL を段階に分けられない形であることを表す。その SQL は 1 段階で流す。
+	ErrSQLStageUnsupported = errors.New("sql stages: cannot split the sql into stages")
+	// ErrSQLStageMismatch は、段階の SQL の結果が、元の SQL の結果につながらないことを表す（分け方の誤り）。
+	ErrSQLStageMismatch = errors.New("sql stages: the stages do not lead to the result of the sql")
+	// ErrSQLQueryResultWidth は、SQL の結果の行の値の数が、列の数と違うことを表す。
+	ErrSQLQueryResultWidth = errors.New("sql query: a row must have one value for each column")
+	// ErrSQLQueryRejected は、DB が SQL を誤りとして断ったことを表す。接続が切れたなどの誤りは含めない。
+	ErrSQLQueryRejected = errors.New("sql query: the database rejected the sql")
+	// ErrSQLParamType は、DB がパラメータの型を決められなかったことを表す。SQL に $1::int のように型を書くと流せる。
+	ErrSQLParamType = errors.New("sql query: the database could not tell the type of a param; write it like $1::int")
 	// ErrSchemaNameRequired は、スキーマの中のものの名前が空であることを表す。
 	ErrSchemaNameRequired = errors.New("schema: name is required")
 	// ErrSchemaNameTooLong は、名前が 64 文字より長いことを表す。

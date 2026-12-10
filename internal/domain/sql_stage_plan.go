@@ -1,0 +1,765 @@
+package domain
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// SQLStageKind は、SELECT を SQL が処理する順に分けた段階の種類。
+type SQLStageKind string
+
+const (
+	// SQLStageRead は、FROM と JOIN に書いた表などを、それぞれ読む段階。
+	SQLStageRead SQLStageKind = "read"
+	// SQLStageJoin は、JOIN（カンマ区切りを含む）1 つを付ける段階。
+	SQLStageJoin SQLStageKind = "join"
+	// SQLStageFilter は、WHERE をトップレベルの AND で分けた条件 1 つを足す段階。
+	SQLStageFilter SQLStageKind = "filter"
+	// SQLStageGroup は、GROUP BY でまとめる段階。
+	SQLStageGroup SQLStageKind = "group"
+	// SQLStageHaving は、HAVING でまとまりを絞る段階。
+	SQLStageHaving SQLStageKind = "having"
+	// SQLStageSelect は、GROUP BY が無いときに、列を選ぶ段階。
+	SQLStageSelect SQLStageKind = "select"
+	// SQLStageOrder は、ORDER BY・LIMIT・OFFSET で並べて絞る段階。
+	SQLStageOrder SQLStageKind = "order"
+	// SQLStageWhole は、段階に分けずに、SQL を 1 段階で流したもの。
+	SQLStageWhole SQLStageKind = "whole"
+)
+
+// sqlPartEnd は、段階の SQL で、FROM の項目 1 つの列の後ろに置く区切りの列の名前。
+// 段階の行の列を、どの項目の列かに分けるのに使う。
+const sqlPartEnd = "erv:end"
+
+// SQLSource は、FROM と JOIN に書いたもの 1 つ（表・副問い合わせ・関数など）。
+type SQLSource struct {
+	relation string
+	alias    string
+	ref      string
+	lateral  bool
+}
+
+// Relation は書いたもの（customers・(SELECT ...)・generate_series(1, 3) など）を返す。
+func (s SQLSource) Relation() string {
+	return s.relation
+}
+
+// Alias は別名を返す。無ければ空。
+func (s SQLSource) Alias() string {
+	return s.alias
+}
+
+// Lateral は LATERAL かを返す。LATERAL のものは単独で読めないので、読む段階に出ない。
+func (s SQLSource) Lateral() bool {
+	return s.lateral
+}
+
+// SQLStageSQL は、段階の行を取るために流す SQL 1 つ。
+type SQLStageSQL struct {
+	sql    string
+	params []SQLParam
+	// sources は、行が持つ FROM の項目の番号を、列の順に並べたもの。空なら、行は SELECT の列そのもの。
+	sources []int
+}
+
+// SQL は流す SQL を返す。$n は、この SQL で使うものだけを $1 から振り直してある。
+func (q SQLStageSQL) SQL() string {
+	return q.sql
+}
+
+// Params は、振り直した $1 から順の値を返す。
+func (q SQLStageSQL) Params() []SQLParam {
+	return slices.Clone(q.params)
+}
+
+// SQLPlannedStage は、流す前の段階 1 つ。
+type SQLPlannedStage struct {
+	kind   SQLStageKind
+	clause string
+	// joined は、結合の段階で付けた項目の番号。ほかの段階では -1。
+	joined  int
+	queries []SQLStageSQL
+}
+
+// Kind は段階の種類を返す。
+func (s SQLPlannedStage) Kind() SQLStageKind {
+	return s.kind
+}
+
+// Clause は段階の句を、SQL に書いたとおりに返す（SQLStage.Clause と同じ）。
+func (s SQLPlannedStage) Clause() string {
+	return s.clause
+}
+
+// Queries は、段階の行を取るために流す SQL を返す。読む段階は項目ごとに 1 つ、ほかは 1 つ、分けないものは 0。
+func (s SQLPlannedStage) Queries() []SQLStageSQL {
+	return slices.Clone(s.queries)
+}
+
+// SQLStagePlan は、SELECT を段階に分けたもの。
+type SQLStagePlan struct {
+	sql     string
+	sources []SQLSource
+	stages  []SQLPlannedStage
+	// ordered は ORDER BY があるか。limited は LIMIT か OFFSET があるか。
+	ordered bool
+	limited bool
+	// unsplit は、段階に分けなかった理由。分けたら nil。
+	unsplit error
+}
+
+// Stages は段階を返す。
+func (p SQLStagePlan) Stages() []SQLPlannedStage {
+	return slices.Clone(p.stages)
+}
+
+// Unsplit は、段階に分けなかった理由を返す。分けたら nil。
+func (p SQLStagePlan) Unsplit() error {
+	return p.unsplit
+}
+
+// Split は、段階に分けたかを返す。
+func (p SQLStagePlan) Split() bool {
+	return p.unsplit == nil
+}
+
+// PlanSQLStages は、SELECT を、SQL が処理する順の段階に分ける。
+// 読む → 結合（JOIN 1 つごと）→ 条件（WHERE のトップレベルの AND 1 つごと）→ まとめる（GROUP BY・HAVING）か列を選ぶ
+// → 並べて絞る（ORDER BY・LIMIT・OFFSET）の順にする。分けられない形は、理由を付けて 1 段階にする。
+// params は SQL の $1 から順の値で、段階の SQL には、その SQL で使うものだけを振り直して渡す。
+func PlanSQLStages(dialect Dialect, sql string, params []SQLParam) SQLStagePlan {
+	if dialect != DialectPostgres {
+		return wholePlan(sql, fmt.Errorf("%w: dialect %s", ErrSQLStageUnsupported, dialect))
+	}
+
+	plan, err := planPostgres(sql, params)
+	if err != nil {
+		return wholePlan(sql, err)
+	}
+
+	return plan
+}
+
+func wholePlan(sql string, reason error) SQLStagePlan {
+	return SQLStagePlan{
+		sql:     sql,
+		stages:  []SQLPlannedStage{{kind: SQLStageWhole, clause: strings.TrimSpace(sql), joined: -1}},
+		unsplit: reason,
+	}
+}
+
+// sqlClause は、SELECT のトップレベルの句 1 つ。kw は句の語の字句、first と last は句の中身（BY の後）の最初と最後の字句。
+type sqlClause struct {
+	kw    int
+	first int
+	last  int
+}
+
+// selectSQL は、字句に分けた SELECT 1 つ。
+type selectSQL struct {
+	sql     string
+	toks    []sqlToken
+	clauses map[string]sqlClause
+}
+
+func (s selectSQL) text(first, last int) string {
+	return s.sql[s.toks[first].start:s.toks[last].end]
+}
+
+// upTo は、SQL の始まりから、句 name の終わりまでを返す。
+func (s selectSQL) upTo(name string) string {
+	return s.sql[:s.toks[s.clauses[name].last].end]
+}
+
+func (s selectSQL) has(name string) bool {
+	_, ok := s.clauses[name]
+
+	return ok
+}
+
+func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
+	toks := lexPostgres(sql)
+	for len(toks) > 0 && toks[len(toks)-1].kind == sqlTokenSemicolon {
+		toks = toks[:len(toks)-1]
+	}
+
+	if len(toks) == 0 || toks[0].word != "SELECT" {
+		return SQLStagePlan{}, fmt.Errorf("%w: not a plain SELECT", ErrSQLStageUnsupported)
+	}
+
+	if slices.ContainsFunc(toks, func(t sqlToken) bool { return t.kind == sqlTokenSemicolon }) {
+		return SQLStagePlan{}, fmt.Errorf("%w: more than one statement", ErrSQLStageUnsupported)
+	}
+
+	clauses, err := findClauses(toks)
+	if err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	s := selectSQL{sql: sql, toks: toks, clauses: clauses}
+
+	from, ok := clauses[clauseFrom]
+	if !ok || from.kw == 1 {
+		return SQLStagePlan{}, fmt.Errorf("%w: no FROM or no select list", ErrSQLStageUnsupported)
+	}
+
+	entries, err := splitFrom(toks, from.first, from.last)
+	if err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	sources, err := parseSources(s, entries)
+	if err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	stages := buildStages(s, sources, entries)
+	for i := range stages {
+		for j := range stages[i].queries {
+			q := &stages[i].queries[j]
+			q.sql, q.params = renumberParams(q.sql, params)
+		}
+	}
+
+	return SQLStagePlan{
+		sql:     sql,
+		sources: sources,
+		stages:  stages,
+		ordered: s.has(clauseOrder),
+		limited: s.has(clauseLimit) || s.has(clauseOffset),
+	}, nil
+}
+
+const (
+	clauseFrom   = "FROM"
+	clauseWhere  = "WHERE"
+	clauseGroup  = "GROUP"
+	clauseHaving = "HAVING"
+	clauseWindow = "WINDOW"
+	clauseOrder  = "ORDER"
+	clauseLimit  = "LIMIT"
+	clauseOffset = "OFFSET"
+)
+
+// clauseSequence は、句を書ける順。LIMIT と OFFSET はどちらが先でもよいので、OFFSET は LIMIT と同じ順にする。
+var clauseSequence = []string{
+	clauseFrom, clauseWhere, clauseGroup, clauseHaving, clauseWindow, clauseOrder, clauseLimit,
+}
+
+func clauseRank(name string) int {
+	if name == clauseOffset {
+		name = clauseLimit
+	}
+
+	return slices.Index(clauseSequence, name)
+}
+
+// clauseInOrder は、前の句 prev の後に、句 name を書けるかを返す。
+func clauseInOrder(clauses map[string]sqlClause, prev, name string) bool {
+	if _, dup := clauses[name]; dup {
+		return false
+	}
+
+	return prev == "" || clauseRank(name) > clauseRank(prev) || clauseRank(name) == clauseRank(clauseLimit)
+}
+
+// findClauses は、括弧の外の句を探す。段階に分けない句（UNION・FETCH・FOR など）があれば誤りにする。
+func findClauses(toks []sqlToken) (map[string]sqlClause, error) {
+	clauses := map[string]sqlClause{}
+	prev := ""
+	depth := 0
+
+	for i, t := range toks {
+		depth += depthDelta(t)
+		if depth != 0 || t.kind != sqlTokenWord {
+			continue
+		}
+
+		name, first, err := clauseAt(toks, i)
+		if err != nil {
+			return nil, err
+		}
+
+		if name == "" {
+			continue
+		}
+
+		if !clauseInOrder(clauses, prev, name) {
+			return nil, fmt.Errorf("%w: clause %s out of order", ErrSQLStageUnsupported, name)
+		}
+
+		if c, ok := clauses[prev]; ok {
+			c.last = i - 1
+			clauses[prev] = c
+		}
+
+		clauses[name] = sqlClause{kw: i, first: first, last: len(toks) - 1}
+		prev = name
+	}
+
+	if err := checkClausesNotEmpty(clauses); err != nil {
+		return nil, err
+	}
+
+	return clauses, nil
+}
+
+func checkClausesNotEmpty(clauses map[string]sqlClause) error {
+	for name, c := range clauses {
+		if c.first > c.last {
+			return fmt.Errorf("%w: empty %s", ErrSQLStageUnsupported, name)
+		}
+	}
+
+	return nil
+}
+
+func depthDelta(t sqlToken) int {
+	switch t.kind {
+	case sqlTokenOpen:
+		return 1
+	case sqlTokenClose:
+		return -1
+	default:
+		return 0
+	}
+}
+
+// clauseAt は、toks[i] の語が句の始まりなら、句の名前と中身の最初の字句を返す。句でなければ名前は空。
+func clauseAt(toks []sqlToken, i int) (string, int, error) {
+	switch w := toks[i].word; w {
+	case "FETCH", "FOR", "INTO", "UNION", "INTERSECT", "EXCEPT":
+		return "", 0, fmt.Errorf("%w: %s", ErrSQLStageUnsupported, w)
+	case clauseFrom:
+		if isDistinctFrom(toks, i) {
+			return "", 0, nil
+		}
+
+		return w, i + 1, nil
+
+	case clauseWhere, clauseHaving, clauseWindow, clauseLimit, clauseOffset:
+		return w, i + 1, nil
+	case clauseGroup, clauseOrder:
+		if by := i + 1; by < len(toks) && toks[by].word == "BY" {
+			return w, by + 1, nil
+		}
+	}
+
+	return "", 0, nil
+}
+
+// isDistinctFrom は、toks[i] の FROM が IS [NOT] DISTINCT FROM の FROM かを返す。
+func isDistinctFrom(toks []sqlToken, i int) bool {
+	return i >= 2 && toks[i-1].word == "DISTINCT" && (toks[i-2].word == "IS" || toks[i-2].word == "NOT")
+}
+
+// fromEntry は、FROM の項目 1 つ。op は結合の語（JOIN・LEFT・カンマ）の字句で、最初の項目では -1。
+// first と last は項目（ON・USING の前まで）の字句、end は結合の条件まで含めた最後の字句。
+type fromEntry struct {
+	op    int
+	first int
+	last  int
+	end   int
+}
+
+var joinWords = []string{"NATURAL", "INNER", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS"}
+
+// splitFrom は、FROM の中身を、カンマと JOIN で項目に分ける。
+func splitFrom(toks []sqlToken, first, last int) ([]fromEntry, error) {
+	entries := []fromEntry{{op: -1, first: first, last: -1}}
+	depth := 0
+
+	for i := first; i <= last; i++ {
+		t := toks[i]
+
+		depth += depthDelta(t)
+		if depth != 0 {
+			continue
+		}
+
+		cur := &entries[len(entries)-1]
+
+		switch {
+		case t.kind == sqlTokenComma:
+			cur.end = i - 1
+			entries = append(entries, fromEntry{op: i, first: i + 1, last: -1})
+		case t.word == "JOIN" || isJoinWord(toks, i, last):
+			j, err := joinKeyword(toks, i, last)
+			if err != nil {
+				return nil, err
+			}
+
+			cur.end = i - 1
+			entries = append(entries, fromEntry{op: i, first: j + 1, last: -1})
+			i = j
+
+		case (t.word == "ON" || t.word == "USING") && cur.last < 0:
+			cur.last = i - 1
+		}
+	}
+
+	entries[len(entries)-1].end = last
+
+	return closeEntries(entries)
+}
+
+// isJoinWord は、toks[i] が JOIN の前に書く結合の語（LEFT など）かを返す。直後が「(」なら、同じ綴りの関数
+// （left(…)・right(…)）なので結合の語にしない。
+func isJoinWord(toks []sqlToken, i, last int) bool {
+	return slices.Contains(joinWords, toks[i].word) && (i == last || toks[i+1].kind != sqlTokenOpen)
+}
+
+// joinKeyword は、toks[i] から始まる結合の語（LEFT OUTER JOIN など）の、JOIN の字句の番号を返す。
+func joinKeyword(toks []sqlToken, i, last int) (int, error) {
+	j := i
+	for j < last && slices.Contains(joinWords, toks[j].word) {
+		j++
+	}
+
+	if toks[j].word != "JOIN" {
+		return 0, fmt.Errorf("%w: join near %s", ErrSQLStageUnsupported, toks[i].word)
+	}
+
+	return j, nil
+}
+
+// closeEntries は、ON・USING の無い項目の終わりを、結合の終わりにそろえる。
+func closeEntries(entries []fromEntry) ([]fromEntry, error) {
+	for i := range entries {
+		e := &entries[i]
+		if e.last < 0 {
+			e.last = e.end
+		}
+
+		if e.first > e.last {
+			return nil, fmt.Errorf("%w: empty FROM item", ErrSQLStageUnsupported)
+		}
+	}
+
+	return entries, nil
+}
+
+func parseSources(s selectSQL, entries []fromEntry) ([]SQLSource, error) {
+	sources := make([]SQLSource, 0, len(entries))
+
+	for _, e := range entries {
+		src, err := parseSource(s, e.first, e.last)
+		if err != nil {
+			return nil, err
+		}
+
+		sources = append(sources, src)
+	}
+
+	return sources, nil
+}
+
+// parseSource は、FROM の項目 1 つ（toks[first] から toks[last]）を読む。
+// 形は [LATERAL] [ONLY] <名前 | 関数(...) | (副問い合わせ)> [*] [[AS] 別名 [(列, ...)]]。
+func parseSource(s selectSQL, first, last int) (SQLSource, error) {
+	toks := s.toks
+	i := first
+
+	var src SQLSource
+
+	if toks[i].word == "LATERAL" {
+		src.lateral = true
+		i++
+	}
+
+	if i <= last && toks[i].word == "ONLY" {
+		i++
+	}
+
+	if i > last {
+		return SQLSource{}, fmt.Errorf("%w: FROM item %s", ErrSQLStageUnsupported, s.text(first, last))
+	}
+
+	end, nameLast, err := scanPrimary(toks, i, last)
+	if err != nil {
+		return SQLSource{}, fmt.Errorf("%w: FROM item %s", err, s.text(first, last))
+	}
+
+	src.relation = s.text(i, end)
+
+	j, alias := scanAlias(s, end+1, last)
+	if j <= last {
+		return SQLSource{}, fmt.Errorf("%w: FROM item %s", ErrSQLStageUnsupported, s.text(first, last))
+	}
+
+	src.alias = alias
+
+	switch {
+	case alias != "":
+		src.ref = alias
+	case nameLast < 0:
+		return SQLSource{}, fmt.Errorf("%w: subquery without alias", ErrSQLStageUnsupported)
+	case nameLast == end:
+		src.ref = src.relation
+	default:
+		src.ref = s.text(nameLast, nameLast)
+	}
+
+	return src, nil
+}
+
+// scanPrimary は、FROM の項目の本体（名前・関数・副問い合わせ）を読み、最後の字句を返す。
+// nameLast は、名前の最後の字句（関数なら関数の名前の最後）。副問い合わせなら -1。
+func scanPrimary(toks []sqlToken, i, last int) (int, int, error) {
+	switch toks[i].kind {
+	case sqlTokenOpen:
+		closing := matchClose(toks, i)
+		if closing > last || i+1 >= closing {
+			return 0, 0, ErrSQLStageUnsupported
+		}
+
+		if !slices.Contains([]string{"SELECT", "VALUES", "WITH", "TABLE"}, toks[i+1].word) {
+			return 0, 0, fmt.Errorf("%w: parenthesized join", ErrSQLStageUnsupported)
+		}
+
+		return closing, -1, nil
+
+	case sqlTokenWord, sqlTokenQuoted:
+		j := i
+		for j+2 <= last && toks[j+1].kind == sqlTokenDot && isName(toks[j+2]) {
+			j += 2
+		}
+
+		if j+1 <= last && toks[j+1].kind == sqlTokenOpen {
+			closing := matchClose(toks, j+1)
+			if closing > last {
+				return 0, 0, ErrSQLStageUnsupported
+			}
+
+			return closing, j, nil
+		}
+
+		return j, j, nil
+
+	default:
+		return 0, 0, ErrSQLStageUnsupported
+	}
+}
+
+// scanAlias は、toks[i] から [*] [[AS] 別名 [(列, ...)]] を読み、読んだ後ろの字句の番号と別名を返す。
+func scanAlias(s selectSQL, i, last int) (int, string) {
+	toks := s.toks
+	if i <= last && s.text(i, i) == "*" {
+		i++
+	}
+
+	if i <= last && toks[i].word == "AS" {
+		i++
+	}
+
+	if i > last || !isName(toks[i]) || slices.Contains([]string{"TABLESAMPLE", "WITH"}, toks[i].word) {
+		return i, ""
+	}
+
+	alias := s.text(i, i)
+	i++
+
+	if i <= last && toks[i].kind == sqlTokenOpen {
+		i = matchClose(toks, i) + 1
+	}
+
+	return i, alias
+}
+
+func isName(t sqlToken) bool {
+	return t.kind == sqlTokenWord || t.kind == sqlTokenQuoted
+}
+
+// matchClose は、toks[open] の ( と対になる ) の番号を返す。無ければ len(toks)。
+func matchClose(toks []sqlToken, open int) int {
+	depth := 0
+
+	for i := open; i < len(toks); i++ {
+		depth += depthDelta(toks[i])
+		if depth == 0 {
+			return i
+		}
+	}
+
+	return len(toks)
+}
+
+// splitConditions は、WHERE の中身をトップレベルの AND で分ける。
+// 括弧・CASE の中の AND と、BETWEEN の AND では分けない。トップレベルに OR があれば、全体を 1 つの条件にする。
+func splitConditions(s selectSQL, first, last int) []string {
+	cuts, hasOr := conditionCuts(s.toks, first, last)
+	if hasOr {
+		return []string{s.text(first, last)}
+	}
+
+	conds := make([]string, 0, len(cuts)+1)
+	start := first
+
+	for _, cut := range append(cuts, last+1) {
+		if start > cut-1 {
+			return []string{s.text(first, last)}
+		}
+
+		conds = append(conds, s.text(start, cut-1))
+		start = cut + 1
+	}
+
+	return conds
+}
+
+// conditionCuts は、条件を分ける AND の字句の番号と、トップレベルに OR があるかを返す。
+func conditionCuts(toks []sqlToken, first, last int) ([]int, bool) {
+	var cuts []int
+
+	depth, caseDepth := 0, 0
+	between, hasOr := false, false
+
+	for i := first; i <= last; i++ {
+		depth += depthDelta(toks[i])
+		if depth != 0 {
+			continue
+		}
+
+		switch toks[i].word {
+		case "CASE":
+			caseDepth++
+		case "END":
+			caseDepth = max(caseDepth-1, 0)
+		case "BETWEEN":
+			between = between || caseDepth == 0
+		case "OR":
+			hasOr = hasOr || caseDepth == 0
+		case "AND":
+			if caseDepth == 0 && between {
+				between = false
+			} else if caseDepth == 0 {
+				cuts = append(cuts, i)
+			}
+		}
+	}
+
+	return cuts, hasOr
+}
+
+// sourceColumns は、FROM の項目 0 から upTo までの列を、項目ごとに区切りの列を挟んで並べた SELECT の列を返す。
+func sourceColumns(sources []SQLSource, upTo int) (string, []int) {
+	cols := make([]string, 0, upTo+1)
+	idx := make([]int, 0, upTo+1)
+
+	for i := 0; i <= upTo; i++ {
+		cols = append(cols, sources[i].ref+`.*, NULL AS "`+sqlPartEnd+`"`)
+		idx = append(idx, i)
+	}
+
+	return strings.Join(cols, ", "), idx
+}
+
+func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPlannedStage {
+	stages := []SQLPlannedStage{readStage(s, sources, entries)}
+	from := s.clauses[clauseFrom]
+	fromStart := s.toks[from.first].start
+
+	for k := 1; k < len(entries); k++ {
+		e := entries[k]
+		cols, idx := sourceColumns(sources, k)
+		clause := s.text(e.op, e.end)
+
+		if s.toks[e.op].kind == sqlTokenComma {
+			clause = s.text(e.first, e.end)
+		}
+
+		stages = append(stages, SQLPlannedStage{
+			kind: SQLStageJoin, clause: clause, joined: k,
+			queries: []SQLStageSQL{{
+				sql:     "SELECT " + cols + "\nFROM " + s.sql[fromStart:s.toks[e.end].end],
+				sources: idx,
+			}},
+		})
+	}
+
+	if where, ok := s.clauses[clauseWhere]; ok {
+		cols, idx := sourceColumns(sources, len(sources)-1)
+		fromText := s.text(from.first, from.last)
+		conds := splitConditions(s, where.first, where.last)
+
+		for i, c := range conds {
+			where := "(" + strings.Join(conds[:i+1], ")\n  AND (") + ")"
+			stages = append(stages, SQLPlannedStage{
+				kind:   SQLStageFilter,
+				clause: c,
+				joined: -1,
+				queries: []SQLStageSQL{
+					{sql: "SELECT " + cols + "\nFROM " + fromText + "\nWHERE " + where, sources: idx},
+				},
+			})
+		}
+	}
+
+	return append(stages, shapeStages(s)...)
+}
+
+func readStage(s selectSQL, sources []SQLSource, entries []fromEntry) SQLPlannedStage {
+	stage := SQLPlannedStage{kind: SQLStageRead, joined: -1}
+
+	for i, src := range sources {
+		if src.lateral {
+			continue
+		}
+
+		stage.queries = append(stage.queries, SQLStageSQL{
+			sql: "SELECT " + src.ref + `.*, NULL AS "` + sqlPartEnd + `"` + "\nFROM " + s.text(
+				entries[i].first,
+				entries[i].last,
+			),
+			sources: []int{i},
+		})
+	}
+
+	return stage
+}
+
+// shapeStages は、行の形を変える段階（まとめる・列を選ぶ）と、並べて絞る段階を作る。どれも元の SQL の前の部分を流す。
+func shapeStages(s selectSQL) []SQLPlannedStage {
+	window := ""
+	if w, ok := s.clauses[clauseWindow]; ok {
+		window = "\n" + s.text(w.kw, w.last)
+	}
+
+	base := clauseFrom
+	if s.has(clauseWhere) {
+		base = clauseWhere
+	}
+
+	stage := func(kind SQLStageKind, sql, clause string) SQLPlannedStage {
+		return SQLPlannedStage{kind: kind, clause: clause, joined: -1, queries: []SQLStageSQL{{sql: sql}}}
+	}
+
+	var stages []SQLPlannedStage
+
+	if g, ok := s.clauses[clauseGroup]; ok {
+		stages = append(stages, stage(SQLStageGroup, s.upTo(clauseGroup)+window, s.text(g.first, g.last)))
+	} else {
+		from := s.clauses[clauseFrom]
+		stages = append(stages, stage(SQLStageSelect, s.upTo(base)+window, s.text(1, from.kw-1)))
+	}
+
+	if h, ok := s.clauses[clauseHaving]; ok {
+		stages = append(stages, stage(SQLStageHaving, s.upTo(clauseHaving)+window, s.text(h.first, h.last)))
+	}
+
+	first := len(s.toks)
+
+	for _, name := range []string{clauseOrder, clauseLimit, clauseOffset} {
+		if c, ok := s.clauses[name]; ok {
+			first = min(first, c.kw)
+		}
+	}
+
+	if first < len(s.toks) {
+		last := len(s.toks) - 1
+		stages = append(stages, stage(SQLStageOrder, s.sql[:s.toks[last].end], s.text(first, last)))
+	}
+
+	return stages
+}

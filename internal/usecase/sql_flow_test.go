@@ -1,0 +1,412 @@
+package usecase_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
+)
+
+var (
+	errWriteRows = errors.New("write rows failed")
+	errLost      = errors.New("connection lost")
+	errRejected  = fmt.Errorf("%w: syntax error", domain.ErrSQLQueryRejected)
+)
+
+// flowSQL は、読む・条件・列を選ぶの 3 段階に分かれる SQL。
+const flowSQL = "SELECT o.id FROM orders o WHERE o.id > $1"
+
+type fakeRowsWriter struct {
+	err  error
+	urls []string
+}
+
+func (f *fakeRowsWriter) Write(_ context.Context, url domain.DatabaseURL, _ domain.SampleRows) error {
+	f.urls = append(f.urls, url.String())
+
+	return f.err
+}
+
+// fakeQueryRunner は、流された SQL の順に、answers を 1 つずつ返す。
+type fakeQueryRunner struct {
+	connectErr error
+	closeErr   error
+	answers    []answer
+	// queries は、流された SQL とパラメータを「<SQL> <パラメータ>」の形で持つ。
+	queries []string
+	closed  bool
+}
+
+type answer struct {
+	res domain.SQLQueryResult
+	err error
+}
+
+func (f *fakeQueryRunner) Connect(_ context.Context, _ domain.DatabaseURL) (usecase.SQLQuerySession, error) {
+	if f.connectErr != nil {
+		return usecase.SQLQuerySession{}, f.connectErr
+	}
+
+	return usecase.SQLQuerySession{
+		Query: func(_ context.Context, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error) {
+			var ps []string
+			for _, p := range params {
+				ps = append(ps, p.Text())
+			}
+
+			f.queries = append(f.queries, sql+" "+fmt.Sprint(ps))
+
+			if len(f.answers) == 0 {
+				return domain.SQLQueryResult{}, errLost
+			}
+
+			a := f.answers[0]
+			f.answers = f.answers[1:]
+
+			return a.res, a.err
+		},
+		Close: func(_ context.Context) error {
+			f.closed = true
+
+			return f.closeErr
+		},
+	}, nil
+}
+
+func TestSQLFlowUsecaseCollect(t *testing.T) {
+	t.Parallel()
+
+	ids := func(t *testing.T, ids ...string) domain.SQLQueryResult {
+		t.Helper()
+
+		return queryResult(t, []string{"id"}, ids...)
+	}
+	parts := func(t *testing.T, ids ...string) domain.SQLQueryResult {
+		t.Helper()
+
+		var rows []string
+		for _, id := range ids {
+			rows = append(rows, id+"|NULL")
+		}
+
+		return queryResult(t, []string{"id", "erv:end"}, rows...)
+	}
+
+	tests := []struct {
+		name    string
+		sql     string
+		answers func(t *testing.T) []answer
+		// want は「段階の種類:行の数」を並べたもの。
+		want        string
+		wantDropped string
+		wantUnsplit error
+		wantQueries int
+		// wantLast は、最後の段階の行の値。NULL は NULL と書く。空なら比べない。
+		wantLast string
+	}{
+		{
+			name: "段階に分けて流し、外れた行と理由を集める",
+			sql:  flowSQL,
+			answers: func(t *testing.T) []answer {
+				t.Helper()
+
+				return []answer{
+					{res: ids(t, "2", "3")},
+					{res: parts(t, "1", "2", "3")},
+					{res: parts(t, "2", "3")},
+					{res: ids(t, "2", "3")},
+				}
+			},
+			want: "read:3 filter:2 select:2", wantDropped: "0/0/0 condition o.id > $1", wantQueries: 4,
+		},
+		{
+			name: "NULL の値は nil にし、文字の値と分ける",
+			sql:  flowSQL,
+			answers: func(t *testing.T) []answer {
+				t.Helper()
+
+				return []answer{
+					{res: ids(t, "NULL", "3")},
+					{res: parts(t, "1", "NULL", "3")},
+					{res: parts(t, "NULL", "3")},
+					{res: ids(t, "NULL", "3")},
+				}
+			},
+			want: "read:3 filter:2 select:2", wantDropped: "0/0/0 condition o.id > $1", wantQueries: 4,
+			wantLast: "NULL 3",
+		},
+		{
+			name: "段階の SQL を DB が断ったら、元の SQL の結果を 1 段階にする",
+			sql:  flowSQL,
+			answers: func(t *testing.T) []answer {
+				t.Helper()
+
+				return []answer{{res: ids(t, "2", "3")}, {res: parts(t, "1", "2", "3")}, {err: errRejected}}
+			},
+			want: "whole:2", wantUnsplit: domain.ErrSQLQueryRejected, wantQueries: 3,
+		},
+		{
+			name: "段階の行が元の SQL の結果につながらなければ、1 段階にする",
+			sql:  flowSQL,
+			answers: func(t *testing.T) []answer {
+				t.Helper()
+
+				return []answer{
+					{res: ids(t, "2", "3")},
+					{res: parts(t, "1", "2", "3")},
+					{res: parts(t, "2", "3")},
+					{res: ids(t, "3")},
+				}
+			},
+			want: "whole:2", wantUnsplit: domain.ErrSQLStageMismatch, wantQueries: 4,
+		},
+		{
+			name: "分けられない形は、元の SQL だけを流して 1 段階にする",
+			sql:  "SELECT 1 AS id UNION SELECT 2",
+			answers: func(t *testing.T) []answer {
+				t.Helper()
+
+				return []answer{{res: ids(t, "1", "2")}}
+			},
+			want: "whole:2", wantUnsplit: domain.ErrSQLStageUnsupported, wantQueries: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			writer := &fakeRowsWriter{}
+			runner := &fakeQueryRunner{answers: tt.answers(t)}
+
+			out, err := usecase.NewSQLFlowUsecase(writer, runner).Collect(t.Context(), flowInput(t, tt.sql))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			checkCollected(t, out, tt.want, tt.wantDropped, tt.wantUnsplit)
+			checkLastValues(t, out, tt.wantLast)
+
+			if out.Name != "q" || out.ResultRowCount != 2 || len(runner.queries) != tt.wantQueries || !runner.closed {
+				t.Errorf("name %q, %d result rows, queries %q, closed %v", out.Name, out.ResultRowCount, runner.queries,
+					runner.closed)
+			}
+
+			if !slices.Equal(writer.urls, []string{"postgres://db/erv_work"}) {
+				t.Errorf("rows written to %v", writer.urls)
+			}
+		})
+	}
+}
+
+// TestSQLFlowUsecaseCollectParams は、元の SQL には全部の値を、段階の SQL には使う値だけを振り直して渡すことを確かめる。
+func TestSQLFlowUsecaseCollectParams(t *testing.T) {
+	t.Parallel()
+
+	idRow := queryResult(t, []string{"id"}, "6")
+	partRow := queryResult(t, []string{"id", "erv:end"}, "6|NULL")
+	runner := &fakeQueryRunner{answers: []answer{{res: idRow}, {res: partRow}, {res: partRow}, {res: idRow}}}
+
+	uc := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner)
+	if _, err := uc.Collect(t.Context(), flowInput(t, flowSQL)); err != nil {
+		t.Fatal(err)
+	}
+
+	parts := "SELECT o.*, NULL AS \"erv:end\"\nFROM orders o"
+	want := []string{
+		flowSQL + " [5]",
+		parts + " []",
+		parts + "\nWHERE (o.id > $1) [5]",
+		flowSQL + " [5]",
+	}
+
+	if !slices.Equal(runner.queries, want) {
+		t.Errorf("queries = %q, want %q", runner.queries, want)
+	}
+}
+
+func TestSQLFlowUsecaseCollectFails(t *testing.T) {
+	t.Parallel()
+
+	ok := func(t *testing.T) domain.SQLQueryResult {
+		t.Helper()
+
+		return queryResult(t, []string{"id"}, "2")
+	}
+
+	tests := []struct {
+		name    string
+		writer  *fakeRowsWriter
+		runner  func(t *testing.T) *fakeQueryRunner
+		wantErr error
+	}{
+		{
+			name:    "仮の行を入れられない",
+			writer:  &fakeRowsWriter{err: errWriteRows},
+			runner:  func(*testing.T) *fakeQueryRunner { return &fakeQueryRunner{} },
+			wantErr: errWriteRows,
+		},
+		{
+			name:    "つなげない",
+			runner:  func(*testing.T) *fakeQueryRunner { return &fakeQueryRunner{connectErr: errConnect} },
+			wantErr: errConnect,
+		},
+		{
+			name: "元の SQL を DB が断った",
+			runner: func(*testing.T) *fakeQueryRunner {
+				return &fakeQueryRunner{answers: []answer{{err: errRejected}}}
+			},
+			wantErr: domain.ErrSQLQueryRejected,
+		},
+		{
+			name: "段階の途中で接続が切れた（断られたのでなければ 1 段階に落とさない）",
+			runner: func(t *testing.T) *fakeQueryRunner {
+				t.Helper()
+
+				return &fakeQueryRunner{answers: []answer{{res: ok(t)}}}
+			},
+			wantErr: errLost,
+		},
+		{
+			name: "閉じられない",
+			runner: func(t *testing.T) *fakeQueryRunner {
+				t.Helper()
+
+				return &fakeQueryRunner{closeErr: errClose, answers: []answer{{res: ok(t)}, {err: errRejected}}}
+			},
+			wantErr: errClose,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			writer := tt.writer
+			if writer == nil {
+				writer = &fakeRowsWriter{}
+			}
+
+			runner := tt.runner(t)
+
+			_, err := usecase.NewSQLFlowUsecase(writer, runner).Collect(t.Context(), flowInput(t, flowSQL))
+			if !errors.Is(err, tt.wantErr) || !strings.Contains(err.Error(), `sql flow "q"`) {
+				t.Errorf("err = %v, want %v with the flow name", err, tt.wantErr)
+			}
+
+			if !errors.Is(tt.wantErr, errWriteRows) && !errors.Is(tt.wantErr, errConnect) && !runner.closed {
+				t.Error("session is not closed")
+			}
+		})
+	}
+}
+
+// checkCollected は、段階を「種類:行の数」、外れた行を「段階/集まり/行 理由 句」にして比べる。
+func checkCollected(t *testing.T, out usecase.SQLFlowOutput, want, wantDropped string, wantUnsplit error) {
+	t.Helper()
+
+	var got, dropped []string
+
+	for _, s := range out.Stages {
+		got = append(got, fmt.Sprintf("%s:%d", s.Kind, len(s.Sets[0].Rows)))
+
+		for _, d := range s.Dropped {
+			dropped = append(dropped, fmt.Sprintf("%d/%d/%d %s %s", d.Stage, d.Set, d.Row, d.Reason, d.Clause))
+		}
+	}
+
+	if g := strings.Join(got, " "); g != want || strings.Join(dropped, ", ") != wantDropped {
+		t.Errorf("stages = %s, dropped %v; want %s, %s", g, dropped, want, wantDropped)
+	}
+
+	if (wantUnsplit == nil) != (out.Unsplit == "") ||
+		(wantUnsplit != nil && !strings.Contains(out.Unsplit, wantUnsplit.Error())) {
+		t.Errorf("unsplit = %q, want %v", out.Unsplit, wantUnsplit)
+	}
+}
+
+func flowInput(t *testing.T, sql string) usecase.CollectSQLFlowInput {
+	t.Helper()
+
+	url, err := domain.NewDatabaseURL(domain.DialectPostgres, "postgres://db/erv_work")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "postgres", OutputDir: "out",
+		SQLFlows: []domain.SQLFlowParams{{
+			Name: "q", Version: "1", SQL: sql, Params: paramsFor(sql),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return usecase.CollectSQLFlowInput{
+		Database: url, Dialect: domain.DialectPostgres, Flow: setting.SQLFlows()[0], Rows: domain.SampleRows{},
+	}
+}
+
+func paramsFor(sql string) []domain.SQLParam {
+	if strings.Contains(sql, "$1") {
+		return []domain.SQLParam{domain.SQLParamText("5")}
+	}
+
+	return nil
+}
+
+func queryResult(t *testing.T, columns []string, rows ...string) domain.SQLQueryResult {
+	t.Helper()
+
+	values := make([][]domain.SQLValue, 0, len(rows))
+
+	for _, r := range rows {
+		var row []domain.SQLValue
+
+		for v := range strings.SplitSeq(r, "|") {
+			if v == "NULL" {
+				row = append(row, domain.SQLValueNull())
+			} else {
+				row = append(row, domain.SQLValueText(v))
+			}
+		}
+
+		values = append(values, row)
+	}
+
+	res, err := domain.NewSQLQueryResult(columns, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return res
+}
+
+// checkLastValues は、最後の段階の行の値を空白でつないで want と比べる。nil は NULL と書く。want が空なら比べない。
+func checkLastValues(t *testing.T, out usecase.SQLFlowOutput, want string) {
+	t.Helper()
+
+	if want == "" {
+		return
+	}
+
+	var vals []string
+
+	for _, r := range out.Stages[len(out.Stages)-1].Sets[0].Rows {
+		for _, v := range r.Values {
+			if v == nil {
+				vals = append(vals, "NULL")
+			} else {
+				vals = append(vals, *v)
+			}
+		}
+	}
+
+	if got := strings.Join(vals, " "); got != want {
+		t.Errorf("last stage values = %q, want %q", got, want)
+	}
+}
