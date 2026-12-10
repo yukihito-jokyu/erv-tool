@@ -91,9 +91,12 @@ func (c *renameChain) alterTable(sql string, stmt []sqlToken) {
 
 // renamedColumn は、ALTER TABLE の変更 1 つ spec が列の名前の変更なら、前と後の名前を返す。
 func renamedColumn(sql string, spec []sqlToken) (string, string, bool) {
+	// renameColumnWords は、名前の前の RENAME COLUMN の語の数。
+	const renameColumnWords = 2
+
 	switch {
 	case wordAt(spec, 0, "RENAME") && wordAt(spec, 1, "COLUMN"):
-		from, next, ok := mysqlName(sql, spec, len([]string{"RENAME", "COLUMN"}))
+		from, next, ok := mysqlName(sql, spec, renameColumnWords)
 		if !ok || !wordAt(spec, next, "TO") {
 			return "", "", false
 		}

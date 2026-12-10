@@ -13,6 +13,8 @@ const (
 	// sqlTokenWord は、引用符の無い名前・キーワード・数。
 	sqlTokenWord sqlTokenKind = iota
 	sqlTokenQuoted
+	// sqlTokenUnicodeQuoted は、U&"…" の名前。中の \XXXX と UESCAPE は解かない。
+	sqlTokenUnicodeQuoted
 	sqlTokenString
 	sqlTokenParam
 	sqlTokenOpen
@@ -38,9 +40,14 @@ type sqlToken struct {
 // lexPostgres は、PostgreSQL の SQL を字句に分ける。文字列・引用符で囲んだ名前・コメント・ドル引用符の読み方は、
 // パラメータを数える countPostgresPlaceholders と同じ。
 func lexPostgres(sql string) []sqlToken {
+	return lexPostgresN(sql, -1)
+}
+
+// lexPostgresN は、lexPostgres と同じく字句に分け、先頭から limit 個までを返す。limit が負なら全部を返す。
+func lexPostgresN(sql string, limit int) []sqlToken {
 	var toks []sqlToken
 
-	for i := 0; i < len(sql); {
+	for i := 0; i < len(sql) && len(toks) != limit; {
 		tok, next := lexPostgresOne(sql, i)
 		if tok.end > tok.start {
 			toks = append(toks, tok)
@@ -74,6 +81,16 @@ func lexPostgresOne(sql string, i int) (sqlToken, int) {
 		end := skipQuoted(sql, i, '"', false)
 
 		return sqlToken{kind: sqlTokenQuoted, start: i, end: end}, end
+
+	case (c == 'u' || c == 'U') && strings.HasPrefix(sql[i+1:], `&"`):
+		end := skipQuoted(sql, i+len("U&"), '"', false)
+
+		return sqlToken{kind: sqlTokenUnicodeQuoted, start: i, end: end}, end
+
+	case (c == 'u' || c == 'U') && strings.HasPrefix(sql[i+1:], "&'"):
+		end := skipPostgresString(sql, i+len("U&"), false)
+
+		return sqlToken{kind: sqlTokenString, start: i, end: end}, end
 
 	case strings.HasPrefix(sql[i:], "--"):
 		return sqlToken{}, skipLine(sql, i, "\n\r")

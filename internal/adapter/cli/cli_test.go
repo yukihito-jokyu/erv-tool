@@ -22,6 +22,11 @@ const buildStdout = "erv build: read 2 versions from db/migration\n" +
 	"erv build:   extension_changed pgcrypto: \"1.3\" -> \"1.4\"\n" +
 	"erv build: applied 1.0.16 (V1_0_16__b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
 	"triggers 0, functions 0, extensions 0\n" +
+	"erv build:   data summary: update\n" +
+	"erv build:   data update: public.categories, 4 rows\n" +
+	"erv build:   data delete: (table unknown), rows unknown\n" +
+	"erv build:   data unknown: public.categories, 2 rows\n" +
+	"erv build:   data unknown: (table unknown), rows unknown\n" +
 	"erv build: wrote out/site\n"
 
 type fakeBuilder struct {
@@ -132,7 +137,15 @@ func TestCLIRun(t *testing.T) {
 								{Kind: "extension_changed", Name: "pgcrypto", Before: "1.3", After: "1.4"},
 							},
 						},
-						{Version: "1.0.16", File: "V1_0_16__b.sql"},
+						{
+							Version: "1.0.16", File: "V1_0_16__b.sql", DataSummary: "update",
+							DataChanges: []usecase.DataChangeOutput{
+								{Kind: "update", Table: "public.categories", Rows: 4},
+								{Kind: "delete"},
+								{Kind: "unknown", Table: "public.categories", Rows: 2},
+								{Kind: "unknown"},
+							},
+						},
 					},
 				},
 				err: tt.buildErr,

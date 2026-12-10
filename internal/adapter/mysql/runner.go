@@ -41,7 +41,9 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 
 	s := &migrationSession{db: db, conn: conn}
 
-	return usecase.MigrationSession{Exec: s.exec, Transaction: s.transaction, Close: s.close}, nil
+	return usecase.MigrationSession{
+		Exec: s.exec, DataChanges: s.dataChanges, Transaction: s.transaction, Close: s.close,
+	}, nil
 }
 
 type migrationSession struct {
@@ -64,6 +66,11 @@ func (s *migrationSession) exec(ctx context.Context, query string, _ int) error 
 		return fmt.Errorf("mysql: %w", err)
 	}
 
+	return nil
+}
+
+// dataChanges は、文が変えた行を返す。MySQL では、まだ集めないので、いつも無い（#12 は PostgreSQL だけ）。
+func (*migrationSession) dataChanges() []domain.DataChange {
 	return nil
 }
 
