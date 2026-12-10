@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
@@ -175,44 +178,139 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 	}
 }
 
-// TestCatalogReaderReadsNonUTF8Databases は、UTF-8 でない DB の名前とコメントを、UTF-8 の文字列で読むことを確かめる。
-func TestCatalogReaderReadsNonUTF8Databases(t *testing.T) {
+// TestCatalogReaderReadsDatabaseEncodings は、DB の文字コードごとに、名前とコメントを UTF-8 の文字列で読むか、
+// 読めないときは、どの物か、どの文字コードかが分かる誤りを返すことを確かめる。
+// SQL_ASCII と MULE_INTERNAL は UTF-8 に変換できないので、変換せずに読み、UTF-8 でないバイト列は誤りにする。
+// 接続先に client_encoding を書いても、読み方は変わらない。
+// UTF-8 でないバイト列は E'\xNN' で書く。
+func TestCatalogReaderReadsDatabaseEncodings(t *testing.T) {
 	t.Parallel()
 
 	server := startServer(t)
 	admin := connectT(t, server)
 
-	tests := []struct {
-		database, encoding, table, column, comment string
-	}{
-		{database: "euc_jp_db", encoding: "EUC_JP", table: "注文", column: "名前", comment: "注文の表"},
-		{database: "latin1_db", encoding: "LATIN1", table: "café", column: "crème", comment: "à la carte"},
+	tests := []encodingCase{
+		{
+			name: "UTF8", database: "utf8_db", encoding: "UTF8",
+			setup: "CREATE TABLE \"注文\" (id integer); COMMENT ON TABLE \"注文\" IS '注文の表'",
+			table: "注文", comment: "注文の表",
+		},
+		{
+			name: "UTF8（接続先に client_encoding=LATIN1）", database: "utf8_db", query: "&client_encoding=LATIN1",
+			table: "注文", comment: "注文の表",
+		},
+		{
+			name: "EUC_JP", database: "euc_jp_db", encoding: "EUC_JP",
+			setup: "CREATE TABLE \"注文\" (id integer); " +
+				"COMMENT ON TABLE \"注文\" IS '注文の表'",
+			table: "注文", comment: "注文の表",
+		},
+		{
+			name: "LATIN1", database: "latin1_db", encoding: "LATIN1",
+			setup: "CREATE TABLE \"café\" (id integer); " +
+				"COMMENT ON TABLE \"café\" IS 'à la carte'",
+			table: "café", comment: "à la carte",
+		},
+		{
+			name: "WIN1252", database: "win1252_db", encoding: "WIN1252",
+			setup: `CREATE TABLE ok (id integer); COMMENT ON TABLE ok IS E'caf\xe9 \x80'`,
+			table: "ok", comment: "café €",
+		},
+		{
+			name: "MULE_INTERNAL（ASCII だけ）", database: "mule_db", encoding: "MULE_INTERNAL",
+			setup: "CREATE TABLE ok (id integer); COMMENT ON TABLE ok IS 'ascii only'",
+			table: "ok", comment: "ascii only",
+		},
+		{
+			name: "SQL_ASCII（中身は UTF-8）", database: "sql_ascii_utf8_db", encoding: "SQL_ASCII",
+			setup: `DO $$ BEGIN EXECUTE format('CREATE TABLE %I (id integer)', E'\xe6\xb3\xa8\xe6\x96\x87'); ` +
+				`EXECUTE format('COMMENT ON TABLE %I IS %L', E'\xe6\xb3\xa8\xe6\x96\x87', ` +
+				`E'\xe6\xb3\xa8\xe6\x96\x87\xe3\x81\xae\xe8\xa1\xa8'); END $$`,
+			table: "注文", comment: "注文の表",
+		},
+		{
+			name: "SQL_ASCII（中身は UTF-8、接続先に client_encoding=UTF8）", database: "sql_ascii_utf8_db",
+			query: "&client_encoding=UTF8",
+			table: "注文", comment: "注文の表",
+		},
+		{
+			name: "SQL_ASCII（Latin-1 のバイト）", database: "sql_ascii_latin1_db", encoding: "SQL_ASCII",
+			setup:   `CREATE TABLE ok (id integer); COMMENT ON TABLE ok IS E'caf\xe9'`,
+			wantErr: []string{"table public.ok: comment", domain.ErrSchemaNotUTF8.Error()},
+		},
+		{
+			name: "WIN1252（UTF-8 に対応の無い 0x81）", database: "win1252_undefined_db", encoding: "WIN1252",
+			setup:   `CREATE TABLE other (id integer); COMMENT ON COLUMN other.id IS E'undefined \x81 byte'`,
+			wantErr: []string{"WIN1252", "cannot be converted to UTF-8"},
+		},
 	}
 	for _, tt := range tests {
-		execSQL(t, admin, "CREATE DATABASE "+tt.database+" ENCODING '"+tt.encoding+
-			"' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0")
-
-		// テストの側は UTF-8 で送るので、DB の既定（DB の文字コード）から切り替えてから作る。
-		conn := connectT(t, server.WithDatabase(tt.database))
-		execSQL(t, conn, "SET client_encoding = 'UTF8'")
-		execSQL(t, conn, "CREATE TABLE \""+tt.table+"\" (\""+tt.column+"\" integer); "+
-			"COMMENT ON TABLE \""+tt.table+"\" IS '"+tt.comment+"'")
+		if tt.setup != "" {
+			createEncodingDatabase(t, server, admin, tt)
+		}
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.encoding, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-
-			s, err := NewCatalogReader().Read(t.Context(), server.WithDatabase(tt.database))
-			if err != nil {
-				t.Fatalf("Read: %v", err)
-			}
-
-			tb := table(t, s, "public."+tt.table)
-			if c := tb.Columns(); tb.Comment() != tt.comment || len(c) != 1 || c[0].Name() != tt.column {
-				t.Errorf("table = %q %v, want %q %q", tb.Comment(), c, tt.comment, tt.column)
-			}
+			checkEncodingRead(t, server, tt)
 		})
+	}
+}
+
+// encodingCase は、TestCatalogReaderReadsDatabaseEncodings の 1 つの場合。setup が空なら、前の場合で作った DB を読む。
+type encodingCase struct {
+	name, database, encoding, setup string
+	// query は、接続先の後ろに足す問い合わせ（&client_encoding=... など）。
+	query string
+	// table と comment は、読めたときの public の表の名前とコメント。
+	table, comment string
+	// wantErr は、読めないときの誤りの文に含まれるもの。
+	wantErr []string
+}
+
+func createEncodingDatabase(t *testing.T, server domain.DatabaseURL, admin *pgx.Conn, tc encodingCase) {
+	t.Helper()
+
+	execSQL(t, admin, "CREATE DATABASE "+tc.database+" ENCODING '"+tc.encoding+
+		"' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0")
+
+	// テストの側は UTF-8 で送るので、DB の既定（DB の文字コード）から切り替える。MULE_INTERNAL は UTF-8 から
+	// 変換できないので、切り替えずに ASCII だけで書く。
+	conn := connectT(t, server.WithDatabase(tc.database))
+	if tc.encoding != "MULE_INTERNAL" {
+		execSQL(t, conn, "SET client_encoding = 'UTF8'")
+	}
+
+	if _, err := conn.PgConn().Exec(t.Context(), tc.setup).ReadAll(); err != nil {
+		t.Fatalf("%s: %v", tc.database, err)
+	}
+}
+
+func checkEncodingRead(t *testing.T, server domain.DatabaseURL, tc encodingCase) {
+	t.Helper()
+
+	s, err := NewCatalogReader().Read(t.Context(), mustURL(t, server.WithDatabase(tc.database).Reveal()+tc.query))
+	if tc.wantErr == nil {
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+
+		if tb := table(t, s, "public."+tc.table); tb.Comment() != tc.comment {
+			t.Errorf("%s comment = %q, want %q", tb.Name(), tb.Comment(), tc.comment)
+		}
+
+		return
+	}
+
+	if err == nil || !utf8.ValidString(err.Error()) {
+		t.Fatalf("Read: err = %v, want %q", err, tc.wantErr)
+	}
+
+	for _, want := range tc.wantErr {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Read: err = %q, want %q in it", err, want)
+		}
 	}
 }
 

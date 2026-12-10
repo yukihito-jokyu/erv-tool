@@ -2,10 +2,12 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -146,6 +148,12 @@ FROM pg_extension e
 JOIN pg_namespace n ON n.oid = e.extnamespace
 WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'`
 
+const (
+	// untranslatableCharacter と characterNotInRepertoire は、DB の文字を UTF-8 に変換できなかったときの SQLSTATE。
+	untranslatableCharacter  = "22P05"
+	characterNotInRepertoire = "22021"
+)
+
 var _ usecase.SchemaReader = (*CatalogReader)(nil)
 
 // CatalogReader は、PostgreSQL のカタログから今のスキーマを読む。
@@ -161,6 +169,7 @@ func NewCatalogReader() *CatalogReader {
 // 1 つの読み取り専用のトランザクション（REPEATABLE READ）で読むが、pg_get_*def などは最新のカタログを見るので、
 // 読む間に DDL が流れると、食い違ったスキーマになるか、消えた表を開けずに誤りになる。
 // search_path を pg_catalog だけにして、型や外部キーの指す先などの名前を、いつもスキーマ付きの同じ形で受け取る。
+// client_encoding は、読む間だけ readEncoding で決めたものにする。UTF-8 に変換できない文字があれば、DB の文字コードを付けた誤りにする。
 func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.Schema, error) {
 	conn, err := connect(ctx, url)
 	if err != nil {
@@ -171,10 +180,17 @@ func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.
 
 	var params domain.SchemaParams
 
+	encoding := conn.PgConn().ParameterStatus("server_encoding")
+
 	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
 		func(tx pgx.Tx) error {
 			if _, execErr := tx.Exec(ctx, "SET LOCAL search_path = pg_catalog"); execErr != nil {
 				return fmt.Errorf("set search_path: %w", execErr)
+			}
+
+			setEncoding := "SET LOCAL client_encoding = '" + readEncoding(encoding) + "'"
+			if _, execErr := tx.Exec(ctx, setEncoding); execErr != nil {
+				return fmt.Errorf("set client_encoding: %w", execErr)
 			}
 
 			var readErr error
@@ -183,6 +199,14 @@ func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.
 
 			return readErr
 		})
+
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == untranslatableCharacter || pgErr.Code == characterNotInRepertoire) {
+		return domain.Schema{}, fmt.Errorf(
+			"postgres: %s: read catalog: the database encoding %s has characters that cannot be converted to UTF-8: %w",
+			url, encoding, err)
+	}
+
 	if err != nil {
 		return domain.Schema{}, fmt.Errorf("postgres: %s: read catalog: %w", url, err)
 	}
@@ -193,6 +217,19 @@ func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.
 	}
 
 	return schema, nil
+}
+
+// readEncoding は、カタログを読む間の client_encoding を、DB の文字コード（server_encoding）から決める。
+// SQL_ASCII と MULE_INTERNAL は、サーバーが UTF-8 に変換しない（SQL_ASCII は UTF-8 として検証して断り、MULE_INTERNAL は
+// 変換できない）ので、DB の文字コードのまま変換せずに読み、UTF-8 かは domain.NewSchema が確かめる。ほかは UTF8 にして、
+// サーバーに変換させる。接続先に client_encoding を書いても、読み方が変わらないよう、どの DB でも決めて設定する。
+func readEncoding(serverEncoding string) string {
+	switch serverEncoding {
+	case "SQL_ASCII", "MULE_INTERNAL":
+		return serverEncoding
+	default:
+		return "UTF8"
+	}
 }
 
 // readCatalog は、カタログを読んで SchemaParams にする。テーブルを先に読み、ほかはテーブルの oid で振り分ける。
