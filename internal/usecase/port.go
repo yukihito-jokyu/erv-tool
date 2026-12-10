@@ -71,11 +71,12 @@ type SQLQueryRunner interface {
 }
 
 // SQLQuerySession は、SQL の動き 1 つの SELECT を流す 1 本の接続。
-// 流したものは 1 つのトランザクションの中に置き、Close で取り消す。SELECT が呼ぶ関数が DB を書き換えても残さないため。
+// 流したものは 1 つのトランザクションの中に置き、SQL ごとに取り消す。SELECT が呼ぶ関数が DB を書き換えても、
+// 次の SQL に見せず、DB にも残さないため。
 type SQLQuerySession struct {
 	// Query は sql を params で流し、列の名前と、DB が文字にした値の行を返す。
 	// DB が SQL を断ったら domain.ErrSQLQueryRejected を、パラメータの型が決まらなければ domain.ErrSQLParamType も包む。
-	// 断られた後も、同じ接続で次の SQL を流せる（断られた SQL の分だけ取り消す）。
+	// 流した SQL の変更は、成功しても断られても取り消す。断られた後も、同じ接続で次の SQL を流せる。
 	Query func(ctx context.Context, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error)
 	// Close は流したものを取り消し、接続を閉じる。
 	Close func(ctx context.Context) error

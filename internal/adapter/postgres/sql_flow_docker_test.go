@@ -162,6 +162,12 @@ func TestSQLFlowShapes(t *testing.T) {
 			stages: "whole:2",
 			whole:  true,
 		},
+		{
+			name:    "元の SQL が呼んだ関数の変更は、段階の SQL に見えない",
+			sql:     "SELECT a.id, log_call(a.id) FROM a LEFT JOIN audit au ON au.id = a.id",
+			stages:  "read:3,0/join:3/select:3",
+			dropped: "",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
