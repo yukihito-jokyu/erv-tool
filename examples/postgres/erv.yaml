@@ -5,3 +5,15 @@ database:
   dialect: postgres
 output:
   dir: erv-site
+sqlFlows:
+  - name: 未請求の注文を取引先ごとに集計する
+    version: "1.0.25"
+    sql: |
+      SELECT c.name, SUM(o.amount) AS total
+      FROM orders o
+      JOIN customers c ON c.id = o.customer_id
+      WHERE c.tenant_id = $1
+        AND o.invoiced_at IS NULL
+      GROUP BY c.name
+      ORDER BY total DESC LIMIT 10;
+    params: [7]

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,6 +43,11 @@ var (
 	ErrMergeKey = errors.New("merge keys are not allowed")
 	// ErrKeyNotString は、項目名が文字列でないことを表す。
 	ErrKeyNotString = errors.New("keys must be strings")
+	// ErrNotParam は、パラメータの値が文字列・数・真偽値・日時・null でないことを表す。
+	ErrNotParam = errors.New("must be a string, number, boolean, timestamp or null")
+	// ErrParamNotFinite は、パラメータの値が YAML の .inf・-.inf・.nan であることを表す。
+	// 書いたままの文字列（.inf など）は DB が数として読めないので、DB の書き方を引用符で書いてもらう。
+	ErrParamNotFinite = errors.New(`must not be .inf or .nan; quote it like "Infinity", "-Infinity" or "NaN"`)
 )
 
 const rootField = "(root)"
@@ -85,6 +91,17 @@ var domainDescriptions = map[error]string{
 	domain.ErrDatabaseURLNameInQuery:     "must name the database in the path, not in the dbname or database query",
 	domain.ErrSettingVersionInvalid:      "must be a tag of the official image (e.g. 18.7-alpine3.24)",
 	domain.ErrSettingVersionWithURL:      "is only used without database.url",
+	domain.ErrMigrationVersionInvalid:    "must be a migration version like 1.0.25 or 1_0_25",
+	domain.ErrMigrationVersionTooLarge:   "must have version parts of at most 18446744073709551615",
+	domain.ErrSQLFlowVersionNotFound:     "must be the version of a migration in migrations.dir",
+	domain.ErrSQLFlowsTooMany:            "must have at most " + strconv.Itoa(domain.MaxSQLFlows) + " items",
+	domain.ErrSQLFlowNameDuplicate:       "must be unique among sqlFlows",
+	domain.ErrSQLFlowNameHasControlChar:  "must not contain control or invisible characters",
+	domain.ErrSQLFlowNameTooLong:         "must be at most " + strconv.Itoa(domain.MaxSQLFlowNameLen) + " characters",
+	domain.ErrSQLFlowSQLTooLong:          "must be at most " + strconv.Itoa(domain.MaxSQLFlowSQLBytes) + " bytes",
+	domain.ErrSQLFlowParamsTooMany:       "must have at most " + strconv.Itoa(domain.MaxSQLFlowParams) + " items",
+	domain.ErrSQLFlowParamCount:          "must have one value for each placeholder ($1, $2, ... or ?) in sql",
+	domain.ErrSQLParamTooLong:            "must be at most " + strconv.Itoa(domain.MaxSQLParamBytes) + " bytes",
 }
 
 var syntaxLine = regexp.MustCompile(`^yaml: line (\d+): (.*)$`)
@@ -101,10 +118,16 @@ type Diagnostic struct {
 }
 
 // String は誤りを `<パス>:<行>:<列>: <項目名>: <説明>` の形で返す。
+// domain の誤りに詳しさ（数など）が付いていれば、説明の後ろに付ける。
 func (d Diagnostic) String() string {
-	desc, ok := domainDescriptions[d.Err]
-	if !ok {
-		desc = d.Err.Error()
+	desc := d.Err.Error()
+
+	for sentinel, text := range domainDescriptions {
+		if errors.Is(d.Err, sentinel) {
+			desc = text + strings.TrimPrefix(d.Err.Error(), sentinel.Error())
+
+			break
+		}
 	}
 
 	if errors.Is(d.Err, domain.ErrSettingPathNotRelative) && strings.HasPrefix(d.Field, domain.FieldMigrationsPaths) {
@@ -165,6 +188,25 @@ func (*Reader) Read(_ context.Context, path string) (domain.BuildSetting, error)
 	return parse(path, data)
 }
 
+// Locate は、設定を読んだ後に見つかった domain の誤り（*domain.FieldError）に、path の設定ファイルの行と列を付けて返す。
+// 設定ファイルを読み直して、項目の場所を探す。読み直せなければ err をそのまま返す。
+func (*Reader) Locate(_ context.Context, path string, err error) error {
+	data, readErr := os.ReadFile(filepath.Clean(path))
+	if readErr != nil {
+		return err
+	}
+
+	w, _, ok := walk(path, data)
+	if !ok {
+		return err
+	}
+
+	w.diagnostics = nil
+	w.addDomainErrorsSkippingTypeErrored(err)
+
+	return w.invalidSettingError()
+}
+
 type position struct {
 	line   int
 	column int
@@ -176,13 +218,15 @@ type walker struct {
 	lists       map[string][]string
 	positions   map[string]position
 	typeErrored map[string]bool
+	sqlFlows    []domain.SQLFlowParams
 	diagnostics []Diagnostic
 }
 
-func parse(path string, data []byte) (domain.BuildSetting, error) {
+// walk は設定ファイルの YAML を読み、項目の値と場所を集める。YAML として読めなければ、その誤りを返す。
+func walk(path string, data []byte) (*walker, Diagnostic, bool) {
 	doc, d, ok := decodeSingleDocument(path, data)
 	if !ok {
-		return domain.BuildSetting{}, &InvalidSettingError{Diagnostics: []Diagnostic{d}}
+		return nil, d, false
 	}
 
 	w := &walker{
@@ -194,6 +238,15 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 	}
 	w.walkRoot(doc)
 
+	return w, Diagnostic{}, true
+}
+
+func parse(path string, data []byte) (domain.BuildSetting, error) {
+	w, d, ok := walk(path, data)
+	if !ok {
+		return domain.BuildSetting{}, &InvalidSettingError{Diagnostics: []Diagnostic{d}}
+	}
+
 	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
 		BaseDir:          filepath.Dir(path),
 		MigrationsDir:    w.values[domain.FieldMigrationsDir],
@@ -203,18 +256,23 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 		DatabaseURL:      w.values[domain.FieldDatabaseURL],
 		DatabaseVersion:  w.values[domain.FieldDatabaseVersion],
 		OutputDir:        w.values[domain.FieldOutputDir],
+		SQLFlows:         w.sqlFlows,
 	})
-	w.addDomainErrorsSkippingRequiredOnTypeError(err)
+	w.addDomainErrorsSkippingTypeErrored(err)
 
 	if len(w.diagnostics) > 0 {
-		slices.SortStableFunc(w.diagnostics, func(a, b Diagnostic) int {
-			return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column), cmp.Compare(a.Field, b.Field))
-		})
-
-		return domain.BuildSetting{}, &InvalidSettingError{Diagnostics: w.diagnostics}
+		return domain.BuildSetting{}, w.invalidSettingError()
 	}
 
 	return setting, nil
+}
+
+func (w *walker) invalidSettingError() *InvalidSettingError {
+	slices.SortStableFunc(w.diagnostics, func(a, b Diagnostic) int {
+		return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column), cmp.Compare(a.Field, b.Field))
+	})
+
+	return &InvalidSettingError{Diagnostics: w.diagnostics}
 }
 
 // decodeSingleDocument は、中身のある文書を1つだけ取り出す。
@@ -304,6 +362,12 @@ func (w *walker) walkRoot(doc *yaml.Node) {
 
 	if root != nil {
 		w.eachPair(root, rootField, func(key string, k, v *yaml.Node) bool {
+			if key == domain.FieldSQLFlows {
+				w.walkSQLFlows(k, v)
+
+				return true
+			}
+
 			if !slices.ContainsFunc(schema, func(s section) bool { return s.key == key }) {
 				return false
 			}
@@ -421,6 +485,138 @@ func (w *walker) walkListLeafNullAtKey(l leaf, k, v *yaml.Node) {
 	}
 }
 
+// walkSQLFlows は、SQL の動きの列を読む。項目が無いか null なら、SQL の動きは無い。
+// 型の誤りの項目も、後ろの項目の番号をずらさないよう、空の値にして渡す。
+func (w *walker) walkSQLFlows(k, v *yaml.Node) {
+	w.positions[domain.FieldSQLFlows] = position{line: k.Line, column: k.Column}
+
+	switch {
+	case isNull(v):
+		return
+	case v.Kind == yaml.AliasNode:
+		w.addTypeError(position{line: v.Line, column: v.Column}, domain.FieldSQLFlows, ErrAlias)
+
+		return
+
+	case v.Kind != yaml.SequenceNode:
+		w.addTypeError(position{line: v.Line, column: v.Column}, domain.FieldSQLFlows, ErrNotSequence)
+
+		return
+	}
+
+	w.sqlFlows = make([]domain.SQLFlowParams, len(v.Content))
+
+	for i, item := range v.Content {
+		pos := position{line: item.Line, column: item.Column}
+		for _, key := range sqlFlowKeys {
+			w.positions[domain.FieldSQLFlow(i, key)] = pos
+		}
+
+		if item.Kind != yaml.MappingNode {
+			err := ErrNotMapping
+			if item.Kind == yaml.AliasNode {
+				err = ErrAlias
+			}
+
+			w.add(pos, domain.FieldSQLFlowItem(i), err)
+
+			for _, key := range sqlFlowKeys {
+				w.typeErrored[domain.FieldSQLFlow(i, key)] = true
+			}
+
+			continue
+		}
+
+		w.walkSQLFlow(i, item)
+	}
+}
+
+var sqlFlowKeys = []string{
+	domain.SQLFlowKeyName, domain.SQLFlowKeyVersion, domain.SQLFlowKeySQL, domain.SQLFlowKeyParams,
+}
+
+func (w *walker) walkSQLFlow(i int, item *yaml.Node) {
+	written := map[string]bool{}
+
+	w.eachPair(item, domain.FieldSQLFlowItem(i), func(key string, k, v *yaml.Node) bool {
+		switch key {
+		case domain.SQLFlowKeyName, domain.SQLFlowKeyVersion, domain.SQLFlowKeySQL:
+			w.walkLeafNullAtKey(domain.FieldSQLFlow(i, key), k, v)
+		case domain.SQLFlowKeyParams:
+			w.sqlFlows[i].Params = w.walkParams(i, k, v)
+		default:
+			return false
+		}
+
+		written[key] = true
+
+		return true
+	})
+
+	// マージキー（<<）で書いたつもりの項目は、本体に書いていなくても、欠けた項目の誤りを重ねない。
+	merged := mergedKeys(item)
+	for _, key := range sqlFlowKeys {
+		if !written[key] && merged[key] {
+			w.typeErrored[domain.FieldSQLFlow(i, key)] = true
+		}
+	}
+
+	w.sqlFlows[i].Name = w.values[domain.FieldSQLFlow(i, domain.SQLFlowKeyName)]
+	w.sqlFlows[i].Version = w.values[domain.FieldSQLFlow(i, domain.SQLFlowKeyVersion)]
+	w.sqlFlows[i].SQL = w.values[domain.FieldSQLFlow(i, domain.SQLFlowKeySQL)]
+}
+
+// paramTags は、パラメータに書ける値の型。null は SQL の NULL、ほかは書いたままの文字列を DB に渡す。
+var paramTags = []string{"!!str", "!!int", "!!float", "!!bool", "!!timestamp"}
+
+// walkParams は、パラメータの値の列を読む。null の項目は SQL の NULL にする。
+// 型の誤りの項目も、パラメータの数をずらさないよう NULL にして渡す。
+func (w *walker) walkParams(i int, k, v *yaml.Node) []domain.SQLParam {
+	field := domain.FieldSQLFlow(i, domain.SQLFlowKeyParams)
+
+	switch {
+	case isNull(v):
+		w.positions[field] = position{line: k.Line, column: k.Column}
+
+		return nil
+
+	case v.Kind == yaml.AliasNode:
+		w.addTypeError(position{line: v.Line, column: v.Column}, field, ErrAlias)
+
+		return nil
+
+	case v.Kind != yaml.SequenceNode:
+		w.addTypeError(position{line: v.Line, column: v.Column}, field, ErrNotSequence)
+
+		return nil
+	}
+
+	w.positions[field] = position{line: k.Line, column: k.Column}
+
+	params := make([]domain.SQLParam, len(v.Content))
+	for j, item := range v.Content {
+		pos := position{line: item.Line, column: item.Column}
+		itemField := domain.FieldSQLFlowParam(i, j)
+		w.positions[itemField] = pos
+
+		params[j] = domain.SQLParamNull()
+
+		switch {
+		case isNull(item):
+		case isNotFinite(item):
+			w.addTypeError(pos, itemField, ErrParamNotFinite)
+		case item.Kind == yaml.ScalarNode && slices.Contains(paramTags, item.ShortTag()):
+			params[j] = domain.SQLParamText(item.Value)
+		case item.Kind == yaml.AliasNode:
+			w.addTypeError(pos, itemField, ErrAlias)
+		default:
+			w.addTypeError(pos, itemField, ErrNotParam)
+		}
+	}
+
+	return params
+}
+
 func (w *walker) addTypeError(pos position, field string, err error) {
 	w.typeErrored[field] = true
 	w.add(pos, field, err)
@@ -477,7 +673,7 @@ func childField(parent, key string) string {
 	return parent + "." + key
 }
 
-func (w *walker) addDomainErrorsSkippingRequiredOnTypeError(err error) {
+func (w *walker) addDomainErrorsSkippingTypeErrored(err error) {
 	if err == nil {
 		return
 	}
@@ -497,7 +693,8 @@ func (w *walker) addDomainErrorsSkippingRequiredOnTypeError(err error) {
 			continue
 		}
 
-		if w.typeErrored[fe.Field] && errors.Is(fe.Err, domain.ErrSettingValueRequired) {
+		// 型の誤りの項目は、空の値にして domain に渡したので、domain の誤りは型の誤りから来たもの。
+		if w.typeErrored[fe.Field] {
 			continue
 		}
 
@@ -527,6 +724,69 @@ func isString(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!str"
 }
 
+// mergedKeys は、マップ m のマージキー（<<）が持ち込むキーを返す。
+// マージキーの値は、マップ・マップの別名・それらの列のどれでもよく、持ち込むマップの中のマージキーもたどる。
+// 同じノードは1度だけたどり、別名がつくる輪や、同じ別名を何度も並べたものでも止まるようにする。
+func mergedKeys(m *yaml.Node) map[string]bool {
+	mk := mergeKeys{keys: map[string]bool{}, visited: map[*yaml.Node]bool{m: true}}
+	mk.addMapping(m, false)
+
+	return mk.keys
+}
+
+type mergeKeys struct {
+	keys    map[string]bool
+	visited map[*yaml.Node]bool
+}
+
+// addMapping は、マップ n のマージキーが持ち込むキーを足す。own なら n 自身のキーも足す。
+func (mk *mergeKeys) addMapping(n *yaml.Node, own bool) {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i]; k.ShortTag() == "!!merge" {
+			mk.addMerged(n.Content[i+1])
+		} else if own && isString(k) {
+			mk.keys[k.Value] = true
+		}
+	}
+}
+
+// addMerged は、マージキーの値 n が持ち込むキーを足す。
+func (mk *mergeKeys) addMerged(n *yaml.Node) {
+	if n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+
+	if n == nil || mk.visited[n] {
+		return
+	}
+
+	mk.visited[n] = true
+
+	if n.Kind == yaml.SequenceNode {
+		for _, item := range n.Content {
+			mk.addMerged(item)
+		}
+	}
+
+	if n.Kind == yaml.MappingNode {
+		mk.addMapping(n, true)
+	}
+}
+
 func isNull(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null"
+}
+
+// isNotFinite は、YAML が無限大か NaN の数として読む値（.inf・-.Inf・.NaN など）かを返す。
+func isNotFinite(n *yaml.Node) bool {
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!float" {
+		return false
+	}
+
+	var f float64
+	if err := n.Decode(&f); err != nil {
+		return false
+	}
+
+	return math.IsInf(f, 0) || math.IsNaN(f)
 }
