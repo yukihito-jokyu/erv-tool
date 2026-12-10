@@ -103,8 +103,9 @@ type SQLStagePlan struct {
 	sql     string
 	sources []SQLSource
 	stages  []SQLPlannedStage
-	// ordered は ORDER BY があるか。
+	// ordered は ORDER BY があるか。limited は LIMIT か OFFSET があるか。
 	ordered bool
+	limited bool
 	// unsplit は、段階に分けなかった理由。分けたら nil。
 	unsplit error
 }
@@ -227,6 +228,7 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 		sources: sources,
 		stages:  stages,
 		ordered: s.has(clauseOrder),
+		limited: s.has(clauseLimit) || s.has(clauseOffset),
 	}, nil
 }
 

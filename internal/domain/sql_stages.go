@@ -321,8 +321,10 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 	}
 
 	if ps.kind == SQLStageOrder {
-		// 最初の集まりは LIMIT・OFFSET の前の行（無ければ段階の行そのもの）。並べ替えは行を変えないので、前の段階の行と同じはず。
-		if !sameRows(stage.sets[0], c.stages[i-1].sets[0]) {
+		// 並べ替えは行を変えないので、LIMIT・OFFSET の前の行は前の段階の行と同じはず。前の行は、ORDER BY と LIMIT・OFFSET が
+		// あれば最初の SQL の行、LIMIT・OFFSET が無ければ段階の行そのもの。ORDER BY の無い LIMIT・OFFSET では取らない。
+		unlimited := len(stage.sets) > 1 || !c.plan.limited
+		if unlimited && !sameRows(stage.sets[0], c.stages[i-1].sets[0]) {
 			return fmt.Errorf("stage %d: %w: the order stage changes the rows of the previous stage",
 				i+1, ErrSQLStageMismatch)
 		}
@@ -397,7 +399,7 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 		key := valuesKey(row.values)
 		set.rows = append(set.rows, row)
 
-		refs, err := c.sourceRows(set, r, seen[key])
+		refs, err := c.sourceRows(set, q.sources, r, seen[key])
 		if err != nil {
 			return SQLRowSet{}, err
 		}
@@ -413,8 +415,9 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 // 全く同じ値の行の数。読む段階に同じ値の行が 2 つ以上あれば、nth を項目ごとの候補の数で桁に分け、
 // 同じ値の行ごとに別の組を指す（候補が 2 つずつなら、4 つの行が 4 つの組を指す）。
 // どの項目も候補から指したのに組が足りなければ、同じ組を 2 回指すことになるので ErrSQLStageMismatch を返す。
-// -1 の項目（全部 NULL・読む段階に無い）は、行の数が見分けられないので、残りの組を受け持つものとして誤りにしない。
-func (c *collector) sourceRows(set SQLRowSet, r, nth int) ([]int, error) {
+// 行が持つ項目 sources のうち -1 の項目（全部 NULL・読む段階に無い）は、行の数が見分けられないので、残りの組を受け持つものとして
+// 誤りにしない。まだ付けていない項目（sources に無い）は -1 にし、組の数には数えない。
+func (c *collector) sourceRows(set SQLRowSet, sources []int, r, nth int) ([]int, error) {
 	out := make([]int, len(c.plan.sources))
 	unknown := false
 
@@ -423,6 +426,8 @@ func (c *collector) sourceRows(set SQLRowSet, r, nth int) ([]int, error) {
 		rows := c.readRows[src][valuesKey(part)]
 
 		switch {
+		case !slices.Contains(sources, src):
+			out[src] = -1
 		case set.source == src:
 			out[src] = r
 			nth = 0
