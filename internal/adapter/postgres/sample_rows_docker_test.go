@@ -122,7 +122,6 @@ func TestSampleRowsWriterRefuses(t *testing.T) {
 	}
 }
 
-// shapeCase は、TestSampleRowsWriterShapes の 1 行。setup で作った DB に tables を入れ、check の行が want になることを確かめる。
 type shapeCase struct {
 	name    string
 	setup   string
@@ -132,7 +131,6 @@ type shapeCase struct {
 	want    []string
 }
 
-// TestSampleRowsWriterShapes は、テーブルや外部キーの形ごとに、仮の行が入ることと、入れた後の DB を確かめる。
 func TestSampleRowsWriterShapes(t *testing.T) {
 	t.Parallel()
 

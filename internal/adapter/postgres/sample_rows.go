@@ -65,7 +65,6 @@ func (*SampleRowsWriter) Write(ctx context.Context, url domain.DatabaseURL, rows
 // domain の名前の上限は、MySQL と両立する 64 文字なので、PostgreSQL のバイトの上限はここで確かめる。
 const maxIdentifierBytes = 63
 
-// checkNameBytes は、スキーマ・テーブル・列の名前が maxIdentifierBytes バイトに収まるかを、DB につなぐ前に確かめる。
 func checkNameBytes(rows domain.SampleRows) error {
 	for _, t := range rows.Tables() {
 		if len(t.Namespace()) > maxIdentifierBytes {
@@ -96,12 +95,10 @@ func checkNameBytes(rows domain.SampleRows) error {
 
 // foreignKey は、外して付け直す外部キー 1 つ。table は regclass の文字列で、引用符が要るものには付いている。
 type foreignKey struct {
-	table      string
-	name       string
-	definition string
-	// partitioned は、外部キーのテーブルがパーティションにした表かどうか。
+	table       string
+	name        string
+	definition  string
 	partitioned bool
-	// commentStatement は、外部キーのコメントを付け直す COMMENT ON CONSTRAINT の SQL。コメントが無ければ空。
 	// COMMENT は引数（$1）を取れないので、名前とコメントを DB で引用した SQL を、外部キーを読むときに作る。
 	commentStatement string
 }
@@ -110,19 +107,15 @@ func (fk foreignKey) dropStatement() string {
 	return "ALTER TABLE " + fk.table + " DROP CONSTRAINT " + pgx.Identifier{fk.name}.Sanitize()
 }
 
-// addStatement は、definition の外部キーを付ける SQL を返す。
 func (fk foreignKey) addStatement(definition string) string {
 	return "ALTER TABLE " + fk.table + " ADD CONSTRAINT " + pgx.Identifier{fk.name}.Sanitize() + " " + definition
 }
 
-// foreignKeyViolation は、外部キーの相手が無い行があることを表す SQLSTATE。
 const foreignKeyViolation = "23503"
 
 // wrongObjectType は、PostgreSQL 17 以前で、パーティションにした表に NOT VALID の外部キーを付けようとして断られたときの SQLSTATE。
 const wrongObjectType = "42809"
 
-// restore は、外した外部キーを付け直す。まず元の定義のまま付け、DB に入っている行を確かめさせる。
-// 相手の無い行があって断られたときだけ、セーブポイントに戻して NOT VALID で付ける。
 // もとから NOT VALID・NOT ENFORCED のものは、元の定義のままで断られないので、そのまま残る。
 func (fk foreignKey) restore(ctx context.Context, tx pgx.Tx) error {
 	err := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
@@ -271,7 +264,6 @@ func insertTable(ctx context.Context, tx pgx.Tx, t domain.SampleTable) error {
 	return nil
 }
 
-// insertStatement は、行 1 つを入れる SQL と、その引数を返す。列を 1 つも書かない行は、全部の列を既定値にする。
 // GENERATED ALWAYS AS IDENTITY の列に書いた値も入れるため、OVERRIDING SYSTEM VALUE を付ける。
 // identity の列の無いテーブルでは、付けても何も変わらない。
 func insertStatement(ident string, cells []domain.SampleCell) (string, []any) {
