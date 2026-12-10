@@ -168,6 +168,13 @@ func TestSQLFlowShapes(t *testing.T) {
 			stages:  "read:3,0/join:3/select:3",
 			dropped: "",
 		},
+		{
+			name:       "全く同じ値の行は、出てくる順に別の行を指す",
+			sql:        "SELECT d.id FROM dup d JOIN b ON b.id = d.id",
+			stages:     "read:3,2/join:2/select:2",
+			dropped:    "2 no-partner, 4 no-partner",
+			sourceRows: "read:[0 -1] [1 -1] [2 -1],[-1 0] [-1 1]/join:[0 0] [1 0]/select:",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

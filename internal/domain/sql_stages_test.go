@@ -134,6 +134,76 @@ func TestCollectSQLStagesLimitAndOuterJoin(t *testing.T) {
 	}
 }
 
+func TestCollectSQLStagesSourceRows(t *testing.T) {
+	t.Parallel()
+
+	cols := []string{"id", "erv:end"}
+
+	tests := []struct {
+		name    string
+		sql     string
+		results func(t *testing.T) [][]domain.SQLQueryResult
+		// want は describeSourceRows の形。
+		want []string
+	}{
+		{
+			name: "全く同じ値の行は、出てくる順に別の行を指す",
+			sql:  "SELECT t.id FROM t JOIN u ON u.id = t.id",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, cols, "1|NULL", "1|NULL", "2|NULL"), result(t, cols, "1|NULL")},
+					{result(t, slices.Concat(cols, cols), "1|NULL|1|NULL", "1|NULL|1|NULL")},
+					{result(t, []string{"id"}, "1", "1")},
+				}
+			},
+			want: []string{
+				"[[0 -1] [1 -1] [2 -1]] [[-1 0]]",
+				"[[0 0] [1 0]] × [0/0/2 2 no-partner JOIN u ON u.id = t.id]",
+				"[[] []]",
+			},
+		},
+		{
+			name: "両方に同じ値の行が 2 つずつあれば、4 つの組を指す",
+			sql:  "SELECT t.id FROM t CROSS JOIN u",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, cols, "1|NULL", "1|NULL"), result(t, cols, "5|NULL", "5|NULL")},
+					{result(t, slices.Concat(cols, cols),
+						"1|NULL|5|NULL", "1|NULL|5|NULL", "1|NULL|5|NULL", "1|NULL|5|NULL")},
+					{result(t, []string{"id"}, "1", "1", "1", "1")},
+				}
+			},
+			want: []string{
+				"[[0 -1] [1 -1]] [[-1 0] [-1 1]]",
+				"[[0 0] [1 0] [0 1] [1 1]]",
+				"[[] [] [] []]",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			results := tt.results(t)
+
+			stages, err := domain.CollectSQLStages(
+				domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil), results[len(results)-1][0], results)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got := describeSourceRows(stages)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("source rows =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
 func TestCollectSQLStagesMismatch(t *testing.T) {
 	t.Parallel()
 
@@ -352,4 +422,32 @@ func text(v domain.SQLValue) string {
 	}
 
 	return v.Text()
+}
+
+// describeSourceRows は、段階ごとに、行の集まりごとの行の SourceRows を返す。外れた行があれば describe の形で続ける。
+func describeSourceRows(stages domain.SQLStages) []string {
+	described := describe(stages)
+	out := make([]string, 0, len(described))
+
+	for i, s := range stages.Stages() {
+		var sets []string
+
+		for _, set := range s.Sets() {
+			var refs []string
+			for _, r := range set.Rows() {
+				refs = append(refs, fmt.Sprint(r.SourceRows()))
+			}
+
+			sets = append(sets, "["+strings.Join(refs, " ")+"]")
+		}
+
+		line := strings.Join(sets, " ")
+		if _, drops, ok := strings.Cut(described[i], " × "); ok {
+			line += " × " + drops
+		}
+
+		out = append(out, line)
+	}
+
+	return out
 }

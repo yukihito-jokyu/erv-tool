@@ -293,8 +293,8 @@ func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQ
 type collector struct {
 	plan   SQLStagePlan
 	stages []SQLStage
-	// readRows は、FROM の項目ごとに、読む段階の行の値から行の番号を引く。
-	readRows map[int]map[string]int
+	// readRows は、FROM の項目ごとに、読む段階の行の値から、その値の行の番号を出てくる順に引く。
+	readRows map[int]map[string][]int
 }
 
 func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) error {
@@ -330,15 +330,14 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 }
 
 func (c *collector) indexReadRows(stage SQLStage) {
-	c.readRows = map[int]map[string]int{}
+	c.readRows = map[int]map[string][]int{}
 
 	for _, set := range stage.sets {
-		keys := map[string]int{}
+		keys := map[string][]int{}
 
 		for r, row := range set.rows {
-			if _, ok := keys[valuesKey(row.values)]; !ok {
-				keys[valuesKey(row.values)] = r
-			}
+			key := valuesKey(row.values)
+			keys[key] = append(keys[key], r)
 		}
 
 		c.readRows[set.source] = keys
@@ -375,21 +374,27 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 		return SQLRowSet{}, fmt.Errorf("%w: %d sources, %d separators", ErrSQLStageMismatch, len(q.sources), p)
 	}
 
+	seen := map[string]int{}
+
 	for r, values := range res.rows {
 		row := SQLStageRow{values: make([]SQLValue, 0, len(keep))}
 		for _, i := range keep {
 			row.values = append(row.values, values[i])
 		}
 
+		key := valuesKey(row.values)
 		set.rows = append(set.rows, row)
-		set.rows[r].sourceRows = c.sourceRows(set, r)
+		set.rows[r].sourceRows = c.sourceRows(set, r, seen[key])
+		seen[key]++
 	}
 
 	return set, nil
 }
 
-// sourceRows は、行 r の、FROM の項目ごとの読む段階の行の番号を返す。
-func (c *collector) sourceRows(set SQLRowSet, r int) []int {
+// sourceRows は、行 r の、FROM の項目ごとの読む段階の行の番号を返す。nth は、この集まりで r より前に出た、
+// 全く同じ値の行の数。読む段階に同じ値の行が 2 つ以上あれば、nth を項目ごとの候補の数で桁に分け、
+// 同じ値の行ごとに別の組を指す（候補が 2 つずつなら、4 つの行が 4 つの組を指す）。
+func (c *collector) sourceRows(set SQLRowSet, r, nth int) []int {
 	out := make([]int, len(c.plan.sources))
 
 	for src := range out {
@@ -402,8 +407,9 @@ func (c *collector) sourceRows(set SQLRowSet, r int) []int {
 
 		if set.source == src {
 			out[src] = r
-		} else if n, ok := c.readRows[src][valuesKey(part)]; ok {
-			out[src] = n
+		} else if rows := c.readRows[src][valuesKey(part)]; len(rows) > 0 {
+			out[src] = rows[nth%len(rows)]
+			nth /= len(rows)
 		}
 	}
 
@@ -465,6 +471,7 @@ func (c *collector) joinDrops(i int, ps SQLPlannedStage, joined SQLRowSet) []SQL
 
 // unmatched は、drop が指す集まり（stage の drop.set）の行のうち、FROM の項目 before-1 までの値が kept に無いものを、
 // drop の理由で返す。値が全部 NULL のもの（外部結合で相手が無い側）は外さない。drop.set が -1 なら何も返さない。
+// 全く同じ値の行は、結合でそろって残るかそろって外れるので、値で比べる。
 func unmatched(stage SQLStage, drop SQLDroppedRow, before int, kept map[string]bool) []SQLDroppedRow {
 	if drop.set < 0 {
 		return nil
