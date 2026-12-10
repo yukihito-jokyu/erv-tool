@@ -536,6 +536,8 @@ var sqlFlowKeys = []string{
 }
 
 func (w *walker) walkSQLFlow(i int, item *yaml.Node) {
+	written := map[string]bool{}
+
 	w.eachPair(item, domain.FieldSQLFlowItem(i), func(key string, k, v *yaml.Node) bool {
 		switch key {
 		case domain.SQLFlowKeyName, domain.SQLFlowKeyVersion, domain.SQLFlowKeySQL:
@@ -546,8 +548,19 @@ func (w *walker) walkSQLFlow(i int, item *yaml.Node) {
 			return false
 		}
 
+		written[key] = true
+
 		return true
 	})
+
+	// マージキー（<<）の誤りの項目では、書いていない項目はマージキーで書いたつもりのものなので、その誤りを重ねない。
+	if hasMergeKey(item) {
+		for _, key := range sqlFlowKeys {
+			if !written[key] {
+				w.typeErrored[domain.FieldSQLFlow(i, key)] = true
+			}
+		}
+	}
 
 	w.sqlFlows[i].Name = w.values[domain.FieldSQLFlow(i, domain.SQLFlowKeyName)]
 	w.sqlFlows[i].Version = w.values[domain.FieldSQLFlow(i, domain.SQLFlowKeyVersion)]
@@ -710,6 +723,16 @@ func (w *walker) add(pos position, field string, err error) {
 
 func isString(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!str"
+}
+
+func hasMergeKey(m *yaml.Node) bool {
+	for i := 0; i < len(m.Content); i += 2 {
+		if m.Content[i].ShortTag() == "!!merge" {
+			return true
+		}
+	}
+
+	return false
 }
 
 func isNull(n *yaml.Node) bool {
