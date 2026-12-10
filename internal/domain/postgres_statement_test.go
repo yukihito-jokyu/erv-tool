@@ -517,6 +517,8 @@ func TestPostgresStatementNestsRowChange(t *testing.T) {
 		{sql: "INSERT INTO t VALUES ('(update')", want: false},
 		{sql: "WITH u AS (update only s.t * as x set v = 1 returning id) SELECT 1", want: true},
 		{sql: `WITH u AS NOT MATERIALIZED (UPDATE "T" SET v = 1 RETURNING id) SELECT 1`, want: true},
+		{sql: `WITH u AS (UPDATE U&"t" SET v = 1 RETURNING id) SELECT 1`, want: true},
+		{sql: `WITH u AS (UPDATE s.U&"t" AS x SET v = 1 RETURNING id) SELECT 1`, want: true},
 		{sql: "INSERT INTO perms (update, delete, name) VALUES (true, false, 'a')", want: false},
 		{sql: "INSERT INTO perms (insert, merge) VALUES (true, false)", want: false},
 		{sql: "SELECT (update) FROM t", want: false},
