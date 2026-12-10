@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -79,7 +80,12 @@ const step = 10 * time.Millisecond
 // 流した文を接続先（パスワードを除いたもの）ごとに記録し、スキーマを読むと、その接続先に流した文の数だけテーブルを返す。
 // 時計は、文を 1 つ流すごとに step、接続を開く・閉じる・スキーマを読むごとに 1 秒進む。版の時間が流した文だけを測ることを確かめるため。
 type fakeDB struct {
-	failOn     string
+	failOn string
+	// retryOnFail は、Transaction の中で失敗したら、取り消してから、failOn を外してもう一度流すこと。
+	// PostgreSQL が囲んだために断った文を、囲まずに流し直すのをまねる。
+	retryOnFail bool
+	// changes は、文ごとに、Exec が返す変えた行。
+	changes    map[string][]domain.DataChange
 	connectErr error
 	closeErr   error
 	readErr    error
@@ -101,16 +107,16 @@ func (f *fakeDB) Connect(_ context.Context, url domain.DatabaseURL) (usecase.Mig
 	}
 
 	return usecase.MigrationSession{
-		Exec: func(_ context.Context, sql string, line int) error {
+		Exec: func(_ context.Context, sql string, line int) ([]domain.DataChange, error) {
 			f.clock = f.clock.Add(step)
 			if sql == f.failOn {
-				return fmt.Errorf("from line %d: %w", line, errExec)
+				return nil, fmt.Errorf("from line %d: %w", line, errExec)
 			}
 
 			f.executed[url.String()] = append(f.executed[url.String()], sql)
 			f.gotLog = append(f.gotLog, sql)
 
-			return nil
+			return f.changes[sql], nil
 		},
 		Transaction: func(_ context.Context, run func() error) error {
 			f.gotLog = append(f.gotLog, "begin")
@@ -118,6 +124,12 @@ func (f *fakeDB) Connect(_ context.Context, url domain.DatabaseURL) (usecase.Mig
 			err := run()
 			if err != nil {
 				f.gotLog = append(f.gotLog, "rollback")
+
+				if f.retryOnFail {
+					f.failOn = ""
+
+					return run()
+				}
 
 				return err
 			}
@@ -605,7 +617,7 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
 			assertBuildError(t, err, tt.wantErr, tt.wantErrText)
 
-			if !slices.Equal(got.Versions, tt.want) {
+			if !reflect.DeepEqual(got.Versions, tt.want) {
 				t.Errorf("versions = %+v, want %+v", got.Versions, tt.want)
 			}
 
@@ -678,6 +690,103 @@ func TestBuildUsecaseBuildInTransaction(t *testing.T) {
 			assertBuildError(t, err, tt.wantErr, tt.wantErrText)
 
 			assertCalls(t, "log", db.gotLog, tt.wantLog)
+		})
+	}
+}
+
+func TestBuildUsecaseBuildDataChanges(t *testing.T) {
+	t.Parallel()
+
+	change := func(kind domain.DataChangeKind, table string, rows int64) domain.DataChange {
+		return newDataChange(t, kind, table, rows)
+	}
+
+	tests := []struct {
+		name          string
+		statements    map[string][]string
+		inTransaction map[string]bool
+		changes       map[string][]domain.DataChange
+		failOn        string
+		retryOnFail   bool
+		// want は、版ごとの DataSummary と DataChanges。
+		want map[string]usecase.VersionOutput
+	}{
+		{
+			name:       "版ごとに、文が変えた行を種類とテーブルの組でまとめる",
+			statements: map[string][]string{"1": {"create"}, "2": {"seed1", "seed2"}, "3": {"rename"}},
+			changes: map[string][]domain.DataChange{
+				"seed1":  {change(domain.DataChangeInsert, "categories", 2)},
+				"seed2":  {change(domain.DataChangeInsert, "categories", 2)},
+				"rename": {change(domain.DataChangeUpdate, "categories", 4)},
+			},
+			want: map[string]usecase.VersionOutput{
+				"1": {},
+				"2": {DataSummary: "insert", DataChanges: []usecase.DataChangeOutput{
+					{Kind: "insert", Table: "public.categories", Rows: 4},
+				}},
+				"3": {DataSummary: "update", DataChanges: []usecase.DataChangeOutput{
+					{Kind: "update", Table: "public.categories", Rows: 4},
+				}},
+			},
+		},
+		{
+			name:       "テーブルと行数が分からなければ空と 0 にする",
+			statements: map[string][]string{"1": {"truncate", "do"}},
+			changes: map[string][]domain.DataChange{
+				"truncate": {change(domain.DataChangeDelete, "", 0)},
+				"do":       {change(domain.DataChangeUnknown, "", 0)},
+			},
+			want: map[string]usecase.VersionOutput{
+				"1": {DataSummary: "update", DataChanges: []usecase.DataChangeOutput{
+					{Kind: "delete"}, {Kind: "unknown"},
+				}},
+			},
+		},
+		{
+			name:          "取り消して流し直した版は、取り消した分を数えない",
+			statements:    map[string][]string{"1": {"seed", "concurrently"}},
+			inTransaction: map[string]bool{"1": true},
+			changes:       map[string][]domain.DataChange{"seed": {change(domain.DataChangeInsert, "tenants", 1)}},
+			failOn:        "concurrently",
+			retryOnFail:   true,
+			want: map[string]usecase.VersionOutput{
+				"1": {DataSummary: "insert", DataChanges: []usecase.DataChangeOutput{
+					{Kind: "insert", Table: "public.tenants", Rows: 1},
+				}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+				BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "postgres",
+				DatabaseURL: "postgres://erv:" + password + "@db.example.com/app", OutputDir: "out",
+			})
+			if err != nil {
+				t.Fatalf("NewBuildSetting: %v", err)
+			}
+
+			db := newFakeDB()
+			db.changes, db.failOn, db.retryOnFail = tt.changes, tt.failOn, tt.retryOnFail
+			reader := &fakeMigrationReader{migrations: newMigrationsInTransaction(t, tt.statements, tt.inTransaction)}
+			u := usecase.NewBuildUsecase(
+				&fakeReader{setting: setting},
+				usecase.MigrationReaders{Flyway: reader},
+				usecase.Databases{Docker: &fakeProvider{}, Server: &fakeProvider{}, Runner: db, Schemas: db},
+				&fakeWriter{},
+				db.now,
+			)
+
+			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+
+			if gotData := dataByVersion(got.Versions); !reflect.DeepEqual(gotData, tt.want) {
+				t.Errorf("data = %+v, want %+v", gotData, tt.want)
+			}
 		})
 	}
 }
@@ -1085,7 +1194,7 @@ func assertOutput(t *testing.T, got, want usecase.BuildOutput) {
 	t.Helper()
 
 	if got.MigrationsPath != want.MigrationsPath || got.OutputPath != want.OutputPath ||
-		!slices.Equal(got.Versions, want.Versions) {
+		!reflect.DeepEqual(got.Versions, want.Versions) {
 		t.Errorf("output = %+v, want %+v", got, want)
 	}
 }
@@ -1125,4 +1234,31 @@ func newMigrationIn(t *testing.T, file string) domain.Migrations {
 	}
 
 	return migrations
+}
+
+// newDataChange は、public スキーマの table（空ならテーブルが分からない）の DataChange を作る。
+func newDataChange(t *testing.T, kind domain.DataChangeKind, table string, rows int64) domain.DataChange {
+	t.Helper()
+
+	p := domain.DataChangeParams{Kind: kind, Rows: rows}
+	if table != "" {
+		p.Table = domain.TableNameParams{Namespace: "public", Name: table}
+	}
+
+	c, err := domain.NewDataChange(p)
+	if err != nil {
+		t.Fatalf("NewDataChange: %v", err)
+	}
+
+	return c
+}
+
+// dataByVersion は、版ごとの DataSummary と DataChanges だけを残した VersionOutput を、版で引けるようにする。
+func dataByVersion(versions []usecase.VersionOutput) map[string]usecase.VersionOutput {
+	out := make(map[string]usecase.VersionOutput, len(versions))
+	for _, v := range versions {
+		out[v.Version] = usecase.VersionOutput{DataSummary: v.DataSummary, DataChanges: v.DataChanges}
+	}
+
+	return out
 }

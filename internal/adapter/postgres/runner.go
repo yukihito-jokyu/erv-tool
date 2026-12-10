@@ -68,19 +68,26 @@ type migrationSession struct {
 // exec は、sql を simple query の 1 つの問い合わせとして送る。sql に複数の文があれば、PostgreSQL が 1 つの暗黙の
 // トランザクションとして流す。そのため、トランザクションの中で流せない文は、sql にそれ 1 つのときだけ流せる。
 // line は sql が始まるファイルの中の行で、誤りの行をファイルの中で数えるのに使う。
-func (s *migrationSession) exec(ctx context.Context, sql string, line int) error {
+// 文ごとの結果（コマンドタグ）を読み、文が変えた行を返す（dataChanges）。
+func (s *migrationSession) exec(ctx context.Context, sql string, line int) ([]domain.DataChange, error) {
 	// COPY … FROM STDIN を送ると、PostgreSQL がデータを待ち、pgx の Exec は返らない。送る前に誤りにする。
 	for _, st := range domain.SplitPostgresSQL(sql) {
 		if n := st.CopyFromStdinLine(); n > 0 {
-			return fmt.Errorf("line %d: %w", line+n-1, ErrCopyFromStdin)
+			return nil, fmt.Errorf("line %d: %w", line+n-1, ErrCopyFromStdin)
 		}
 	}
 
-	_, err := s.conn.Exec(ctx, sql)
+	// pgx の Conn.Exec は最後の文のコマンドタグしか返さないので、文ごとの結果を読む。
+	results, err := s.conn.PgConn().Exec(ctx, sql).ReadAll()
 	if err == nil {
-		return nil
+		return dataChanges(ctx, s.conn, sql, results)
 	}
 
+	return nil, execError(err, sql, line)
+}
+
+// execError は、sql を流したときの誤り err に、ファイルの中の行と、分かれば直し方を付ける。
+func execError(err error, sql string, line int) error {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
 		return fmt.Errorf("postgres: %w", err)

@@ -39,6 +39,21 @@ type VersionOutput struct {
 	Triggers    int
 	Functions   int
 	Extensions  int
+	// DataSummary は、版の文が変えた行のまとめ。"insert"（足しただけ。データ投入）・"update"（変えたか消した。データ更新）・
+	// "unknown"（行を変えたかを数えられない DO・CALL だけ）のどれかで、行を変えていなければ空。
+	DataSummary string
+	// DataChanges は、版の文が変えた行を、種類とテーブルの組ごとにまとめたもの。並びは最初に出た順。無ければ nil。
+	DataChanges []DataChangeOutput
+}
+
+// DataChangeOutput は、版の文が 1 つのテーブルの行を変えたこと。
+type DataChangeOutput struct {
+	// Kind は "insert"・"update"・"delete"・"unknown"（DO・CALL を流した）のどれか。
+	Kind string
+	// Table は「<スキーマ>.<名前>」。テーブルが分からなければ空。
+	Table string
+	// Rows は変えた行の数。行数が分からなければ（TRUNCATE、DO・CALL）0。
+	Rows int64
 }
 
 // MigrationReaders は、マイグレーションの形式ごとの読み手。
@@ -102,12 +117,12 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 	var versions []VersionOutput
 
 	err = u.withServer(ctx, setting, func(server domain.DatabaseURL) error {
-		snapshots, elapsed, snapErr := u.snapshot(ctx, setting, server, migrations)
+		snapshots, runs, snapErr := u.snapshot(ctx, setting, server, migrations)
 		if snapErr != nil {
 			return snapErr
 		}
 
-		versions = summarize(setting.MigrationsPath(), migrations, snapshots, elapsed)
+		versions = summarize(setting.MigrationsPath(), migrations, snapshots, runs)
 
 		if writeErr := u.writer.Write(ctx, setting.OutputPath()); writeErr != nil {
 			return fmt.Errorf("write site: %w", writeErr)
@@ -159,12 +174,20 @@ func (u *BuildUsecase) readMigrations(ctx context.Context, setting domain.BuildS
 	return migrations, nil
 }
 
+// versionRun は、1 つの版の SQL を流した結果。
+type versionRun struct {
+	// elapsed は、SQL を流すのにかかった時間。
+	elapsed time.Duration
+	// data は、SQL の文が変えた行。
+	data domain.DataChanges
+}
+
 // snapshot は、版の順にマイグレーションを流し、1 つ流すごとにスキーマを読む。
 // 前の版に重ねる形式は全部の版を 1 つの作業用の DB に順に流し、宣言型は版ごとに新しい作業用の DB に流す。
-// 最初に失敗した版で止まる。返す時間は、版ごとに SQL を流すのにかかった時間（スナップショットと同じ順）。
+// 最初に失敗した版で止まる。版ごとに流した結果も、スナップショットと同じ順に返す。
 func (u *BuildUsecase) snapshot(
 	ctx context.Context, setting domain.BuildSetting, server domain.DatabaseURL, migrations domain.Migrations,
-) (domain.Snapshots, []time.Duration, error) {
+) (domain.Snapshots, []versionRun, error) {
 	all := migrations.All()
 
 	groups := [][]domain.Migration{all}
@@ -176,14 +199,14 @@ func (u *BuildUsecase) snapshot(
 	}
 
 	items := make([]domain.Snapshot, 0, len(all))
-	elapsed := make([]time.Duration, 0, len(all))
+	runs := make([]versionRun, 0, len(all))
 
 	for _, group := range groups {
 		err := withDatabase(ctx, u.databases.Server, DatabaseRequest{Dialect: setting.Dialect(), URL: server},
 			func(db Database) error {
-				s, d, err := u.applyAll(ctx, db.URL, group)
+				s, r, err := u.applyAll(ctx, db.URL, group)
 				items = append(items, s...)
-				elapsed = append(elapsed, d...)
+				runs = append(runs, r...)
 
 				return err
 			})
@@ -197,62 +220,71 @@ func (u *BuildUsecase) snapshot(
 		return domain.Snapshots{}, nil, fmt.Errorf("snapshot: %w", err)
 	}
 
-	return snapshots, elapsed, nil
+	return snapshots, runs, nil
 }
 
 // applyAll は、ms を順に url の DB に流し、1 つ流すごとにスキーマを読む。失敗したら、それまでの結果と誤りを返す。
 func (u *BuildUsecase) applyAll(
 	ctx context.Context, url domain.DatabaseURL, ms []domain.Migration,
-) ([]domain.Snapshot, []time.Duration, error) {
+) ([]domain.Snapshot, []versionRun, error) {
 	items := make([]domain.Snapshot, 0, len(ms))
-	elapsed := make([]time.Duration, 0, len(ms))
+	runs := make([]versionRun, 0, len(ms))
 
 	for _, m := range ms {
-		s, d, err := u.apply(ctx, url, m)
+		s, r, err := u.apply(ctx, url, m)
 		if err != nil {
-			return items, elapsed, err
+			return items, runs, err
 		}
 
 		items = append(items, s)
-		elapsed = append(elapsed, d)
+		runs = append(runs, r)
 	}
 
-	return items, elapsed, nil
+	return items, runs, nil
 }
 
-// apply は、m を url の DB に流し、流した後のスキーマを読む。流すのにかかった時間も返す。
+// apply は、m を url の DB に流し、流した後のスキーマを読む。流した結果も返す。
 // 流せなければ、ファイルと版を付けた誤り（*domain.MigrationFileError）を返す。
 func (u *BuildUsecase) apply(
 	ctx context.Context, url domain.DatabaseURL, m domain.Migration,
-) (domain.Snapshot, time.Duration, error) {
-	elapsed, err := u.run(ctx, url, m)
+) (domain.Snapshot, versionRun, error) {
+	r, err := u.run(ctx, url, m)
 	if err != nil {
-		return domain.Snapshot{}, 0, fmt.Errorf("apply migration: %w",
+		return domain.Snapshot{}, versionRun{}, fmt.Errorf("apply migration: %w",
 			&domain.MigrationFileError{Files: []string{m.File()}, Err: fmt.Errorf("version %s: %w", m.Version(), err)})
 	}
 
 	schema, err := u.databases.Schemas.Read(ctx, url)
 	if err != nil {
-		return domain.Snapshot{}, 0, fmt.Errorf("read schema: version %s: %w", m.Version(), err)
+		return domain.Snapshot{}, versionRun{}, fmt.Errorf("read schema: version %s: %w", m.Version(), err)
 	}
 
 	snapshot, err := domain.NewSnapshot(m.Version(), schema)
 	if err != nil {
-		return domain.Snapshot{}, 0, fmt.Errorf("snapshot: %w", err)
+		return domain.Snapshot{}, versionRun{}, fmt.Errorf("snapshot: %w", err)
 	}
 
-	return snapshot, elapsed, nil
+	return snapshot, r, nil
 }
 
-// run は、1 本の接続で m の文を順に流し、流すのにかかった時間を返す。接続を開く時間と閉じる時間は含めない。
+// run は、1 本の接続で m の文を順に流し、流すのにかかった時間と、文が変えた行を返す。接続を開く時間と閉じる時間は含めない。
 // m.InTransaction() なら、文の全部を 1 つのトランザクションで囲んで流す。
-func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, m domain.Migration) (time.Duration, error) {
+func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, m domain.Migration) (versionRun, error) {
 	session, err := u.databases.Runner.Connect(ctx, url)
 	if err != nil {
-		return 0, err
+		return versionRun{}, err
 	}
 
-	exec := func() error { return execAll(ctx, session, m.Statements(), m.StatementLines()) }
+	// changes は、文が変えた行。Transaction が取り消して流し直したら、取り消した分を数えないよう、流すたびに空から集める。
+	var changes []domain.DataChange
+
+	exec := func() error {
+		var execErr error
+
+		changes, execErr = execAll(ctx, session, m.Statements(), m.StatementLines())
+
+		return execErr
+	}
 
 	start := u.now()
 
@@ -268,51 +300,64 @@ func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, m domain
 
 	// 流せなかったときは、その誤りだけを返す。閉じる誤り（失敗した文の中で開いたトランザクションなど）は、その結果なので添えない。
 	if execErr != nil {
-		return 0, execErr
+		return versionRun{}, execErr
 	}
 
 	if closeErr != nil {
-		return 0, closeErr
+		return versionRun{}, closeErr
 	}
 
-	return elapsed, nil
+	data, err := domain.NewDataChanges(changes)
+	if err != nil {
+		return versionRun{}, fmt.Errorf("data changes: %w", err)
+	}
+
+	return versionRun{elapsed: elapsed, data: data}, nil
 }
 
-// execAll は statements を順に流す。lines は文ごとの、ファイルの中で文が始まる行。
+// execAll は statements を順に流し、文が変えた行を流した順に返す。lines は文ごとの、ファイルの中で文が始まる行。
 // 文が 2 つ以上あれば、誤りに何番目の文かを付ける。
-func execAll(ctx context.Context, session MigrationSession, statements []string, lines []int) error {
+func execAll(
+	ctx context.Context, session MigrationSession, statements []string, lines []int,
+) ([]domain.DataChange, error) {
+	var changes []domain.DataChange
+
 	for i, sql := range statements {
-		err := session.Exec(ctx, sql, lines[i])
+		c, err := session.Exec(ctx, sql, lines[i])
 		if err == nil {
+			changes = append(changes, c...)
+
 			continue
 		}
 
 		if len(statements) > 1 {
-			return fmt.Errorf("statement %d of %d: %w", i+1, len(statements), err)
+			return nil, fmt.Errorf("statement %d of %d: %w", i+1, len(statements), err)
 		}
 
-		return err
+		return nil, err
 	}
 
-	return nil
+	return changes, nil
 }
 
-// summarize は、版ごとの結果を、版の順に並べる。migrations・snapshots・elapsed は同じ順に並んでいる。
+// summarize は、版ごとの結果を、版の順に並べる。migrations・snapshots・runs は同じ順に並んでいる。
 // ファイルは、マイグレーションのフォルダ dir からの相対パスにする。
 func summarize(
-	dir string, migrations domain.Migrations, snapshots domain.Snapshots, elapsed []time.Duration,
+	dir string, migrations domain.Migrations, snapshots domain.Snapshots, runs []versionRun,
 ) []VersionOutput {
 	all := migrations.All()
 	out := make([]VersionOutput, 0, snapshots.Len())
 
 	for i, s := range snapshots.All() {
 		v := VersionOutput{
-			Version:    s.Version().String(),
-			File:       relativeFile(dir, all[i].File()),
-			Elapsed:    elapsed[i],
-			Tables:     len(s.Schema().Tables()),
-			Functions:  len(s.Schema().Functions()),
-			Extensions: len(s.Schema().Extensions()),
+			Version:     s.Version().String(),
+			File:        relativeFile(dir, all[i].File()),
+			Elapsed:     runs[i].elapsed,
+			Tables:      len(s.Schema().Tables()),
+			Functions:   len(s.Schema().Functions()),
+			Extensions:  len(s.Schema().Extensions()),
+			DataSummary: string(runs[i].data.Summary()),
+			DataChanges: dataChangeOutputs(runs[i].data),
 		}
 
 		for _, t := range s.Schema().Tables() {
@@ -323,6 +368,27 @@ func summarize(
 		}
 
 		out = append(out, v)
+	}
+
+	return out
+}
+
+// dataChangeOutputs は、data を版の結果の形にする。無ければ nil を返す。
+func dataChangeOutputs(data domain.DataChanges) []DataChangeOutput {
+	var out []DataChangeOutput
+
+	for _, c := range data.All() {
+		o := DataChangeOutput{Kind: string(c.Kind())}
+
+		if table, ok := c.Table(); ok {
+			o.Table = table.String()
+		}
+
+		if rows, ok := c.Rows(); ok {
+			o.Rows = rows
+		}
+
+		out = append(out, o)
 	}
 
 	return out
