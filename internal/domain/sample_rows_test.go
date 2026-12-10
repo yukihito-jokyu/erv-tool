@@ -53,6 +53,15 @@ func TestNewSampleRows(t *testing.T) {
 		{name: "同じテーブルを 2 回書く", params: domain.SampleRowsParams{Tables: []domain.SampleTableParams{
 			table("orders", row), table("orders", row),
 		}}, wantErr: domain.ErrSampleTableDuplicate},
+		{name: "スキーマ付きで同じテーブルを 2 回書く", params: domain.SampleRowsParams{Tables: []domain.SampleTableParams{
+			{Namespace: "a", Name: "b", Rows: [][]domain.SampleCellParams{row}},
+			{Namespace: "a", Name: "b", Rows: [][]domain.SampleCellParams{row}},
+		}}, wantErr: domain.ErrSampleTableDuplicate},
+		{name: "スキーマ a のテーブル b と、名前が a.b のテーブル", params: domain.SampleRowsParams{
+			Tables: []domain.SampleTableParams{
+				{Namespace: "a", Name: "b", Rows: [][]domain.SampleCellParams{row}}, table("a.b", row),
+			},
+		}},
 		{name: "テーブルの名前が空", params: domain.SampleRowsParams{Tables: []domain.SampleTableParams{
 			table("", row),
 		}}, wantErr: domain.ErrSampleNameRequired},

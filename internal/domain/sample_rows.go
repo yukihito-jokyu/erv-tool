@@ -107,7 +107,8 @@ func NewSampleRows(p SampleRowsParams) (SampleRows, error) {
 			return SampleRows{}, err
 		}
 
-		if slices.ContainsFunc(tables, func(o SampleTable) bool { return o.QualifiedName() == t.QualifiedName() }) {
+		sameTable := func(o SampleTable) bool { return o.namespace == t.namespace && o.name == t.name }
+		if slices.ContainsFunc(tables, sameTable) {
 			return SampleRows{}, fmt.Errorf("%w: %s", ErrSampleTableDuplicate, t.QualifiedName())
 		}
 
