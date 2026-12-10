@@ -1,0 +1,356 @@
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+// relationFilter は、読むテーブルとビューを選ぶ。システムのスキーマ（pg_catalog・information_schema・pg_toast など、
+// pg_ で始まるもの。利用者は pg_ で始まるスキーマを作れない）と、拡張が入れたものは除く。
+// 外部テーブル（relkind f）と、索引・シーケンス・複合型は読まない。列・制約・索引・トリガーも、この表のものだけを読む。
+const relationFilter = `
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p', 'v', 'm')
+  AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                  WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')`
+
+// userRelations は、relationFilter の表を読む。
+const userRelations = `
+SELECT c.oid, n.nspname, c.relname, c.relkind::text,
+       coalesce(obj_description(c.oid, 'pg_class'), ''),
+       CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) ELSE '' END` + relationFilter
+
+// relationOids は、relationFilter の表の oid を返す副問い合わせ。
+const relationOids = `SELECT c.oid` + relationFilter
+
+// columnsOf は、テーブルの列を読む。消した列（attisdropped）とシステムの列（attnum が 0 以下）は除く。
+// 生成列の式も pg_attrdef に入るが、既定値ではないので既定値にしない。
+const columnsOf = `
+SELECT a.attrelid, a.attnum, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+       CASE WHEN a.attgenerated = '' THEN coalesce(pg_get_expr(ad.adbin, ad.adrelid, true), '') ELSE '' END,
+       coalesce(col_description(a.attrelid, a.attnum), '')
+FROM pg_attribute a
+LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+WHERE a.attrelid IN (` + relationOids + `) AND a.attnum > 0 AND NOT a.attisdropped`
+
+// constraintsOf は、主キー・UNIQUE・外部キー・CHECK を読む。NOT NULL（PostgreSQL 18 から contype n）は列で持つので読まない。
+// パーティションにした表を指す外部キーは、パーティションごとの子の制約を同じ表に同じ名前で作るので、子は除く。
+const constraintsOf = `
+SELECT con.conrelid, con.conname, con.contype::text,
+       ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(num, ord)
+             JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.num ORDER BY k.ord),
+       coalesce(fn.nspname, ''), coalesce(fc.relname, ''),
+       ARRAY(SELECT a.attname::text FROM unnest(con.confkey) WITH ORDINALITY AS k(num, ord)
+             JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.num ORDER BY k.ord),
+       pg_get_constraintdef(con.oid, true)
+FROM pg_constraint con
+LEFT JOIN pg_class fc ON fc.oid = con.confrelid
+LEFT JOIN pg_namespace fn ON fn.oid = fc.relnamespace
+WHERE con.conrelid IN (` + relationOids + `) AND con.contype IN ('p', 'u', 'f', 'c')
+  AND NOT EXISTS (SELECT 1 FROM pg_constraint parent
+                  WHERE parent.oid = con.conparentid AND parent.conrelid = con.conrelid)`
+
+// indexesOf は索引を読む。主キー・UNIQUE・排他制約が作る索引は、制約で表すので除く。
+const indexesOf = `
+SELECT i.indrelid, ic.relname, i.indisunique,
+       ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true) FROM generate_series(1, i.indnkeyatts) AS k ORDER BY k),
+       pg_get_indexdef(i.indexrelid)
+FROM pg_index i
+JOIN pg_class ic ON ic.oid = i.indexrelid
+WHERE i.indrelid IN (` + relationOids + `)
+  AND NOT EXISTS (SELECT 1 FROM pg_constraint con
+                  WHERE con.conindid = i.indexrelid AND con.contype IN ('p', 'u', 'x'))`
+
+// triggersOf はトリガーを読む。外部キーなどのために DB が作るトリガー（tgisinternal）は除く。
+const triggersOf = `
+SELECT t.tgrelid, t.tgname, pg_get_triggerdef(t.oid, true)
+FROM pg_trigger t
+WHERE t.tgrelid IN (` + relationOids + `) AND NOT t.tgisinternal`
+
+// userFunctions は、関数とプロシージャを読む。集約・ウィンドウ関数は pg_get_functiondef が定義を返せないので読まない。
+const userFunctions = `
+SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_functiondef(p.oid)
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE p.prokind IN ('f', 'p')
+  AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                  WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')`
+
+// userExtensions は拡張を読む。どの DB にもある plpgsql は pg_catalog に入るので、システムのスキーマとして除かれる。
+const userExtensions = `
+SELECT e.extname, e.extversion, n.nspname
+FROM pg_extension e
+JOIN pg_namespace n ON n.oid = e.extnamespace
+WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'`
+
+// CatalogReader は、PostgreSQL のカタログから今のスキーマを読む。
+type CatalogReader struct{}
+
+// NewCatalogReader は CatalogReader を作る。
+func NewCatalogReader() *CatalogReader {
+	return &CatalogReader{}
+}
+
+// Read は url の DB につなぎ、カタログからスキーマを読む。
+// 1 つの読み取り専用のトランザクション（REPEATABLE READ）で読むので、読む間に変わっても、ある時点のスキーマになる。
+// search_path を pg_catalog だけにして、型や外部キーの指す先などの名前を、いつもスキーマ付きの同じ形で受け取る。
+func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.Schema, error) {
+	conn, err := connect(ctx, url)
+	if err != nil {
+		return domain.Schema{}, err
+	}
+
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+
+	var params domain.SchemaParams
+
+	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		func(tx pgx.Tx) error {
+			if _, execErr := tx.Exec(ctx, "SET LOCAL search_path = pg_catalog"); execErr != nil {
+				return fmt.Errorf("set search_path: %w", execErr)
+			}
+
+			var readErr error
+
+			params, readErr = readCatalog(ctx, tx)
+
+			return readErr
+		})
+	if err != nil {
+		return domain.Schema{}, fmt.Errorf("postgres: %s: read catalog: %w", url, err)
+	}
+
+	schema, err := domain.NewSchema(params)
+	if err != nil {
+		return domain.Schema{}, fmt.Errorf("postgres: %s: read catalog: %w", url, err)
+	}
+
+	return schema, nil
+}
+
+// readCatalog は、カタログを読んで SchemaParams にする。テーブルを先に読み、ほかはテーブルの oid で振り分ける。
+func readCatalog(ctx context.Context, tx pgx.Tx) (domain.SchemaParams, error) {
+	tables, oids, err := readTables(ctx, tx)
+	if err != nil {
+		return domain.SchemaParams{}, err
+	}
+
+	for _, read := range []func(context.Context, pgx.Tx, map[uint32]*domain.TableParams) error{
+		readColumns, readConstraints, readIndexes, readTriggers,
+	} {
+		if readErr := read(ctx, tx, tables); readErr != nil {
+			return domain.SchemaParams{}, readErr
+		}
+	}
+
+	var p domain.SchemaParams
+	for _, oid := range oids {
+		p.Tables = append(p.Tables, *tables[oid])
+	}
+
+	if p.Functions, err = readFunctions(ctx, tx); err != nil {
+		return domain.SchemaParams{}, err
+	}
+
+	if p.Extensions, err = readExtensions(ctx, tx); err != nil {
+		return domain.SchemaParams{}, err
+	}
+
+	return p, nil
+}
+
+func readTables(ctx context.Context, tx pgx.Tx) (map[uint32]*domain.TableParams, []uint32, error) {
+	tables := map[uint32]*domain.TableParams{}
+
+	var oids []uint32
+
+	var (
+		oid  uint32
+		kind string
+		t    domain.TableParams
+	)
+
+	err := forEach(ctx, tx, userRelations, []any{&oid, &t.Namespace, &t.Name, &kind, &t.Comment, &t.Definition},
+		func() error {
+			t.Kind = tableKind(kind)
+			tables[oid] = &domain.TableParams{
+				Namespace: t.Namespace, Name: t.Name, Kind: t.Kind, Comment: t.Comment, Definition: t.Definition,
+			}
+			oids = append(oids, oid)
+
+			return nil
+		})
+	if err != nil {
+		return nil, nil, fmt.Errorf("tables: %w", err)
+	}
+
+	return tables, oids, nil
+}
+
+func readColumns(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.TableParams) error {
+	var (
+		oid uint32
+		c   domain.ColumnParams
+	)
+
+	err := forEach(ctx, tx, columnsOf,
+		[]any{&oid, &c.Number, &c.Name, &c.Type, &c.NotNull, &c.Default, &c.Comment},
+		func() error {
+			tables[oid].Columns = append(tables[oid].Columns, c)
+
+			return nil
+		})
+	if err != nil {
+		return fmt.Errorf("columns: %w", err)
+	}
+
+	return nil
+}
+
+func readConstraints(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.TableParams) error {
+	var (
+		oid  uint32
+		kind string
+		c    domain.ConstraintParams
+	)
+
+	err := forEach(ctx, tx, constraintsOf,
+		[]any{
+			&oid, &c.Name, &kind, &c.Columns, &c.ReferencedNamespace, &c.ReferencedTable,
+			&c.ReferencedColumns, &c.Definition,
+		},
+		func() error {
+			c.Kind = constraintKind(kind)
+			c.Columns, c.ReferencedColumns = slices.Clone(c.Columns), slices.Clone(c.ReferencedColumns)
+			tables[oid].Constraints = append(tables[oid].Constraints, c)
+
+			return nil
+		})
+	if err != nil {
+		return fmt.Errorf("constraints: %w", err)
+	}
+
+	return nil
+}
+
+func readIndexes(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.TableParams) error {
+	var (
+		oid uint32
+		i   domain.IndexParams
+	)
+
+	err := forEach(ctx, tx, indexesOf, []any{&oid, &i.Name, &i.Unique, &i.Columns, &i.Definition},
+		func() error {
+			i.Columns = slices.Clone(i.Columns)
+			tables[oid].Indexes = append(tables[oid].Indexes, i)
+
+			return nil
+		})
+	if err != nil {
+		return fmt.Errorf("indexes: %w", err)
+	}
+
+	return nil
+}
+
+func readTriggers(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.TableParams) error {
+	var (
+		oid uint32
+		t   domain.TriggerParams
+	)
+
+	err := forEach(ctx, tx, triggersOf, []any{&oid, &t.Name, &t.Definition}, func() error {
+		tables[oid].Triggers = append(tables[oid].Triggers, t)
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("triggers: %w", err)
+	}
+
+	return nil
+}
+
+func readFunctions(ctx context.Context, tx pgx.Tx) ([]domain.FunctionParams, error) {
+	var (
+		functions []domain.FunctionParams
+		f         domain.FunctionParams
+	)
+
+	err := forEach(ctx, tx, userFunctions, []any{&f.Namespace, &f.Name, &f.Arguments, &f.Definition},
+		func() error {
+			functions = append(functions, f)
+
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("functions: %w", err)
+	}
+
+	return functions, nil
+}
+
+func readExtensions(ctx context.Context, tx pgx.Tx) ([]domain.ExtensionParams, error) {
+	var (
+		extensions []domain.ExtensionParams
+		e          domain.ExtensionParams
+	)
+
+	err := forEach(ctx, tx, userExtensions, []any{&e.Name, &e.Version, &e.Namespace}, func() error {
+		extensions = append(extensions, e)
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("extensions: %w", err)
+	}
+
+	return extensions, nil
+}
+
+// forEach は sql を流し、行ごとに scans へ読んでから fn を呼ぶ。
+// 配列の列を読む slice は次の行で使い回されうるので、fn の中で写してから持つ。
+func forEach(ctx context.Context, tx pgx.Tx, sql string, scans []any, fn func() error) error {
+	rows, err := tx.Query(ctx, sql)
+	if err != nil {
+		return fmt.Errorf("query: %w", err)
+	}
+
+	if _, err := pgx.ForEachRow(rows, scans, fn); err != nil {
+		return fmt.Errorf("scan: %w", err)
+	}
+
+	return nil
+}
+
+func tableKind(relkind string) domain.TableKind {
+	switch relkind {
+	case "v":
+		return domain.TableKindView
+	case "m":
+		return domain.TableKindMaterializedView
+	default:
+		return domain.TableKindTable
+	}
+}
+
+func constraintKind(contype string) domain.ConstraintKind {
+	switch contype {
+	case "p":
+		return domain.ConstraintKindPrimaryKey
+	case "u":
+		return domain.ConstraintKindUnique
+	case "f":
+		return domain.ConstraintKindForeignKey
+	default:
+		return domain.ConstraintKindCheck
+	}
+}

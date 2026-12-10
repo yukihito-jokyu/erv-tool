@@ -1,0 +1,606 @@
+//go:build docker
+
+package postgres
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+// examplesDir は、#6 の例のマイグレーションのフォルダ。
+const examplesDir = "../../../examples/postgres/db/migration"
+
+// fixtureSQL は、TestCatalogReaderReadsFixture で流す SQL。#6 の例に無いものを入れる。
+const fixtureSQL = `
+CREATE EXTENSION citext;
+CREATE SCHEMA sales;
+CREATE TABLE sales.regions (code text, country text, name citext, PRIMARY KEY (country, code));
+CREATE TABLE sales.shops (
+    id integer PRIMARY KEY,
+    country text,
+    region_code text,
+    total integer GENERATED ALWAYS AS (id * 2) STORED,
+    FOREIGN KEY (country, region_code) REFERENCES sales.regions (country, code)
+);
+CREATE INDEX ix_shops_lower ON sales.shops (lower(region_code), id);
+CREATE TABLE events (id integer, at date, PRIMARY KEY (id, at)) PARTITION BY RANGE (at);
+CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+CREATE TABLE event_refs (
+    id integer PRIMARY KEY,
+    event_id integer,
+    event_at date,
+    FOREIGN KEY (event_id, event_at) REFERENCES events (id, at)
+);
+CREATE VIEW sales.shop_names AS SELECT id, region_code FROM sales.shops;
+COMMENT ON VIEW sales.shop_names IS '店の名前';
+CREATE MATERIALIZED VIEW shop_counts AS SELECT country, count(*) AS n FROM sales.shops GROUP BY country;
+CREATE INDEX ix_shop_counts ON shop_counts (country);
+CREATE AGGREGATE my_sum(integer) (SFUNC = int4pl, STYPE = integer);
+CREATE FUNCTION add(a integer, b integer) RETURNS integer LANGUAGE sql AS 'SELECT a + b';
+CREATE FUNCTION add(a bigint) RETURNS bigint LANGUAGE sql AS 'SELECT a';
+`
+
+// schemaCounts は、1 つの版のスキーマの数の要約。
+// 制約は NOT NULL を含まず（列で持つ）、索引は主キー・UNIQUE が作るものを含まない（制約で持つ）。
+type schemaCounts struct {
+	tables, columns, constraints, indexes, functions, triggers, extensions int
+}
+
+// snapshots は、版の名前（V1_0_15 など）ごとに読んだスキーマ。
+type snapshots map[string]domain.Schema
+
+// TestCatalogReaderReadsExamples は、使い捨ての PostgreSQL に #6 の例を版の順に流し、版ごとに読んだスキーマを確かめる。
+// 版を流すのは同じ DB に積み重ねるので順に行い、読んだスキーマを確かめるのは並べて行う。
+// 期待は、デザイン（ER 図の差分のみ・全体）に出てくる要素ごとに、examples/postgres の SQL から作る。
+func TestCatalogReaderReadsExamples(t *testing.T) {
+	t.Parallel()
+
+	ss := readExampleSnapshots(t)
+
+	tests := []struct {
+		name  string
+		check func(t *testing.T, ss snapshots)
+	}{
+		{name: "全版 テーブル・列・制約・索引・関数・トリガー・拡張の数", check: checkCounts},
+		{name: "全版 システムのスキーマのものを含めない", check: checkNoSystemSchema},
+		{name: "V1_0_15 テーブルのコメント・列のコメント・既定値・NULL", check: checkComments},
+		{name: "V1_0_15 外部キーと、外部キーの内部のトリガーを含めないこと", check: checkForeignKey},
+		{name: "V1_0_15 トリガー", check: checkTriggers},
+		{name: "V1_0_17 索引の追加", check: checkIndexAdded},
+		{name: "V1_0_18 型の変更で列の番号を保つ", check: checkTypeChangeKeepsNumber},
+		{name: "V1_0_19 列の名前の変更で列の番号を保つ", check: checkRenameKeepsNumber},
+		{name: "V1_0_19 CHECK と列とテーブルの追加", check: checkV19Additions},
+		{name: "V1_0_21 関数の定義と列のコメントの変更", check: checkV21Changes},
+		{name: "V1_0_22 invoices の追加（列 6・主キーのほかの制約 2・索引 1）", check: checkInvoices},
+		{name: "V1_0_22 orders の型の変更・列と索引の追加", check: checkOrdersV22},
+		{name: "V1_0_22・V1_0_23 legacy_bills と tmp_imports の削除", check: checkDrops},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tt.check(t, ss)
+		})
+	}
+}
+
+// TestCatalogReaderReadsFixture は、#6 の例に無いもの（ビュー・マテリアライズドビュー・拡張・別のスキーマ・複数列のキー・
+// パーティション・生成列・式の索引・同じ名前の関数・集約）を読み、拡張が入れた関数や集約を含めないことを確かめる。
+func TestCatalogReaderReadsFixture(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+
+	if _, err := connectT(t, server).PgConn().Exec(t.Context(), fixtureSQL).ReadAll(); err != nil {
+		t.Fatalf("fixture: %v", err)
+	}
+
+	s, err := NewCatalogReader().Read(t.Context(), server)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+
+	tests := []struct {
+		name  string
+		check func(t *testing.T, s domain.Schema)
+	}{
+		{name: "テーブルとビューを名前の順に読む", check: checkFixtureTables},
+		{name: "拡張は citext だけ（plpgsql は pg_catalog にあるので含めない）", check: checkFixtureExtensions},
+		{name: "関数は同じ名前の 2 つだけ（拡張の関数と集約を含めない）", check: checkFixtureFunctions},
+		{name: "拡張の型はスキーマ付きで読む", check: checkFixtureExtensionType},
+		{name: "複数列の主キーと外部キーをキーの順に読む", check: checkFixtureCompositeKeys},
+		{name: "パーティションにした表を指す外部キーは 1 つ", check: checkFixturePartitionForeignKey},
+		{name: "生成列の式は既定値にしない", check: checkFixtureGenerated},
+		{name: "式の索引の列を式で読む", check: checkFixtureExpressionIndex},
+		{name: "ビューを定義とコメント付きで読む", check: checkFixtureView},
+		{name: "マテリアライズドビューを索引付きで読む", check: checkFixtureMaterializedView},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tt.check(t, s)
+		})
+	}
+}
+
+// readExampleSnapshots は、#6 の例を版の順に 1 本ずつ流し、流すたびに読んだスキーマを返す。
+// 流すのは #10 の範囲なので、ここではファイルを丸ごと 1 回の simple protocol で送る（$$ で囲んだ関数の本体もそのまま通る）。
+func readExampleSnapshots(t *testing.T) snapshots {
+	t.Helper()
+
+	server := startServer(t)
+	conn := connectT(t, server)
+
+	files, err := filepath.Glob(filepath.Join(examplesDir, "V*.sql"))
+	if err != nil || len(files) != 11 {
+		t.Fatalf("examples = %v, %v, want 11 files", files, err)
+	}
+
+	slices.Sort(files)
+
+	ss := snapshots{}
+
+	for _, file := range files {
+		sql, readErr := os.ReadFile(file)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+
+		if _, execErr := conn.PgConn().Exec(t.Context(), string(sql)).ReadAll(); execErr != nil {
+			t.Fatalf("%s: %v", file, execErr)
+		}
+
+		s, readErr := NewCatalogReader().Read(t.Context(), server)
+		if readErr != nil {
+			t.Fatalf("Read after %s: %v", file, readErr)
+		}
+
+		version, _, _ := strings.Cut(filepath.Base(file), "__")
+		ss[version] = s
+	}
+
+	return ss
+}
+
+func checkCounts(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	// 数は examples/postgres の SQL から数えたもの。
+	want := map[string]schemaCounts{
+		"V1_0_15": {tables: 9, columns: 43, constraints: 12, indexes: 0, functions: 1, triggers: 3},
+		"V1_0_16": {tables: 9, columns: 43, constraints: 12, indexes: 0, functions: 1, triggers: 3},
+		"V1_0_17": {tables: 9, columns: 43, constraints: 12, indexes: 1, functions: 1, triggers: 3},
+		"V1_0_18": {tables: 9, columns: 43, constraints: 12, indexes: 1, functions: 1, triggers: 3},
+		"V1_0_19": {tables: 10, columns: 51, constraints: 14, indexes: 1, functions: 1, triggers: 3},
+		"V1_0_20": {tables: 10, columns: 51, constraints: 14, indexes: 1, functions: 1, triggers: 3},
+		"V1_0_21": {tables: 10, columns: 52, constraints: 14, indexes: 1, functions: 1, triggers: 3},
+		"V1_0_22": {tables: 10, columns: 56, constraints: 15, indexes: 3, functions: 1, triggers: 3},
+		"V1_0_23": {tables: 9, columns: 53, constraints: 14, indexes: 3, functions: 1, triggers: 3},
+		"V1_0_24": {tables: 9, columns: 53, constraints: 14, indexes: 3, functions: 1, triggers: 3},
+		"V1_0_25": {tables: 9, columns: 53, constraints: 14, indexes: 3, functions: 1, triggers: 3},
+	}
+
+	for _, v := range slices.Sorted(maps.Keys(want)) {
+		got := countSchema(ss[v])
+		t.Logf("%s: テーブル %d・列 %d・制約 %d・索引 %d・関数 %d・トリガー %d・拡張 %d",
+			v, got.tables, got.columns, got.constraints, got.indexes, got.functions, got.triggers, got.extensions)
+
+		if got != want[v] {
+			t.Errorf("%s: counts = %+v, want %+v", v, got, want[v])
+		}
+	}
+}
+
+func checkNoSystemSchema(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	for v, s := range ss {
+		for _, name := range tableNames(s) {
+			if !strings.HasPrefix(name, "public.") {
+				t.Errorf("%s: table %s is not in public", v, name)
+			}
+		}
+
+		if len(s.Extensions()) != 0 {
+			t.Errorf("%s: extensions = %v, want none (plpgsql is in pg_catalog)", v, s.Extensions())
+		}
+	}
+}
+
+func checkComments(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	s := ss["V1_0_15"]
+	if c := table(t, s, "public.customers").Comment(); c != "取引先" {
+		t.Errorf("customers comment = %q", c)
+	}
+
+	if c := column(t, s, "public.orders", "status").Comment(); c != "注文の状態" {
+		t.Errorf("orders.status comment = %q", c)
+	}
+
+	createdAt := column(t, s, "public.customers", "created_at")
+	if createdAt.Default() != "now()" || !createdAt.NotNull() || createdAt.Type() != "timestamp with time zone" {
+		t.Errorf("customers.created_at = %q %v %q", createdAt.Default(), createdAt.NotNull(), createdAt.Type())
+	}
+
+	if c := column(t, s, "public.customers", "email"); c.NotNull() || c.Default() != "" {
+		t.Errorf("customers.email = %v %q, want nullable without default", c.NotNull(), c.Default())
+	}
+}
+
+func checkForeignKey(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	fk := constraint(t, ss["V1_0_15"], "public.products", "fk_products_category_id")
+	if fk.ReferencedTable().String() != "public.categories" ||
+		!slices.Equal(fk.Columns(), []string{"category_id"}) ||
+		!slices.Equal(fk.ReferencedColumns(), []string{"id"}) {
+		t.Errorf("fk = %v -> %s %v", fk.Columns(), fk.ReferencedTable(), fk.ReferencedColumns())
+	}
+
+	if n := len(table(t, ss["V1_0_15"], "public.categories").Triggers()); n != 0 {
+		t.Errorf("categories triggers = %d, want 0", n)
+	}
+}
+
+func checkTriggers(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	for _, name := range []string{"customers", "orders", "products"} {
+		tr := table(t, ss["V1_0_15"], "public."+name).Triggers()
+		if len(tr) != 1 || tr[0].Name() != "trg_"+name+"_set_updated_at" ||
+			!strings.Contains(tr[0].Definition(), "EXECUTE FUNCTION public.set_updated_at()") {
+			t.Errorf("%s triggers = %v", name, tr)
+		}
+	}
+}
+
+func checkIndexAdded(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	ix := table(t, ss["V1_0_17"], "public.order_items").Indexes()
+	if len(ix) != 1 || ix[0].Name() != "ix_order_items_order_id" || ix[0].Unique() ||
+		!slices.Equal(ix[0].Columns(), []string{"order_id"}) {
+		t.Errorf("order_items indexes = %v", ix)
+	}
+}
+
+func checkTypeChangeKeepsNumber(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	before := column(t, ss["V1_0_17"], "public.customers", "name")
+	after := column(t, ss["V1_0_18"], "public.customers", "name")
+
+	if before.Type() != "character varying(100)" || after.Type() != "text" || before.Number() != after.Number() {
+		t.Errorf("customers.name %d %q -> %d %q", before.Number(), before.Type(), after.Number(), after.Type())
+	}
+}
+
+func checkRenameKeepsNumber(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	tel := column(t, ss["V1_0_18"], "public.contacts", "tel")
+	phone := column(t, ss["V1_0_19"], "public.contacts", "phone")
+	t.Logf("contacts.tel (V1_0_18) attnum %d -> contacts.phone (V1_0_19) attnum %d", tel.Number(), phone.Number())
+
+	if tel.Number() != phone.Number() {
+		t.Errorf("contacts.tel number %d -> phone %d, want the same", tel.Number(), phone.Number())
+	}
+
+	if _, ok := findColumn(table(t, ss["V1_0_19"], "public.contacts"), "tel"); ok {
+		t.Error("contacts.tel remains after the rename")
+	}
+}
+
+func checkV19Additions(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	s := ss["V1_0_19"]
+
+	ck := constraint(t, s, "public.contacts", "ck_contacts_phone")
+	if ck.Kind() != domain.ConstraintKindCheck || !slices.Equal(ck.Columns(), []string{"phone"}) ||
+		!strings.HasPrefix(ck.Definition(), "CHECK (phone ~ ") {
+		t.Errorf("ck_contacts_phone = %s %v %q", ck.Kind(), ck.Columns(), ck.Definition())
+	}
+
+	if c := column(t, s, "public.customers", "note"); c.Number() != 8 {
+		t.Errorf("customers.note number = %d, want 8", c.Number())
+	}
+
+	if a := table(t, s, "public.audit_logs"); a.Comment() != "操作の記録" || len(a.Columns()) != 7 {
+		t.Errorf("audit_logs = %q %d columns", a.Comment(), len(a.Columns()))
+	}
+}
+
+func checkV21Changes(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	for _, v := range []string{"V1_0_16", "V1_0_17", "V1_0_18", "V1_0_19", "V1_0_20"} {
+		if functionDef(t, ss[v]) != functionDef(t, ss["V1_0_15"]) {
+			t.Errorf("%s: set_updated_at changed before V1_0_21", v)
+		}
+	}
+
+	def := functionDef(t, ss["V1_0_21"])
+	if def == functionDef(t, ss["V1_0_20"]) || !strings.Contains(def, "IS NOT DISTINCT FROM") {
+		t.Errorf("V1_0_21: set_updated_at = %q", def)
+	}
+
+	want := "注文の状態(draft / placed / cancelled)" //nolint:misspell // examples/postgres の SQL の綴りのまま比べる
+	if c := column(t, ss["V1_0_21"], "public.orders", "status").Comment(); c != want {
+		t.Errorf("orders.status comment = %q, want %q", c, want)
+	}
+}
+
+func checkInvoices(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	inv := table(t, ss["V1_0_22"], "public.invoices")
+
+	columns := make([]string, 0, len(inv.Columns()))
+	for _, c := range inv.Columns() {
+		columns = append(columns, c.Name()+" "+c.Type())
+	}
+
+	want := []string{
+		"id bigint", "invoice_no text", "customer_id bigint", "issued_on date", "total_amount bigint", "status text",
+	}
+	if !slices.Equal(columns, want) || inv.Comment() != "請求書" {
+		t.Errorf("invoices = %q %v, want 請求書 %v", inv.Comment(), columns, want)
+	}
+
+	kinds := make([]string, 0, len(inv.Constraints()))
+	for _, c := range inv.Constraints() {
+		kinds = append(kinds, c.Name()+" "+string(c.Kind()))
+	}
+
+	wantKinds := []string{
+		"fk_invoices_customer_id foreign_key", "pk_invoices primary_key", "uq_invoices_invoice_no unique",
+	}
+	if !slices.Equal(kinds, wantKinds) {
+		t.Errorf("invoices constraints = %v, want %v", kinds, wantKinds)
+	}
+
+	if ix := inv.Indexes(); len(ix) != 1 || ix[0].Name() != "ix_invoices_customer_id" {
+		t.Errorf("invoices indexes = %v", ix)
+	}
+}
+
+func checkOrdersV22(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	s := ss["V1_0_22"]
+	before := column(t, ss["V1_0_21"], "public.orders", "amount")
+	after := column(t, s, "public.orders", "amount")
+	t.Logf("orders.amount attnum %d %s (V1_0_21) -> attnum %d %s (V1_0_22)",
+		before.Number(), before.Type(), after.Number(), after.Type())
+
+	if before.Type() != "integer" || after.Type() != "bigint" || before.Number() != after.Number() {
+		t.Errorf("orders.amount %d %q -> %d %q", before.Number(), before.Type(), after.Number(), after.Type())
+	}
+
+	invoicedAt := column(t, s, "public.orders", "invoiced_at")
+	if invoicedAt.Type() != "timestamp with time zone" || invoicedAt.NotNull() {
+		t.Errorf("orders.invoiced_at = %q %v", invoicedAt.Type(), invoicedAt.NotNull())
+	}
+
+	ix := table(t, s, "public.orders").Indexes()
+	if len(ix) != 1 || ix[0].Name() != "ix_orders_invoiced_at" ||
+		!slices.Equal(ix[0].Columns(), []string{"invoiced_at"}) {
+		t.Errorf("orders indexes = %v", ix)
+	}
+}
+
+func checkDrops(t *testing.T, ss snapshots) {
+	t.Helper()
+
+	tests := []struct {
+		table, before, after string
+	}{
+		{table: "public.legacy_bills", before: "V1_0_21", after: "V1_0_22"},
+		{table: "public.tmp_imports", before: "V1_0_22", after: "V1_0_23"},
+	}
+	for _, tt := range tests {
+		if !slices.Contains(tableNames(ss[tt.before]), tt.table) ||
+			slices.Contains(tableNames(ss[tt.after]), tt.table) {
+			t.Errorf("%s must be dropped at %s", tt.table, tt.after)
+		}
+	}
+}
+
+func checkFixtureTables(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	want := []string{
+		"public.event_refs", "public.events", "public.events_2026", "public.shop_counts",
+		"sales.regions", "sales.shop_names", "sales.shops",
+	}
+	if got := tableNames(s); !slices.Equal(got, want) {
+		t.Errorf("tables = %v, want %v", got, want)
+	}
+}
+
+func checkFixtureExtensions(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	if e := s.Extensions(); len(e) != 1 || e[0].Name() != "citext" || e[0].Namespace() != "public" {
+		t.Errorf("extensions = %v", e)
+	}
+}
+
+func checkFixtureFunctions(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	got := make([]string, 0, len(s.Functions()))
+	for _, f := range s.Functions() {
+		got = append(got, f.Namespace()+"."+f.Name()+"("+f.Arguments()+")")
+	}
+
+	if want := []string{"public.add(a bigint)", "public.add(a integer, b integer)"}; !slices.Equal(got, want) {
+		t.Errorf("functions = %v, want %v", got, want)
+	}
+}
+
+func checkFixtureExtensionType(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	if c := column(t, s, "sales.regions", "name"); c.Type() != "public.citext" {
+		t.Errorf("regions.name type = %q, want public.citext", c.Type())
+	}
+}
+
+func checkFixtureCompositeKeys(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	pk := constraint(t, s, "sales.regions", "regions_pkey")
+	if !slices.Equal(pk.Columns(), []string{"country", "code"}) {
+		t.Errorf("regions_pkey columns = %v", pk.Columns())
+	}
+
+	fk := constraint(t, s, "sales.shops", "shops_country_region_code_fkey")
+	if !slices.Equal(fk.Columns(), []string{"country", "region_code"}) ||
+		fk.ReferencedTable().String() != "sales.regions" ||
+		!slices.Equal(fk.ReferencedColumns(), []string{"country", "code"}) {
+		t.Errorf("shops fk = %v -> %s %v", fk.Columns(), fk.ReferencedTable(), fk.ReferencedColumns())
+	}
+}
+
+func checkFixturePartitionForeignKey(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	var fks []string
+
+	for _, c := range table(t, s, "public.event_refs").Constraints() {
+		if c.Kind() == domain.ConstraintKindForeignKey {
+			fks = append(fks, c.Name()+"->"+c.ReferencedTable().String())
+		}
+	}
+
+	if want := []string{"event_refs_event_id_event_at_fkey->public.events"}; !slices.Equal(fks, want) {
+		t.Errorf("foreign keys = %v, want %v", fks, want)
+	}
+}
+
+func checkFixtureGenerated(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	if c := column(t, s, "sales.shops", "total"); c.Default() != "" {
+		t.Errorf("shops.total default = %q, want empty", c.Default())
+	}
+}
+
+func checkFixtureExpressionIndex(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	ix := table(t, s, "sales.shops").Indexes()
+	if len(ix) != 1 || !slices.Equal(ix[0].Columns(), []string{"lower(region_code)", "id"}) {
+		t.Errorf("shops indexes = %v", ix)
+	}
+}
+
+func checkFixtureView(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	v := table(t, s, "sales.shop_names")
+	if v.Kind() != domain.TableKindView || v.Comment() != "店の名前" ||
+		!strings.Contains(v.Definition(), "FROM sales.shops") || len(v.Columns()) != 2 {
+		t.Errorf("view = %s %q %q %d columns", v.Kind(), v.Comment(), v.Definition(), len(v.Columns()))
+	}
+}
+
+func checkFixtureMaterializedView(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	v := table(t, s, "public.shop_counts")
+	if v.Kind() != domain.TableKindMaterializedView || len(v.Indexes()) != 1 {
+		t.Errorf("materialized view = %s %v", v.Kind(), v.Indexes())
+	}
+}
+
+func countSchema(s domain.Schema) schemaCounts {
+	c := schemaCounts{tables: len(s.Tables()), functions: len(s.Functions()), extensions: len(s.Extensions())}
+
+	for _, t := range s.Tables() {
+		c.columns += len(t.Columns())
+		c.constraints += len(t.Constraints())
+		c.indexes += len(t.Indexes())
+		c.triggers += len(t.Triggers())
+	}
+
+	return c
+}
+
+func tableNames(s domain.Schema) []string {
+	names := make([]string, 0, len(s.Tables()))
+	for _, t := range s.Tables() {
+		names = append(names, t.Name().String())
+	}
+
+	return names
+}
+
+func table(t *testing.T, s domain.Schema, name string) domain.Table {
+	t.Helper()
+
+	for _, tb := range s.Tables() {
+		if tb.Name().String() == name {
+			return tb
+		}
+	}
+
+	t.Fatalf("table %s is not found in %v", name, tableNames(s))
+
+	return domain.Table{}
+}
+
+func findColumn(tb domain.Table, name string) (domain.Column, bool) {
+	for _, c := range tb.Columns() {
+		if c.Name() == name {
+			return c, true
+		}
+	}
+
+	return domain.Column{}, false
+}
+
+func column(t *testing.T, s domain.Schema, tableName, name string) domain.Column {
+	t.Helper()
+
+	c, ok := findColumn(table(t, s, tableName), name)
+	if !ok {
+		t.Fatalf("column %s.%s is not found", tableName, name)
+	}
+
+	return c
+}
+
+func constraint(t *testing.T, s domain.Schema, tableName, name string) domain.Constraint {
+	t.Helper()
+
+	for _, c := range table(t, s, tableName).Constraints() {
+		if c.Name() == name {
+			return c
+		}
+	}
+
+	t.Fatalf("constraint %s on %s is not found", name, tableName)
+
+	return domain.Constraint{}
+}
+
+func functionDef(t *testing.T, s domain.Schema) string {
+	t.Helper()
+
+	f := s.Functions()
+	if len(f) != 1 || f[0].Name() != "set_updated_at" {
+		t.Fatalf("functions = %v, want set_updated_at only", f)
+	}
+
+	return f[0].Definition()
+}
