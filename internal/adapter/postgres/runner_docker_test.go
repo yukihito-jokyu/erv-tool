@@ -220,6 +220,12 @@ func TestMigrationRunnerTransaction(t *testing.T) {
 			wantTables: []string{"public.t", "public.u"},
 		},
 		{
+			name: "COMMIT を中に持つ手続きを CALL する版は、取り消してから囲まずに流し直す",
+			sql: "CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ BEGIN CREATE TABLE x (id int); COMMIT; END $$;\n" +
+				"CALL p();\n",
+			wantTables: []string{"public.x"},
+		},
+		{
 			name:        "途中で失敗した版は、前の文も取り消され、何も残らない",
 			sql:         "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n\nSELECT * FROM nope;\n",
 			wantErrText: `statement 3 of 3: line 4: ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,

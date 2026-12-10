@@ -24,6 +24,8 @@ var retryOutsideTransaction = []string{
 	sqlStateActiveTransaction,
 	// unsafe_new_enum_value_usage。前の版で作った enum に ADD VALUE し、同じトランザクションで新しい値を使った。
 	"55P04",
+	// invalid_transaction_termination。COMMIT か ROLLBACK を中に持つ手続きを、トランザクションの中で CALL した。
+	"2D000",
 }
 
 // txStatusIdle は、接続がトランザクションの外にいることを表す、ReadyForQuery の状態。
