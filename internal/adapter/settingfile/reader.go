@@ -553,12 +553,11 @@ func (w *walker) walkSQLFlow(i int, item *yaml.Node) {
 		return true
 	})
 
-	// マージキー（<<）の誤りの項目では、書いていない項目はマージキーで書いたつもりのものなので、その誤りを重ねない。
-	if hasMergeKey(item) {
-		for _, key := range sqlFlowKeys {
-			if !written[key] {
-				w.typeErrored[domain.FieldSQLFlow(i, key)] = true
-			}
+	// マージキー（<<）で書いたつもりの項目は、本体に書いていなくても、欠けた項目の誤りを重ねない。
+	merged := mergedKeys(item)
+	for _, key := range sqlFlowKeys {
+		if !written[key] && merged[key] {
+			w.typeErrored[domain.FieldSQLFlow(i, key)] = true
 		}
 	}
 
@@ -725,14 +724,53 @@ func isString(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!str"
 }
 
-func hasMergeKey(m *yaml.Node) bool {
-	for i := 0; i < len(m.Content); i += 2 {
-		if m.Content[i].ShortTag() == "!!merge" {
-			return true
+// mergedKeys は、マップ m のマージキー（<<）が持ち込むキーを返す。
+// マージキーの値は、マップ・マップの別名・それらの列のどれでもよく、持ち込むマップの中のマージキーもたどる。
+// 同じノードは1度だけたどり、別名がつくる輪や、同じ別名を何度も並べたものでも止まるようにする。
+func mergedKeys(m *yaml.Node) map[string]bool {
+	mk := mergeKeys{keys: map[string]bool{}, visited: map[*yaml.Node]bool{m: true}}
+	mk.addMapping(m, false)
+
+	return mk.keys
+}
+
+type mergeKeys struct {
+	keys    map[string]bool
+	visited map[*yaml.Node]bool
+}
+
+// addMapping は、マップ n のマージキーが持ち込むキーを足す。own なら n 自身のキーも足す。
+func (mk *mergeKeys) addMapping(n *yaml.Node, own bool) {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i]; k.ShortTag() == "!!merge" {
+			mk.addMerged(n.Content[i+1])
+		} else if own && isString(k) {
+			mk.keys[k.Value] = true
+		}
+	}
+}
+
+// addMerged は、マージキーの値 n が持ち込むキーを足す。
+func (mk *mergeKeys) addMerged(n *yaml.Node) {
+	if n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+
+	if n == nil || mk.visited[n] {
+		return
+	}
+
+	mk.visited[n] = true
+
+	if n.Kind == yaml.SequenceNode {
+		for _, item := range n.Content {
+			mk.addMerged(item)
 		}
 	}
 
-	return false
+	if n.Kind == yaml.MappingNode {
+		mk.addMapping(n, true)
+	}
 }
 
 func isNull(n *yaml.Node) bool {

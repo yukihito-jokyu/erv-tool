@@ -234,6 +234,26 @@ func TestReaderReadSQLFlowsInvalid(t *testing.T) {
 			wantErrs: []error{ErrMergeKey, domain.ErrMigrationVersionInvalid},
 		},
 		{
+			name: "マージキーにも本体にも無い params の数の誤りは出す",
+			yaml: head + "  - <<: {name: q}\n    version: \"1\"\n    sql: SELECT $1\n",
+			wantLines: []string{
+				"erv.yaml:10:5: sqlFlows[0]: merge keys are not allowed",
+				"erv.yaml:10:5: sqlFlows[0].params: " + wantParamCount + " (sql uses 1, params has 0)",
+			},
+			wantErrs: []error{ErrMergeKey, domain.ErrSQLFlowParamCount},
+		},
+		{
+			name: "別名と列のマージキーでも、隠すのはマージキーが持つ項目だけ",
+			yaml: head + "  - <<: &m {name: q, params: [1]}\n    version: \"1\"\n    sql: SELECT $1\n" +
+				"  - <<: [*m]\n    sql: SELECT 1\n",
+			wantLines: []string{
+				"erv.yaml:10:5: sqlFlows[0]: merge keys are not allowed",
+				"erv.yaml:13:5: sqlFlows[1]: merge keys are not allowed",
+				"erv.yaml:13:5: sqlFlows[1].version: is required",
+			},
+			wantErrs: []error{ErrMergeKey, domain.ErrSettingValueRequired},
+		},
+		{
 			name:      "別名",
 			yaml:      head + "  - &f {name: q, version: \"1\", sql: SELECT 1}\n  - *f\n",
 			wantLines: []string{"erv.yaml:11:5: sqlFlows[1]: aliases are not allowed"},
