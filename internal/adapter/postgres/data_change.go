@@ -14,8 +14,11 @@ import (
 )
 
 // resolveTableSQL は、文に書いたテーブルの名前を、文を流したのと同じ接続の search_path で、スキーマと名前に直す。
-// to_regclass は、テーブルが無ければ誤りにせず NULL を返す。
-const resolveTableSQL = `SELECT n.nspname, c.relname
+// to_regclass は、テーブルが無ければ誤りにせず NULL を返す。一時表のスキーマ（pg_temp_<番号>）は、番号が接続ごとに
+// 変わるので、どの接続でも同じ pg_temp と書く。
+const resolveTableSQL = `SELECT
+  CASE WHEN n.oid = pg_catalog.pg_my_temp_schema() THEN 'pg_temp' ELSE n.nspname END,
+  c.relname
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.oid = pg_catalog.to_regclass($1)`
 
