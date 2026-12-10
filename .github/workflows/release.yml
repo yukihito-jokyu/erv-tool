@@ -73,8 +73,10 @@ jobs:
           gh release create "$REF_NAME" dist/erv_* dist/SHA256SUMS \
             --repo "$REPOSITORY" --verify-tag --generate-notes --notes "$NOTES"
   publish-image:
+    # Release が既にあって publish が落ちたときに、置いたイメージを上書きしないよう、publish の後に動かす
     needs:
       - build
+      - publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
