@@ -83,7 +83,6 @@ func SplitMySQLDelimiters(sql string) []MySQLStatement {
 	return out
 }
 
-// isDelimiterCommand は、rest が DELIMITER の命令（大文字と小文字を区別しない DELIMITER と、空白）で始まるかを返す。
 func isDelimiterCommand(rest string) bool {
 	const command = "DELIMITER"
 

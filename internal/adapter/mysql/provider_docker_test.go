@@ -14,10 +14,8 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
-// workName は、erv が作る作業用の DB の名前の形。
 var workName = regexp.MustCompile(`^` + NamePrefix + `[a-z2-7]{26}$`)
 
-// TestWorkDatabaseProvider は、作業用の DB を作って使え、Release で消え、2 度目の Release は何もしないことを確かめる。
 func TestWorkDatabaseProvider(t *testing.T) {
 	t.Parallel()
 
@@ -47,7 +45,6 @@ func TestWorkDatabaseProvider(t *testing.T) {
 	}
 }
 
-// TestWorkDatabaseProviderFails は、MySQL でない DB の種類と、つなげない接続先を誤りにし、誤りにパスワードを出さないことを確かめる。
 func TestWorkDatabaseProviderFails(t *testing.T) {
 	t.Parallel()
 

@@ -272,7 +272,6 @@ func validateDatabaseVersion(version, url string) error {
 	}
 }
 
-// defaultVersion は、DB の種類ごとの既定の版を返す。
 func defaultVersion(dialect Dialect) string {
 	switch dialect {
 	case DialectPostgres:

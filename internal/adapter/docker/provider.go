@@ -52,23 +52,17 @@ var (
 
 var _ usecase.DatabaseProvider = (*Provider)(nil)
 
-// engine は、DB の種類ごとの、公式イメージの立て方。
 type engine struct {
-	image string
-	// port は、コンテナの中で DB が接続を受けるポート。
-	port string
-	// adminEnv は、管理者のパスワードをイメージに渡す環境変数。
+	image    string
+	port     string
 	adminEnv string
 	// ready は、コンテナの中で、TCP 越しに DB が接続を受けるかを確かめる命令。
 	// どちらのイメージも、初期化の途中の一時のサーバーは TCP を受けないので、早まって使い始めない。
 	ready []string
-	// url は、管理者のパスワードと、ホストに出したポートから、接続先を作る。
-	url func(password, hostPort string) string
-	// args は、イメージの後ろに付けて、DB のサーバーに渡す引数。
-	args []string
+	url   func(password, hostPort string) string
+	args  []string
 }
 
-// engines は、Docker で立てられる DB の種類。
 var engines = map[domain.Dialect]engine{
 	domain.DialectPostgres: {
 		image:    "postgres",
@@ -236,7 +230,6 @@ func (p *Provider) pullIfMissing(ctx context.Context, image string) error {
 	return nil
 }
 
-// waitReady は、コンテナの中で TCP 越しに ready の命令が通るまで待つ。
 // 初期化の途中の一時のサーバーは TCP を受けないので、早まって使い始めない。
 func (p *Provider) waitReady(ctx context.Context, name string, ready []string) error {
 	ctx, cancel := context.WithTimeout(ctx, readyTimeout)

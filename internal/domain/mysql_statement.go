@@ -49,13 +49,10 @@ func MySQLColumnRenames(statements []string) []ColumnRename {
 	return c.renames()
 }
 
-// renameChain は、版の中の列の名前の変更を、順に重ねたもの。
 type renameChain struct {
-	// items は、名前を変えた列の、版の前の名前と今の名前。最初に名前を変えた順に並ぶ。
 	items []ColumnRename
 }
 
-// alterTable は、文 stmt（sql の字句）が ALTER TABLE なら、その中の列の名前の変更を重ねる。
 func (c *renameChain) alterTable(sql string, stmt []sqlToken) {
 	if !wordAt(stmt, 0, "ALTER") {
 		return
@@ -75,7 +72,6 @@ func (c *renameChain) alterTable(sql string, stmt []sqlToken) {
 		return
 	}
 
-	// DB 名で修飾した名前（db.t）は、テーブルの名前だけにする。
 	for next < len(stmt) && stmt[next].kind == sqlTokenDot {
 		if table, next, ok = mysqlName(sql, stmt, next+1); !ok {
 			return
@@ -89,9 +85,7 @@ func (c *renameChain) alterTable(sql string, stmt []sqlToken) {
 	}
 }
 
-// renamedColumn は、ALTER TABLE の変更 1 つ spec が列の名前の変更なら、前と後の名前を返す。
 func renamedColumn(sql string, spec []sqlToken) (string, string, bool) {
-	// renameColumnWords は、名前の前の RENAME COLUMN の語の数。
 	const renameColumnWords = 2
 
 	switch {
@@ -125,7 +119,6 @@ func renamedColumn(sql string, spec []sqlToken) (string, string, bool) {
 	}
 }
 
-// rename は、テーブル table の列 from を to に変えたことを重ねる。
 func (c *renameChain) rename(table, from, to string) {
 	for i, r := range c.items {
 		if r.table == table && strings.EqualFold(r.to, from) {
@@ -138,7 +131,6 @@ func (c *renameChain) rename(table, from, to string) {
 	c.items = append(c.items, ColumnRename{table: table, from: from, to: to})
 }
 
-// renames は、前と後の名前が違うものを返す。
 func (c *renameChain) renames() []ColumnRename {
 	var out []ColumnRename
 
@@ -151,7 +143,6 @@ func (c *renameChain) renames() []ColumnRename {
 	return out
 }
 
-// mysqlName は、toks[i] が名前（引用符の無い名前か、` で囲んだ名前）なら、引用符を外した名前と次の位置を返す。
 func mysqlName(sql string, toks []sqlToken, i int) (string, int, bool) {
 	if i >= len(toks) || (toks[i].kind != sqlTokenWord && toks[i].kind != sqlTokenQuoted) {
 		return "", i, false
@@ -160,12 +151,10 @@ func mysqlName(sql string, toks []sqlToken, i int) (string, int, bool) {
 	return identifierValue(toks[i], sql[toks[i].start:toks[i].end]), i + 1, true
 }
 
-// wordAt は、toks[i] が引用符の無い名前・キーワード word（大文字）かを返す。
 func wordAt(toks []sqlToken, i int, word string) bool {
 	return i < len(toks) && toks[i].kind == sqlTokenWord && toks[i].word == word
 }
 
-// splitTokens は、toks を、括弧の外の sep の字句で分ける。sep は含めず、空のものは返さない。
 func splitTokens(toks []sqlToken, sep sqlTokenKind) [][]sqlToken {
 	var (
 		out   [][]sqlToken

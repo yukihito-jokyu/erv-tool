@@ -8,13 +8,11 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
-// mysqlVersion は、MySQL の 1 つの版を流した後のスキーマと、その版の SQL。
 type mysqlVersion struct {
 	schema domain.SchemaParams
 	sql    string
 }
 
-// TestSnapshotsDiffsMySQL は、MySQL で、列を名前と版の SQL に書いた名前の変更で追うことを確かめる。
 // 列の番号は MySQL の ORDINAL_POSITION（列の位置）で、列を消したり AFTER で足したりすると変わる。
 func TestSnapshotsDiffsMySQL(t *testing.T) {
 	t.Parallel()
@@ -116,7 +114,6 @@ func TestSnapshotsDiffsMySQL(t *testing.T) {
 	}
 }
 
-// mysqlSnapshots は、版 1.0.1・1.0.2… のスナップショットに、版の SQL から読んだ列の名前の変更を添えて並べる。
 func mysqlSnapshots(t *testing.T, versions []mysqlVersion) domain.Snapshots {
 	t.Helper()
 
@@ -148,7 +145,6 @@ func mysqlSchema(tables ...domain.TableParams) domain.SchemaParams {
 	return domain.SchemaParams{Tables: tables}
 }
 
-// mysqlTable は、スキーマの無い（MySQL の）テーブルに、int の列 columns を、位置の番号を振って持たせる。
 func mysqlTable(name string, columns ...string) domain.TableParams {
 	t := domain.TableParams{Name: name, Kind: domain.TableKindTable}
 	for i, c := range columns {
@@ -168,7 +164,6 @@ func withType(t domain.TableParams, column, typ string) domain.TableParams {
 	return t
 }
 
-// mysqlKeyed は、p（ref）と t（id, a）に、t.a の CHECK・索引と、p.ref を指す外部キーを、MySQL の書き方で持たせる。
 func mysqlKeyed(ref, a string) domain.SchemaParams {
 	p := mysqlTable("p", ref)
 	p.Constraints = []domain.ConstraintParams{{

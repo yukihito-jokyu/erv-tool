@@ -306,7 +306,6 @@ func (n TableName) String() string {
 	return qualify(n.namespace, n.name)
 }
 
-// qualify は「<スキーマ>.<名前>」を返す。スキーマが空なら名前だけを返す。
 func qualify(namespace, name string) string {
 	if namespace == "" {
 		return name
@@ -538,7 +537,6 @@ func (t Table) column(name string) (Column, bool) {
 	return t.columns[i], true
 }
 
-// newTableName は、名前を確かめて TableName を作る。スキーマは空でもよい（MySQL）。
 func newTableName(namespace, name string) (TableName, error) {
 	if err := validateNamespace(namespace); err != nil {
 		return TableName{}, fmt.Errorf("namespace %q: %w", namespace, err)

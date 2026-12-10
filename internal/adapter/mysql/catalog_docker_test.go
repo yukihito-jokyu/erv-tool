@@ -11,7 +11,6 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
-// catalogSQL は、CatalogReader が読むものを 1 つずつ持つスキーマ。
 var catalogSQL = []string{
 	"CREATE TABLE p (id bigint PRIMARY KEY AUTO_INCREMENT, code varchar(20) NOT NULL, UNIQUE KEY uq_code (code))" +
 		" COMMENT = '親'",
@@ -28,8 +27,6 @@ var catalogSQL = []string{
 	"CREATE PROCEDURE pr(IN a int, OUT b int) BEGIN SET b = a; END",
 }
 
-// TestCatalogReader は、information_schema から読んだものを、SHOW CREATE TABLE に近い形の定義にすることを確かめる。
-// テーブルとビューのスキーマは空で、ビューの定義に作業用の DB の名前を残さない。
 func TestCatalogReader(t *testing.T) {
 	t.Parallel()
 
@@ -78,7 +75,6 @@ func TestCatalogReader(t *testing.T) {
 	}
 }
 
-// describeTable は、テーブルと、その列・制約・索引・トリガーを行にする。
 func describeTable(t domain.Table) []string {
 	out := []string{fmt.Sprintf("table %s %s %s", t.Name(), t.Kind(), t.Comment()+t.Definition())}
 
@@ -114,7 +110,6 @@ func describeTable(t domain.Table) []string {
 	return out
 }
 
-// describe は、スキーマを、テーブルごとの行にする。
 func describe(s domain.Schema) []string {
 	var out []string
 

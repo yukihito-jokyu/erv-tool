@@ -83,8 +83,6 @@ func TestProviderStartsAndRemovesPostgres(t *testing.T) {
 	}
 }
 
-// TestProviderStartsAndRemovesMySQL は、MySQL のコンテナを立て、ホストから転送したポートで SQL が通り、後片付けで消えることを
-// 確かめる。
 func TestProviderStartsAndRemovesMySQL(t *testing.T) {
 	t.Parallel()
 

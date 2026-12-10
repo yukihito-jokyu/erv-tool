@@ -20,10 +20,8 @@ import (
 
 const (
 	// NamePrefix は、erv が作る作業用の DB の名前の頭。後ろに randomName の 26 文字が続く。
-	NamePrefix = "erv_"
-	// signalGrace は、合図（ctx の取り消し）を受けた後、作業用の DB を作り終えるのと、作りかけを消すのを待つ時間の上限。
+	NamePrefix  = "erv_"
 	signalGrace = 30 * time.Second
-	// defaultPort は、接続先にポートが無いときのポート。
 	defaultPort = "3306"
 )
 
@@ -122,12 +120,10 @@ func dropStatement(name string) string {
 	return "DROP DATABASE IF EXISTS " + quoteIdentifier(name)
 }
 
-// quoteIdentifier は、名前を ` で囲む。中の ` は 2 つ重ねる。
 func quoteIdentifier(name string) string {
 	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 }
 
-// open は、url の DB への接続のプールを作る。つなぐのは使うとき。
 func open(u domain.DatabaseURL) (*sql.DB, error) {
 	cfg, err := config(u)
 	if err != nil {
@@ -142,7 +138,6 @@ func open(u domain.DatabaseURL) (*sql.DB, error) {
 	return sql.OpenDB(connector), nil
 }
 
-// config は、接続先を、ドライバーの設定にする。問い合わせの部分（tls など）はドライバーの DSN の引数として読む。
 // 1 つの問い合わせに複数の文を書けるようにする（ファイル全体を 1 つの問い合わせとして流す形式のため）。
 // ドライバーの誤りは問い合わせの値を含みうるので、包まずに接続先（パスワードを除いたもの）だけを出す。
 func config(u domain.DatabaseURL) (*driver.Config, error) {
@@ -171,7 +166,6 @@ func config(u domain.DatabaseURL) (*driver.Config, error) {
 	return cfg, nil
 }
 
-// afterSignal は、ctx が切れても切れず、ctx が切れてから grace たつと切れる ctx を返す。
 func afterSignal(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
 	inner, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, func() {
@@ -191,7 +185,6 @@ func afterSignal(ctx context.Context, grace time.Duration) (context.Context, con
 	}
 }
 
-// randomName は、作業用の DB の名前に使う、推測できない小文字の英数字（26 文字）を返す。
 func randomName() string {
 	return strings.ToLower(rand.Text())
 }

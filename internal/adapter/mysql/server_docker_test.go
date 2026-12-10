@@ -41,7 +41,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// startServer は、名前 name の MySQL のコンテナを立て、TCP で SQL が通るまで待って接続先を返す。
 func startServer(name string) (domain.DatabaseURL, error) {
 	password := strings.ToLower(rand.Text())
 
@@ -89,7 +88,6 @@ func startServer(name string) (domain.DatabaseURL, error) {
 	}
 }
 
-// workDatabase は、server に作業用の DB を作り、テストの終わりに消す。
 func workDatabase(t *testing.T) domain.DatabaseURL {
 	t.Helper()
 
@@ -108,7 +106,6 @@ func workDatabase(t *testing.T) domain.DatabaseURL {
 	return db.URL
 }
 
-// execAll は、url の DB に statements を順に流す。
 func execAll(t *testing.T, url domain.DatabaseURL, statements ...string) {
 	t.Helper()
 
@@ -126,7 +123,6 @@ func execAll(t *testing.T, url domain.DatabaseURL, statements ...string) {
 	}
 }
 
-// databases は、server の DB の名前を返す。
 func databases(t *testing.T) []string {
 	t.Helper()
 

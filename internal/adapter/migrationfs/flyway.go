@@ -110,7 +110,6 @@ func flywayStatements(sql string, dialect domain.Dialect) (fileVersion, error) {
 	return v, nil
 }
 
-// mysqlStatements は、sql を DELIMITER の命令で問い合わせに分ける。DELIMITER が無ければ、ファイルの全体を 1 つの問い合わせにする。
 // MySQL は DDL の前後で暗黙に確定するので、トランザクションで囲まない。
 func mysqlStatements(sql string) fileVersion {
 	var v fileVersion

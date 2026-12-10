@@ -10,8 +10,6 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
-// fakeSchemas は、読むたびに、schemas の次のテーブルの列を返す SchemaReader の手書きのフェイク。
-// テーブルは、スキーマの無い（MySQL の）テーブル t 1 つで、列の番号は位置。
 type fakeSchemas struct {
 	schemas [][]string
 	reads   int
@@ -28,8 +26,6 @@ func (f *fakeSchemas) Read(context.Context, domain.DatabaseURL) (domain.Schema, 
 	return domain.NewSchema(domain.SchemaParams{Tables: []domain.TableParams{t}})
 }
 
-// TestBuildUsecaseBuildDialects は、DB の種類ごとの実装で流して読み、MySQL では版の SQL に書いた列の名前の変更で列を追い、
-// PostgreSQL では列の番号で追うことを確かめる。
 func TestBuildUsecaseBuildDialects(t *testing.T) {
 	t.Parallel()
 
@@ -73,7 +69,6 @@ func TestBuildUsecaseBuildDialects(t *testing.T) {
 
 			db := newFakeDB()
 			schemas := &fakeSchemas{schemas: [][]string{{"id", "a"}, {"id", "b"}}}
-			// 使わない DB の種類には、誤りを返す実装を置き、選んだ種類の実装だけを使うことを確かめる。
 			unused := usecase.DialectDatabases{
 				Server: &fakeProvider{provideErr: errProvide}, Runner: &fakeDB{connectErr: errConnect}, Schemas: db,
 			}
@@ -108,7 +103,6 @@ func TestBuildUsecaseBuildDialects(t *testing.T) {
 	}
 }
 
-// TestBuildUsecaseBuildUnsupportedDialect は、DB の種類の実装が無ければ、DB を用意せずに誤りを返すことを確かめる。
 func TestBuildUsecaseBuildUnsupportedDialect(t *testing.T) {
 	t.Parallel()
 
@@ -139,7 +133,6 @@ func TestBuildUsecaseBuildUnsupportedDialect(t *testing.T) {
 	assertCount(t, "docker provided", len(docker.gotCalls), 0)
 }
 
-// dialects は、PostgreSQL と MySQL の両方に、同じ server と db を置く。
 func dialects(server usecase.DatabaseProvider, db *fakeDB) map[domain.Dialect]usecase.DialectDatabases {
 	d := usecase.DialectDatabases{Server: server, Runner: db, Schemas: db}
 

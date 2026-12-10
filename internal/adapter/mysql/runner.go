@@ -69,7 +69,6 @@ func (s *migrationSession) exec(ctx context.Context, query string, _ int) error 
 	return nil
 }
 
-// dataChanges は、文が変えた行を返す。MySQL では、まだ集めないので、いつも無い（#12 は PostgreSQL だけ）。
 func (*migrationSession) dataChanges() []domain.DataChange {
 	return nil
 }

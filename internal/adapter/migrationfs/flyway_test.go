@@ -511,7 +511,6 @@ func TestFlywayReaderReadMissingDir(t *testing.T) {
 	}
 }
 
-// TestFlywayReaderReadMySQLDelimiter は、流す先が MySQL なら、Flyway と同じく DELIMITER の命令で問い合わせに分けることを確かめる。
 func TestFlywayReaderReadMySQLDelimiter(t *testing.T) {
 	t.Parallel()
 

@@ -139,11 +139,9 @@ func (d SchemaDiff) Changes() []Change {
 	return slices.Clone(d.changes)
 }
 
-// columnTracking は、前後の版のテーブルの列を合わせるやり方。
 type columnTracking int
 
 const (
-	// trackByName は、列を名前で合わせる。名前を変えた列は、削除と追加になる。
 	trackByName columnTracking = iota
 	// trackByNumber は、列を内部の番号（PostgreSQL の attnum）で合わせる。
 	trackByNumber
@@ -152,7 +150,6 @@ const (
 	trackByStatedRenames
 )
 
-// diffRules は、前後の版のスキーマを比べるやり方。
 type diffRules struct {
 	tracking columnTracking
 	// lex は、制約・索引の定義を字句に分ける。DB の種類ごとに、文字列や名前の引用符の読み方が違う。
@@ -191,7 +188,6 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 	return diffs
 }
 
-// diffSchemas は、before から snap のスキーマへの変更を返す。
 func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 	var changes []Change
 
@@ -249,7 +245,6 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 // columnRenames は、テーブルごとの、列の前の名前から後の名前への対応。
 type columnRenames map[TableName]map[string]string
 
-// renamesOf は、前と後の両方にあるテーブルの、名前を変えた列を、列を内部の番号で合わせて返す。
 // ビューは列を名前で追うので含めない。
 func renamesOf(before map[TableName]Table, after []Table) columnRenames {
 	renames := columnRenames{}
@@ -325,7 +320,6 @@ func statedRenames(before, after map[TableName]Table, stated []ColumnRename) col
 	return renames
 }
 
-// columnFolded は、columns のうち、大文字と小文字を区別せずに name と同じ名前の列の名前を返す。
 func columnFolded(columns []Column, name string) (string, bool) {
 	i := slices.IndexFunc(columns, func(c Column) bool { return strings.EqualFold(c.name, name) })
 	if i < 0 {
@@ -508,7 +502,6 @@ func identifierValue(t sqlToken, text string) string {
 		return text
 	}
 
-	// MySQL の名前は ` で囲む。
 	quote := text[:1]
 
 	return strings.ReplaceAll(text[1:len(text)-1], quote+quote, quote)
@@ -521,8 +514,7 @@ func qualifiedAt(toks []sqlToken, i int) bool {
 
 // tracker は、前後の版で同じものを key で合わせ、変更にするやり方。
 type tracker[T any, K comparable] struct {
-	key func(T) K
-	// beforeKey は、前の版のものの key。nil なら key を使う。
+	key       func(T) K
 	beforeKey func(T) K
 	dropped   func(T) Change
 	added     func(T) Change

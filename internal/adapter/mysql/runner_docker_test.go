@@ -10,7 +10,6 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
-// TestMigrationRunner は、ファイル全体を 1 つの問い合わせとして流したときの、MySQL の振る舞いを確かめる。
 // wantTables は、流した後にある表。DDL は取り消せないので、誤りの前の文で作った表は残る。
 func TestMigrationRunner(t *testing.T) {
 	t.Parallel()
@@ -69,7 +68,6 @@ func TestMigrationRunner(t *testing.T) {
 	}
 }
 
-// runVersion は、1 つの版を、usecase と同じく 1 本の接続で、Transaction の中で流す。
 func runVersion(t *testing.T, url domain.DatabaseURL, sql string) error {
 	t.Helper()
 
@@ -86,7 +84,6 @@ func runVersion(t *testing.T, url domain.DatabaseURL, sql string) error {
 	return err
 }
 
-// tableNames は、url の DB のテーブルの名前を返す。
 func tableNames(t *testing.T, url domain.DatabaseURL) []string {
 	t.Helper()
 

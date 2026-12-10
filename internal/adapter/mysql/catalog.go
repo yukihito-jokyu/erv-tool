@@ -71,7 +71,6 @@ var ErrNoDefinition = errors.New("mysql: cannot read the definition (the user ma
 // definer は、SHOW CREATE の DEFINER 句。つないだ利用者で変わるので、定義から除く。
 var definer = regexp.MustCompile("DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*` ")
 
-// numericTypes は、既定値を引用符で囲まずに書く型（information_schema.COLUMNS の DATA_TYPE）。
 var numericTypes = []string{
 	"tinyint", "smallint", "mediumint", "int", "bigint", "decimal", "float", "double", "bit",
 }
@@ -118,7 +117,6 @@ func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.
 	return schema, nil
 }
 
-// catalog は、1 つの DB の information_schema を読む途中のもの。テーブルは名前で引く。
 type catalog struct {
 	conn     *sql.Conn
 	database string
@@ -234,7 +232,6 @@ func columnDefault(value, dataType, extra string) string {
 	}
 }
 
-// indexKey は、索引のキー 1 つ。
 type indexKey struct {
 	column     string
 	prefix     sql.NullInt64
@@ -242,7 +239,6 @@ type indexKey struct {
 	expression string
 }
 
-// String は、キーを索引の定義の形（`列`(長さ) DESC や (式)）にする。
 func (k indexKey) String() string {
 	// 式は、SHOW CREATE TABLE と同じく括弧で囲む。information_schema は、式によって括弧を付けたり付けなかったりする。
 	s := "(" + k.expression + ")"
@@ -306,7 +302,6 @@ func (c *catalog) readIndexes(ctx context.Context) error {
 	return nil
 }
 
-// addIndex は、索引 1 つを、制約か索引として t に入れる。
 func addIndex(t *domain.TableParams, name, kind string, unique bool, keys []indexKey) {
 	columns := make([]string, 0, len(keys))
 	parts := make([]string, 0, len(keys))
@@ -357,7 +352,6 @@ func addIndex(t *domain.TableParams, name, kind string, unique bool, keys []inde
 	}
 }
 
-// readForeignKeys は外部キーを読む。ON DELETE・ON UPDATE は、既定の NO ACTION でなければ定義に書く。
 func (c *catalog) readForeignKeys(ctx context.Context) error {
 	var (
 		keys                                               []*domain.ConstraintParams
@@ -552,7 +546,6 @@ func (c *catalog) showCreate(ctx context.Context, kind, name string) (string, er
 	return definer.ReplaceAllString(values[i].String, ""), nil
 }
 
-// each は query を流し、行ごとに scans へ読んでから fn を呼ぶ。
 func (c *catalog) each(ctx context.Context, what, query string, scans []any, fn func() error) error {
 	rows, err := c.conn.QueryContext(ctx, query)
 	if err != nil {

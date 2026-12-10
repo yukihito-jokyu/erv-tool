@@ -240,9 +240,6 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 	}
 }
 
-// TestBuildMySQLExamplesShowsChanges は、MySQL でマイグレーションを流し、版ごとの変更を書くことを確かめる。
-// examples/mysql は examples/postgres を MySQL に書き直したもので、V1_0_19 と V1_0_22 は PostgreSQL と同じ変更を書く
-// （スキーマ名と型の名前だけが違う）。ほかの一式は、MySQL で列を追う手がかり（版の SQL に書いた名前の変更）を確かめる。
 // MySQL は CHECK が使う列の名前を変えられないので、名前を変える列には索引と外部キーだけを付ける。
 func TestBuildMySQLExamplesShowsChanges(t *testing.T) {
 	t.Parallel()
@@ -378,7 +375,6 @@ func projectWith(t *testing.T, migrations map[string]string) string {
 	return projectOf(t, ervYAML, migrations)
 }
 
-// projectOf は、設定 setting と、db/migration に migrations を置いた一式を作る。
 func projectOf(t *testing.T, setting string, migrations map[string]string) string {
 	t.Helper()
 
