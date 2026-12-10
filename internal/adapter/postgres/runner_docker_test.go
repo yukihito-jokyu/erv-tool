@@ -220,6 +220,14 @@ func TestMigrationRunnerTransaction(t *testing.T) {
 			wantTables: []string{"public.t", "public.u"},
 		},
 		{
+			name: "BEGIN ATOMIC の中の別名の end（AS end と AS の無い end）を本体の END と見なさず、関数を 1 つの文で流す",
+			sql: "CREATE TABLE t (a int);\n" +
+				"CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1 AS end; END;\n" +
+				"CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN a > 0 THEN a END end FROM t; END;\n" +
+				"CREATE TABLE u (id int);\n",
+			wantTables: []string{"public.t", "public.u"},
+		},
+		{
 			name: "COMMIT を中に持つ手続きを CALL する版は、取り消してから囲まずに流し直す",
 			sql: "CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ BEGIN CREATE TABLE x (id int); COMMIT; END $$;\n" +
 				"CALL p();\n",

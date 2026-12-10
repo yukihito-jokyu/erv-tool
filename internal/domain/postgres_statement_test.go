@@ -117,6 +117,42 @@ func TestSplitPostgresSQL(t *testing.T) {
 			wantLines: []int{1, 4},
 		},
 		{
+			name: "BEGIN ATOMIC の中の AS の後ろの end と case は、別名なので本体を閉じる END として数えない",
+			sql: "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1 AS end; END;\n" +
+				"CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1 AS case; SELECT 2 AS END FROM t; END;\n" +
+				"SELECT 3;",
+			want: []string{
+				"CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1 AS end; END;\n",
+				"CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1 AS case; SELECT 2 AS END FROM t; END;\n",
+				"SELECT 3;",
+			},
+			wantLines: []int{1, 2, 3},
+		},
+		{
+			name: "BEGIN ATOMIC の中の AS の無い別名の end と case は、本体を閉じる END として数えない",
+			sql: "CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC\n" +
+				"  SELECT a end FROM t;\n  SELECT a case FROM t;\n" +
+				"  SELECT CASE WHEN a > 0 THEN a END end FROM t;\nEND;\nSELECT 2;",
+			want: []string{
+				"CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC\n" +
+					"  SELECT a end FROM t;\n  SELECT a case FROM t;\n" +
+					"  SELECT CASE WHEN a > 0 THEN a END end FROM t;\nEND;\n",
+				"SELECT 2;",
+			},
+			wantLines: []int{1, 6},
+		},
+		{
+			name: "BEGIN ATOMIC の本体は、文の後ろの END（間にコメントがあってもよい）か、空の本体の END で閉じる",
+			sql: "CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1; /* c */ END;\n" +
+				"CREATE PROCEDURE q() LANGUAGE sql BEGIN ATOMIC END;\nSELECT 2;",
+			want: []string{
+				"CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT 1; /* c */ END;\n",
+				"CREATE PROCEDURE q() LANGUAGE sql BEGIN ATOMIC END;\n",
+				"SELECT 2;",
+			},
+			wantLines: []int{1, 2, 3},
+		},
+		{
 			name:      "トランザクションの BEGIN は、BEGIN ATOMIC として数えない",
 			sql:       "BEGIN;\nCREATE TABLE a (id int);\nCOMMIT;\n",
 			want:      []string{"BEGIN;\n", "CREATE TABLE a (id int);\n", "COMMIT;\n"},
