@@ -45,6 +45,11 @@ func TestMigrationRunner(t *testing.T) {
 			wantTables: []string{"a"},
 		},
 		{
+			name:       "利用者の変数と、既定の照合順序の列を比べられる（mysql の命令と同じ照合順序でつなぐ）",
+			sql:        "CREATE TABLE a (name varchar(10));\nSET @name = 'x';\nDELETE FROM a WHERE name = @name;\n",
+			wantTables: []string{"a"},
+		},
+		{
 			name:    "DELIMITER は MySQL の命令でないので流せない",
 			sql:     "DELIMITER //\nCREATE TABLE a (id int)//\nDELIMITER ;\n",
 			wantErr: "You have an error in your SQL syntax",
@@ -63,6 +68,42 @@ func TestMigrationRunner(t *testing.T) {
 
 			if tables := tableNames(t, url); !slices.Equal(tables, tt.wantTables) {
 				t.Errorf("tables = %v, want %v", tables, tt.wantTables)
+			}
+		})
+	}
+}
+
+func TestConnectionCollation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		query string
+		want  func(t *testing.T) string
+	}{
+		{name: "指定が無ければ、サーバーの utf8mb4 の既定の照合順序", want: defaultCollation},
+		{
+			name:  "接続先の collation を使う",
+			query: "?collation=utf8mb4_general_ci",
+			want:  func(*testing.T) string { return "utf8mb4_general_ci" },
+		},
+		{
+			name:  "接続先の charset と collation を使う",
+			query: "?charset=utf8mb4&collation=utf8mb4_bin",
+			want:  func(*testing.T) string { return "utf8mb4_bin" },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			url, err := domain.NewDatabaseURL(domain.DialectMySQL, server.Reveal()+tt.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got, want := queryString(t, url, "SELECT @@collation_connection"), tt.want(t); got != want {
+				t.Errorf("collation_connection = %q, want %q", got, want)
 			}
 		})
 	}
@@ -98,4 +139,29 @@ func tableNames(t *testing.T, url domain.DatabaseURL) []string {
 	}
 
 	return tables
+}
+
+func defaultCollation(t *testing.T) string {
+	t.Helper()
+
+	return queryString(t, server, "SELECT COLLATION_NAME FROM information_schema.COLLATIONS"+
+		" WHERE CHARACTER_SET_NAME = 'utf8mb4' AND IS_DEFAULT = 'Yes'")
+}
+
+func queryString(t *testing.T, url domain.DatabaseURL, query string) string {
+	t.Helper()
+
+	db, err := open(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = db.Close() }()
+
+	var s string
+	if err := db.QueryRowContext(t.Context(), query).Scan(&s); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+
+	return s
 }

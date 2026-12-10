@@ -139,6 +139,8 @@ func open(u domain.DatabaseURL) (*sql.DB, error) {
 }
 
 // 1 つの問い合わせに複数の文を書けるようにする（ファイル全体を 1 つの問い合わせとして流す形式のため）。
+// 接続先に charset も collation も無ければ、charset だけを utf8mb4 にし、照合順序はサーバーの utf8mb4 の既定にする
+// （ドライバーの既定の utf8mb4_general_ci のままだと、mysql の命令で通る版が照合順序の混在で止まる）。
 // ドライバーの誤りは問い合わせの値を含みうるので、包まずに接続先（パスワードを除いたもの）だけを出す。
 func config(u domain.DatabaseURL) (*driver.Config, error) {
 	parsed, err := url.Parse(u.Reveal())
@@ -162,6 +164,14 @@ func config(u domain.DatabaseURL) (*driver.Config, error) {
 
 	cfg.DBName = u.DatabaseName()
 	cfg.MultiStatements = true
+
+	if q := parsed.Query(); !q.Has("charset") && !q.Has("collation") {
+		// ドライバーの README（Unicode support）：charset だけを指定すると SET NAMES <charset> を送り、
+		// サーバーの既定の照合順序を使う。
+		if err := cfg.Apply(driver.Charset("utf8mb4", "")); err != nil {
+			return nil, fmt.Errorf("%w: %s", ErrDatabaseURL, u)
+		}
+	}
 
 	return cfg, nil
 }
