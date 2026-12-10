@@ -29,7 +29,7 @@ rm)
   fi
   exit 0 ;;
 image) [ -n "$FAKE_IMAGE_SLEEP" ] && sleep "$FAKE_IMAGE_SLEEP"; [ -z "$FAKE_IMAGE_MISSING" ] ;;
-pull) exit 0 ;;
+pull) [ -n "$FAKE_PULL_SLEEP" ] && sleep "$FAKE_PULL_SLEEP"; exit 0 ;;
 run) [ -n "$FAKE_RUN_SLEEP" ] && sleep "$FAKE_RUN_SLEEP"; echo run-finished >> "$FAKE_LOG" ;;
 exec) [ -z "$FAKE_EXEC_FAILS" ] ;;
 inspect)
@@ -196,28 +196,44 @@ func TestProviderLetsRunFinishOnCancel(t *testing.T) {
 	}
 }
 
+// TestProviderDoesNotBlamePullOnCancel は、イメージを用意する間に合図を受けたら、pull の失敗に見せず、
+// ほかの段と同じく ctx が切れたことを返すことを確かめる。
 func TestProviderDoesNotBlamePullOnCancel(t *testing.T) {
 	t.Parallel()
 
-	f := newFake(t)
-	p := NewProvider(f.docker, []string{"FAKE_LOG=" + f.log, "FAKE_IMAGE_SLEEP=1"},
-		testUnitOwner(t), func(int) bool { return true })
+	tests := []struct {
+		name     string
+		env      []string
+		cancelAt string
+	}{
+		// イメージを確かめられなかったときは、pull を試さない。
+		{name: "イメージを確かめる最中", env: []string{"FAKE_IMAGE_SLEEP=1"}, cancelAt: "image"},
+		{name: "pull の最中", env: []string{"FAKE_IMAGE_MISSING=1", "FAKE_PULL_SLEEP=1"}, cancelAt: "pull"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+			f := newFake(t)
+			p := NewProvider(f.docker, append([]string{"FAKE_LOG=" + f.log}, tt.env...),
+				testUnitOwner(t), func(int) bool { return true })
 
-	go func() {
-		for !slices.Contains(readCalls(f.log), "image") {
-			time.Sleep(10 * time.Millisecond)
-		}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 
-		cancel()
-	}()
+			go func() {
+				for !slices.Contains(readCalls(f.log), tt.cancelAt) {
+					time.Sleep(10 * time.Millisecond)
+				}
 
-	// 合図で ctx が切れたせいでイメージを確かめられなかったときは、pull を試さず、切れたことを返す。
-	_, err := p.Provide(ctx, usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
-	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "pull") {
-		t.Errorf("err = %v, want %v without pull", err, context.Canceled)
+				cancel()
+			}()
+
+			_, err := p.Provide(ctx, usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
+			if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "pull") {
+				t.Errorf("err = %v, want %v without pull", err, context.Canceled)
+			}
+		})
 	}
 }
 

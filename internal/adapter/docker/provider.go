@@ -157,8 +157,8 @@ func (p *Provider) start(ctx context.Context, name, version string) (usecase.Dat
 	return usecase.Database{URL: url}, nil
 }
 
-// pullIfMissing は、イメージが手元に無ければ pull する。pull は長くかかりうるので、ctx が切れたら止める。
-// コンテナはまだ無いので、止めても残るものは無い。
+// pullIfMissing は、イメージが手元に無ければ pull する。pull は長くかかりうるので、ctx が切れたら止め、
+// 切れたことを返す（pull の失敗に見せない）。コンテナはまだ無いので、止めても残るものは無い。
 func (p *Provider) pullIfMissing(ctx context.Context, image string) error {
 	if _, err := p.run(ctx, nil, "image", "inspect", "--format", "{{.Id}}", image); err == nil {
 		return nil
@@ -169,9 +169,15 @@ func (p *Provider) pullIfMissing(ctx context.Context, image string) error {
 		return fmt.Errorf("docker: %s: %w", image, ctx.Err())
 	}
 
-	_, err := p.run(ctx, nil, "pull", "--quiet", image)
+	if _, err := p.run(ctx, nil, "pull", "--quiet", image); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("docker: %s: %w", image, ctx.Err())
+		}
 
-	return err
+		return err
+	}
+
+	return nil
 }
 
 // waitReady は、コンテナの中で TCP 越しに pg_isready が通るまで待つ。
