@@ -1,0 +1,322 @@
+//go:build docker
+
+package postgres
+
+import (
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+// designSQL は、デザイン「SQL の動き」の SQL（#33 の決め。#34 で examples/postgres/erv.yaml の sqlFlows に書くもの）。
+const designSQL = `SELECT c.name, SUM(o.amount) AS total
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE c.tenant_id = $1
+  AND o.invoiced_at IS NULL
+GROUP BY c.name
+ORDER BY total DESC LIMIT 10`
+
+// designJoinSQL は、デザインの段階 2（customers を結合する）の行。#33 の段階の SQL と同じ形。
+const designJoinSQL = `SELECT o.id, c.id, c.tenant_id
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+ORDER BY o.id`
+
+// unmatchedOrdersSQL は、結合の相手（customers）が無い注文。
+const unmatchedOrdersSQL = `SELECT o.id, o.customer_id
+FROM orders o
+WHERE NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = o.customer_id)`
+
+// TestSampleRowsWriterDesign は、examples/postgres の最後の版に仮の行を入れ、デザインの SQL がデザインの行を返すことを確かめる。
+func TestSampleRowsWriterDesign(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+
+	t.Run("superuser", func(t *testing.T) {
+		t.Parallel()
+		testDesign(t, migratedDatabase(t, server))
+	})
+	t.Run("superuser でない作業用の DB の持ち主（database.url の形）", func(t *testing.T) {
+		t.Parallel()
+		testDesign(t, migratedDatabase(t, appUser(t, server)))
+	})
+}
+
+// refuseCase は、TestSampleRowsWriterRefuses の 1 行。constraint は、誤りの PgError が持つ制約の名前。
+type refuseCase struct {
+	name       string
+	tables     []domain.SampleTableParams
+	wantErr    error
+	wantInErr  string
+	constraint string
+}
+
+// TestSampleRowsWriterRefuses は、入らない行を、テーブルと何行目かを付けた誤りにし、何も入れないことを確かめる。
+func TestSampleRowsWriterRefuses(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+	customers := domain.SampleTableParams{Name: "customers", Rows: [][]domain.SampleCellParams{
+		cells("id", "11", "tenant_id", "7", "code", "C11", "name", "青葉商事"),
+	}}
+	invoice := func(id, no, day, total string) []domain.SampleCellParams {
+		return cells("id", id, "invoice_no", no, "customer_id", "11", "issued_on", "2026-11-"+day,
+			"total_amount", total, "status", "issued")
+	}
+
+	tests := []refuseCase{
+		{
+			name: "CHECK に反する",
+			tables: []domain.SampleTableParams{customers, {Name: "contacts", Rows: [][]domain.SampleCellParams{
+				cells("id", "1", "customer_id", "11", "name", "佐藤", "phone", "03-1111"),
+				cells("id", "2", "customer_id", "11", "name", "鈴木", "phone", "電話なし"),
+			}}},
+			wantInErr: "contacts row 2", constraint: "ck_contacts_phone",
+		},
+		{
+			name: "NOT NULL の列を書かない",
+			tables: []domain.SampleTableParams{customers, {Name: "orders", Rows: [][]domain.SampleCellParams{
+				cells("id", "101", "customer_id", "11", "amount", "1"),
+			}}},
+			wantInErr: "orders row 1",
+		},
+		{
+			name: "UNIQUE に反する",
+			tables: []domain.SampleTableParams{customers, {Name: "invoices", Rows: [][]domain.SampleCellParams{
+				invoice("1", "INV-1", "20", "7000"),
+				invoice("2", "INV-1", "21", "100"),
+			}}},
+			wantInErr: "invoices row 2", constraint: "uq_invoices_invoice_no",
+		},
+		{
+			name: "列の型として読めない",
+			tables: []domain.SampleTableParams{{Name: "customers", Rows: [][]domain.SampleCellParams{
+				cells("id", "十一"),
+			}}},
+			wantInErr: "customers row 1",
+		},
+		{
+			name: "無いテーブル",
+			tables: []domain.SampleTableParams{customers, {
+				Namespace: "public", Name: "legacy_bills", Rows: [][]domain.SampleCellParams{cells("id", "1")},
+			}},
+			wantErr: ErrSampleTableNotFound, wantInErr: "public.legacy_bills",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			testRefuses(t, server, tt)
+		})
+	}
+}
+
+func testDesign(t *testing.T, db domain.DatabaseURL) {
+	t.Helper()
+
+	if err := NewSampleRowsWriter().Write(t.Context(), db, designRows(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	conn := connectT(t, db)
+
+	checks := []struct {
+		label string
+		sql   string
+		args  []any
+		want  []string
+	}{
+		{
+			label: "段階 2 customers を結合する", sql: designJoinSQL,
+			want: []string{"(101,11,7)", "(102,11,7)", "(103,12,7)", "(105,13,9)"},
+		},
+		{label: "結合の相手が無い注文", sql: unmatchedOrdersSQL, want: []string{"(104,14)"}},
+		{
+			label: "デザインの SQL（$1 = 7）", sql: designSQL, args: []any{"7"},
+			want: []string{"(青葉商事,20500)", "(北星工業,4200)"},
+		},
+		{
+			label: "入れた後の外部キー（名前, 検証済みか）",
+			sql:   "SELECT conname, convalidated FROM pg_constraint WHERE contype = 'f' ORDER BY conname",
+			want:  []string{"(fk_invoices_customer_id,t)", "(fk_orders_customer_id,f)", "(fk_products_category_id,t)"},
+		},
+	}
+	for _, c := range checks {
+		got := queryRows(t, conn, c.sql, c.args...)
+		t.Logf("%s: %v", c.label, got)
+
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s = %v, want %v", c.label, got, c.want)
+		}
+	}
+
+	_, err := conn.Exec(t.Context(),
+		"INSERT INTO orders (id, customer_id, status, amount, ordered_at) VALUES (999, 99, 'placed', 1, now())")
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != "fk_orders_customer_id" {
+		t.Errorf("insert after restore: err = %v, want the foreign key fk_orders_customer_id to refuse it", err)
+	}
+}
+
+func testRefuses(t *testing.T, server domain.DatabaseURL, tt refuseCase) {
+	t.Helper()
+
+	db := migratedDatabase(t, server)
+
+	err := NewSampleRowsWriter().Write(t.Context(), db, sampleRows(t, tt.tables...))
+	t.Logf("err: %v", err)
+
+	if err == nil || !strings.Contains(err.Error(), tt.wantInErr) {
+		t.Fatalf("err = %v, want it to contain %q", err, tt.wantInErr)
+	}
+
+	if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+		t.Errorf("err = %v, want %v", err, tt.wantErr)
+	}
+
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	if tt.constraint != "" && (!ok || pgErr.ConstraintName != tt.constraint) {
+		t.Errorf("err = %v, want the constraint %s", err, tt.constraint)
+	}
+
+	conn := connectT(t, db)
+	if got := queryRows(t, conn, "SELECT count(*) FROM customers"); !slices.Equal(got, []string{"(0)"}) {
+		t.Errorf("customers after the error = %v, want none", got)
+	}
+
+	validated := queryRows(t, conn, "SELECT conname FROM pg_constraint WHERE contype = 'f' AND convalidated")
+	if len(validated) != 3 {
+		t.Errorf("validated foreign keys after the error = %v, want all 3 kept", validated)
+	}
+}
+
+// designRows は、デザインの行。orders を customers より先に書き、書く順を問わないことも確かめる。
+// 注文 104 の取引先 14 は customers に無く、外部キー fk_orders_customer_id の相手が無い。
+func designRows(t *testing.T) domain.SampleRows {
+	t.Helper()
+
+	order := func(id, customer, amount, day string) []domain.SampleCellParams {
+		return cells("id", id, "customer_id", customer, "status", "placed",
+			"amount", amount, "ordered_at", "2026-11-"+day)
+	}
+
+	return sampleRows(t,
+		domain.SampleTableParams{Name: "orders", Rows: [][]domain.SampleCellParams{
+			order("101", "11", "12000", "01"),
+			order("102", "11", "8500", "02"),
+			order("103", "12", "4200", "03"),
+			order("104", "14", "3000", "04"),
+			order("105", "13", "9900", "05"),
+		}},
+		domain.SampleTableParams{Name: "customers", Rows: [][]domain.SampleCellParams{
+			cells("id", "11", "tenant_id", "7", "code", "C11", "name", "青葉商事"),
+			cells("id", "12", "tenant_id", "7", "code", "C12", "name", "北星工業"),
+			cells("id", "13", "tenant_id", "9", "code", "C13", "name", "南風物産"),
+		}},
+	)
+}
+
+// migratedDatabase は、server に作業用の DB を作り、examples/postgres のマイグレーションを版の順に全部流す。
+// #10（版ごとに流す）がまだ無いので、ファイルを 1 本ずつそのまま流す。
+func migratedDatabase(t *testing.T, server domain.DatabaseURL) domain.DatabaseURL {
+	t.Helper()
+
+	db := provide(t, server).URL
+	conn := connectT(t, db)
+
+	files, err := filepath.Glob(filepath.Join("..", "..", "..", "examples", "postgres", "db", "migration", "V*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("migrations: %v %v", files, err)
+	}
+
+	slices.SortFunc(files, func(a, b string) int { return fileVersion(t, a).Compare(fileVersion(t, b)) })
+
+	for _, f := range files {
+		sql, readErr := os.ReadFile(f)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+
+		execSQL(t, conn, string(sql))
+	}
+
+	return db
+}
+
+// fileVersion は、Flyway のファイル名（V1_0_15__name.sql）の版を返す。
+func fileVersion(t *testing.T, path string) domain.MigrationVersion {
+	t.Helper()
+
+	v, _, _ := strings.Cut(strings.TrimPrefix(filepath.Base(path), "V"), "__")
+
+	mv, err := domain.ParseMigrationVersion(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return mv
+}
+
+// appUser は、server に superuser でない利用者（DB を作れるだけ）を作り、その利用者の接続先を返す。
+func appUser(t *testing.T, server domain.DatabaseURL) domain.DatabaseURL {
+	t.Helper()
+
+	execSQL(t, connectT(t, server), "CREATE ROLE erv_app LOGIN PASSWORD 'app' CREATEDB NOSUPERUSER")
+
+	u, err := url.Parse(server.Reveal())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	u.User = url.UserPassword("erv_app", "app")
+
+	return mustURL(t, u.String())
+}
+
+// queryRows は、sql の行を 1 行ずつ PostgreSQL の行の文字列（(101,11,7) の形）で返す。
+func queryRows(t *testing.T, conn *pgx.Conn, sql string, args ...any) []string {
+	t.Helper()
+
+	rows, err := conn.Query(t.Context(), "SELECT r::text FROM ("+sql+") AS r", args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return got
+}
+
+// cells は、列の名前と値を交互に並べたものから、仮の行 1 つを作る。
+func cells(kv ...string) []domain.SampleCellParams {
+	out := make([]domain.SampleCellParams, 0, len(kv)/2)
+	for i := 0; i+1 < len(kv); i += 2 {
+		out = append(out, domain.SampleCellParams{Column: kv[i], Value: domain.SampleText(kv[i+1])})
+	}
+
+	return out
+}
+
+func sampleRows(t *testing.T, tables ...domain.SampleTableParams) domain.SampleRows {
+	t.Helper()
+
+	rows, err := domain.NewSampleRows(domain.SampleRowsParams{Tables: tables})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return rows
+}

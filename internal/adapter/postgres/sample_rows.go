@@ -1,0 +1,193 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+// ErrSampleTableNotFound は、仮の行を入れるテーブルが、使い捨ての DB に無いことを表す。
+var ErrSampleTableNotFound = errors.New("postgres: table not found")
+
+// SampleRowsWriter は、仮の行を使い捨ての DB に入れる。
+// usecase の port は、使う側（#36 の段階ごとの行を集める usecase）を作るときに足す。
+//
+// 外部キーの相手が無い行（デザインの「注文 104 の取引先 14」）も入れるため、入れるテーブルの外部キーを外してから入れ、
+// 入れた後に同じ定義を NOT VALID で付け直す。付け直した外部キーは、入れた行は確かめず、この後の書き込みは確かめる。
+// session_replication_role = replica で止める形は、superuser でないと使えず、渡された接続先（database.url）で断られる。
+// NOT NULL・CHECK・UNIQUE は DB にそのまま確かめさせる。テーブルは書いた順に入れ、全部を 1 つのトランザクションで入れる。
+type SampleRowsWriter struct{}
+
+// NewSampleRowsWriter は SampleRowsWriter を作る。
+func NewSampleRowsWriter() *SampleRowsWriter {
+	return &SampleRowsWriter{}
+}
+
+// Write は、url の DB に rows を入れる。1 行でも入らなければ、何も入れずに誤りを返す。
+func (*SampleRowsWriter) Write(ctx context.Context, url domain.DatabaseURL, rows domain.SampleRows) error {
+	conn, err := connect(ctx, url)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		return writeSampleRows(ctx, tx, rows)
+	})
+	if err != nil {
+		return fmt.Errorf("postgres: %s: write sample rows: %w", url, err)
+	}
+
+	return nil
+}
+
+// foreignKey は、外して付け直す外部キー 1 つ。table は regclass の文字列で、引用符が要るものには付いている。
+type foreignKey struct {
+	table      string
+	name       string
+	definition string
+}
+
+func (fk foreignKey) dropStatement() string {
+	return "ALTER TABLE " + fk.table + " DROP CONSTRAINT " + pgx.Identifier{fk.name}.Sanitize()
+}
+
+// restoreStatement は、同じ定義の外部キーを NOT VALID で付け直す SQL を返す。
+// もとから NOT VALID だったものは、定義の終わりに NOT VALID が付いているので、二重に付けない。
+func (fk foreignKey) restoreStatement() string {
+	return "ALTER TABLE " + fk.table + " ADD CONSTRAINT " + pgx.Identifier{fk.name}.Sanitize() + " " +
+		strings.TrimSuffix(fk.definition, " NOT VALID") + " NOT VALID"
+}
+
+func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) error {
+	tables := rows.Tables()
+
+	oids, err := tableOIDs(ctx, tx, tables)
+	if err != nil {
+		return err
+	}
+
+	fks, err := foreignKeys(ctx, tx, oids)
+	if err != nil {
+		return err
+	}
+
+	for _, fk := range fks {
+		if _, execErr := tx.Exec(ctx, fk.dropStatement()); execErr != nil {
+			return fmt.Errorf("drop foreign key %s on %s: %w", fk.name, fk.table, execErr)
+		}
+	}
+
+	for _, t := range tables {
+		if insertErr := insertTable(ctx, tx, t); insertErr != nil {
+			return insertErr
+		}
+	}
+
+	for _, fk := range fks {
+		if _, execErr := tx.Exec(ctx, fk.restoreStatement()); execErr != nil {
+			return fmt.Errorf("restore foreign key %s on %s: %w", fk.name, fk.table, execErr)
+		}
+	}
+
+	return nil
+}
+
+// tableOIDs は、テーブルを DB の探す順（search_path）で引き、その oid を返す。
+func tableOIDs(ctx context.Context, tx pgx.Tx, tables []domain.SampleTable) ([]uint32, error) {
+	oids := make([]uint32, 0, len(tables))
+
+	for _, t := range tables {
+		var oid *uint32
+
+		row := tx.QueryRow(ctx, "SELECT to_regclass($1)::oid", tableIdentifier(t).Sanitize())
+		if err := row.Scan(&oid); err != nil {
+			return nil, fmt.Errorf("%s: %w", t.QualifiedName(), err)
+		}
+
+		if oid == nil {
+			return nil, fmt.Errorf("%w: %s", ErrSampleTableNotFound, t.QualifiedName())
+		}
+
+		oids = append(oids, *oid)
+	}
+
+	return oids, nil
+}
+
+// foreignKeys は、oids のテーブルの外部キーを返す。パーティションが親から受け継いだもの（conparentid が 0 でないもの）は、
+// 親の外部キーを外すと一緒に外れるので含めない。
+func foreignKeys(ctx context.Context, tx pgx.Tx, oids []uint32) ([]foreignKey, error) {
+	rows, err := tx.Query(ctx, `SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid)
+FROM pg_constraint
+WHERE contype = 'f' AND conparentid = 0 AND conrelid = ANY($1::oid[])
+ORDER BY conrelid, conname`, oids)
+	if err != nil {
+		return nil, fmt.Errorf("read foreign keys: %w", err)
+	}
+
+	fks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignKey, error) {
+		var fk foreignKey
+		if scanErr := row.Scan(&fk.table, &fk.name, &fk.definition); scanErr != nil {
+			return foreignKey{}, fmt.Errorf("scan: %w", scanErr)
+		}
+
+		return fk, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read foreign keys: %w", err)
+	}
+
+	return fks, nil
+}
+
+// insertTable は、テーブル 1 つの仮の行を 1 行ずつ入れる。誤りには何行目（1 から数える）かを付ける。
+// 値は型を付けずに文字列で渡し、PostgreSQL に列の型として読ませる。
+func insertTable(ctx context.Context, tx pgx.Tx, t domain.SampleTable) error {
+	ident := tableIdentifier(t).Sanitize()
+
+	for i, row := range t.Rows() {
+		cells := row.Cells()
+		columns := make([]string, 0, len(cells))
+		params := make([]string, 0, len(cells))
+		args := make([]any, 0, len(cells))
+
+		for j, c := range cells {
+			columns = append(columns, pgx.Identifier{c.Column()}.Sanitize())
+			params = append(params, fmt.Sprintf("$%d", j+1))
+
+			if c.Value().IsNull() {
+				args = append(args, nil)
+			} else {
+				args = append(args, c.Value().Text())
+			}
+		}
+
+		sql := "INSERT INTO " + ident + " (" + strings.Join(
+			columns,
+			", ",
+		) + ") VALUES (" + strings.Join(
+			params,
+			", ",
+		) + ")"
+		if _, err := tx.Exec(ctx, sql, args...); err != nil {
+			return fmt.Errorf("%s row %d: %w", t.QualifiedName(), i+1, err)
+		}
+	}
+
+	return nil
+}
+
+func tableIdentifier(t domain.SampleTable) pgx.Identifier {
+	if t.Namespace() == "" {
+		return pgx.Identifier{t.Name()}
+	}
+
+	return pgx.Identifier{t.Namespace(), t.Name()}
+}
