@@ -113,7 +113,9 @@ func NewCatalogReader() *CatalogReader {
 }
 
 // Read は url の DB につなぎ、カタログからスキーマを読む。
-// 1 つの読み取り専用のトランザクション（REPEATABLE READ）で読むので、読む間に変わっても、ある時点のスキーマになる。
+// 読む間にほかの接続が DDL を流さないことを前提にする（erv は自分で作った作業用の DB を読む）。
+// 1 つの読み取り専用のトランザクション（REPEATABLE READ）で読むが、pg_get_*def などは最新のカタログを見るので、
+// 読む間に DDL が流れると、食い違ったスキーマになるか、消えた表を開けずに誤りになる。
 // search_path を pg_catalog だけにして、型や外部キーの指す先などの名前を、いつもスキーマ付きの同じ形で受け取る。
 func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.Schema, error) {
 	conn, err := connect(ctx, url)
