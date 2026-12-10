@@ -20,6 +20,26 @@ var (
 	// ErrSettingVersionWithURL は、接続先（database.url）と版（database.version）を両方書いたことを表す。
 	// 版は Docker で立てるときにだけ使う。
 	ErrSettingVersionWithURL = errors.New("build setting: version is only used without url")
+	// ErrSQLFlowsTooMany は、SQL の動き（sqlFlows）が MaxSQLFlows より多いことを表す。
+	ErrSQLFlowsTooMany = errors.New("build setting: too many sql flows")
+	// ErrSQLFlowNameDuplicate は、同じ名前の SQL の動きが2つ以上あることを表す。
+	ErrSQLFlowNameDuplicate = errors.New("build setting: sql flow name is duplicated")
+	// ErrSQLFlowNameHasControlChar は、SQL の動きの名前が改行などの見えない文字を含むことを表す。
+	ErrSQLFlowNameHasControlChar = errors.New(
+		"build setting: sql flow name must not contain control or invisible characters",
+	)
+	// ErrSQLFlowNameTooLong は、SQL の動きの名前が MaxSQLFlowNameLen 文字より長いことを表す。
+	ErrSQLFlowNameTooLong = errors.New("build setting: sql flow name is too long")
+	// ErrSQLFlowSQLTooLong は、SQL が MaxSQLFlowSQLBytes バイトより長いことを表す。
+	ErrSQLFlowSQLTooLong = errors.New("build setting: sql is too long")
+	// ErrSQLFlowParamsTooMany は、パラメータが MaxSQLFlowParams より多いことを表す。
+	ErrSQLFlowParamsTooMany = errors.New("build setting: too many params")
+	// ErrSQLFlowParamCount は、パラメータの数が SQL の $n（MySQL では ?）の数と合わないことを表す。
+	ErrSQLFlowParamCount = errors.New("build setting: params must have one value for each placeholder in sql")
+	// ErrSQLParamTooLong は、パラメータの値が MaxSQLParamBytes バイトより長いことを表す。
+	ErrSQLParamTooLong = errors.New("build setting: param is too long")
+	// ErrSQLFlowVersionNotFound は、SQL の動きの版のマイグレーションが無いことを表す。
+	ErrSQLFlowVersionNotFound = errors.New("build setting: no migration has the version")
 
 	// ErrDatabaseURLInvalid は、接続先が DB の種類の scheme を持つ URL でないことを表す。
 	ErrDatabaseURLInvalid = errors.New("database url: must be a URL with the scheme of the dialect and a host")

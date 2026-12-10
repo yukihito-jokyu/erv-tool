@@ -78,6 +78,7 @@ type BuildSettingParams struct {
 	DatabaseURL      string
 	DatabaseVersion  string
 	OutputDir        string
+	SQLFlows         []SQLFlowParams
 }
 
 // BuildSetting は erv build の設定。フォルダは BaseDir からの相対パスで持つ。
@@ -90,6 +91,7 @@ type BuildSetting struct {
 	databaseURL      DatabaseURL
 	databaseVersion  string
 	outputDir        string
+	sqlFlows         []SQLFlow
 }
 
 // NewBuildSetting は値を検証して BuildSetting を作る。
@@ -107,6 +109,8 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 		validateDatabaseVersion(p.DatabaseVersion, p.DatabaseURL),
 		validateRelativeDir(FieldOutputDir, p.OutputDir),
 	)
+	sqlFlows, flowErrs := newSQLFlows(Dialect(p.Dialect), p.SQLFlows)
+	errs = append(errs, flowErrs...)
 
 	if err := errors.Join(errs...); err != nil {
 		return BuildSetting{}, err
@@ -126,6 +130,7 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 		databaseURL:      databaseURL,
 		databaseVersion:  version,
 		outputDir:        p.OutputDir,
+		sqlFlows:         sqlFlows,
 	}, nil
 }
 
@@ -169,6 +174,11 @@ func (s BuildSetting) UsesDocker() bool {
 // OutputPath は書き出す先のフォルダのパスを返す。
 func (s BuildSetting) OutputPath() string {
 	return filepath.Join(s.baseDir, s.outputDir)
+}
+
+// SQLFlows は、段階ごとの行を見たい SQL を、設定に書いた順に返す。
+func (s BuildSetting) SQLFlows() []SQLFlow {
+	return slices.Clone(s.sqlFlows)
 }
 
 func validateRelativeDir(field, dir string) error {
