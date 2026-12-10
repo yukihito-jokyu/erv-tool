@@ -18,6 +18,14 @@ const (
 	ChangeTableCommentChanged ChangeKind = "table_comment_changed"
 	// ChangeViewDefinitionChanged は、ビューの定義の変更。
 	ChangeViewDefinitionChanged ChangeKind = "view_definition_changed"
+	// ChangePartitionAttached は、テーブルを親のパーティションにしたこと（ATTACH PARTITION）。後は親の名前。
+	ChangePartitionAttached ChangeKind = "partition_attached"
+	// ChangePartitionDetached は、テーブルを親のパーティションから外したこと（DETACH PARTITION）。前は親の名前。
+	ChangePartitionDetached ChangeKind = "partition_detached"
+	// ChangeInheritanceAdded は、テーブルに親を足して継承したこと（INHERIT）。後は親の名前。
+	ChangeInheritanceAdded ChangeKind = "inheritance_added"
+	// ChangeInheritanceDropped は、テーブルの親を外したこと（NO INHERIT）。前は親の名前。
+	ChangeInheritanceDropped ChangeKind = "inheritance_dropped"
 
 	// ChangeColumnAdded は、列の追加。
 	ChangeColumnAdded ChangeKind = "column_added"
@@ -100,12 +108,12 @@ func (c Change) Name() string {
 	return c.name
 }
 
-// Before は、変わる前の値を返す。追加と削除では空。
+// Before は、変わる前の値を返す。追加と削除では空（親とのつながりの変更では、外した親の名前）。
 func (c Change) Before() string {
 	return c.before
 }
 
-// After は、変わった後の値を返す。追加と削除では空。
+// After は、変わった後の値を返す。追加と削除では空（親とのつながりの変更では、足した親の名前）。
 func (c Change) After() string {
 	return c.after
 }
@@ -121,7 +129,8 @@ func (d SchemaDiff) Version() MigrationVersion {
 	return d.version
 }
 
-// Changes は変更を返す。テーブルの名前の順、同じテーブルの中では、テーブルそのもの・列・制約・索引・トリガーの順。
+// Changes は変更を返す。テーブルの名前の順、同じテーブルの中では、テーブルそのもの・親とのつながり・列・制約・索引・
+// トリガーの順。パーティションと継承の子が親から受け継いだ列・制約・索引の変更は、親にだけ出し、子には出さない。
 // テーブルの後に、関数、拡張の順に並ぶ。
 func (d SchemaDiff) Changes() []Change {
 	return slices.Clone(d.changes)
@@ -252,26 +261,72 @@ func diffTable(before, after Table, byNumber bool, renames columnRenames) []Chan
 		})
 	}
 
+	changes = append(changes, diffParents(before, after)...)
+
 	// ビューとマテリアライズドビューは、列を変えるときに消して作り直すことが多く、番号が列の位置でしかなくなる。
 	// 名前で追い、作り直したビューの列を名前の変更に取り違えないようにする。
 	tracksNumber := byNumber && after.kind == TableKindTable
 	changes = append(changes, columnTracker(name, tracksNumber).diff(before.columns, after.columns)...)
 	// 制約と索引の定義は列の名前を含むので、前の定義に列の名前の変更を当ててから比べる。外部キーの指す先の列には、
 	// 指す先のテーブルの名前の変更を当てる。
-	changes = append(changes, named(name, Constraint.Name, Constraint.Definition, changeKinds{
+	constraints := named(name, Constraint.Name, Constraint.Definition, changeKinds{
 		added: ChangeConstraintAdded, dropped: ChangeConstraintDropped, changed: ChangeConstraintChanged,
 	}, func(b, a Constraint) bool {
 		return sameDefinition(b.definition, a.definition, own, renames[b.referencedTable])
-	}).diff(before.constraints, after.constraints)...)
-	changes = append(changes, named(name, Index.Name, Index.Definition, changeKinds{
+	})
+	constraints.inherited = Constraint.Inherited
+	changes = append(changes, constraints.diff(before.constraints, after.constraints)...)
+
+	indexes := named(name, Index.Name, Index.Definition, changeKinds{
 		added: ChangeIndexAdded, dropped: ChangeIndexDropped, changed: ChangeIndexChanged,
 	}, func(b, a Index) bool {
 		return sameDefinition(b.definition, a.definition, own, nil)
-	}).diff(before.indexes, after.indexes)...)
+	})
+	indexes.inherited = Index.Inherited
+	changes = append(changes, indexes.diff(before.indexes, after.indexes)...)
 
 	return append(changes, named(name, Trigger.Name, Trigger.Definition, changeKinds{
 		added: ChangeTriggerAdded, dropped: ChangeTriggerDropped, changed: ChangeTriggerChanged,
 	}, nil).diff(before.triggers, after.triggers)...)
+}
+
+// parentLink は、テーブルと親 1 つのつながり。
+type parentLink struct {
+	parent TableName
+	kind   ParentKind
+}
+
+// diffParents は、親とのつながりの変更を返す。つながりの種類が変われば、外したものと足したものの 2 つにする。
+func diffParents(before, after Table) []Change {
+	links := func(t Table) []parentLink {
+		ls := make([]parentLink, 0, len(t.parents))
+		for _, p := range t.parents {
+			ls = append(ls, parentLink{parent: p, kind: t.parentKind})
+		}
+
+		return ls
+	}
+
+	return tracker[parentLink, parentLink]{
+		key: func(l parentLink) parentLink { return l },
+		dropped: func(l parentLink) Change {
+			kind := ChangeInheritanceDropped
+			if l.kind == ParentKindPartition {
+				kind = ChangePartitionDetached
+			}
+
+			return Change{kind: kind, table: after.name, before: l.parent.String()}
+		},
+		added: func(l parentLink) Change {
+			kind := ChangeInheritanceAdded
+			if l.kind == ParentKindPartition {
+				kind = ChangePartitionAttached
+			}
+
+			return Change{kind: kind, table: after.name, after: l.parent.String()}
+		},
+		changed: func(parentLink, parentLink) []Change { return nil },
+	}.diff(links(before), links(after))
 }
 
 // sameDefinition は、前の定義 before に列の名前の変更を当てると、後の定義 after と同じになるかを返す。
@@ -376,26 +431,37 @@ type tracker[T any, K comparable] struct {
 	added   func(T) Change
 	// changed は、前と後の両方にあるものの変更を返す。変わっていなければ空。
 	changed func(before, after T) []Change
+	// inherited は、親から受け継いだものかを返す。受け継いだものの変更は親に出るので、子には出さない。nil なら、受け継がない。
+	inherited func(T) bool
 }
 
 // diff は、before にだけあるものを削除に、after にだけあるものを追加に、両方にあるものを changed で変更にする。
 // 削除を before の順に、その後に、追加と変更を after の順に並べる。
+// 受け継いだものは、合わせるときには使い、変更にはしない。ATTACH・DETACH では、同じものが自分のものから
+// 受け継いだものに（またはその逆に）変わるため、前か後のどちらかで受け継いでいれば、変更にしない。
 func (tr tracker[T, K]) diff(before, after []T) []Change {
 	beforeByKey := indexBy(before, tr.key)
 	afterByKey := indexBy(after, tr.key)
+	inherited := func(items ...T) bool {
+		return tr.inherited != nil && slices.ContainsFunc(items, tr.inherited)
+	}
 
 	var changes []Change
 
 	for _, b := range before {
-		if _, ok := afterByKey[tr.key(b)]; !ok {
+		if _, ok := afterByKey[tr.key(b)]; !ok && !inherited(b) {
 			changes = append(changes, tr.dropped(b))
 		}
 	}
 
 	for _, a := range after {
-		if b, ok := beforeByKey[tr.key(a)]; ok {
+		b, ok := beforeByKey[tr.key(a)]
+
+		switch {
+		case inherited(a) || (ok && inherited(b)):
+		case ok:
 			changes = append(changes, tr.changed(b, a)...)
-		} else {
+		default:
 			changes = append(changes, tr.added(a))
 		}
 	}
@@ -412,10 +478,11 @@ func columnTracker(table TableName, byNumber bool) tracker[Column, string] {
 	}
 
 	return tracker[Column, string]{
-		key:     key,
-		dropped: func(b Column) Change { return Change{kind: ChangeColumnDropped, table: table, name: b.name} },
-		added:   func(a Column) Change { return Change{kind: ChangeColumnAdded, table: table, name: a.name} },
-		changed: func(b, a Column) []Change { return diffColumn(table, b, a) },
+		key:       key,
+		dropped:   func(b Column) Change { return Change{kind: ChangeColumnDropped, table: table, name: b.name} },
+		added:     func(a Column) Change { return Change{kind: ChangeColumnAdded, table: table, name: a.name} },
+		changed:   func(b, a Column) []Change { return diffColumn(table, b, a) },
+		inherited: Column.Inherited,
 	}
 }
 

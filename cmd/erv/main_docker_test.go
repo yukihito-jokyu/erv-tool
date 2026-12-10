@@ -137,6 +137,23 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 			"V3__rename.sql": "ALTER TABLE t RENAME a TO \"A b\";\n" +
 				"ALTER TABLE p2 RENAME id TO pid;\n",
 		},
+		"parents": {
+			"V1__init.sql": "CREATE TABLE logs (id int, at date, msg text) PARTITION BY RANGE (at);\n" +
+				"CREATE TABLE logs_2025 PARTITION OF logs FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');\n" +
+				"CREATE TABLE logs_2026 (id int, at date, msg text);\n" +
+				"CREATE INDEX ix_logs_2026_at ON logs_2026 (at);\n" +
+				"CREATE TABLE base_t (id int, note text);\n" +
+				"CREATE TABLE child_t (extra int) INHERITS (base_t);\n",
+			"V2__attach.sql": "ALTER TABLE logs ATTACH PARTITION logs_2026 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');\n" +
+				"ALTER TABLE logs RENAME msg TO message;\n" +
+				"ALTER TABLE logs ADD COLUMN level int;\n" +
+				"CREATE INDEX ix_logs_id ON logs (id);\n" +
+				"ALTER TABLE base_t RENAME note TO memo;\n",
+			"V3__rename.sql": "ALTER TABLE logs RENAME at TO happened_at;\n",
+			"V4__detach.sql": "ALTER TABLE logs DETACH PARTITION logs_2025;\n" +
+				"ALTER TABLE child_t NO INHERIT base_t;\n",
+			"V5__inherit.sql": "ALTER TABLE child_t INHERIT base_t;\n",
+		},
 	}
 
 	bin := buildErv(t)
@@ -188,6 +205,23 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 		{migrations: "keys", version: "3", want: []string{
 			`column_renamed public.p2.pid: "id" -> "pid"`,
 			`column_renamed public.t.A b: "a" -> "A b"`,
+		}},
+		{migrations: "parents", version: "2", want: []string{
+			`column_renamed public.base_t.memo: "note" -> "memo"`,
+			`column_renamed public.logs.message: "msg" -> "message"`,
+			"column_added public.logs.level",
+			"index_added public.logs.ix_logs_id",
+			`partition_attached public.logs_2026: "" -> "public.logs"`,
+		}},
+		{migrations: "parents", version: "3", want: []string{
+			`column_renamed public.logs.happened_at: "at" -> "happened_at"`,
+		}},
+		{migrations: "parents", version: "4", want: []string{
+			`inheritance_dropped public.child_t: "public.base_t" -> ""`,
+			`partition_detached public.logs_2025: "public.logs" -> ""`,
+		}},
+		{migrations: "parents", version: "5", want: []string{
+			`inheritance_added public.child_t: "" -> "public.base_t"`,
 		}},
 	}
 	for _, tt := range tests {

@@ -91,6 +91,66 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
+			name:   "パーティション：受け継いだ列・索引の変更は親にだけ出し、ATTACH・DETACH を出す",
+			format: domain.MigrationFormatFlyway,
+			schemas: []domain.SchemaParams{
+				partitions(false, "at", "msg"),
+				partitions(true, "at", "message", "level"),
+				partitions(true, "happened_at", "message", "level"),
+				func() domain.SchemaParams {
+					p := partitions(true, "happened_at", "message", "level")
+					p.Tables[1] = detached(p.Tables[1])
+
+					return p
+				}(),
+			},
+			want: [][]string{nil, {
+				`column_renamed public.logs.message "msg" -> "message"`,
+				`column_added public.logs.level`,
+				`index_added public.logs.ix_logs_id`,
+				`partition_attached public.logs_2026 "" -> "public.logs"`,
+			}, {
+				`column_renamed public.logs.happened_at "at" -> "happened_at"`,
+			}, {
+				`partition_detached public.logs_2025 "public.logs" -> ""`,
+			}},
+		},
+		{
+			name:   "継承：受け継いだ列の変更は親にだけ出し、NO INHERIT・INHERIT を出す",
+			format: domain.MigrationFormatFlyway,
+			schemas: func() []domain.SchemaParams {
+				schema := func(note string, inherits bool) domain.SchemaParams {
+					base := diffTable("base_t", col(1, "id", "integer"), col(2, note, "text"))
+					child := diffTable(
+						"child_t",
+						col(1, "id", "integer"),
+						col(2, note, "text"),
+						col(3, "extra", "integer"),
+					)
+
+					if inherits {
+						child.Parents = []domain.TableNameParams{{Namespace: "public", Name: "base_t"}}
+						child.ParentKind = domain.ParentKindInheritance
+						child.Columns[0].Inherited = true
+						child.Columns[1].Inherited = true
+					}
+
+					return domain.SchemaParams{Tables: []domain.TableParams{base, child}}
+				}
+
+				return []domain.SchemaParams{
+					schema("note", true), schema("memo", true), schema("memo", false), schema("memo", true),
+				}
+			}(),
+			want: [][]string{nil, {
+				`column_renamed public.base_t.memo "note" -> "memo"`,
+			}, {
+				`inheritance_dropped public.child_t "public.base_t" -> ""`,
+			}, {
+				`inheritance_added public.child_t "" -> "public.base_t"`,
+			}},
+		},
+		{
 			name:   "名前を変えた列は、内部の番号で追い、名前の変更にする",
 			format: domain.MigrationFormatFlyway,
 			schemas: []domain.SchemaParams{
@@ -366,6 +426,65 @@ func keyed(check, ref, index string) domain.SchemaParams {
 	t.Indexes = []domain.IndexParams{{Name: "ix_t", Keys: []domain.IndexKeyParams{{Column: "a"}}, Definition: index}}
 
 	return domain.SchemaParams{Tables: []domain.TableParams{p1, p2, t}}
+}
+
+// partitions は、パーティションにした表 logs（id, at, msg と extra の名前の列）と、その子 logs_2025・logs_2026 を返す。
+// logs_2025 は logs の子として作り、列を受け継ぐ。logs_2026 は別に作った表で、自分の索引 ix_logs_2026_at を持ち、
+// attached なら ATTACH した後（列は受け継いだものになる）。attached なら、logs に索引 ix_logs_id を足し、子は受け継ぐ。
+func partitions(attached bool, at, msg string, extra ...string) domain.SchemaParams {
+	columns := func(inherited bool) []domain.ColumnParams {
+		cs := []domain.ColumnParams{col(1, "id", "integer"), col(2, at, "date"), col(3, msg, "text")}
+		for i, name := range extra {
+			cs = append(cs, col(4+i, name, "integer"))
+		}
+
+		for i := range cs {
+			cs[i].Inherited = inherited
+		}
+
+		return cs
+	}
+	index := func(table, name, column string, inherited bool) domain.IndexParams {
+		return domain.IndexParams{
+			Name: name, Keys: []domain.IndexKeyParams{{Column: column}}, Inherited: inherited,
+			Definition: "CREATE INDEX " + name + " ON public." + table + " USING btree (" + column + ")",
+		}
+	}
+	parent := []domain.TableNameParams{{Namespace: "public", Name: "logs"}}
+
+	logs := diffTable("logs")
+	logs.Columns = columns(false)
+	logs2025 := diffTable("logs_2025")
+	logs2025.Columns, logs2025.Parents, logs2025.ParentKind = columns(true), parent, domain.ParentKindPartition
+	logs2026 := diffTable("logs_2026")
+	logs2026.Columns = columns(attached)
+	logs2026.Indexes = []domain.IndexParams{index("logs_2026", "ix_logs_2026_at", at, false)}
+
+	if attached {
+		logs2026.Parents, logs2026.ParentKind = parent, domain.ParentKindPartition
+		logs.Indexes = []domain.IndexParams{index("logs", "ix_logs_id", "id", false)}
+		logs2025.Indexes = []domain.IndexParams{index("logs_2025", "logs_2025_id_idx", "id", true)}
+		logs2026.Indexes = append(logs2026.Indexes, index("logs_2026", "logs_2026_id_idx", "id", true))
+	}
+
+	return domain.SchemaParams{Tables: []domain.TableParams{logs, logs2025, logs2026}}
+}
+
+// detached は、パーティションの子 t を DETACH した後の表を返す。列と索引は、受け継いだものでなくなる。
+func detached(t domain.TableParams) domain.TableParams {
+	t.Parents, t.ParentKind = nil, ""
+	t.Columns = slices.Clone(t.Columns)
+	t.Indexes = slices.Clone(t.Indexes)
+
+	for i := range t.Columns {
+		t.Columns[i].Inherited = false
+	}
+
+	for i := range t.Indexes {
+		t.Indexes[i].Inherited = false
+	}
+
+	return t
 }
 
 // renamedKeys は、テーブル t の列 1〜3 を columns の名前に、p の列 1 を ref の名前にし、t に CHECK の ck、
