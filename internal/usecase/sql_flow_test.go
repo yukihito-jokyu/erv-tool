@@ -14,9 +14,7 @@ import (
 
 var (
 	errWriteRows = errors.New("write rows failed")
-	errConnect   = errors.New("connect failed")
 	errLost      = errors.New("connection lost")
-	errClose     = errors.New("close failed")
 	errRejected  = fmt.Errorf("%w: syntax error", domain.ErrSQLQueryRejected)
 )
 

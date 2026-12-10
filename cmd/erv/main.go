@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/cli"
 	"github.com/yukihito-jokyu/erv-tool/internal/adapter/docker"
@@ -56,12 +57,14 @@ func run() int {
 			Prisma:        migrationfs.NewPrismaReader(),
 			Declarative:   gitschema.NewReader("git", config.Environ()),
 		},
-		usecase.DatabaseProviders{
-			Docker: docker.NewProvider("docker", config.Environ(), owner, process.Alive),
-			Server: postgres.NewWorkDatabaseProvider(),
+		usecase.Databases{
+			Docker:  docker.NewProvider("docker", config.Environ(), owner, process.Alive),
+			Server:  postgres.NewWorkDatabaseProvider(),
+			Runner:  postgres.NewMigrationRunner(),
+			Schemas: postgres.NewCatalogReader(),
 		},
-		postgres.NewCatalogReader(),
 		sitefs.NewWriter(),
+		time.Now,
 	)
 	code := cli.New(v, build, os.Stdout, os.Stderr).Run(ctx, os.Args[1:])
 

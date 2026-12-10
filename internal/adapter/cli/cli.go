@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
@@ -107,7 +108,16 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 		return ExitError
 	}
 
-	c.printfIgnoringWriteError(c.stdout, "erv build: read %d versions from %s\n", out.VersionCount, out.MigrationsPath)
+	c.printfIgnoringWriteError(c.stdout, "erv build: read %d versions from %s\n", len(out.Versions), out.MigrationsPath)
+
+	for _, v := range out.Versions {
+		c.printfIgnoringWriteError(c.stdout,
+			"erv build: applied %s (%s) in %v: tables %d, columns %d, constraints %d, indexes %d, triggers %d, "+
+				"functions %d, extensions %d\n",
+			v.Version, v.File, v.Elapsed.Round(time.Microsecond),
+			v.Tables, v.Columns, v.Constraints, v.Indexes, v.Triggers, v.Functions, v.Extensions)
+	}
+
 	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", out.OutputPath)
 
 	return ExitOK

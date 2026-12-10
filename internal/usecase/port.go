@@ -60,6 +60,28 @@ type SchemaReader interface {
 	Read(ctx context.Context, url domain.DatabaseURL) (domain.Schema, error)
 }
 
+// MigrationRunner は、マイグレーションの SQL を流す接続を開く。
+type MigrationRunner interface {
+	Connect(ctx context.Context, url domain.DatabaseURL) (MigrationSession, error)
+}
+
+// MigrationSession は、1 つの版を流す 1 本の接続。
+// 版ごとに開き直す。前の版の SET などの接続の状態を、次の版に持ち越さないため。
+type MigrationSession struct {
+	// Exec は、sql を 1 つの問い合わせとして DB に送る。Transaction の外では、erv はトランザクションで囲まない。
+	// sql に複数の文があれば、DB が 1 つのトランザクションとして流す（PostgreSQL の simple query）。
+	// line は、sql が始まるファイルの中の行。DB が誤りの場所を返したら、誤りにファイルの中の行を「line <行>: 」の形で付ける。
+	Exec func(ctx context.Context, sql string, line int) error
+	// Transaction は、トランザクションを始めて run を呼び、run が誤りを返さなければ確定する。誤りを返せば取り消す。
+	// run の中の文が、囲んだために断られたら（PostgreSQL の CREATE INDEX CONCURRENTLY、前の版の enum に足した値の使用、
+	// COMMIT を中に持つ手続きの CALL など）、
+	// 取り消してから、囲まずに run をもう一度呼ぶ。取り消したので、前の文を二重に流さない。
+	Transaction func(ctx context.Context, run func() error) error
+	// Close は接続を閉じる。マイグレーションがトランザクションを開いたまま（BEGIN だけで COMMIT が無い）なら、
+	// 流したものを取り消して誤りを返す。閉じると黙って取り消され、スキーマが違って見えるため。
+	Close func(ctx context.Context) error
+}
+
 // SampleRowsWriter は、仮の行を DB に入れる。1 行でも入らなければ、何も入れずに誤りを返す。
 type SampleRowsWriter interface {
 	Write(ctx context.Context, url domain.DatabaseURL, rows domain.SampleRows) error

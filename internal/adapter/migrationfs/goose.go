@@ -94,7 +94,7 @@ func isGooseVersion(version string) bool {
 func gooseDescriptionSQL(sql string) string {
 	var b strings.Builder
 
-	for line := range strings.Lines(strings.TrimPrefix(sql, "\uFEFF")) {
+	for line := range strings.Lines(sql) {
 		if isGooseAnnotation(line) {
 			if a, err := gooseAnnotation(strings.TrimRight(line, "\r\n")); err == nil && a == annotationDown {
 				break
@@ -128,30 +128,29 @@ const (
 //
 // 次は goose と同じく誤り：-- +goose Up の無いファイル、Up の前の SQL、Up や Down が2つ、Up の前の Down、
 // StatementBegin の入れ子や閉じ忘れ、対の無い StatementEnd、「;」で終わらない文、知らない注釈、行頭に空白のある注釈。
-func gooseUpStatements(sql string) ([]string, error) {
+// 文ごとに、ファイルの中で文が始まる行（文の前のコメントと空白だけの行を飛ばした、最初の行）も返す。
+func gooseUpStatements(sql string, _ domain.Dialect) (fileVersion, error) {
 	if !utf8.ValidString(sql) {
-		return nil, domain.ErrMigrationSQLNotUTF8
+		return fileVersion{}, domain.ErrMigrationSQLNotUTF8
 	}
 
 	p := gooseParser{}
 
 	for i, line := range gooseLines(sql) {
 		if err := p.line(i+1, line); err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrGooseSQL, err)
+			return fileVersion{}, fmt.Errorf("%w: %w", ErrGooseSQL, err)
 		}
 	}
 
 	if err := p.end(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrGooseSQL, err)
+		return fileVersion{}, fmt.Errorf("%w: %w", ErrGooseSQL, err)
 	}
 
-	return p.stmts, nil
+	return fileVersion{statements: p.stmts, lines: p.lines}, nil
 }
 
-// gooseLines は、goose（bufio.ScanLines）と同じく、\n で行に分け、行末の \r を1つ除く。先頭の BOM は除く。
+// gooseLines は、goose（bufio.ScanLines）と同じく、\n で行に分け、行末の \r を1つ除く。
 func gooseLines(sql string) []string {
-	sql = strings.TrimPrefix(sql, "\uFEFF")
-
 	var lines []string
 	for line := range strings.Lines(sql) {
 		lines = append(lines, strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"))
@@ -173,6 +172,8 @@ type gooseParser struct {
 	// 誤りはこの行を指し、無ければ bufLine を指す。
 	sqlLine int
 	stmts   []string
+	// lines は、stmts の文ごとの、文が始まる行（bufLine）。
+	lines []int
 }
 
 func (p *gooseParser) line(n int, line string) error {
@@ -321,6 +322,7 @@ func (p *gooseParser) unfinished() error {
 func (p *gooseParser) flush() {
 	if s := strings.TrimSpace(p.buf.String()); s != "" && p.section == gooseUp {
 		p.stmts = append(p.stmts, s)
+		p.lines = append(p.lines, p.bufLine)
 	}
 
 	p.buf.Reset()

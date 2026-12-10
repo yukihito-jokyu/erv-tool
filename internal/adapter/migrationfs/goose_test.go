@@ -196,6 +196,50 @@ func TestGooseReaderReadStatements(t *testing.T) {
 	}
 }
 
+func TestGooseReaderReadStatementLines(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		want []int
+	}{
+		{
+			name: "文が始まるファイルの中の行。文の前のコメントと空行は飛ばす",
+			sql:  "-- +goose Up\nCREATE TABLE a (id int);\n\n-- b を作る\nCREATE TABLE b (\n  id int\n);\n",
+			want: []int{2, 5},
+		},
+		{
+			name: "StatementBegin の文は、その次の行から",
+			sql: "-- +goose Up\n-- +goose StatementBegin\n" +
+				"CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;\n" +
+				"-- +goose StatementEnd\nSELECT 1;\n",
+			want: []int{3, 5},
+		},
+		{
+			name: "文の前の空白だけの行は文に入るが、行は空白でない行から",
+			sql:  "-- +goose Up\n  \nSELECT 1;\n",
+			want: []int{3},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeFiles(t, map[string]string{"1_a.sql": tt.sql})
+
+			ms, err := NewGooseReader().Read(t.Context(), source(dir, domain.DialectPostgres))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if got := ms.All()[0].StatementLines(); !slices.Equal(got, tt.want) {
+				t.Errorf("StatementLines() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestGooseReaderReadInvalid(t *testing.T) {
 	t.Parallel()
 
