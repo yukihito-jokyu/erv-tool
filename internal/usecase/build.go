@@ -47,14 +47,16 @@ type BuildUsecase struct {
 	reader     SettingReader
 	migrations MigrationReaders
 	databases  DatabaseProviders
+	schemas    SchemaReader
 	writer     SiteWriter
 }
 
 // NewBuildUsecase は BuildUsecase を作る。
 func NewBuildUsecase(
-	reader SettingReader, migrations MigrationReaders, databases DatabaseProviders, writer SiteWriter,
+	reader SettingReader, migrations MigrationReaders, databases DatabaseProviders, schemas SchemaReader,
+	writer SiteWriter,
 ) *BuildUsecase {
-	return &BuildUsecase{reader: reader, migrations: migrations, databases: databases, writer: writer}
+	return &BuildUsecase{reader: reader, migrations: migrations, databases: databases, schemas: schemas, writer: writer}
 }
 
 // Build は設定とマイグレーションを読み、サイトを書き出す。
@@ -69,8 +71,17 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 		return BuildOutput{}, err
 	}
 
-	// 使い捨ての DB は #10 でマイグレーションを流すのに使う。今は立てて消すだけ。
-	err = u.withDatabase(ctx, setting, func(Database) error {
+	if versionErr := setting.CheckSQLFlowVersions(migrations); versionErr != nil {
+		return BuildOutput{}, fmt.Errorf("read setting: %w", u.reader.Locate(ctx, in.ConfigPath, versionErr))
+	}
+
+	// 使い捨ての DB は #10 でマイグレーションを流すのに使い、版ごとに流した後にスキーマを読む。
+	// 今は、流す前の DB のスキーマを読めることだけを確かめる。
+	err = u.withDatabase(ctx, setting, func(db Database) error {
+		if _, readErr := u.schemas.Read(ctx, db.URL); readErr != nil {
+			return fmt.Errorf("read schema: %w", readErr)
+		}
+
 		if writeErr := u.writer.Write(ctx, setting.OutputPath()); writeErr != nil {
 			return fmt.Errorf("write site: %w", writeErr)
 		}

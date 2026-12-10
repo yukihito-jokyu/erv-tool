@@ -9,6 +9,8 @@ import (
 // SettingReader は erv build の設定ファイルを読む。
 type SettingReader interface {
 	Read(ctx context.Context, path string) (domain.BuildSetting, error)
+	// Locate は、設定を読んだ後に見つかった設定の誤り（*domain.FieldError をまとめたもの）に、設定ファイルの中の場所を付けて返す。
+	Locate(ctx context.Context, path string, err error) error
 }
 
 // SiteWriter はサイトを書き出す。
@@ -51,4 +53,9 @@ type Database struct {
 // DatabaseProvider は、マイグレーションを流す使い捨ての DB を用意する。
 type DatabaseProvider interface {
 	Provide(ctx context.Context, req DatabaseRequest) (Database, error)
+}
+
+// SchemaReader は、DB の今のスキーマを読む。
+type SchemaReader interface {
+	Read(ctx context.Context, url domain.DatabaseURL) (domain.Schema, error)
 }

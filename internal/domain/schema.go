@@ -1,0 +1,1149 @@
+package domain
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"unicode/utf8"
+)
+
+const (
+	// maxIdentifierLength は、名前（スキーマ・テーブル・列・制約など）の文字数の上限。
+	// PostgreSQL は 63 バイト、MySQL は 64 文字までなので、どちらも収まる 64 文字にする。
+	maxIdentifierLength = 64
+	// maxColumnNumber は、列の内部の番号の上限。PostgreSQL の attnum（int2）の最大。
+	maxColumnNumber = 32767
+)
+
+// TableKind は、テーブルの種類。ビューも列を持つ箱として ER 図に出すので、テーブルと同じ型で持つ。
+type TableKind string
+
+const (
+	// TableKindTable は、ふつうのテーブル（PostgreSQL のパーティションの親も含む）。
+	TableKindTable TableKind = "table"
+	// TableKindView は、ビュー。
+	TableKindView TableKind = "view"
+	// TableKindMaterializedView は、マテリアライズドビュー。
+	TableKindMaterializedView TableKind = "materialized_view"
+)
+
+// ParentKind は、親のテーブルとのつながりの種類。親の無いテーブルでは空。
+// 全体の ER 図と差分で、パーティションや継承の子を親にまとめるのに使う。
+type ParentKind string
+
+const (
+	// ParentKindPartition は、パーティション（PARTITION OF）。親は 1 つ。
+	ParentKindPartition ParentKind = "partition"
+	// ParentKindInheritance は、継承（INHERITS）。親は 1 つ以上。
+	ParentKindInheritance ParentKind = "inheritance"
+)
+
+// ConstraintKind は、制約の種類。NOT NULL は列の NotNull で持ち、制約にしない。
+type ConstraintKind string
+
+const (
+	// ConstraintKindPrimaryKey は、主キー。
+	ConstraintKindPrimaryKey ConstraintKind = "primary_key"
+	// ConstraintKindUnique は、UNIQUE。
+	ConstraintKindUnique ConstraintKind = "unique"
+	// ConstraintKindForeignKey は、外部キー。
+	ConstraintKindForeignKey ConstraintKind = "foreign_key"
+	// ConstraintKindCheck は、CHECK。
+	ConstraintKindCheck ConstraintKind = "check"
+)
+
+// SchemaParams は NewSchema に渡す値。並び順は問わない。
+type SchemaParams struct {
+	Tables     []TableParams
+	Functions  []FunctionParams
+	Extensions []ExtensionParams
+}
+
+// TableParams は、テーブル 1 つの値。
+type TableParams struct {
+	Namespace string
+	Name      string
+	Kind      TableKind
+	Comment   string
+	// Definition は、ビューの定義（SELECT 文）。テーブルでは空。
+	Definition string
+	// Parents は、親のテーブル。パーティションなら 1 つ、継承なら INHERITS に書いた順。親が無ければ空。
+	Parents []TableNameParams
+	// ParentKind は、親とのつながりの種類。親が無ければ空。
+	ParentKind  ParentKind
+	Columns     []ColumnParams
+	Constraints []ConstraintParams
+	Indexes     []IndexParams
+	Triggers    []TriggerParams
+}
+
+// TableNameParams は、テーブルの名前の値。
+type TableNameParams struct {
+	Namespace string
+	Name      string
+}
+
+// ColumnParams は、列 1 つの値。
+type ColumnParams struct {
+	// Number は、列の内部の番号（PostgreSQL の attnum）。名前を変えても型を変えても変わらない。
+	Number int
+	Name   string
+	Type   string
+	// NotNull は、検証した NOT NULL があるか。NOT VALID のままの NOT NULL では偽にする。
+	NotNull bool
+	// Default は、既定値の式。無ければ空。
+	Default string
+	Comment string
+	// Inherited は、親（パーティション・継承）から写したものか。親の表を読まないときは偽にする。
+	Inherited bool
+}
+
+// ConstraintParams は、制約 1 つの値。
+type ConstraintParams struct {
+	Name string
+	Kind ConstraintKind
+	// Columns は、制約の列の名前。キーの順に並べる。CHECK では式が参照する列。
+	Columns []string
+	// ReferencedNamespace・ReferencedTable・ReferencedColumns は、外部キーが指す先。外部キーでなければ空。
+	ReferencedNamespace string
+	ReferencedTable     string
+	ReferencedColumns   []string
+	// Definition は、制約の定義（PRIMARY KEY (id) など）。
+	Definition string
+	// Inherited は、親（パーティション・継承）から写したものか。親の表を読まないときは偽にする。
+	Inherited bool
+}
+
+// IndexParams は、索引 1 つの値。制約（主キー・UNIQUE）が作る索引は、制約で表すので入れない。
+type IndexParams struct {
+	Name   string
+	Unique bool
+	// Partial は、WHERE の条件で行を絞った部分索引か。一意の部分索引は、条件に合う行の中でだけ一意になる。
+	Partial bool
+	// Keys は、キーの列か式。キーの順に並べる。INCLUDE の列は含めない。
+	Keys       []IndexKeyParams
+	Definition string
+	// Inherited は、親（パーティション・継承）から写したものか。親の表を読まないときは偽にする。
+	Inherited bool
+}
+
+// IndexKeyParams は、索引のキー 1 つの値。列か式のどちらか一方を持つ。
+type IndexKeyParams struct {
+	// Column は、キーの列の名前。式のキーでは空。
+	Column string
+	// Expression は、キーの式（lower(email) など）。列のキーでは空。
+	Expression string
+}
+
+// TriggerParams は、トリガー 1 つの値。DB が内部で作るトリガー（外部キーのものなど）は入れない。
+type TriggerParams struct {
+	Name       string
+	Definition string
+}
+
+// FunctionParams は、関数（とプロシージャ）1 つの値。
+type FunctionParams struct {
+	Namespace string
+	Name      string
+	// Arguments は、引数の型の並び（integer, text など）。同じ名前の関数を見分ける。
+	Arguments  string
+	Definition string
+}
+
+// ExtensionParams は、拡張 1 つの値。
+type ExtensionParams struct {
+	Name      string
+	Version   string
+	Namespace string
+}
+
+// Schema は、ある時点の DB のスキーマ。システムのスキーマのものは含まない。
+// 並びは決まった順（名前のバイト順、列は内部の番号の順）にそろえてあり、同じスキーマからは同じ値になる。
+type Schema struct {
+	tables     []Table
+	functions  []Function
+	extensions []Extension
+}
+
+// TableName は、テーブルの名前。スキーマ（名前空間）と名前の組で、テーブルを見分ける。
+type TableName struct {
+	namespace string
+	name      string
+}
+
+// Table は、テーブルかビュー 1 つ。
+type Table struct {
+	name        TableName
+	kind        TableKind
+	comment     string
+	definition  string
+	parents     []TableName
+	parentKind  ParentKind
+	columns     []Column
+	constraints []Constraint
+	indexes     []Index
+	triggers    []Trigger
+}
+
+// Column は列 1 つ。
+type Column struct {
+	number       int
+	name         string
+	dataType     string
+	notNull      bool
+	defaultValue string
+	comment      string
+	inherited    bool
+}
+
+// Constraint は制約 1 つ。
+type Constraint struct {
+	name              string
+	kind              ConstraintKind
+	columns           []string
+	referencedTable   TableName
+	referencedColumns []string
+	definition        string
+	inherited         bool
+}
+
+// Index は索引 1 つ。
+type Index struct {
+	name       string
+	unique     bool
+	partial    bool
+	keys       []IndexKey
+	definition string
+	inherited  bool
+}
+
+// IndexKey は索引のキー 1 つ。列か式のどちらか一方を持つ。
+type IndexKey struct {
+	column     string
+	expression string
+}
+
+// Trigger はトリガー 1 つ。
+type Trigger struct {
+	name       string
+	definition string
+}
+
+// Function は関数 1 つ。
+type Function struct {
+	namespace  string
+	name       string
+	arguments  string
+	definition string
+}
+
+// Extension は拡張 1 つ。
+type Extension struct {
+	name      string
+	version   string
+	namespace string
+}
+
+// NewSchema は値を検証し、決まった順に並べて Schema を作る。誤りには、どのテーブル・列のものかを付ける。
+func NewSchema(p SchemaParams) (Schema, error) {
+	tables := make([]Table, 0, len(p.Tables))
+	for _, tp := range p.Tables {
+		t, err := newTable(tp)
+		if err != nil {
+			return Schema{}, err
+		}
+
+		tables = append(tables, t)
+	}
+
+	slices.SortFunc(tables, func(a, b Table) int { return a.name.compare(b.name) })
+
+	if err := validateTables(tables); err != nil {
+		return Schema{}, err
+	}
+
+	functions, err := newFunctions(p.Functions)
+	if err != nil {
+		return Schema{}, err
+	}
+
+	extensions, err := newExtensions(p.Extensions)
+	if err != nil {
+		return Schema{}, err
+	}
+
+	return Schema{tables: tables, functions: functions, extensions: extensions}, nil
+}
+
+// Tables は、テーブルとビューを名前の順に返す。
+func (s Schema) Tables() []Table {
+	return slices.Clone(s.tables)
+}
+
+// Functions は、関数を名前と引数の順に返す。
+func (s Schema) Functions() []Function {
+	return slices.Clone(s.functions)
+}
+
+// Extensions は、拡張を名前の順に返す。
+func (s Schema) Extensions() []Extension {
+	return slices.Clone(s.extensions)
+}
+
+// Namespace はスキーマ（名前空間）の名前を返す。
+func (n TableName) Namespace() string {
+	return n.namespace
+}
+
+// Name はテーブルの名前を返す。
+func (n TableName) Name() string {
+	return n.name
+}
+
+// String は「<スキーマ>.<名前>」を返す。
+func (n TableName) String() string {
+	return n.namespace + "." + n.name
+}
+
+// Name は名前を返す。
+func (t Table) Name() TableName {
+	return t.name
+}
+
+// Kind は種類を返す。
+func (t Table) Kind() TableKind {
+	return t.kind
+}
+
+// Comment はコメントを返す。無ければ空。
+func (t Table) Comment() string {
+	return t.comment
+}
+
+// Definition はビューの定義を返す。テーブルでは空。
+func (t Table) Definition() string {
+	return t.definition
+}
+
+// Parents は親のテーブルを返す。パーティションなら 1 つ、継承なら INHERITS に書いた順。親が無ければ空。
+func (t Table) Parents() []TableName {
+	return slices.Clone(t.parents)
+}
+
+// ParentKind は、親とのつながりの種類を返す。親が無ければ空。
+func (t Table) ParentKind() ParentKind {
+	return t.parentKind
+}
+
+// Columns は列を内部の番号の順に返す。
+func (t Table) Columns() []Column {
+	return slices.Clone(t.columns)
+}
+
+// Constraints は制約を名前の順に返す。
+func (t Table) Constraints() []Constraint {
+	return slices.Clone(t.constraints)
+}
+
+// Indexes は索引を名前の順に返す。
+func (t Table) Indexes() []Index {
+	return slices.Clone(t.indexes)
+}
+
+// Triggers はトリガーを名前の順に返す。
+func (t Table) Triggers() []Trigger {
+	return slices.Clone(t.triggers)
+}
+
+// Number は列の内部の番号を返す。名前を変えても型を変えても変わらないので、名前の変更を追うのに使う。
+// 消した列の番号は詰めないので、飛ぶことがある。
+func (c Column) Number() int {
+	return c.number
+}
+
+// Name は名前を返す。
+func (c Column) Name() string {
+	return c.name
+}
+
+// Type は型を返す（PostgreSQL では format_type の形。character varying(100)・timestamp with time zone など）。
+func (c Column) Type() string {
+	return c.dataType
+}
+
+// NotNull は、検証した NOT NULL があるかを返す。NOT VALID のままの NOT NULL では偽。
+func (c Column) NotNull() bool {
+	return c.notNull
+}
+
+// Default は既定値の式を返す。無ければ空。
+func (c Column) Default() string {
+	return c.defaultValue
+}
+
+// Comment はコメントを返す。無ければ空。
+func (c Column) Comment() string {
+	return c.comment
+}
+
+// Inherited は、親（パーティション・継承）から写したものかを返す。親の表を読まないときは偽。
+func (c Column) Inherited() bool {
+	return c.inherited
+}
+
+// Name は名前を返す。
+func (c Constraint) Name() string {
+	return c.name
+}
+
+// Kind は種類を返す。
+func (c Constraint) Kind() ConstraintKind {
+	return c.kind
+}
+
+// Columns は列の名前をキーの順に返す。
+func (c Constraint) Columns() []string {
+	return slices.Clone(c.columns)
+}
+
+// ReferencedTable は外部キーが指すテーブルを返す。外部キーでなければゼロ値。
+func (c Constraint) ReferencedTable() TableName {
+	return c.referencedTable
+}
+
+// ReferencedColumns は外部キーが指す列の名前を、Columns と対になる順に返す。外部キーでなければ空。
+func (c Constraint) ReferencedColumns() []string {
+	return slices.Clone(c.referencedColumns)
+}
+
+// Definition は定義を返す。
+func (c Constraint) Definition() string {
+	return c.definition
+}
+
+// Inherited は、親（パーティション・継承）から写したものかを返す。親の表を読まないときは偽。
+func (c Constraint) Inherited() bool {
+	return c.inherited
+}
+
+// Name は名前を返す。
+func (i Index) Name() string {
+	return i.name
+}
+
+// Unique は一意の索引かを返す。
+func (i Index) Unique() bool {
+	return i.unique
+}
+
+// Partial は、WHERE の条件で行を絞った部分索引かを返す。一意の部分索引は、条件に合う行の中でだけ一意になる。
+func (i Index) Partial() bool {
+	return i.partial
+}
+
+// Keys はキーをキーの順に返す。
+func (i Index) Keys() []IndexKey {
+	return slices.Clone(i.keys)
+}
+
+// Definition は定義（CREATE INDEX 文）を返す。
+func (i Index) Definition() string {
+	return i.definition
+}
+
+// Inherited は、親（パーティション・継承）から写したものかを返す。親の表を読まないときは偽。
+func (i Index) Inherited() bool {
+	return i.inherited
+}
+
+// Column はキーの列の名前を返す。式のキーでは空。列の名前は、引用符を付けない Column.Name と同じ形。
+func (k IndexKey) Column() string {
+	return k.column
+}
+
+// Expression はキーの式を返す。列のキーでは空。
+func (k IndexKey) Expression() string {
+	return k.expression
+}
+
+// Name は名前を返す。
+func (t Trigger) Name() string {
+	return t.name
+}
+
+// Definition は定義（CREATE TRIGGER 文）を返す。
+func (t Trigger) Definition() string {
+	return t.definition
+}
+
+// Namespace はスキーマ（名前空間）の名前を返す。
+func (f Function) Namespace() string {
+	return f.namespace
+}
+
+// Name は名前を返す。
+func (f Function) Name() string {
+	return f.name
+}
+
+// Arguments は引数の型の並びを返す。
+func (f Function) Arguments() string {
+	return f.arguments
+}
+
+// Definition は定義（CREATE FUNCTION 文）を返す。
+func (f Function) Definition() string {
+	return f.definition
+}
+
+// Name は名前を返す。
+func (e Extension) Name() string {
+	return e.name
+}
+
+// Version は版を返す。
+func (e Extension) Version() string {
+	return e.version
+}
+
+// Namespace は、拡張のものを入れたスキーマ（名前空間）の名前を返す。
+func (e Extension) Namespace() string {
+	return e.namespace
+}
+
+func (n TableName) compare(o TableName) int {
+	return cmp.Or(cmp.Compare(n.namespace, o.namespace), cmp.Compare(n.name, o.name))
+}
+
+func (n TableName) isZero() bool {
+	return n == TableName{}
+}
+
+func (t Table) column(name string) (Column, bool) {
+	i := slices.IndexFunc(t.columns, func(c Column) bool { return c.name == name })
+	if i < 0 {
+		return Column{}, false
+	}
+
+	return t.columns[i], true
+}
+
+func newTableName(namespace, name string) (TableName, error) {
+	if err := validateIdentifier(namespace); err != nil {
+		return TableName{}, fmt.Errorf("namespace %q: %w", namespace, err)
+	}
+
+	if err := validateIdentifier(name); err != nil {
+		return TableName{}, fmt.Errorf("table %q: %w", name, err)
+	}
+
+	return TableName{namespace: namespace, name: name}, nil
+}
+
+func newTable(p TableParams) (Table, error) {
+	name, err := newTableName(p.Namespace, p.Name)
+	if err != nil {
+		return Table{}, err
+	}
+
+	t, err := buildTable(name, p)
+	if err != nil {
+		return Table{}, fmt.Errorf("table %s: %w", name, err)
+	}
+
+	return t, nil
+}
+
+func buildTable(name TableName, p TableParams) (Table, error) {
+	t := Table{name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition}
+
+	err := validateUTF8(textField{"comment", p.Comment}, textField{definitionField, p.Definition})
+	if err != nil {
+		return Table{}, err
+	}
+
+	if err = t.validateKind(len(p.Constraints), len(p.Indexes)); err != nil {
+		return Table{}, err
+	}
+
+	if t.parents, t.parentKind, err = t.newParents(p.Parents, p.ParentKind); err != nil {
+		return Table{}, err
+	}
+
+	if t.columns, err = newColumns(p.Columns); err != nil {
+		return Table{}, err
+	}
+
+	t.constraints, err = newSortedByName(
+		"constraint",
+		p.Constraints,
+		ConstraintParams.name,
+		t.newConstraint,
+		Constraint.Name,
+	)
+	if err != nil {
+		return Table{}, err
+	}
+
+	if t.indexes, err = newSortedByName("index", p.Indexes, IndexParams.name, t.newIndex, Index.Name); err != nil {
+		return Table{}, err
+	}
+
+	if t.triggers, err = newTriggers(p.Triggers); err != nil {
+		return Table{}, err
+	}
+
+	if err := t.validateInherited(); err != nil {
+		return Table{}, err
+	}
+
+	return t, nil
+}
+
+// validateInherited は、親の無いテーブルに、親から写した列・制約・索引が無いかを確かめる。
+func (t Table) validateInherited() error {
+	if len(t.parents) > 0 {
+		return nil
+	}
+
+	if i := slices.IndexFunc(t.columns, Column.Inherited); i >= 0 {
+		return fmt.Errorf("column %s: %w", t.columns[i].name, ErrSchemaInheritedWithoutParent)
+	}
+
+	if i := slices.IndexFunc(t.constraints, Constraint.Inherited); i >= 0 {
+		return fmt.Errorf("constraint %s: %w", t.constraints[i].name, ErrSchemaInheritedWithoutParent)
+	}
+
+	if i := slices.IndexFunc(t.indexes, Index.Inherited); i >= 0 {
+		return fmt.Errorf("index %s: %w", t.indexes[i].name, ErrSchemaInheritedWithoutParent)
+	}
+
+	return nil
+}
+
+// validateKind は、種類と、定義・制約・索引の有無が合っているかを確かめる。
+func (t Table) validateKind(constraints, indexes int) error {
+	switch t.kind {
+	case TableKindTable:
+		if t.definition != "" {
+			return ErrSchemaTableHasDefinition
+		}
+
+	case TableKindView, TableKindMaterializedView:
+		if t.definition == "" {
+			return ErrSchemaViewDefinitionRequired
+		}
+
+		if constraints > 0 || (t.kind == TableKindView && indexes > 0) {
+			return ErrSchemaViewHasKeys
+		}
+
+	default:
+		return fmt.Errorf("%w: %q", ErrSchemaTableKindInvalid, t.kind)
+	}
+
+	return nil
+}
+
+// newParents は、親の数が、つながりの種類と合っているかを確かめる。親を持てるのはテーブルだけ。
+func (t Table) newParents(ps []TableNameParams, kind ParentKind) ([]TableName, ParentKind, error) {
+	var valid bool
+
+	switch kind {
+	case "":
+		valid = len(ps) == 0
+	case ParentKindPartition:
+		valid = len(ps) == 1
+	case ParentKindInheritance:
+		valid = len(ps) > 0
+	}
+
+	if !valid || (len(ps) > 0 && t.kind != TableKindTable) {
+		return nil, "", fmt.Errorf("%w: %q with %d parents", ErrSchemaParentsInvalid, kind, len(ps))
+	}
+
+	parents := make([]TableName, 0, len(ps))
+	for _, p := range ps {
+		name, err := newTableName(p.Namespace, p.Name)
+		if err != nil {
+			return nil, "", fmt.Errorf("parent: %w", err)
+		}
+
+		parents = append(parents, name)
+	}
+
+	if err := noDuplicate(parents, func(n TableName) TableName { return n }); err != nil {
+		return nil, "", fmt.Errorf("parent %w", err)
+	}
+
+	return parents, kind, nil
+}
+
+func newColumns(ps []ColumnParams) ([]Column, error) {
+	columns := make([]Column, 0, len(ps))
+	for _, p := range ps {
+		if err := validateIdentifier(p.Name); err != nil {
+			return nil, fmt.Errorf("column %q: %w", p.Name, err)
+		}
+
+		if p.Number < 1 || p.Number > maxColumnNumber {
+			return nil, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnNumberOutOfRange)
+		}
+
+		if p.Type == "" {
+			return nil, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnTypeRequired)
+		}
+
+		err := validateUTF8(textField{"type", p.Type}, textField{"default", p.Default}, textField{"comment", p.Comment})
+		if err != nil {
+			return nil, fmt.Errorf("column %s: %w", p.Name, err)
+		}
+
+		columns = append(columns, Column{
+			number: p.Number, name: p.Name, dataType: p.Type, notNull: p.NotNull,
+			defaultValue: p.Default, comment: p.Comment, inherited: p.Inherited,
+		})
+	}
+
+	slices.SortFunc(columns, func(a, b Column) int { return cmp.Compare(a.number, b.number) })
+
+	for i := 1; i < len(columns); i++ {
+		if columns[i].number == columns[i-1].number {
+			return nil, fmt.Errorf("column %s: %w", columns[i].name, ErrSchemaColumnNumberDuplicate)
+		}
+	}
+
+	if err := noDuplicate(columns, Column.Name); err != nil {
+		return nil, fmt.Errorf("column %w", err)
+	}
+
+	return columns, nil
+}
+
+// newSortedByName は、ps のそれぞれを build で作り、名前の順に並べて、同じ名前が無いかを確かめる。
+// 誤りには、kind と、どの値のものかの名前を付ける。
+func newSortedByName[P, T any](
+	kind string, ps []P, paramName func(P) string, build func(P) (T, error), name func(T) string,
+) ([]T, error) {
+	items := make([]T, 0, len(ps))
+	for _, p := range ps {
+		item, err := build(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s %q: %w", kind, paramName(p), err)
+		}
+
+		items = append(items, item)
+	}
+
+	slices.SortFunc(items, func(a, b T) int { return cmp.Compare(name(a), name(b)) })
+
+	if err := noDuplicate(items, name); err != nil {
+		return nil, fmt.Errorf("%s %w", kind, err)
+	}
+
+	return items, nil
+}
+
+func (p ConstraintParams) name() string {
+	return p.Name
+}
+
+func (p IndexParams) name() string {
+	return p.Name
+}
+
+func (t Table) newConstraint(p ConstraintParams) (Constraint, error) {
+	if err := validateIdentifier(p.Name); err != nil {
+		return Constraint{}, err
+	}
+
+	if p.Definition == "" {
+		return Constraint{}, ErrSchemaDefinitionRequired
+	}
+
+	if err := validateUTF8(textField{definitionField, p.Definition}); err != nil {
+		return Constraint{}, err
+	}
+
+	if err := validateConstraintKeys(p); err != nil {
+		return Constraint{}, err
+	}
+
+	for _, name := range p.Columns {
+		if _, ok := t.column(name); !ok {
+			return Constraint{}, fmt.Errorf("%w: %q", ErrSchemaColumnNotFound, name)
+		}
+	}
+
+	c := Constraint{
+		name: p.Name, kind: p.Kind, columns: slices.Clone(p.Columns),
+		referencedColumns: slices.Clone(p.ReferencedColumns), definition: p.Definition, inherited: p.Inherited,
+	}
+
+	if p.Kind == ConstraintKindForeignKey {
+		ref, err := newTableName(p.ReferencedNamespace, p.ReferencedTable)
+		if err != nil {
+			return Constraint{}, fmt.Errorf("references: %w", err)
+		}
+
+		c.referencedTable = ref
+	}
+
+	return c, nil
+}
+
+// validateConstraintKeys は、種類と、列・指す先の有無が合っているかを確かめる。
+func validateConstraintKeys(p ConstraintParams) error {
+	switch p.Kind {
+	case ConstraintKindPrimaryKey, ConstraintKindUnique, ConstraintKindForeignKey:
+		if len(p.Columns) == 0 {
+			return ErrSchemaConstraintColumnsRequired
+		}
+
+	case ConstraintKindCheck:
+	default:
+		return fmt.Errorf("%w: %q", ErrSchemaConstraintKindInvalid, p.Kind)
+	}
+
+	isForeignKey := p.Kind == ConstraintKindForeignKey
+
+	// 外部キーの側は、FOREIGN KEY (a, a) REFERENCES p (x, y) のように同じ列を 2 度使える。
+	if !isForeignKey {
+		if err := noDuplicate(p.Columns, func(s string) string { return s }); err != nil {
+			return fmt.Errorf("column %w", err)
+		}
+	}
+
+	hasReference := p.ReferencedNamespace != "" || p.ReferencedTable != "" || len(p.ReferencedColumns) > 0
+
+	if isForeignKey && len(p.ReferencedColumns) != len(p.Columns) {
+		return ErrSchemaForeignKeyColumnsMismatch
+	}
+
+	if !isForeignKey && hasReference {
+		return ErrSchemaReferenceNotForeignKey
+	}
+
+	return nil
+}
+
+func (t Table) newIndex(p IndexParams) (Index, error) {
+	if err := validateIdentifier(p.Name); err != nil {
+		return Index{}, err
+	}
+
+	if len(p.Keys) == 0 {
+		return Index{}, ErrSchemaIndexColumnsRequired
+	}
+
+	if p.Definition == "" {
+		return Index{}, ErrSchemaDefinitionRequired
+	}
+
+	if err := validateUTF8(textField{definitionField, p.Definition}); err != nil {
+		return Index{}, err
+	}
+
+	keys := make([]IndexKey, 0, len(p.Keys))
+	for _, k := range p.Keys {
+		if (k.Column == "") == (k.Expression == "") {
+			return Index{}, ErrSchemaIndexKeyInvalid
+		}
+
+		if err := validateUTF8(textField{"expression", k.Expression}); err != nil {
+			return Index{}, err
+		}
+
+		if _, ok := t.column(k.Column); k.Column != "" && !ok {
+			return Index{}, fmt.Errorf("%w: %q", ErrSchemaColumnNotFound, k.Column)
+		}
+
+		keys = append(keys, IndexKey{column: k.Column, expression: k.Expression})
+	}
+
+	return Index{
+		name:       p.Name,
+		unique:     p.Unique,
+		partial:    p.Partial,
+		keys:       keys,
+		definition: p.Definition,
+		inherited:  p.Inherited,
+	}, nil
+}
+
+func newTriggers(ps []TriggerParams) ([]Trigger, error) {
+	triggers := make([]Trigger, 0, len(ps))
+	for _, p := range ps {
+		if err := validateIdentifier(p.Name); err != nil {
+			return nil, fmt.Errorf("trigger %q: %w", p.Name, err)
+		}
+
+		if p.Definition == "" {
+			return nil, fmt.Errorf("trigger %s: %w", p.Name, ErrSchemaDefinitionRequired)
+		}
+
+		if err := validateUTF8(textField{definitionField, p.Definition}); err != nil {
+			return nil, fmt.Errorf("trigger %s: %w", p.Name, err)
+		}
+
+		triggers = append(triggers, Trigger{name: p.Name, definition: p.Definition})
+	}
+
+	slices.SortFunc(triggers, func(a, b Trigger) int { return cmp.Compare(a.name, b.name) })
+
+	if err := noDuplicate(triggers, Trigger.Name); err != nil {
+		return nil, fmt.Errorf("trigger %w", err)
+	}
+
+	return triggers, nil
+}
+
+// validateTables は、名前の順に並んだ tables に同じ名前が無く、親のテーブルと、外部キーの指す先のテーブルと列があり、
+// 親のつながりが PostgreSQL で作れる形かを確かめる。
+func validateTables(tables []Table) error {
+	for i := 1; i < len(tables); i++ {
+		if tables[i].name == tables[i-1].name {
+			return fmt.Errorf("table %s: %w", tables[i].name, ErrSchemaNameDuplicate)
+		}
+	}
+
+	byName := make(map[TableName]Table, len(tables))
+	for _, t := range tables {
+		byName[t.name] = t
+	}
+
+	for _, t := range tables {
+		if err := t.validateLinks(byName); err != nil {
+			return fmt.Errorf("table %s: %w", t.name, err)
+		}
+	}
+
+	if err := validateParentKinds(tables); err != nil {
+		return err
+	}
+
+	return validateNoParentCycle(tables, byName)
+}
+
+// validateParentKinds は、同じ親に、パーティションの子と継承の子が混ざらないかを確かめる。PostgreSQL では作れない。
+func validateParentKinds(tables []Table) error {
+	childKind := map[TableName]ParentKind{}
+
+	for _, t := range tables {
+		for _, parent := range t.parents {
+			if kind, ok := childKind[parent]; ok && kind != t.parentKind {
+				return fmt.Errorf("table %s: %w", parent, ErrSchemaParentKindMixed)
+			}
+
+			childKind[parent] = t.parentKind
+		}
+	}
+
+	return nil
+}
+
+// validateNoParentCycle は、親をたどって自分に戻る輪が無いかを確かめる。PostgreSQL では作れない。
+// 2 つの親が同じ親を持つ形（ひし形の継承）は輪ではないので通す。
+func validateNoParentCycle(tables []Table, byName map[TableName]Table) error {
+	const (
+		visiting = 1
+		visited  = 2
+	)
+
+	state := make(map[TableName]int, len(tables))
+
+	var visit func(name TableName) error
+
+	visit = func(name TableName) error {
+		switch state[name] {
+		case visiting:
+			return fmt.Errorf("table %s: %w", name, ErrSchemaParentCycle)
+		case visited:
+			return nil
+		}
+
+		state[name] = visiting
+
+		for _, parent := range byName[name].parents {
+			if err := visit(parent); err != nil {
+				return err
+			}
+		}
+
+		state[name] = visited
+
+		return nil
+	}
+
+	for _, t := range tables {
+		if err := visit(t.name); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// validateLinks は、親のテーブルと、外部キーの指す先のテーブルと列が byName にあるかを確かめる。
+func (t Table) validateLinks(byName map[TableName]Table) error {
+	for _, parent := range t.parents {
+		if p, ok := byName[parent]; !ok || p.kind != TableKindTable {
+			return fmt.Errorf("%w: %s", ErrSchemaParentNotFound, parent)
+		}
+	}
+
+	for _, c := range t.constraints {
+		if c.referencedTable.isZero() {
+			continue
+		}
+
+		if err := validateReference(byName, c); err != nil {
+			return fmt.Errorf("constraint %s: %w", c.name, err)
+		}
+	}
+
+	return nil
+}
+
+func validateReference(byName map[TableName]Table, c Constraint) error {
+	ref, ok := byName[c.referencedTable]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrSchemaReferencedTableNotFound, c.referencedTable)
+	}
+
+	for _, name := range c.referencedColumns {
+		if _, ok := ref.column(name); !ok {
+			return fmt.Errorf("%w: %s.%s", ErrSchemaColumnNotFound, c.referencedTable, name)
+		}
+	}
+
+	return nil
+}
+
+func newFunctions(ps []FunctionParams) ([]Function, error) {
+	functions := make([]Function, 0, len(ps))
+	for _, p := range ps {
+		if err := validateIdentifier(p.Namespace); err != nil {
+			return nil, fmt.Errorf("function %q: namespace %q: %w", p.Name, p.Namespace, err)
+		}
+
+		if err := validateIdentifier(p.Name); err != nil {
+			return nil, fmt.Errorf("function %q: %w", p.Name, err)
+		}
+
+		if p.Definition == "" {
+			return nil, fmt.Errorf("function %s: %w", p.Name, ErrSchemaDefinitionRequired)
+		}
+
+		err := validateUTF8(textField{"arguments", p.Arguments}, textField{definitionField, p.Definition})
+		if err != nil {
+			return nil, fmt.Errorf("function %s: %w", p.Name, err)
+		}
+
+		functions = append(functions, Function{
+			namespace: p.Namespace, name: p.Name, arguments: p.Arguments, definition: p.Definition,
+		})
+	}
+
+	slices.SortFunc(functions, Function.compare)
+
+	for i := 1; i < len(functions); i++ {
+		if f := functions[i]; f.compare(functions[i-1]) == 0 {
+			return nil, fmt.Errorf("function %q.%q(%s): %w", f.namespace, f.name, f.arguments, ErrSchemaNameDuplicate)
+		}
+	}
+
+	return functions, nil
+}
+
+// compare は、スキーマ・名前・引数の型の組で比べる。文字列をつないで比べると、"a.b".c と a."b.c" が同じになる。
+func (f Function) compare(o Function) int {
+	return cmp.Or(
+		cmp.Compare(f.namespace, o.namespace),
+		cmp.Compare(f.name, o.name),
+		cmp.Compare(f.arguments, o.arguments),
+	)
+}
+
+func newExtensions(ps []ExtensionParams) ([]Extension, error) {
+	extensions := make([]Extension, 0, len(ps))
+	for _, p := range ps {
+		if err := validateIdentifier(p.Name); err != nil {
+			return nil, fmt.Errorf("extension %q: %w", p.Name, err)
+		}
+
+		if p.Version == "" {
+			return nil, fmt.Errorf("extension %s: %w", p.Name, ErrSchemaExtensionVersionRequired)
+		}
+
+		if err := validateUTF8(textField{"version", p.Version}); err != nil {
+			return nil, fmt.Errorf("extension %s: %w", p.Name, err)
+		}
+
+		if err := validateIdentifier(p.Namespace); err != nil {
+			return nil, fmt.Errorf("extension %s: namespace %q: %w", p.Name, p.Namespace, err)
+		}
+
+		extensions = append(extensions, Extension{name: p.Name, version: p.Version, namespace: p.Namespace})
+	}
+
+	slices.SortFunc(extensions, func(a, b Extension) int { return cmp.Compare(a.name, b.name) })
+
+	if err := noDuplicate(extensions, Extension.Name); err != nil {
+		return nil, fmt.Errorf("extension %w", err)
+	}
+
+	return extensions, nil
+}
+
+func validateIdentifier(name string) error {
+	if name == "" {
+		return ErrSchemaNameRequired
+	}
+
+	if !utf8.ValidString(name) {
+		return ErrSchemaNotUTF8
+	}
+
+	if utf8.RuneCountInString(name) > maxIdentifierLength {
+		return ErrSchemaNameTooLong
+	}
+
+	return nil
+}
+
+// definitionField は、定義の文字列の誤りに付ける名前。
+const definitionField = "definition"
+
+// textField は、UTF-8 かを確かめる文字列と、誤りに付ける、それが何かの名前。
+type textField struct {
+	name, value string
+}
+
+// validateUTF8 は、fields が UTF-8 かを確かめる。DB の文字コードによっては、UTF-8 でないバイト列のまま読めてしまう。
+// 誤りには、どの値かの名前だけを付け、値は付けない（定義は長く、UTF-8 でない値は誤りの文も壊す）。
+func validateUTF8(fields ...textField) error {
+	for _, f := range fields {
+		if !utf8.ValidString(f.value) {
+			return fmt.Errorf("%s: %w", f.name, ErrSchemaNotUTF8)
+		}
+	}
+
+	return nil
+}
+
+// noDuplicate は、items の key に同じものが無いかを確かめる。誤りは「<key>: ErrSchemaNameDuplicate」の形。
+// key は文字列をつないだものにせず、組のまま比べる（"a.b".c と a."b.c" を別のものにする）。
+func noDuplicate[T any, K comparable](items []T, key func(T) K) error {
+	seen := make(map[K]bool, len(items))
+	for _, item := range items {
+		k := key(item)
+		if seen[k] {
+			return fmt.Errorf("%v: %w", k, ErrSchemaNameDuplicate)
+		}
+
+		seen[k] = true
+	}
+
+	return nil
+}
