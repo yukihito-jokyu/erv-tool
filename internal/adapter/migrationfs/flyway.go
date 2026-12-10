@@ -3,6 +3,7 @@ package migrationfs
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -71,7 +72,8 @@ var callbackEvents = map[string]bool{
 //   - 拡張子が .sql でないファイル（README など）は読まない。.SQL など大文字を含む拡張子のファイルは、読まずに名前の誤りとして返す
 //   - R__<名前>.sql（繰り返しのマイグレーション）は版を持たないので並びに入れない
 //   - Flyway のコールバック（afterMigrate.sql・beforeEachMigrate__<名前>.sql など）は版でないので並びに入れない
-//   - 流す先が PostgreSQL なら、Flyway と同じくファイルを文に分けて 1 つずつ流す。ほかの DB ではファイル全体を 1 つにする
+//   - 流す先が PostgreSQL なら、Flyway と同じくファイルを文に分けて 1 つずつ流し、版の文の全部を 1 つのトランザクションで囲む。
+//     版が自分でトランザクションを開け閉めする（BEGIN・COMMIT などを書いた）なら囲まない。ほかの DB ではファイル全体を 1 つにする
 func NewFlywayReader() *Reader {
 	return &Reader{format: format{
 		recursive: true,
@@ -82,21 +84,25 @@ func NewFlywayReader() *Reader {
 }
 
 // flywayStatements は、流す先が PostgreSQL なら sql を文に分け、文と、文が始まるファイルの中の行を返す。
-func flywayStatements(sql string, dialect domain.Dialect) ([]string, []int, error) {
+// 文の全部を 1 つのトランザクションで囲んで流す。ただし、版が自分でトランザクションを開け閉めするなら囲まない。
+func flywayStatements(sql string, dialect domain.Dialect) (fileVersion, error) {
 	if dialect != domain.DialectPostgres {
 		return wholeFileStatement(sql, dialect)
 	}
 
 	split := domain.SplitPostgresSQL(sql)
-	stmts := make([]string, 0, len(split))
-	lines := make([]int, 0, len(split))
-
-	for _, s := range split {
-		stmts = append(stmts, s.SQL())
-		lines = append(lines, s.Line())
+	v := fileVersion{
+		statements:    make([]string, 0, len(split)),
+		lines:         make([]int, 0, len(split)),
+		inTransaction: !slices.ContainsFunc(split, domain.PostgresStatement.ControlsTransaction),
 	}
 
-	return stmts, lines, nil
+	for _, s := range split {
+		v.statements = append(v.statements, s.SQL())
+		v.lines = append(v.lines, s.Line())
+	}
+
+	return v, nil
 }
 
 func parseFlywayName(name string) (fileName, bool, error) {

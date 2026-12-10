@@ -129,24 +129,24 @@ const (
 // 次は goose と同じく誤り：-- +goose Up の無いファイル、Up の前の SQL、Up や Down が2つ、Up の前の Down、
 // StatementBegin の入れ子や閉じ忘れ、対の無い StatementEnd、「;」で終わらない文、知らない注釈、行頭に空白のある注釈。
 // 文ごとに、ファイルの中で文が始まる行（文の前のコメントと空白だけの行を飛ばした、最初の行）も返す。
-func gooseUpStatements(sql string, _ domain.Dialect) ([]string, []int, error) {
+func gooseUpStatements(sql string, _ domain.Dialect) (fileVersion, error) {
 	if !utf8.ValidString(sql) {
-		return nil, nil, domain.ErrMigrationSQLNotUTF8
+		return fileVersion{}, domain.ErrMigrationSQLNotUTF8
 	}
 
 	p := gooseParser{}
 
 	for i, line := range gooseLines(sql) {
 		if err := p.line(i+1, line); err != nil {
-			return nil, nil, fmt.Errorf("%w: %w", ErrGooseSQL, err)
+			return fileVersion{}, fmt.Errorf("%w: %w", ErrGooseSQL, err)
 		}
 	}
 
 	if err := p.end(); err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrGooseSQL, err)
+		return fileVersion{}, fmt.Errorf("%w: %w", ErrGooseSQL, err)
 	}
 
-	return p.stmts, p.lines, nil
+	return fileVersion{statements: p.stmts, lines: p.lines}, nil
 }
 
 // gooseLines は、goose（bufio.ScanLines）と同じく、\n で行に分け、行末の \r を1つ除く。

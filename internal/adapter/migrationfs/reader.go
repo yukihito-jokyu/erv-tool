@@ -74,14 +74,16 @@ type fileVersion struct {
 	statements  []string
 	// lines は、statements の文ごとの、ファイルの中で文が始まる行。無ければ、どの文も 1 行目から。
 	lines []int
+	// inTransaction は、流すときに、文の全部を 1 つのトランザクションで囲むこと。
+	inTransaction bool
 }
 
 // oneVersion は、ファイル全体を1つの版として読む versions を作る。版と名前はファイルの名前から取る。
 // descriptionSQL は中身から説明（先頭のコメント）を取る部分を返し、statements は中身から、流す先の DB の種類 dialect に
-// 流す文と、文が始まるファイルの中の行を取る。
+// 流す文と、文が始まるファイルの中の行と、1 つのトランザクションで囲むかを、fileVersion の statements・lines・inTransaction に入れて返す。
 func oneVersion(
 	descriptionSQL func(sql string) string,
-	statements func(sql string, dialect domain.Dialect) ([]string, []int, error),
+	statements func(sql string, dialect domain.Dialect) (fileVersion, error),
 ) func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error) {
 	return func(fn fileName, sql string, dialect domain.Dialect) ([]fileVersion, error) {
 		description, err := domain.MigrationDescriptionFromSQL(descriptionSQL(sql))
@@ -89,14 +91,14 @@ func oneVersion(
 			return nil, err
 		}
 
-		stmts, lines, err := statements(sql, dialect)
+		v, err := statements(sql, dialect)
 		if err != nil {
 			return nil, err
 		}
 
-		return []fileVersion{{
-			version: fn.version, name: fn.name, description: description, statements: stmts, lines: lines,
-		}}, nil
+		v.version, v.name, v.description = fn.version, fn.name, description
+
+		return []fileVersion{v}, nil
 	}
 }
 
@@ -104,8 +106,8 @@ func wholeFile(sql string) string {
 	return sql
 }
 
-func wholeFileStatement(sql string, _ domain.Dialect) ([]string, []int, error) {
-	return []string{sql}, nil, nil
+func wholeFileStatement(sql string, _ domain.Dialect) (fileVersion, error) {
+	return fileVersion{statements: []string{sql}}, nil
 }
 
 // Read は src.Dir のフォルダを読み、版のファイルを版の順に並べて返す。src.Dialect は流す先の DB の種類。
@@ -387,6 +389,7 @@ func (s *scan) migrations() []domain.Migration {
 				Description:    v.description,
 				Statements:     v.statements,
 				StatementLines: v.lines,
+				InTransaction:  v.inTransaction,
 			})
 			if err != nil {
 				s.fail(f.path, err)

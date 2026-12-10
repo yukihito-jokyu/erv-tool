@@ -93,6 +93,79 @@ func TestFlywayReaderReadStatements(t *testing.T) {
 	}
 }
 
+func TestReaderReadInTransaction(t *testing.T) {
+	t.Parallel()
+
+	const plain = "CREATE TABLE a (id int);\nLOCK TABLE a;\n"
+
+	tests := []struct {
+		name    string
+		reader  *Reader
+		file    string
+		sql     string
+		dialect domain.Dialect
+		want    bool
+	}{
+		{
+			name: "Flyway の版を PostgreSQL に流すときは、1 つのトランザクションで囲む", reader: NewFlywayReader(),
+			file: "V1__a.sql", sql: plain, dialect: domain.DialectPostgres, want: true,
+		},
+		{
+			name: "Flyway の版が BEGIN ATOMIC の関数を持っていても囲む", reader: NewFlywayReader(), file: "V1__a.sql",
+			sql:     "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;\nLOCK TABLE a;\n",
+			dialect: domain.DialectPostgres, want: true,
+		},
+		{
+			name: "Flyway の版が自分で BEGIN と COMMIT を書いていれば囲まない", reader: NewFlywayReader(),
+			file: "V1__a.sql", sql: "-- a\nBEGIN;\n" + plain + "COMMIT;\n", dialect: domain.DialectPostgres,
+		},
+		{
+			name: "Flyway の版が BEGIN だけを書いていても囲まない", reader: NewFlywayReader(),
+			file: "V1__a.sql", sql: "BEGIN;\n" + plain, dialect: domain.DialectPostgres,
+		},
+		{
+			name: "Flyway の版が END でトランザクションを閉じていれば囲まない", reader: NewFlywayReader(),
+			file: "V1__a.sql", sql: "START TRANSACTION;\n" + plain + "END;\n", dialect: domain.DialectPostgres,
+		},
+		{
+			name: "Flyway でも PostgreSQL でなければ囲まない", reader: NewFlywayReader(),
+			file: "V1__a.sql", sql: plain, dialect: domain.DialectMySQL,
+		},
+		{
+			name: "golang-migrate は囲まない", reader: NewGolangMigrateReader(),
+			file: "1_a.up.sql", sql: plain, dialect: domain.DialectPostgres,
+		},
+		{
+			name: "Prisma は囲まない", reader: NewPrismaReader(),
+			file: "20240101000000_a/migration.sql", sql: plain, dialect: domain.DialectPostgres,
+		},
+		{
+			name: "goose は囲まない", reader: NewGooseReader(),
+			file: "1_a.sql", sql: "-- +goose Up\n" + plain, dialect: domain.DialectPostgres,
+		},
+		{
+			name: "Liquibase は囲まない", reader: NewLiquibaseReader(),
+			file: "a.sql", sql: plain, dialect: domain.DialectPostgres,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeFiles(t, map[string]string{tt.file: tt.sql})
+
+			ms, err := tt.reader.Read(t.Context(), source(dir, tt.dialect))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if got := ms.All()[0].InTransaction(); got != tt.want {
+				t.Errorf("InTransaction() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestReaderReadDropsBOM(t *testing.T) {
 	t.Parallel()
 
