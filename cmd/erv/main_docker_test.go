@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -130,24 +131,50 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0, output:\n%s", code, out)
 	}
 
-	want := []string{
-		"erv build:   table_added public.audit_logs\n" +
-			"erv build:   column_renamed public.contacts.phone: \"tel\" -> \"phone\"\n" +
-			"erv build:   constraint_added public.contacts.ck_contacts_phone\n" +
-			"erv build:   column_added public.customers.note\n" +
-			"erv build: applied 1.0.20 ",
-		"erv build:   table_added public.invoices\n" +
-			"erv build:   table_dropped public.legacy_bills\n" +
-			"erv build:   column_type_changed public.orders.amount: \"integer\" -> \"bigint\"\n" +
-			"erv build:   column_added public.orders.invoiced_at\n" +
-			"erv build:   index_added public.orders.ix_orders_invoiced_at\n" +
-			"erv build: applied 1.0.23 ",
+	tests := []struct {
+		version string
+		want    []string
+	}{
+		{version: "1.0.19", want: []string{
+			"table_added public.audit_logs",
+			`column_renamed public.contacts.phone: "tel" -> "phone"`,
+			"constraint_added public.contacts.ck_contacts_phone",
+			"column_added public.customers.note",
+		}},
+		{version: "1.0.22", want: []string{
+			"table_added public.invoices",
+			"table_dropped public.legacy_bills",
+			`column_type_changed public.orders.amount: "integer" -> "bigint"`,
+			"column_added public.orders.invoiced_at",
+			"index_added public.orders.ix_orders_invoiced_at",
+		}},
 	}
-	for _, w := range want {
-		if !strings.Contains(out.String(), w) {
-			t.Errorf("output does not contain\n%s\noutput:\n%s", w, out)
+	for _, tt := range tests {
+		if got := changesOf(out.String(), tt.version); !slices.Equal(got, tt.want) {
+			t.Errorf("changes of %s =\n%s\nwant\n%s", tt.version, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 		}
 	}
+}
+
+// changesOf は、erv build の出力 out から、版 version の行の下に書いた変更を返す。
+func changesOf(out, version string) []string {
+	var (
+		changes []string
+		inside  bool
+	)
+
+	for line := range strings.Lines(out) {
+		line = strings.TrimSuffix(line, "\n")
+
+		switch {
+		case strings.HasPrefix(line, "erv build: applied "):
+			inside = strings.HasPrefix(line, "erv build: applied "+version+" (")
+		case inside && strings.HasPrefix(line, "erv build:   "):
+			changes = append(changes, strings.TrimPrefix(line, "erv build:   "))
+		}
+	}
+
+	return changes
 }
 
 // signalWhenStarted は、持ち主のコンテナが現れたら（running なら、動き出して少し経ったら）合図を送る。
