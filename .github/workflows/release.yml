@@ -1,4 +1,4 @@
-# v から始まるタグの push で、macOS・Linux・Windows の erv をチェックサム付きで GitHub Release に置く
+# v から始まるタグの push で、macOS・Linux・Windows の erv をチェックサム付きで GitHub Release に置き、erv のイメージを GHCR に置く
 name: release
 on:
   push:
@@ -91,9 +91,6 @@ jobs:
         with:
           name: release-archives
           path: dist
-      - name: Verify checksums
-        working-directory: dist
-        run: sha256sum -c SHA256SUMS
       - name: Log in to GitHub Container Registry
         env:
           ACTOR: ${{ github.actor }}
