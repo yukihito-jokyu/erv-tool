@@ -55,8 +55,20 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          # 1 つだけ落とした人は sha256sum -c SHA256SUMS が無いファイルで落ちるので、確かめ方を本文の先頭に載せる
+          NOTES: |
+            ## チェックサムの確かめ方
+
+            アーカイブと `SHA256SUMS` を同じフォルダに落とし、そのフォルダで流す。
+
+            | 落としたもの | コマンド |
+            | --- | --- |
+            | 全部 | `sha256sum -c SHA256SUMS` |
+            | 1 つだけ（Linux の coreutils） | `sha256sum -c --ignore-missing SHA256SUMS` |
+            | 1 つだけ（busybox など `--ignore-missing` の無いもの） | `grep <ファイル名> SHA256SUMS \| sha256sum -c` |
+            | 1 つだけ（macOS） | `shasum -a 256 -c --ignore-missing SHA256SUMS` |
           REF_NAME: ${{ github.ref_name }}
           REPOSITORY: ${{ github.repository }}
         run: |
           gh release create "$REF_NAME" dist/erv_* dist/SHA256SUMS \
-            --repo "$REPOSITORY" --verify-tag --generate-notes
+            --repo "$REPOSITORY" --verify-tag --generate-notes --notes "$NOTES"
