@@ -31,8 +31,13 @@ const relationOids = `SELECT c.oid` + relationFilter
 
 // columnsOf は、テーブルの列を読む。消した列（attisdropped）とシステムの列（attnum が 0 以下）は除く。
 // 生成列の式も pg_attrdef に入るが、既定値ではないので既定値にしない。
+// NOT NULL は検証したものだけにする。PostgreSQL 18 の NOT NULL NOT VALID は、NULL の行が残っていても attnotnull が真になり、
+// 検証していないことは pg_constraint（contype n）の convalidated にだけ出る。17 までは contype n が無いので attnotnull のまま。
 const columnsOf = `
-SELECT a.attrelid, a.attnum, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+SELECT a.attrelid, a.attnum, a.attname, format_type(a.atttypid, a.atttypmod),
+       a.attnotnull AND NOT EXISTS (SELECT 1 FROM pg_constraint nn
+                                    WHERE nn.conrelid = a.attrelid AND nn.contype = 'n'
+                                      AND nn.conkey[1] = a.attnum AND NOT nn.convalidated),
        CASE WHEN a.attgenerated = '' THEN coalesce(pg_get_expr(ad.adbin, ad.adrelid, true), '') ELSE '' END,
        coalesce(col_description(a.attrelid, a.attnum), '')
 FROM pg_attribute a

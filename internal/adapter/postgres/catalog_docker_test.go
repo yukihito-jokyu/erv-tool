@@ -58,6 +58,9 @@ CREATE TABLE sys_checks (
     CONSTRAINT ck_sys_checks_oid_id CHECK (tableoid <> 0 AND id > 0),
     CONSTRAINT ck_sys_checks_row CHECK (sys_checks IS NOT NULL)
 );
+CREATE TABLE nullables (id integer NOT NULL, unchecked integer);
+INSERT INTO nullables VALUES (1, NULL);
+ALTER TABLE nullables ADD CONSTRAINT nn_nullables_unchecked NOT NULL unchecked NOT VALID;
 `
 
 // schemaCounts は、1 つの版のスキーマの数の要約。
@@ -135,6 +138,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "外部キーの側で同じ列を 2 度使う外部キーを読む", check: checkFixtureRepeatedForeignKeyColumn},
 		{name: "CHECK の列にシステムの列と行全体を含めない", check: checkFixtureSystemColumnCheck},
 		{name: "パーティションに写されたトリガーを含めず、親にだけ読む", check: checkFixturePartitionTrigger},
+		{name: "検証していない NOT NULL（NOT VALID）は NotNull にしない", check: checkFixtureNotValidNotNull},
 		{name: "ビューを定義とコメント付きで読む", check: checkFixtureView},
 		{name: "マテリアライズドビューを索引付きで読む", check: checkFixtureMaterializedView},
 	}
@@ -436,8 +440,8 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 	t.Helper()
 
 	want := []string{
-		"public.event_refs", "public.events", "public.events_2026", "public.ext_refs", "public.pair_refs",
-		"public.pairs", "public.shop_counts", "public.sys_checks",
+		"public.event_refs", "public.events", "public.events_2026", "public.ext_refs", "public.nullables",
+		"public.pair_refs", "public.pairs", "public.shop_counts", "public.sys_checks",
 		"sales.regions", "sales.shop_names", "sales.shops",
 	}
 	if got := tableNames(s); !slices.Equal(got, want) {
@@ -576,6 +580,18 @@ func checkFixturePartitionTrigger(t *testing.T, s domain.Schema) {
 
 	if tr := table(t, s, "public.events_2026").Triggers(); len(tr) != 0 {
 		t.Errorf("events_2026 triggers = %v, want none (cloned from events)", tr)
+	}
+}
+
+func checkFixtureNotValidNotNull(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	if !column(t, s, "public.nullables", "id").NotNull() {
+		t.Error("nullables.id is not NotNull")
+	}
+
+	if column(t, s, "public.nullables", "unchecked").NotNull() {
+		t.Error("nullables.unchecked (NOT NULL NOT VALID with a NULL row) is NotNull")
 	}
 }
 

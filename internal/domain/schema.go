@@ -65,9 +65,10 @@ type TableParams struct {
 // ColumnParams は、列 1 つの値。
 type ColumnParams struct {
 	// Number は、列の内部の番号（PostgreSQL の attnum）。名前を変えても型を変えても変わらない。
-	Number  int
-	Name    string
-	Type    string
+	Number int
+	Name   string
+	Type   string
+	// NotNull は、検証した NOT NULL があるか。NOT VALID のままの NOT NULL では偽にする。
 	NotNull bool
 	// Default は、既定値の式。無ければ空。
 	Default string
@@ -311,7 +312,7 @@ func (c Column) Type() string {
 	return c.dataType
 }
 
-// NotNull は NOT NULL かを返す。
+// NotNull は、検証した NOT NULL があるかを返す。NOT VALID のままの NOT NULL では偽。
 func (c Column) NotNull() bool {
 	return c.notNull
 }
