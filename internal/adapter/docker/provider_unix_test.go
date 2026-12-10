@@ -19,6 +19,7 @@ import (
 
 // fakeDocker は、docker の命令の代わりに動くシェルスクリプト。受けた引数を FAKE_LOG に 1 行ずつ書き、
 // 命令ごとの振る舞いを環境変数で変える。Docker が無くても、Provider が命令をどう並べ、失敗をどう扱うかを確かめられる。
+// 眠るときは出力を閉じる。殺されたシェルの子の sleep が出力をつかんだままだと、Provider が sleep の終わりまで待たされる。
 const fakeDocker = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$1" in
@@ -28,12 +29,12 @@ rm)
     echo "Error response from daemon: removal of container erv-orphan is already in progress" >&2; exit 1
   fi
   exit 0 ;;
-image) [ -n "$FAKE_IMAGE_SLEEP" ] && sleep "$FAKE_IMAGE_SLEEP"; [ -z "$FAKE_IMAGE_MISSING" ] ;;
-pull) [ -n "$FAKE_PULL_SLEEP" ] && sleep "$FAKE_PULL_SLEEP"; exit 0 ;;
-run) [ -n "$FAKE_RUN_SLEEP" ] && sleep "$FAKE_RUN_SLEEP"; echo run-finished >> "$FAKE_LOG" ;;
+image) [ -n "$FAKE_IMAGE_SLEEP" ] && sleep "$FAKE_IMAGE_SLEEP" >/dev/null 2>&1; [ -z "$FAKE_IMAGE_MISSING" ] ;;
+pull) [ -n "$FAKE_PULL_SLEEP" ] && sleep "$FAKE_PULL_SLEEP" >/dev/null 2>&1; exit 0 ;;
+run) [ -n "$FAKE_RUN_SLEEP" ] && sleep "$FAKE_RUN_SLEEP" >/dev/null 2>&1; echo run-finished >> "$FAKE_LOG" ;;
 exec) [ -z "$FAKE_EXEC_FAILS" ] ;;
 inspect)
-  [ -n "$FAKE_INSPECT_SLEEP" ] && sleep "$FAKE_INSPECT_SLEEP"
+  [ -n "$FAKE_INSPECT_SLEEP" ] && sleep "$FAKE_INSPECT_SLEEP" >/dev/null 2>&1
   [ -n "$FAKE_GONE" ] && { echo "Error: No such object: $4" >&2; exit 1; }; echo "${FAKE_STATUS:-running}" ;;
 port) echo "127.0.0.1:$FAKE_PORT" ;;
 esac
@@ -196,6 +197,62 @@ func TestProviderLetsRunFinishOnCancel(t *testing.T) {
 	}
 }
 
+// TestProviderBoundsRunOnlyAfterSignal は、docker run を待つ時間に上限を付けるのが、合図（ctx の取り消し）を
+// 受けた後だけであることを確かめる。偽の docker run は 2 秒かかり、上限は 300 ミリ秒にする。
+func TestProviderBoundsRunOnlyAfterSignal(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		cancel  bool
+		wantErr error
+		want    []string
+	}{
+		{
+			name: "合図が無ければ、上限を過ぎても終わるまで待つ",
+			want: []string{"ps", "image", "run", "run-finished", "exec", "port"},
+		},
+		{
+			name:    "合図を受けたら、上限で止めて名前で消す",
+			cancel:  true,
+			wantErr: context.Canceled,
+			want:    []string{"ps", "image", "run", "rm"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(t)
+			p := NewProvider(f.docker, []string{"FAKE_LOG=" + f.log, "FAKE_PORT=" + listen(t), "FAKE_RUN_SLEEP=2"},
+				testUnitOwner(t), func(int) bool { return true })
+			p.signalGrace = 300 * time.Millisecond
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			if tt.cancel {
+				cancelOnCall(f.log, "run", cancel)
+			}
+
+			start := time.Now()
+
+			_, err := p.Provide(ctx, usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+
+			if got := f.calls(t); !slices.Equal(got, tt.want) {
+				t.Errorf("calls = %v, want %v", got, tt.want)
+			}
+
+			if elapsed := time.Since(start); tt.cancel && elapsed > 1500*time.Millisecond {
+				t.Errorf("Provide took %v after the signal, want about %v", elapsed, p.signalGrace)
+			}
+		})
+	}
+}
+
 // TestProviderDoesNotBlamePullOnCancel は、イメージを用意する間に合図を受けたら、pull の失敗に見せず、
 // ほかの段と同じく ctx が切れたことを返すことを確かめる。
 func TestProviderDoesNotBlamePullOnCancel(t *testing.T) {
@@ -221,13 +278,7 @@ func TestProviderDoesNotBlamePullOnCancel(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 
-			go func() {
-				for !slices.Contains(readCalls(f.log), tt.cancelAt) {
-					time.Sleep(10 * time.Millisecond)
-				}
-
-				cancel()
-			}()
+			cancelOnCall(f.log, tt.cancelAt, cancel)
 
 			_, err := p.Provide(ctx, usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
 			if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "pull") {
@@ -235,6 +286,17 @@ func TestProviderDoesNotBlamePullOnCancel(t *testing.T) {
 			}
 		})
 	}
+}
+
+// cancelOnCall は、偽の docker が cmd を受けたら cancel を呼ぶ。命令の最中に合図を受けたときを模す。
+func cancelOnCall(log, cmd string, cancel context.CancelFunc) {
+	go func() {
+		for !slices.Contains(readCalls(log), cmd) {
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		cancel()
+	}()
 }
 
 // fake は、fakeDocker を置いたパスと、命令の記録を書くファイルを持つ。

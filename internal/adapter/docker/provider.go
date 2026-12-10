@@ -31,6 +31,8 @@ const (
 	readyTimeout = 2 * time.Minute
 	// cleanupTimeout は、立てかけたコンテナを消すのを待つ時間の上限。
 	cleanupTimeout = 30 * time.Second
+	// signalGrace は、合図を受けた後、docker run が終わるのを待つ時間の上限。合図が無ければ上限なしで待つ。
+	signalGrace = 30 * time.Second
 	// portTimeout は、コンテナの中で DB が接続を受けるようになってから、ホストに出したポートにつながるまで待つ時間の上限。
 	// colima では転送が始まるまで 2 秒ほどかかった。届かないまま 2 分待たせないよう、それより十分長い程度にする。
 	portTimeout = 15 * time.Second
@@ -61,12 +63,16 @@ type Provider struct {
 	owner       domain.DatabaseOwner
 	alive       func(pid int) bool
 	portTimeout time.Duration
+	signalGrace time.Duration
 }
 
 // NewProvider は Provider を作る。docker は docker の命令の名前かパス、env は docker の命令に渡す環境変数。
 // owner は今のプロセス、alive はプロセスがいるかを返す関数。
 func NewProvider(docker string, env []string, owner domain.DatabaseOwner, alive func(pid int) bool) *Provider {
-	return &Provider{docker: docker, env: env, owner: owner, alive: alive, portTimeout: portTimeout}
+	return &Provider{
+		docker: docker, env: env, owner: owner, alive: alive,
+		portTimeout: portTimeout, signalGrace: signalGrace,
+	}
 }
 
 // Provide は、req.Version の版の PostgreSQL のコンテナを立て、接続を受けるまで待って接続先を返す。
@@ -110,7 +116,8 @@ func (p *Provider) start(ctx context.Context, name, version string) (usecase.Dat
 
 	// docker run は ctx が切れても殺さず、終わるまで待つ。途中で殺すと、デーモンが後からコンテナを作り終え、
 	// 後片付けの docker rm が先に走ってすり抜ける。イメージは先に用意したので、待つのは作って動かす間だけ。
-	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	// 合図が無ければ上限なしで待ち、合図を受けたら signalGrace で止める。
+	runCtx, cancel := afterSignal(ctx, p.signalGrace)
 	defer cancel()
 
 	// パスワードは引数でなく環境変数で docker に渡し、プロセスの一覧に出さない。
@@ -121,6 +128,11 @@ func (p *Provider) start(ctx context.Context, name, version string) (usecase.Dat
 		image,
 	)
 	if err != nil {
+		if runCtx.Err() != nil {
+			return usecase.Database{}, fmt.Errorf(
+				"docker: %s: docker run did not finish within %v after the signal: %w", name, p.signalGrace, ctx.Err())
+		}
+
 		return usecase.Database{}, err
 	}
 
@@ -326,6 +338,27 @@ func (p *Provider) run(ctx context.Context, extraEnv []string, args ...string) (
 	}
 
 	return stdout.String(), nil
+}
+
+// afterSignal は、ctx が切れても切れず、ctx が切れてから grace たつと切れる ctx を返す。
+// 合図を受けても最後まで走らせたいが、いつまでも待たせたくない命令に使う。
+func afterSignal(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	inner, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+
+		select {
+		case <-timer.C:
+			cancel()
+		case <-inner.Done():
+		}
+	})
+
+	return inner, func() {
+		stop()
+		cancel()
+	}
 }
 
 // randomName は、コンテナの名前とパスワードに使う、推測できない小文字の英数字を返す。
