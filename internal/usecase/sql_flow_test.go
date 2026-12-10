@@ -108,6 +108,8 @@ func TestSQLFlowUsecaseCollect(t *testing.T) {
 		wantDropped string
 		wantUnsplit error
 		wantQueries int
+		// wantLast は、最後の段階の行の値。NULL は NULL と書く。空なら比べない。
+		wantLast string
 	}{
 		{
 			name: "段階に分けて流し、外れた行と理由を集める",
@@ -123,6 +125,22 @@ func TestSQLFlowUsecaseCollect(t *testing.T) {
 				}
 			},
 			want: "read:3 filter:2 select:2", wantDropped: "0/0/0 condition o.id > $1", wantQueries: 4,
+		},
+		{
+			name: "NULL の値は nil にし、文字の値と分ける",
+			sql:  flowSQL,
+			answers: func(t *testing.T) []answer {
+				t.Helper()
+
+				return []answer{
+					{res: ids(t, "NULL", "3")},
+					{res: parts(t, "1", "NULL", "3")},
+					{res: parts(t, "NULL", "3")},
+					{res: ids(t, "NULL", "3")},
+				}
+			},
+			want: "read:3 filter:2 select:2", wantDropped: "0/0/0 condition o.id > $1", wantQueries: 4,
+			wantLast: "NULL 3",
 		},
 		{
 			name: "段階の SQL を DB が断ったら、元の SQL の結果を 1 段階にする",
@@ -173,6 +191,7 @@ func TestSQLFlowUsecaseCollect(t *testing.T) {
 			}
 
 			checkCollected(t, out, tt.want, tt.wantDropped, tt.wantUnsplit)
+			checkLastValues(t, out, tt.wantLast)
 
 			if out.Name != "q" || out.ResultRowCount != 2 || len(runner.queries) != tt.wantQueries || !runner.closed {
 				t.Errorf("name %q, %d result rows, queries %q, closed %v", out.Name, out.ResultRowCount, runner.queries,
@@ -367,4 +386,29 @@ func queryResult(t *testing.T, columns []string, rows ...string) domain.SQLQuery
 	}
 
 	return res
+}
+
+// checkLastValues は、最後の段階の行の値を空白でつないで want と比べる。nil は NULL と書く。want が空なら比べない。
+func checkLastValues(t *testing.T, out usecase.SQLFlowOutput, want string) {
+	t.Helper()
+
+	if want == "" {
+		return
+	}
+
+	var vals []string
+
+	for _, r := range out.Stages[len(out.Stages)-1].Sets[0].Rows {
+		for _, v := range r.Values {
+			if v == nil {
+				vals = append(vals, "NULL")
+			} else {
+				vals = append(vals, *v)
+			}
+		}
+	}
+
+	if got := strings.Join(vals, " "); got != want {
+		t.Errorf("last stage values = %q, want %q", got, want)
+	}
 }
