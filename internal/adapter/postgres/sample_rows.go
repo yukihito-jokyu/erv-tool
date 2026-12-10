@@ -357,9 +357,12 @@ func tableOIDs(ctx context.Context, tx pgx.Tx, tables []domain.SampleTable) ([]u
 // conparentid をたどった先の、パーティションにした表の外部キーを返す。
 // それを外すと、子が受け継いだものも一緒に外れる。同じ外部キーは 1 回だけ返す。
 //
-// パーティションにした表に外部キーを付けると、PostgreSQL は、子孫のパーティションが持つ同じ定義の自分の外部キーを、
-// 受け継いだものとして取り込む。外していない子孫の外部キーや、先に付け直した子孫の外部キーが取り込まれて消えないよう、
-// 外すパーティションにした表の子孫の外部キーも全部外し、付け直すときは親を子孫より先にする（パーティションの深さの順）。
+// パーティションにした表に外部キーを付けると、PostgreSQL は、子孫のパーティションが持つ自分の外部キーのうち、
+// 指す表・列の名前・指す列・比べる演算子・DEFERRABLE・ON UPDATE・ON DELETE・MATCH が同じものを、受け継いだものとして
+// 取り込む（tablecmds.c の tryAttachPartitionForeignKey）。外していない子孫の外部キーや、先に付け直した子孫の外部キーが
+// 取り込まれて消えないよう、外すパーティションにした表の子孫の外部キーのうち、そのように取り込まれうるものも外し、
+// 付け直すときは親を子孫より先にする（パーティションの深さの順）。
+// 14 は検証済みのものだけを取り込み、18 は NOT ENFORCED かどうかが違うと断るので、この 2 つは比べずに外す。
 func foreignKeys(ctx context.Context, tx pgx.Tx, oids []uint32) ([]foreignKey, error) {
 	rows, err := tx.Query(ctx, `WITH RECURSIVE down AS (
   SELECT unnest($1::oid[]) AS oid
@@ -370,22 +373,31 @@ func foreignKeys(ctx context.Context, tx pgx.Tx, oids []uint32) ([]foreignKey, e
   SELECT oid, conparentid FROM pg_constraint WHERE contype = 'f' AND conrelid IN (SELECT oid FROM down)
   UNION
   SELECT p.oid, p.conparentid FROM pg_constraint p JOIN up ON p.oid = up.conparentid
-), whole AS (
-  SELECT oid FROM down
-  UNION
-  SELECT c.conrelid FROM pg_constraint c JOIN up ON c.oid = up.oid AND up.conparentid = 0
-  UNION
-  SELECT i.inhrelid FROM pg_inherits i JOIN whole ON i.inhparent = whole.oid
+), below AS (
+  SELECT up.oid AS fk, i.inhrelid AS rel
+  FROM up JOIN pg_constraint f ON f.oid = up.oid JOIN pg_inherits i ON i.inhparent = f.conrelid
   JOIN pg_class p ON p.oid = i.inhrelid AND p.relispartition
-), roots AS (
-  SELECT oid, conparentid FROM pg_constraint WHERE contype = 'f' AND conrelid IN (SELECT oid FROM whole)
+  WHERE up.conparentid = 0
   UNION
-  SELECT p.oid, p.conparentid FROM pg_constraint p JOIN roots ON p.oid = roots.conparentid
+  SELECT below.fk, i.inhrelid FROM pg_inherits i JOIN below ON i.inhparent = below.rel
+  JOIN pg_class p ON p.oid = i.inhrelid AND p.relispartition
+), absorbable AS (
+  SELECT c.oid
+  FROM below
+  JOIN pg_constraint f ON f.oid = below.fk
+  JOIN pg_constraint c ON c.conrelid = below.rel AND c.contype = 'f' AND c.conparentid = 0
+  WHERE c.confrelid = f.confrelid AND c.confkey = f.confkey AND c.conpfeqop = f.conpfeqop
+    AND c.condeferrable = f.condeferrable AND c.condeferred = f.condeferred
+    AND c.confupdtype = f.confupdtype AND c.confdeltype = f.confdeltype AND c.confmatchtype = f.confmatchtype
+    AND ARRAY(SELECT a.attname FROM unnest(c.conkey) WITH ORDINALITY AS k (attnum, n)
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum ORDER BY k.n)
+      = ARRAY(SELECT a.attname FROM unnest(f.conkey) WITH ORDINALITY AS k (attnum, n)
+      JOIN pg_attribute a ON a.attrelid = f.conrelid AND a.attnum = k.attnum ORDER BY k.n)
 )
 SELECT c.conrelid, c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid), r.relkind = 'p'
 FROM pg_constraint c
 JOIN pg_class r ON r.oid = c.conrelid
-WHERE c.oid IN (SELECT oid FROM roots WHERE conparentid = 0)
+WHERE c.oid IN (SELECT oid FROM up WHERE conparentid = 0 UNION SELECT oid FROM absorbable)
 ORDER BY (SELECT count(*) FROM pg_partition_ancestors(c.conrelid)), c.conrelid, c.conname`, oids)
 	if err != nil {
 		return nil, fmt.Errorf("read foreign keys: %w", err)
