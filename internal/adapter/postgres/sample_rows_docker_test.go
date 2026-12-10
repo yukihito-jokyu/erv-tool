@@ -122,6 +122,39 @@ func TestSampleRowsWriterRefuses(t *testing.T) {
 	}
 }
 
+// shapeCase は、TestSampleRowsWriterShapes の 1 行。setup で作った DB に tables を入れ、check の行が want になることを確かめる。
+type shapeCase struct {
+	name    string
+	setup   string
+	tables  []domain.SampleTableParams
+	wantErr error
+	check   string
+	want    []string
+}
+
+// TestSampleRowsWriterShapes は、テーブルや外部キーの形ごとに、仮の行が入ることと、入れた後の DB を確かめる。
+func TestSampleRowsWriterShapes(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+
+	tests := []shapeCase{
+		{
+			name:   "列を 1 つも書かない行は、全部の列を既定値にする",
+			setup:  "CREATE TABLE notes (id serial PRIMARY KEY, body text DEFAULT 'x')",
+			tables: []domain.SampleTableParams{{Name: "notes", Rows: [][]domain.SampleCellParams{{}, {}}}},
+			check:  "SELECT id, body FROM notes ORDER BY id",
+			want:   []string{"(1,x)", "(2,x)"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			testShape(t, server, tt)
+		})
+	}
+}
+
 func testDesign(t *testing.T, db domain.DatabaseURL) {
 	t.Helper()
 
@@ -326,4 +359,23 @@ func sampleRows(t *testing.T, tables ...domain.SampleTableParams) domain.SampleR
 	}
 
 	return rows
+}
+
+func testShape(t *testing.T, server domain.DatabaseURL, tt shapeCase) {
+	t.Helper()
+
+	db := provide(t, server).URL
+	conn := connectT(t, db)
+	execSQL(t, conn, tt.setup)
+
+	err := NewSampleRowsWriter().Write(t.Context(), db, sampleRows(t, tt.tables...))
+	t.Logf("err: %v", err)
+
+	if !errors.Is(err, tt.wantErr) {
+		t.Fatalf("err = %v, want %v", err, tt.wantErr)
+	}
+
+	if got := queryRows(t, conn, tt.check); !slices.Equal(got, tt.want) {
+		t.Errorf("%s = %v, want %v", tt.check, got, tt.want)
+	}
 }

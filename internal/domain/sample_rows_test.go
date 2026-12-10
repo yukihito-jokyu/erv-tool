@@ -37,6 +37,9 @@ func TestNewSampleRows(t *testing.T) {
 		{name: "NULL の値", params: domain.SampleRowsParams{Tables: []domain.SampleTableParams{
 			table("orders", []domain.SampleCellParams{{Column: "customer_id", Value: domain.SampleNull()}}),
 		}}},
+		{name: "列を 1 つも書かない行（全部の列を既定値にする）", params: domain.SampleRowsParams{
+			Tables: []domain.SampleTableParams{table("orders", []domain.SampleCellParams{})},
+		}},
 		{name: "上限ちょうどのテーブル", params: domain.SampleRowsParams{Tables: manyTables[:domain.MaxSampleTables]}},
 		{name: "上限ちょうどの列", params: domain.SampleRowsParams{Tables: []domain.SampleTableParams{
 			table("t", manyCells[:domain.MaxSampleCells]),
@@ -77,9 +80,6 @@ func TestNewSampleRows(t *testing.T) {
 		{name: "行が多すぎる", params: domain.SampleRowsParams{Tables: []domain.SampleTableParams{
 			{Name: "orders", Rows: slices.Repeat([][]domain.SampleCellParams{row}, domain.MaxSampleRows+1)},
 		}}, wantErr: domain.ErrSampleRowsTooMany},
-		{name: "列の無い行", params: domain.SampleRowsParams{Tables: []domain.SampleTableParams{
-			table("orders", []domain.SampleCellParams{}),
-		}}, wantErr: domain.ErrSampleCellsRequired},
 		{name: "列が多すぎる", params: domain.SampleRowsParams{Tables: []domain.SampleTableParams{
 			table("t", manyCells),
 		}}, wantErr: domain.ErrSampleCellsTooMany},

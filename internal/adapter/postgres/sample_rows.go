@@ -152,35 +152,38 @@ func insertTable(ctx context.Context, tx pgx.Tx, t domain.SampleTable) error {
 	ident := tableIdentifier(t).Sanitize()
 
 	for i, row := range t.Rows() {
-		cells := row.Cells()
-		columns := make([]string, 0, len(cells))
-		params := make([]string, 0, len(cells))
-		args := make([]any, 0, len(cells))
-
-		for j, c := range cells {
-			columns = append(columns, pgx.Identifier{c.Column()}.Sanitize())
-			params = append(params, fmt.Sprintf("$%d", j+1))
-
-			if c.Value().IsNull() {
-				args = append(args, nil)
-			} else {
-				args = append(args, c.Value().Text())
-			}
-		}
-
-		sql := "INSERT INTO " + ident + " (" + strings.Join(
-			columns,
-			", ",
-		) + ") VALUES (" + strings.Join(
-			params,
-			", ",
-		) + ")"
+		sql, args := insertStatement(ident, row.Cells())
 		if _, err := tx.Exec(ctx, sql, args...); err != nil {
 			return fmt.Errorf("%s row %d: %w", t.QualifiedName(), i+1, err)
 		}
 	}
 
 	return nil
+}
+
+// insertStatement は、行 1 つを入れる SQL と、その引数を返す。列を 1 つも書かない行は、全部の列を既定値にする。
+func insertStatement(ident string, cells []domain.SampleCell) (string, []any) {
+	if len(cells) == 0 {
+		return "INSERT INTO " + ident + " DEFAULT VALUES", nil
+	}
+
+	columns := make([]string, 0, len(cells))
+	params := make([]string, 0, len(cells))
+	args := make([]any, 0, len(cells))
+
+	for j, c := range cells {
+		columns = append(columns, pgx.Identifier{c.Column()}.Sanitize())
+		params = append(params, fmt.Sprintf("$%d", j+1))
+
+		if c.Value().IsNull() {
+			args = append(args, nil)
+		} else {
+			args = append(args, c.Value().Text())
+		}
+	}
+
+	return "INSERT INTO " + ident + " (" + strings.Join(columns, ", ") + ") VALUES (" +
+		strings.Join(params, ", ") + ")", args
 }
 
 func tableIdentifier(t domain.SampleTable) pgx.Identifier {

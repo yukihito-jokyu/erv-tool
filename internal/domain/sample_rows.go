@@ -154,10 +154,6 @@ func newSampleTable(p SampleTableParams) (SampleTable, error) {
 }
 
 func newSampleRow(cps []SampleCellParams) (SampleRow, error) {
-	if len(cps) == 0 {
-		return SampleRow{}, ErrSampleCellsRequired
-	}
-
 	if len(cps) > MaxSampleCells {
 		return SampleRow{}, ErrSampleCellsTooMany
 	}

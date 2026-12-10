@@ -74,8 +74,6 @@ var (
 	ErrSampleRowsRequired = errors.New("sample rows: table needs at least one row")
 	// ErrSampleRowsTooMany は、テーブル 1 つの仮の行が MaxSampleRows より多いことを表す。
 	ErrSampleRowsTooMany = errors.New("sample rows: too many rows in a table (max 1000)")
-	// ErrSampleCellsRequired は、仮の行に列が 1 つも無いことを表す。
-	ErrSampleCellsRequired = errors.New("sample rows: row needs at least one column")
 	// ErrSampleCellsTooMany は、仮の行 1 つの列が MaxSampleCells より多いことを表す。
 	ErrSampleCellsTooMany = errors.New("sample rows: too many columns in a row (max 1600)")
 	// ErrSampleColumnDuplicate は、仮の行 1 つに同じ列を 2 回書いたことを表す。
