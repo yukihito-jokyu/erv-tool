@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,6 +16,15 @@ import (
 // sqlStateActiveTransaction は、トランザクションの中で流せない文（CREATE INDEX CONCURRENTLY など）を、
 // トランザクションの中で流したときの SQLSTATE（active_sql_transaction）。
 const sqlStateActiveTransaction = "25001"
+
+// retryOutsideTransaction は、版を 1 つのトランザクションで囲んだために断られたときの SQLSTATE。
+// transaction は、run がこれで断られたら、取り消してから囲まずに流し直す。
+var retryOutsideTransaction = []string{
+	// トランザクションの中で流せない文（CREATE INDEX CONCURRENTLY など）。
+	sqlStateActiveTransaction,
+	// unsafe_new_enum_value_usage。前の版で作った enum に ADD VALUE し、同じトランザクションで新しい値を使った。
+	"55P04",
+}
 
 // txStatusIdle は、接続がトランザクションの外にいることを表す、ReadyForQuery の状態。
 const txStatusIdle = 'I'
@@ -87,7 +97,7 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 }
 
 // transaction は、BEGIN してから run を呼び、run が誤りを返さなければ COMMIT し、返せば ROLLBACK する。
-// run が SQLSTATE 25001（トランザクションの中で流せない文）で断られたら、ROLLBACK してから、囲まずに run をもう一度呼ぶ。
+// run が retryOutsideTransaction の SQLSTATE で断られたら、ROLLBACK してから、囲まずに run をもう一度呼ぶ。
 // 取り消したので、前の文を二重に流さない。ROLLBACK できなければ、流し直さずに誤りを返す。
 func (s *migrationSession) transaction(ctx context.Context, run func() error) error {
 	if _, err := s.conn.Exec(ctx, "BEGIN"); err != nil {
@@ -108,7 +118,7 @@ func (s *migrationSession) transaction(ctx context.Context, run func() error) er
 	}
 
 	var pgErr *pgconn.PgError
-	if errors.As(runErr, &pgErr) && pgErr.Code == sqlStateActiveTransaction &&
+	if errors.As(runErr, &pgErr) && slices.Contains(retryOutsideTransaction, pgErr.Code) &&
 		s.conn.PgConn().TxStatus() == txStatusIdle {
 		return run()
 	}

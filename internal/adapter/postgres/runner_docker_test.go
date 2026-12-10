@@ -143,7 +143,9 @@ func TestMigrationRunnerTransaction(t *testing.T) {
 	server := startServer(t)
 
 	tests := []struct {
-		name        string
+		name string
+		// before は、sql の前の版として、先に流して確定させる SQL。無ければ流さない。
+		before      string
 		sql         string
 		wantTables  []string
 		wantIndexes []string
@@ -204,6 +206,13 @@ func TestMigrationRunnerTransaction(t *testing.T) {
 			wantTables: []string{"public.a", "public.c"},
 		},
 		{
+			name:   "前の版の enum に ADD VALUE し、同じ版で新しい値を使う版は、取り消してから囲まずに流し直す",
+			before: "CREATE TYPE status AS ENUM ('a');\nCREATE TABLE t (s status);\n",
+			sql: "ALTER TYPE status ADD VALUE 'b';\nALTER TABLE t ALTER s SET DEFAULT 'b';\n" +
+				"INSERT INTO t VALUES ('b');\nCREATE TABLE u (id int);\n",
+			wantTables: []string{"public.t", "public.u"},
+		},
+		{
 			name:        "途中で失敗した版は、前の文も取り消され、何も残らない",
 			sql:         "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n\nSELECT * FROM nope;\n",
 			wantErrText: `statement 3 of 3: line 4: ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,
@@ -219,6 +228,12 @@ func TestMigrationRunnerTransaction(t *testing.T) {
 					t.Errorf("Release: %v", err)
 				}
 			})
+
+			if tt.before != "" {
+				if err := runFlywayVersion(t, db.URL, tt.before); err != nil {
+					t.Fatalf("before: %v", err)
+				}
+			}
 
 			checkRunError(t, runFlywayVersion(t, db.URL, tt.sql), tt.wantErr, tt.wantErrText, false)
 
