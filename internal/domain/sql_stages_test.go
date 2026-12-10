@@ -183,6 +183,20 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 				"[[] [] [] []]",
 			},
 		},
+		{
+			name: "全部の列が NULL の行も、読む段階では自分の行を指す。結合の段階では相手の無い側と見分けない",
+			sql:  "SELECT t.id FROM t LEFT JOIN u ON u.id = t.id",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, cols, "1|NULL", "NULL|NULL"), result(t, cols, "1|NULL")},
+					{result(t, slices.Concat(cols, cols), "1|NULL|1|NULL", "NULL|NULL|NULL|NULL")},
+					{result(t, []string{"id"}, "1", "NULL")},
+				}
+			},
+			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[0 0] [-1 -1]]", "[[] []]"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

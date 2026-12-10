@@ -181,6 +181,13 @@ func TestSQLFlowShapes(t *testing.T) {
 			stages:  "read:3,2/join:1/select:1",
 			dropped: "2 no-partner, 3 no-partner, 4 no-partner",
 		},
+		{
+			name:       "全部の列が NULL の行も、読む段階では自分の行を指す",
+			sql:        "SELECT n.id FROM allnull n LEFT JOIN b ON b.id = n.id",
+			stages:     "read:2,2/join:2/select:2",
+			dropped:    "4 no-partner",
+			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[-1 -1] [0 0]/select:",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

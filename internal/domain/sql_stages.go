@@ -101,6 +101,7 @@ func (r SQLStageRow) Values() []SQLValue {
 
 // SourceRows は、FROM の項目ごと（SQLStages.Sources の順）に、この行の元になった読む段階の行の番号を返す。
 // 番号は、読む段階のその項目の行の集まりの中の番号。外部結合で相手が無い・LATERAL で読む段階に無いものは -1。
+// 読む段階より後では、値が全部 NULL の項目も、相手が無い側と見分けられないので -1。
 // まとめた後の行など、SELECT の列の行では nil。
 func (r SQLStageRow) SourceRows() []int {
 	return slices.Clone(r.sourceRows)
@@ -398,16 +399,15 @@ func (c *collector) sourceRows(set SQLRowSet, r, nth int) []int {
 	out := make([]int, len(c.plan.sources))
 
 	for src := range out {
-		out[src] = -1
-
 		part := set.part(r, src)
-		if allNull(part) {
-			continue
-		}
+		rows := c.readRows[src][valuesKey(part)]
 
-		if set.source == src {
+		switch {
+		case set.source == src:
 			out[src] = r
-		} else if rows := c.readRows[src][valuesKey(part)]; len(rows) > 0 {
+		case allNull(part) || len(rows) == 0:
+			out[src] = -1
+		default:
 			out[src] = rows[nth%len(rows)]
 			nth /= len(rows)
 		}
