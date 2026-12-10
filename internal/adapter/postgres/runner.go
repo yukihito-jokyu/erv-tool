@@ -77,13 +77,35 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) ([]do
 		}
 	}
 
-	// pgx の Conn.Exec は最後の文のコマンドタグしか返さないので、文ごとの結果を読む。
-	results, err := s.conn.PgConn().Exec(ctx, sql).ReadAll()
-	if err == nil {
-		return dataChanges(ctx, s.conn, sql, results)
+	tags, err := execTags(ctx, s.conn.PgConn(), sql)
+	if err != nil {
+		return nil, execError(err, sql, line)
 	}
 
-	return nil, execError(err, sql, line)
+	return dataChanges(ctx, s.conn, sql, tags)
+}
+
+// execTags は、sql を simple query で送り、文ごとのコマンドタグを返す。
+// pgx の Conn.Exec は最後の文のタグしか返さないので、文ごとの結果を読む。文が返す行は持たずに読み捨てる。
+// 空の問い合わせ（コメントだけなど）の結果はタグが空なので除く。
+func execTags(ctx context.Context, conn *pgconn.PgConn, sql string) ([]pgconn.CommandTag, error) {
+	mrr := conn.Exec(ctx, sql)
+
+	var tags []pgconn.CommandTag
+
+	for mrr.NextResult() {
+		// 誤りは、mrr.Close が同じものを返す。
+		tag, _ := mrr.ResultReader().Close()
+		if tag.String() != "" {
+			tags = append(tags, tag)
+		}
+	}
+
+	if err := mrr.Close(); err != nil {
+		return nil, err //nolint:wrapcheck // 呼ぶ側の execError が、行と直し方を付けて包む
+	}
+
+	return tags, nil
 }
 
 // execError は、sql を流したときの誤り err に、ファイルの中の行と、分かれば直し方を付ける。

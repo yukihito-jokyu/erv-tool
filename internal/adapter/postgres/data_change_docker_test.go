@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -121,6 +122,53 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 				t.Errorf("changes = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestMigrationRunnerExecDiscardsRows は、行を返す文を流しても、Exec が行を持たずに読み捨てることを確かめる。
+// 割り当てたメモリの量で見るので、ほかのテストと並べて流さない。
+//
+//nolint:paralleltest // 並べて流すと、ほかのテストが割り当てたメモリも数えてしまう
+func TestMigrationRunnerExecDiscardsRows(t *testing.T) {
+	db := provide(t, startServer(t))
+	t.Cleanup(func() {
+		if err := db.Release(context.WithoutCancel(t.Context())); err != nil {
+			t.Errorf("Release: %v", err)
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), runTimeout)
+	defer cancel()
+
+	session, err := NewMigrationRunner().Connect(ctx, db.URL)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	defer func() {
+		if closeErr := session.Close(context.WithoutCancel(ctx)); closeErr != nil {
+			t.Errorf("Close: %v", closeErr)
+		}
+	}()
+
+	// 200 万行を返す。行を全部持つと、数百 MB を割り当てる。
+	const sql = "SELECT g FROM generate_series(1, 2000000) g;"
+
+	// maxAlloc は、Exec が割り当ててよいメモリの量。行を持たなければ、受け取る口の大きさ（数 MB）で収まる。
+	const maxAlloc = 64 << 20
+
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+
+	if _, err := session.Exec(ctx, sql, 1); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+
+	runtime.ReadMemStats(&after)
+
+	if got := after.TotalAlloc - before.TotalAlloc; got > maxAlloc {
+		t.Errorf("Exec allocated %d MB, want at most %d MB", got>>20, maxAlloc>>20)
 	}
 }
 

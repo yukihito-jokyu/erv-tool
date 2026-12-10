@@ -19,7 +19,7 @@ const resolveTableSQL = `SELECT n.nspname, c.relname
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.oid = pg_catalog.to_regclass($1)`
 
-// dataChanges は、sql を流した結果 results から、文が変えた行を返す。
+// dataChanges は、sql を流した結果のコマンドタグ tags（空の結果を除いたもの）から、文が変えた行を返す。
 // 行数は、文ごとに PostgreSQL が返すコマンドタグ（INSERT 0 4・UPDATE 4 など）から取る。
 // テーブルは、文の先頭に書いた対象（INSERT INTO <テーブル> など）を、同じ接続で pg_class から引く。
 // 文と結果を組めないとき（pairStatements）と、対象が読めない文（WITH … INSERT など）は、テーブルを分からないものにする。
@@ -29,9 +29,8 @@ func dataChanges(
 	ctx context.Context,
 	conn *pgx.Conn,
 	sql string,
-	results []*pgconn.Result,
+	tags []pgconn.CommandTag,
 ) ([]domain.DataChange, error) {
-	tags := commandTags(results)
 	stmts := pairStatements(sql, tags)
 
 	var changes []domain.DataChange
@@ -67,24 +66,11 @@ func dataChanges(
 	return changes, nil
 }
 
-// commandTags は、results のコマンドタグを返す。空の問い合わせ（コメントだけなど）の結果はタグが空なので除く。
-// 空の文（「;;」の後ろ）には結果が無いので、pairStatements が空の文を除くのと合わせる。
-func commandTags(results []*pgconn.Result) []pgconn.CommandTag {
-	tags := make([]pgconn.CommandTag, 0, len(results))
-
-	for _, r := range results {
-		if r.CommandTag.String() != "" {
-			tags = append(tags, r.CommandTag)
-		}
-	}
-
-	return tags
-}
-
 // rowTagVerbs は、行を変えたことを返すコマンドタグの最初の語。
 var rowTagVerbs = []string{"INSERT", "UPDATE", "DELETE", "MERGE", "COPY"}
 
 // pairStatements は、sql を分けた文のうち空でないものを、同じ順に tags（空の結果を除いたもの）と組んで返す。
+// 空の文（「;;」の後ろ）には、PostgreSQL は結果を返さない。
 // 数が合わないか、行を変えたタグ（rowTagVerbs）の語が、組んだ文の最初の語とも WITH・EXECUTE とも違えば、
 // 組めないとして nil を返す。
 func pairStatements(sql string, tags []pgconn.CommandTag) []domain.PostgresStatement {
