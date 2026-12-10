@@ -52,6 +52,8 @@ var (
 	ErrSchemaNameTooLong = errors.New("schema: name must be at most 64 characters")
 	// ErrSchemaNameDuplicate は、同じ所に同じ名前（列では同じ内部の番号）のものが2つ以上あることを表す。
 	ErrSchemaNameDuplicate = errors.New("schema: name is duplicated")
+	// ErrSchemaNotUTF8 は、名前・コメント・定義などの文字列が UTF-8 でないことを表す。
+	ErrSchemaNotUTF8 = errors.New("schema: text must be valid UTF-8")
 	// ErrSchemaTableKindInvalid は、テーブルの種類が table・view・materialized_view のどれでもないことを表す。
 	ErrSchemaTableKindInvalid = errors.New("schema: table kind must be table, view or materialized_view")
 	// ErrSchemaTableHasDefinition は、ビューでないテーブルに定義があることを表す。

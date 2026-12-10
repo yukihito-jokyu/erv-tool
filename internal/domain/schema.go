@@ -557,8 +557,12 @@ func newTable(p TableParams) (Table, error) {
 func buildTable(name TableName, p TableParams) (Table, error) {
 	t := Table{name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition}
 
-	err := t.validateKind(len(p.Constraints), len(p.Indexes))
+	err := validateUTF8(textField{"comment", p.Comment}, textField{definitionField, p.Definition})
 	if err != nil {
+		return Table{}, err
+	}
+
+	if err = t.validateKind(len(p.Constraints), len(p.Indexes)); err != nil {
 		return Table{}, err
 	}
 
@@ -690,6 +694,11 @@ func newColumns(ps []ColumnParams) ([]Column, error) {
 			return nil, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnTypeRequired)
 		}
 
+		err := validateUTF8(textField{"type", p.Type}, textField{"default", p.Default}, textField{"comment", p.Comment})
+		if err != nil {
+			return nil, fmt.Errorf("column %s: %w", p.Name, err)
+		}
+
 		columns = append(columns, Column{
 			number: p.Number, name: p.Name, dataType: p.Type, notNull: p.NotNull,
 			defaultValue: p.Default, comment: p.Comment, inherited: p.Inherited,
@@ -750,6 +759,10 @@ func (t Table) newConstraint(p ConstraintParams) (Constraint, error) {
 
 	if p.Definition == "" {
 		return Constraint{}, ErrSchemaDefinitionRequired
+	}
+
+	if err := validateUTF8(textField{definitionField, p.Definition}); err != nil {
+		return Constraint{}, err
 	}
 
 	if err := validateConstraintKeys(p); err != nil {
@@ -827,10 +840,18 @@ func (t Table) newIndex(p IndexParams) (Index, error) {
 		return Index{}, ErrSchemaDefinitionRequired
 	}
 
+	if err := validateUTF8(textField{definitionField, p.Definition}); err != nil {
+		return Index{}, err
+	}
+
 	keys := make([]IndexKey, 0, len(p.Keys))
 	for _, k := range p.Keys {
 		if (k.Column == "") == (k.Expression == "") {
 			return Index{}, ErrSchemaIndexKeyInvalid
+		}
+
+		if err := validateUTF8(textField{"expression", k.Expression}); err != nil {
+			return Index{}, err
 		}
 
 		if _, ok := t.column(k.Column); k.Column != "" && !ok {
@@ -859,6 +880,10 @@ func newTriggers(ps []TriggerParams) ([]Trigger, error) {
 
 		if p.Definition == "" {
 			return nil, fmt.Errorf("trigger %s: %w", p.Name, ErrSchemaDefinitionRequired)
+		}
+
+		if err := validateUTF8(textField{definitionField, p.Definition}); err != nil {
+			return nil, fmt.Errorf("trigger %s: %w", p.Name, err)
 		}
 
 		triggers = append(triggers, Trigger{name: p.Name, definition: p.Definition})
@@ -1010,6 +1035,11 @@ func newFunctions(ps []FunctionParams) ([]Function, error) {
 			return nil, fmt.Errorf("function %s: %w", p.Name, ErrSchemaDefinitionRequired)
 		}
 
+		err := validateUTF8(textField{"arguments", p.Arguments}, textField{definitionField, p.Definition})
+		if err != nil {
+			return nil, fmt.Errorf("function %s: %w", p.Name, err)
+		}
+
 		functions = append(functions, Function{
 			namespace: p.Namespace, name: p.Name, arguments: p.Arguments, definition: p.Definition,
 		})
@@ -1046,6 +1076,10 @@ func newExtensions(ps []ExtensionParams) ([]Extension, error) {
 			return nil, fmt.Errorf("extension %s: %w", p.Name, ErrSchemaExtensionVersionRequired)
 		}
 
+		if err := validateUTF8(textField{"version", p.Version}); err != nil {
+			return nil, fmt.Errorf("extension %s: %w", p.Name, err)
+		}
+
 		if err := validateIdentifier(p.Namespace); err != nil {
 			return nil, fmt.Errorf("extension %s: namespace %q: %w", p.Name, p.Namespace, err)
 		}
@@ -1067,8 +1101,32 @@ func validateIdentifier(name string) error {
 		return ErrSchemaNameRequired
 	}
 
+	if !utf8.ValidString(name) {
+		return ErrSchemaNotUTF8
+	}
+
 	if utf8.RuneCountInString(name) > maxIdentifierLength {
 		return ErrSchemaNameTooLong
+	}
+
+	return nil
+}
+
+// definitionField は、定義の文字列の誤りに付ける名前。
+const definitionField = "definition"
+
+// textField は、UTF-8 かを確かめる文字列と、誤りに付ける、それが何かの名前。
+type textField struct {
+	name, value string
+}
+
+// validateUTF8 は、fields が UTF-8 かを確かめる。DB の文字コードによっては、UTF-8 でないバイト列のまま読めてしまう。
+// 誤りには、どの値かの名前だけを付け、値は付けない（定義は長く、UTF-8 でない値は誤りの文も壊す）。
+func validateUTF8(fields ...textField) error {
+	for _, f := range fields {
+		if !utf8.ValidString(f.value) {
+			return fmt.Errorf("%s: %w", f.name, ErrSchemaNotUTF8)
+		}
 	}
 
 	return nil

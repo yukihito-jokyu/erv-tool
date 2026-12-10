@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
@@ -570,6 +571,146 @@ func TestNewSchemaRejects(t *testing.T) {
 			_, err := domain.NewSchema(p)
 			if !errors.Is(err, tt.want) {
 				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestNewSchemaRejectsNonUTF8 は、UTF-8 でない文字列を、どのテーブル・列などのものかが分かる誤りで断ることを確かめる。
+// 誤りの文そのものも UTF-8 でなければならない（UTF-8 でない名前は引用符付きのエスケープで出す）。
+func TestNewSchemaRejectsNonUTF8(t *testing.T) {
+	t.Parallel()
+
+	const latin1 = "caf\xe9"
+
+	tests := []struct {
+		name   string
+		modify func(p *domain.SchemaParams)
+		where  string
+	}{
+		{
+			name:   "スキーマの名前",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Namespace = latin1 },
+			where:  `namespace "caf\xe9"`,
+		},
+		{
+			name:   "テーブルの名前",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Name = latin1 },
+			where:  `table "caf\xe9"`,
+		},
+		{
+			name:   "テーブルのコメント",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Comment = latin1 },
+			where:  "table public.orders: comment",
+		},
+		{
+			name: "ビューの定義",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Kind, p.Tables[1].Definition = domain.TableKindView, "SELECT '"+latin1+"'"
+			},
+			where: "table public.customers: definition",
+		},
+		{
+			name: "親の名前",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].ParentKind = domain.ParentKindInheritance
+				p.Tables[0].Parents = []domain.TableNameParams{{Namespace: "public", Name: latin1}}
+			},
+			where: `table public.orders: parent: table "caf\xe9"`,
+		},
+		{
+			name:   "列の名前",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Name = latin1 },
+			where:  `table public.orders: column "caf\xe9"`,
+		},
+		{
+			name:   "列の型",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Type = latin1 },
+			where:  "table public.orders: column status: type",
+		},
+		{
+			name:   "列の既定値",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Default = "'" + latin1 + "'" },
+			where:  "table public.orders: column status: default",
+		},
+		{
+			name:   "列のコメント",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Comment = latin1 },
+			where:  "table public.orders: column status: comment",
+		},
+		{
+			name:   "制約の名前",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].Name = latin1 },
+			where:  `table public.orders: constraint "caf\xe9"`,
+		},
+		{
+			name:   "制約の定義",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].Definition = latin1 },
+			where:  `table public.orders: constraint "orders_pkey": definition`,
+		},
+		{
+			name:   "外部キーの指す先のスキーマ",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[1].ReferencedNamespace = latin1 },
+			where:  `table public.orders: constraint "fk_orders_customer_id": references: namespace "caf\xe9"`,
+		},
+		{
+			name:   "索引の定義",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Indexes[0].Definition = latin1 },
+			where:  `table public.orders: index "ix_orders_status": definition`,
+		},
+		{
+			name:   "索引のキーの式",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Indexes[0].Keys[1].Expression = latin1 },
+			where:  `table public.orders: index "ix_orders_status": expression`,
+		},
+		{
+			name:   "トリガーの名前",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Triggers[0].Name = latin1 },
+			where:  `table public.orders: trigger "caf\xe9"`,
+		},
+		{
+			name:   "トリガーの定義",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Triggers[0].Definition = latin1 },
+			where:  "table public.orders: trigger trg_orders: definition",
+		},
+		{
+			name: "関数の引数",
+			modify: func(p *domain.SchemaParams) {
+				p.Functions = []domain.FunctionParams{
+					{Namespace: "public", Name: "f", Arguments: latin1, Definition: "x"},
+				}
+			},
+			where: "function f: arguments",
+		},
+		{
+			name: "関数の定義",
+			modify: func(p *domain.SchemaParams) {
+				p.Functions = []domain.FunctionParams{{Namespace: "public", Name: "f", Definition: latin1}}
+			},
+			where: "function f: definition",
+		},
+		{
+			name: "拡張の版",
+			modify: func(p *domain.SchemaParams) {
+				p.Extensions = []domain.ExtensionParams{{Name: "citext", Version: latin1, Namespace: "public"}}
+			},
+			where: "extension citext: version",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := domain.SchemaParams{Tables: validTables()}
+			tt.modify(&p)
+
+			_, err := domain.NewSchema(p)
+			if !errors.Is(err, domain.ErrSchemaNotUTF8) {
+				t.Fatalf("err = %v, want %v", err, domain.ErrSchemaNotUTF8)
+			}
+
+			if msg := err.Error(); !utf8.ValidString(msg) || !strings.Contains(msg, tt.where) {
+				t.Errorf("err = %q, want valid UTF-8 containing %q", msg, tt.where)
 			}
 		})
 	}
