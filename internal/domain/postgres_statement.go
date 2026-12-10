@@ -260,7 +260,7 @@ var namePrefixes = []string{"IF", "NOT", "EXISTS", "CONCURRENTLY", wordOnly}
 // NameChange は、文が、テーブルの名前の引き方をどう変えうるかを返す。
 // 1 つの問い合わせの後ろにこういう文があると、流した後に引いた前の文のテーブルは、流したときのものと違うかもしれない。
 // 最初の語が allNamesVerbs のどれかか、set_config を呼ぶか、スキーマ・拡張を作る・消す・変える文は、All を真にする。
-// pg_class に入るものを作る・消す文と、その名前かスキーマを変える ALTER（RENAME・SET SCHEMA）は、Names にその名前を入れる。
+// pg_class に入るものを作る・消す文と、その名前かスキーマを変える ALTER（RENAME TO・SET SCHEMA）は、Names にその名前を入れる。
 // 名前が読めなければ All を真にする。
 func (s PostgresStatement) NameChange() PostgresNameChange {
 	toks := lexPostgres(s.sql)
@@ -770,7 +770,7 @@ func startsRowChange(sql string, toks []sqlToken, i int) bool {
 		j++
 	}
 
-	k := qualifiedName(toks, j)
+	k := skipTableName(toks, j)
 	if k == j {
 		return false
 	}
@@ -788,6 +788,18 @@ func startsRowChange(sql string, toks []sqlToken, i int) bool {
 	}
 
 	return k < len(toks) && toks[k].word == wordSet
+}
+
+// skipTableName は、toks[i] から、「.」で区切った名前を飛ばした後ろの位置を返す。名前が無ければ i を返す。
+// qualifiedName と違い、U&"…" の名前も飛ばす。どの表かは読まないので、引用符を解かなくてよい。
+func skipTableName(toks []sqlToken, i int) int {
+	for j := i; j < len(toks) && (isNameToken(toks[j]) || toks[j].kind == sqlTokenUnicodeQuoted); j += 2 {
+		if j+1 >= len(toks) || toks[j+1].kind != sqlTokenDot {
+			return j + 1
+		}
+	}
+
+	return i
 }
 
 // movesName は、ALTER で始まる toks が、ものの名前かスキーマを変える（RENAME TO か SET SCHEMA を持つ）かを返す。
