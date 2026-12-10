@@ -225,9 +225,9 @@ func TestNewSchemaRejects(t *testing.T) {
 			want:   domain.ErrSchemaNameRequired,
 		},
 		{
-			name:   "スキーマの名前が空",
-			modify: func(p *domain.SchemaParams) { p.Tables[0].Namespace = "" },
-			want:   domain.ErrSchemaNameRequired,
+			name:   "スキーマの名前が 65 文字",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Namespace = strings.Repeat("あ", 65) },
+			want:   domain.ErrSchemaNameTooLong,
 		},
 		{
 			name:   "名前が 65 文字",

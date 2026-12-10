@@ -166,6 +166,7 @@ type Schema struct {
 }
 
 // TableName は、テーブルの名前。スキーマ（名前空間）と名前の組で、テーブルを見分ける。
+// DB の中にスキーマの無い DB（MySQL）では、スキーマは空。
 type TableName struct {
 	namespace string
 	name      string
@@ -290,7 +291,7 @@ func (s Schema) Extensions() []Extension {
 	return slices.Clone(s.extensions)
 }
 
-// Namespace はスキーマ（名前空間）の名前を返す。
+// Namespace はスキーマ（名前空間）の名前を返す。MySQL では空。
 func (n TableName) Namespace() string {
 	return n.namespace
 }
@@ -300,9 +301,18 @@ func (n TableName) Name() string {
 	return n.name
 }
 
-// String は「<スキーマ>.<名前>」を返す。
+// String は「<スキーマ>.<名前>」を返す。スキーマが空なら名前だけを返す。
 func (n TableName) String() string {
-	return n.namespace + "." + n.name
+	return qualify(n.namespace, n.name)
+}
+
+// qualify は「<スキーマ>.<名前>」を返す。スキーマが空なら名前だけを返す。
+func qualify(namespace, name string) string {
+	if namespace == "" {
+		return name
+	}
+
+	return namespace + "." + name
 }
 
 // Name は名前を返す。
@@ -528,8 +538,9 @@ func (t Table) column(name string) (Column, bool) {
 	return t.columns[i], true
 }
 
+// newTableName は、名前を確かめて TableName を作る。スキーマは空でもよい（MySQL）。
 func newTableName(namespace, name string) (TableName, error) {
-	if err := validateIdentifier(namespace); err != nil {
+	if err := validateNamespace(namespace); err != nil {
 		return TableName{}, fmt.Errorf("namespace %q: %w", namespace, err)
 	}
 
@@ -1023,7 +1034,7 @@ func validateReference(byName map[TableName]Table, c Constraint) error {
 func newFunctions(ps []FunctionParams) ([]Function, error) {
 	functions := make([]Function, 0, len(ps))
 	for _, p := range ps {
-		if err := validateIdentifier(p.Namespace); err != nil {
+		if err := validateNamespace(p.Namespace); err != nil {
 			return nil, fmt.Errorf("function %q: namespace %q: %w", p.Name, p.Namespace, err)
 		}
 
@@ -1094,6 +1105,15 @@ func newExtensions(ps []ExtensionParams) ([]Extension, error) {
 	}
 
 	return extensions, nil
+}
+
+// validateNamespace は、スキーマの名前を確かめる。DB の中にスキーマの無い DB（MySQL）のため、空でもよい。
+func validateNamespace(name string) error {
+	if name == "" {
+		return nil
+	}
+
+	return validateIdentifier(name)
 }
 
 func validateIdentifier(name string) error {
