@@ -94,6 +94,8 @@ type ColumnParams struct {
 	// Default は、既定値の式。無ければ空。
 	Default string
 	Comment string
+	// Inherited は、親（パーティション・継承）から写したものか。親の表を読まないときは偽にする。
+	Inherited bool
 }
 
 // ConstraintParams は、制約 1 つの値。
@@ -108,6 +110,8 @@ type ConstraintParams struct {
 	ReferencedColumns   []string
 	// Definition は、制約の定義（PRIMARY KEY (id) など）。
 	Definition string
+	// Inherited は、親（パーティション・継承）から写したものか。親の表を読まないときは偽にする。
+	Inherited bool
 }
 
 // IndexParams は、索引 1 つの値。制約（主キー・UNIQUE）が作る索引は、制約で表すので入れない。
@@ -119,6 +123,8 @@ type IndexParams struct {
 	// Keys は、キーの列か式。キーの順に並べる。INCLUDE の列は含めない。
 	Keys       []IndexKeyParams
 	Definition string
+	// Inherited は、親（パーティション・継承）から写したものか。親の表を読まないときは偽にする。
+	Inherited bool
 }
 
 // IndexKeyParams は、索引のキー 1 つの値。列か式のどちらか一方を持つ。
@@ -187,6 +193,7 @@ type Column struct {
 	notNull      bool
 	defaultValue string
 	comment      string
+	inherited    bool
 }
 
 // Constraint は制約 1 つ。
@@ -197,6 +204,7 @@ type Constraint struct {
 	referencedTable   TableName
 	referencedColumns []string
 	definition        string
+	inherited         bool
 }
 
 // Index は索引 1 つ。
@@ -206,6 +214,7 @@ type Index struct {
 	partial    bool
 	keys       []IndexKey
 	definition string
+	inherited  bool
 }
 
 // IndexKey は索引のキー 1 つ。列か式のどちらか一方を持つ。
@@ -377,6 +386,11 @@ func (c Column) Comment() string {
 	return c.comment
 }
 
+// Inherited は、親（パーティション・継承）から写したものかを返す。親の表を読まないときは偽。
+func (c Column) Inherited() bool {
+	return c.inherited
+}
+
 // Name は名前を返す。
 func (c Constraint) Name() string {
 	return c.name
@@ -407,6 +421,11 @@ func (c Constraint) Definition() string {
 	return c.definition
 }
 
+// Inherited は、親（パーティション・継承）から写したものかを返す。親の表を読まないときは偽。
+func (c Constraint) Inherited() bool {
+	return c.inherited
+}
+
 // Name は名前を返す。
 func (i Index) Name() string {
 	return i.name
@@ -430,6 +449,11 @@ func (i Index) Keys() []IndexKey {
 // Definition は定義（CREATE INDEX 文）を返す。
 func (i Index) Definition() string {
 	return i.definition
+}
+
+// Inherited は、親（パーティション・継承）から写したものかを返す。親の表を読まないときは偽。
+func (i Index) Inherited() bool {
+	return i.inherited
 }
 
 // Column はキーの列の名前を返す。式のキーでは空。列の名前は、引用符を付けない Column.Name と同じ形。
@@ -565,7 +589,32 @@ func buildTable(name TableName, p TableParams) (Table, error) {
 		return Table{}, err
 	}
 
+	if err := t.validateInherited(); err != nil {
+		return Table{}, err
+	}
+
 	return t, nil
+}
+
+// validateInherited は、親の無いテーブルに、親から写した列・制約・索引が無いかを確かめる。
+func (t Table) validateInherited() error {
+	if len(t.parents) > 0 {
+		return nil
+	}
+
+	if i := slices.IndexFunc(t.columns, Column.Inherited); i >= 0 {
+		return fmt.Errorf("column %s: %w", t.columns[i].name, ErrSchemaInheritedWithoutParent)
+	}
+
+	if i := slices.IndexFunc(t.constraints, Constraint.Inherited); i >= 0 {
+		return fmt.Errorf("constraint %s: %w", t.constraints[i].name, ErrSchemaInheritedWithoutParent)
+	}
+
+	if i := slices.IndexFunc(t.indexes, Index.Inherited); i >= 0 {
+		return fmt.Errorf("index %s: %w", t.indexes[i].name, ErrSchemaInheritedWithoutParent)
+	}
+
+	return nil
 }
 
 // validateKind は、種類と、定義・制約・索引の有無が合っているかを確かめる。
@@ -643,7 +692,7 @@ func newColumns(ps []ColumnParams) ([]Column, error) {
 
 		columns = append(columns, Column{
 			number: p.Number, name: p.Name, dataType: p.Type, notNull: p.NotNull,
-			defaultValue: p.Default, comment: p.Comment,
+			defaultValue: p.Default, comment: p.Comment, inherited: p.Inherited,
 		})
 	}
 
@@ -715,7 +764,7 @@ func (t Table) newConstraint(p ConstraintParams) (Constraint, error) {
 
 	c := Constraint{
 		name: p.Name, kind: p.Kind, columns: slices.Clone(p.Columns),
-		referencedColumns: slices.Clone(p.ReferencedColumns), definition: p.Definition,
+		referencedColumns: slices.Clone(p.ReferencedColumns), definition: p.Definition, inherited: p.Inherited,
 	}
 
 	if p.Kind == ConstraintKindForeignKey {
@@ -791,7 +840,14 @@ func (t Table) newIndex(p IndexParams) (Index, error) {
 		keys = append(keys, IndexKey{column: k.Column, expression: k.Expression})
 	}
 
-	return Index{name: p.Name, unique: p.Unique, partial: p.Partial, keys: keys, definition: p.Definition}, nil
+	return Index{
+		name:       p.Name,
+		unique:     p.Unique,
+		partial:    p.Partial,
+		keys:       keys,
+		definition: p.Definition,
+		inherited:  p.Inherited,
+	}, nil
 }
 
 func newTriggers(ps []TriggerParams) ([]Trigger, error) {

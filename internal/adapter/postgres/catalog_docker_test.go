@@ -76,6 +76,12 @@ CREATE TRIGGER trg_ext_parted AFTER INSERT ON ext_parted FOR EACH ROW EXECUTE FU
 CREATE TABLE ext_parted_1 PARTITION OF ext_parted FOR VALUES FROM (0) TO (10) PARTITION BY RANGE (id);
 CREATE TABLE ext_parted_1a PARTITION OF ext_parted_1 FOR VALUES FROM (0) TO (5);
 ALTER EXTENSION citext ADD TABLE ext_parted;
+CREATE INDEX ix_events_2026_q1_id ON events_2026_q1 (id);
+CREATE INDEX ix_events_at ON events (at);
+ALTER TABLE base_a ADD CONSTRAINT ck_base_a CHECK (a > 0);
+CREATE TABLE events_2027 (id integer NOT NULL, at date NOT NULL);
+CREATE INDEX ix_events_2027_at ON events_2027 (at);
+ALTER TABLE events ATTACH PARTITION events_2027 FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');
 `
 
 // schemaCounts は、1 つの版のスキーマの数の要約。
@@ -154,6 +160,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "CHECK の列にシステムの列と行全体を含めない", check: checkFixtureSystemColumnCheck},
 		{name: "パーティションに写されたトリガーを、読む親にだけ読む", check: checkFixturePartitionTrigger},
 		{name: "パーティションと継承の親を読み、読まない表の親は含めない", check: checkFixtureParents},
+		{name: "パーティションと継承の親から写した列・制約・索引に印を付ける", check: checkFixtureInherited},
 		{name: "検証していない NOT NULL（NOT VALID）は NotNull にしない", check: checkFixtureNotValidNotNull},
 		{name: "部分索引（WHERE 付き）を見分ける", check: checkFixturePartialIndex},
 		{name: "索引の列を、引用符を付けない列の名前で読む", check: checkFixtureQuotedIndexColumns},
@@ -506,6 +513,7 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 		"public.events",
 		"public.events_2026",
 		"public.events_2026_q1",
+		"public.events_2027",
 		"public.ext_child",
 		"public.ext_parted_1",
 		"public.ext_parted_1a",
@@ -724,6 +732,55 @@ func checkFixtureParents(t *testing.T, s domain.Schema) {
 			t.Errorf("%s parents = %q, want %q", name, g, parents)
 		}
 	}
+}
+
+// checkFixtureInherited は、親から写したもの（名前に * を付ける）と子だけのものを、列・制約・索引の順に確かめる。
+// events_2027 は、自分で作った索引と NOT NULL の列を持ってから ATTACH した子で、親のものに付け替わった索引にも印が付く。
+// ext_child の親は読まない表なので、印を付けない。
+func checkFixtureInherited(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	want := map[string]string{
+		"public.events":         "id at | events_pkey | ix_events_at",
+		"public.events_2026":    "id* at* | events_2026_pkey* | events_2026_at_idx*",
+		"public.events_2026_q1": "id* at* | events_2026_q1_pkey* | events_2026_q1_at_idx* ix_events_2026_q1_id",
+		"public.events_2027":    "id* at* | events_2027_pkey* | ix_events_2027_at*",
+		"public.multi":          "b* a* c | ck_base_a* | ",
+		"public.base_a":         "a | ck_base_a | ",
+		"public.ext_child":      "id note |  | ",
+	}
+	for name, marks := range want {
+		tb := table(t, s, name)
+
+		columns := make([]string, 0, len(tb.Columns()))
+		for _, c := range tb.Columns() {
+			columns = append(columns, mark(c.Name(), c.Inherited()))
+		}
+
+		constraints := make([]string, 0, len(tb.Constraints()))
+		for _, c := range tb.Constraints() {
+			constraints = append(constraints, mark(c.Name(), c.Inherited()))
+		}
+
+		indexes := make([]string, 0, len(tb.Indexes()))
+		for _, i := range tb.Indexes() {
+			indexes = append(indexes, mark(i.Name(), i.Inherited()))
+		}
+
+		got := strings.Join(columns, " ") + " | " + strings.Join(constraints, " ") + " | " + strings.Join(indexes, " ")
+		if got != marks {
+			t.Errorf("%s = %q, want %q (* is inherited)", name, got, marks)
+		}
+	}
+}
+
+// mark は、親から写したものの名前に * を付ける。
+func mark(name string, inherited bool) string {
+	if inherited {
+		return name + "*"
+	}
+
+	return name
 }
 
 func checkFixtureView(t *testing.T, s domain.Schema) {

@@ -45,13 +45,19 @@ ORDER BY inh.inhrelid, inh.inhseqno`
 // 生成列の式も pg_attrdef に入るが、既定値ではないので既定値にしない。
 // NOT NULL は検証したものだけにする。PostgreSQL 18 の NOT NULL NOT VALID は、NULL の行が残っていても attnotnull が真になり、
 // 検証していないことは pg_constraint（contype n）の convalidated にだけ出る。17 までは contype n が無いので attnotnull のまま。
+// 親から写した列は、子が自分で定義していない列（NOT attislocal）で、読む親に同じ名前の列があるもの。パーティションは、ATTACH した
+// 子の列も NOT attislocal になる。継承で子も同じ列を書いたもの（INHERITS と同時か、後から INHERIT したもの）は、子の列とする。
 const columnsOf = `
 SELECT a.attrelid, a.attnum, a.attname, format_type(a.atttypid, a.atttypmod),
        a.attnotnull AND NOT EXISTS (SELECT 1 FROM pg_constraint nn
                                     WHERE nn.conrelid = a.attrelid AND nn.contype = 'n'
                                       AND nn.conkey[1] = a.attnum AND NOT nn.convalidated),
        CASE WHEN a.attgenerated = '' THEN coalesce(pg_get_expr(ad.adbin, ad.adrelid, true), '') ELSE '' END,
-       coalesce(col_description(a.attrelid, a.attnum), '')
+       coalesce(col_description(a.attrelid, a.attnum), ''),
+       NOT a.attislocal AND EXISTS (SELECT 1 FROM pg_inherits inh
+                                    JOIN pg_attribute pa ON pa.attrelid = inh.inhparent AND pa.attname = a.attname
+                                    WHERE inh.inhrelid = a.attrelid AND NOT pa.attisdropped
+                                      AND inh.inhparent IN (` + relationOids + `))
 FROM pg_attribute a
 LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
 WHERE a.attrelid IN (` + relationOids + `) AND a.attnum > 0 AND NOT a.attisdropped`
@@ -61,6 +67,8 @@ WHERE a.attrelid IN (` + relationOids + `) AND a.attnum > 0 AND NOT a.attisdropp
 // パーティションにした表を指す外部キーは、パーティションごとの子の制約を同じ表に同じ名前で作るので、子は除く。
 // 読まない表（拡張が入れた表など）を指す外部キーも、指す先がスキーマに無いので除く。
 // 排他制約（contype x）は制約に入れず、それが作る索引を索引として読む。
+// 親から写した制約は、パーティションで親の制約から作られたもの（conparentid）か、子が自分で定義していない継承の
+// CHECK（NOT conislocal）で、親の制約の表を読むもの。ATTACH で親の制約に付け替わった子の制約も、写したものとする。
 const constraintsOf = `
 SELECT con.conrelid, con.conname, con.contype::text,
        ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(num, ord)
@@ -69,7 +77,13 @@ SELECT con.conrelid, con.conname, con.contype::text,
        coalesce(fn.nspname, ''), coalesce(fc.relname, ''),
        ARRAY(SELECT a.attname::text FROM unnest(con.confkey) WITH ORDINALITY AS k(num, ord)
              JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.num ORDER BY k.ord),
-       pg_get_constraintdef(con.oid, true)
+       pg_get_constraintdef(con.oid, true),
+       EXISTS (SELECT 1 FROM pg_constraint pc
+               WHERE pc.oid = con.conparentid AND pc.conrelid IN (` + relationOids + `))
+       OR (NOT con.conislocal
+           AND EXISTS (SELECT 1 FROM pg_inherits inh
+                       JOIN pg_constraint pc ON pc.conrelid = inh.inhparent AND pc.conname = con.conname
+                       WHERE inh.inhrelid = con.conrelid AND inh.inhparent IN (` + relationOids + `)))
 FROM pg_constraint con
 LEFT JOIN pg_class fc ON fc.oid = con.confrelid
 LEFT JOIN pg_namespace fn ON fn.oid = fc.relnamespace
@@ -81,13 +95,17 @@ WHERE con.conrelid IN (` + relationOids + `) AND con.contype IN ('p', 'u', 'f', 
 // indexesOf は索引を読む。主キー・UNIQUE が作る索引は、制約で表すので除く。
 // キーは、列（indkey が列の番号）と式（indkey が 0）を、同じ長さの 2 つの配列で返す。列は引用符を付けない attname で、
 // 式は pg_get_indexdef の形で返す（pg_get_indexdef は列の名前にも引用符を付けるので、列には使わない）。INCLUDE の列は読まない。
+// 親から写した索引は、pg_inherits に親の索引があり、その表を読むもの。子だけで作った索引が、親の索引に付け替わったものも含む。
 const indexesOf = `
 SELECT i.indrelid, ic.relname, i.indisunique, i.indpred IS NOT NULL,
        ARRAY(SELECT coalesce(a.attname::text, '') FROM generate_series(1, i.indnkeyatts) AS k
              LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[k - 1] ORDER BY k),
        ARRAY(SELECT CASE WHEN i.indkey[k - 1] = 0 THEN pg_get_indexdef(i.indexrelid, k, true) ELSE '' END
              FROM generate_series(1, i.indnkeyatts) AS k ORDER BY k),
-       pg_get_indexdef(i.indexrelid)
+       pg_get_indexdef(i.indexrelid),
+       EXISTS (SELECT 1 FROM pg_inherits inh
+               JOIN pg_index pi ON pi.indexrelid = inh.inhparent
+               WHERE inh.inhrelid = i.indexrelid AND pi.indrelid IN (` + relationOids + `))
 FROM pg_index i
 JOIN pg_class ic ON ic.oid = i.indexrelid
 WHERE i.indrelid IN (` + relationOids + `)
@@ -268,7 +286,7 @@ func readColumns(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.Table
 	)
 
 	err := forEach(ctx, tx, columnsOf,
-		[]any{&oid, &c.Number, &c.Name, &c.Type, &c.NotNull, &c.Default, &c.Comment},
+		[]any{&oid, &c.Number, &c.Name, &c.Type, &c.NotNull, &c.Default, &c.Comment, &c.Inherited},
 		func() error {
 			tables[oid].Columns = append(tables[oid].Columns, c)
 
@@ -291,7 +309,7 @@ func readConstraints(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.T
 	err := forEach(ctx, tx, constraintsOf,
 		[]any{
 			&oid, &c.Name, &kind, &c.Columns, &c.ReferencedNamespace, &c.ReferencedTable,
-			&c.ReferencedColumns, &c.Definition,
+			&c.ReferencedColumns, &c.Definition, &c.Inherited,
 		},
 		func() error {
 			c.Kind = constraintKind(kind)
@@ -315,7 +333,7 @@ func readIndexes(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.Table
 	)
 
 	err := forEach(ctx, tx, indexesOf,
-		[]any{&oid, &i.Name, &i.Unique, &i.Partial, &columns, &expressions, &i.Definition},
+		[]any{&oid, &i.Name, &i.Unique, &i.Partial, &columns, &expressions, &i.Definition, &i.Inherited},
 		func() error {
 			i.Keys = make([]domain.IndexKeyParams, 0, len(columns))
 			for k := range columns {

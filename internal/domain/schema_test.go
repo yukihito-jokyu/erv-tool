@@ -135,6 +135,56 @@ func TestNewSchemaKeepsParents(t *testing.T) {
 	}
 }
 
+func TestNewSchemaKeepsInherited(t *testing.T) {
+	t.Parallel()
+
+	p := domain.SchemaParams{Tables: validTables()}
+	orders := &p.Tables[0]
+	setParents(orders, domain.ParentKindInheritance, "customers")
+
+	orders.Columns[1].Inherited = true
+	orders.Constraints[0].Inherited = true
+	orders.Indexes[0].Inherited = true
+
+	s, err := domain.NewSchema(p)
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	got := s.Tables()[1]
+
+	tests := []struct {
+		name string
+		got  []string
+		want []string
+	}{
+		{
+			name: "列",
+			got:  names(got.Columns(), func(c domain.Column) string { return mark(c.Name(), c.Inherited()) }),
+			want: []string{"id*", "customer_id", "status"},
+		},
+		{
+			name: "制約",
+			got:  names(got.Constraints(), func(c domain.Constraint) string { return mark(c.Name(), c.Inherited()) }),
+			want: []string{"fk_orders_customer_id", "orders_pkey*"},
+		},
+		{
+			name: "索引",
+			got:  names(got.Indexes(), func(i domain.Index) string { return mark(i.Name(), i.Inherited()) }),
+			want: []string{"ix_orders_status*"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if !slices.Equal(tt.got, tt.want) {
+				t.Errorf("got %v, want %v (* is inherited)", tt.got, tt.want)
+			}
+		})
+	}
+}
+
 func TestNewSchemaCopiesSlices(t *testing.T) {
 	t.Parallel()
 
@@ -337,6 +387,21 @@ func TestNewSchemaRejects(t *testing.T) {
 				setParents(&p.Tables[2], domain.ParentKindInheritance, "customers")
 			},
 			want: domain.ErrSchemaParentKindMixed,
+		},
+		{
+			name:   "親の無いテーブルに、親から写した列がある",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Inherited = true },
+			want:   domain.ErrSchemaInheritedWithoutParent,
+		},
+		{
+			name:   "親の無いテーブルに、親から写した制約がある",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].Inherited = true },
+			want:   domain.ErrSchemaInheritedWithoutParent,
+		},
+		{
+			name:   "親の無いテーブルに、親から写した索引がある",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Indexes[0].Inherited = true },
+			want:   domain.ErrSchemaInheritedWithoutParent,
 		},
 		{
 			name:   "列の内部の番号が 0",
@@ -684,6 +749,15 @@ func setParents(tp *domain.TableParams, kind domain.ParentKind, parents ...strin
 	for _, name := range parents {
 		tp.Parents = append(tp.Parents, domain.TableNameParams{Namespace: "public", Name: name})
 	}
+}
+
+// mark は、親から写したものの名前に * を付ける。
+func mark(name string, inherited bool) string {
+	if inherited {
+		return name + "*"
+	}
+
+	return name
 }
 
 func names[T any](items []T, name func(T) string) []string {
