@@ -212,12 +212,18 @@ func tableOIDs(ctx context.Context, tx pgx.Tx, tables []domain.SampleTable) ([]u
 	return oids, nil
 }
 
-// foreignKeys は、oids のテーブルに効いている外部キーを返す。パーティションが親から受け継いだもの（conparentid が 0 でないもの）は、
-// 受け継いだ子の側では外せないので、conparentid をたどった先の、パーティションにした表の外部キーを返す。
+// foreignKeys は、oids のテーブルと、そこに書いた行が落ちる子孫のパーティションに効いている外部キーを返す。
+// パーティションが親から受け継いだもの（conparentid が 0 でないもの）は、受け継いだ子の側では外せないので、
+// conparentid をたどった先の、パーティションにした表の外部キーを返す。
 // それを外すと、子が受け継いだものも一緒に外れる。同じ外部キーは 1 回だけ返す。
 func foreignKeys(ctx context.Context, tx pgx.Tx, oids []uint32) ([]foreignKey, error) {
-	rows, err := tx.Query(ctx, `WITH RECURSIVE up AS (
-  SELECT oid, conparentid FROM pg_constraint WHERE contype = 'f' AND conrelid = ANY($1::oid[])
+	rows, err := tx.Query(ctx, `WITH RECURSIVE down AS (
+  SELECT unnest($1::oid[]) AS oid
+  UNION
+  SELECT i.inhrelid FROM pg_inherits i JOIN down ON i.inhparent = down.oid
+  JOIN pg_class p ON p.oid = i.inhrelid AND p.relispartition
+), up AS (
+  SELECT oid, conparentid FROM pg_constraint WHERE contype = 'f' AND conrelid IN (SELECT oid FROM down)
   UNION
   SELECT p.oid, p.conparentid FROM pg_constraint p JOIN up ON p.oid = up.conparentid
 )

@@ -150,6 +150,20 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 	const partitionCheck = "SELECT conrelid::regclass, conname, (SELECT count(*) FROM pt) FROM pg_constraint" +
 		" WHERE contype = 'f' ORDER BY 1"
 
+	// pt には外部キーが無い。子の pt_1 か孫の pt_1_a だけが自分の外部キーを持つ。
+	const ownForeignKeySetup = "CREATE TABLE par (id int PRIMARY KEY);" +
+		"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)) PARTITION BY LIST (k);" +
+		"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1) PARTITION BY RANGE (id);" +
+		"CREATE TABLE pt_1_a PARTITION OF pt_1 FOR VALUES FROM (0) TO (100);"
+
+	const foreignKeyCheck = "SELECT conrelid::regclass, conname, convalidated, obj_description(oid, 'pg_constraint')" +
+		" FROM pg_constraint WHERE contype = 'f' ORDER BY conrelid::regclass::text, conname"
+
+	pt := domain.SampleTableParams{
+		Name: "pt",
+		Rows: [][]domain.SampleCellParams{cells("id", "2", "k", "1", "p", "9")},
+	}
+
 	pt1a := domain.SampleTableParams{
 		Name: "pt_1_a",
 		Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "9")},
@@ -251,14 +265,33 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 			want:   []string{"(pt,fk_pt,1)", "(pt_1,fk_pt,1)", "(pt_1_a,fk_pt,1)"},
 		},
 		{
-			name:  "パーティションにした表とその子を一緒に書いても、同じ外部キーを 1 回だけ外す",
-			setup: partitionSetup,
-			tables: []domain.SampleTableParams{
-				pt1a,
-				{Name: "pt", Rows: [][]domain.SampleCellParams{cells("id", "2", "k", "1", "p", "9")}},
-			},
-			check: partitionCheck,
-			want:  []string{"(pt,fk_pt,2)", "(pt_1,fk_pt,2)", "(pt_1_a,fk_pt,2)"},
+			name:   "パーティションにした表とその子を一緒に書いても、同じ外部キーを 1 回だけ外す",
+			setup:  partitionSetup,
+			tables: []domain.SampleTableParams{pt1a, pt},
+			check:  partitionCheck,
+			want:   []string{"(pt,fk_pt,2)", "(pt_1,fk_pt,2)", "(pt_1_a,fk_pt,2)"},
+		},
+		{
+			name:   "パーティションにした表に書いた行が、子だけが持つ外部キーに当たっても入れる",
+			setup:  ownForeignKeySetup + "ALTER TABLE pt_1 ADD CONSTRAINT fk_child FOREIGN KEY (p) REFERENCES par (id)",
+			tables: []domain.SampleTableParams{pt},
+			check:  foreignKeyCheck,
+			want:   []string{"(pt_1,fk_child,f,)", "(pt_1_a,fk_child,f,)"},
+		},
+		{
+			name:   "パーティションにした表と孫を一緒に書いても、子の外部キーを 1 回だけ外す",
+			setup:  ownForeignKeySetup + "ALTER TABLE pt_1 ADD CONSTRAINT fk_child FOREIGN KEY (p) REFERENCES par (id)",
+			tables: []domain.SampleTableParams{pt, pt1a},
+			check:  foreignKeyCheck,
+			want:   []string{"(pt_1,fk_child,f,)", "(pt_1_a,fk_child,f,)"},
+		},
+		{
+			name: "パーティションにした表に書いた行が、孫（普通の表）だけが持つ外部キーに当たっても入れる",
+			setup: ownForeignKeySetup +
+				"ALTER TABLE pt_1_a ADD CONSTRAINT fk_grand FOREIGN KEY (p) REFERENCES par (id)",
+			tables: []domain.SampleTableParams{pt},
+			check:  foreignKeyCheck,
+			want:   []string{"(pt_1_a,fk_grand,f,)"},
 		},
 	}
 	for _, tt := range tests {
