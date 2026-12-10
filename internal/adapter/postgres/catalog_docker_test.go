@@ -26,7 +26,8 @@ CREATE TABLE sales.shops (
     country text,
     region_code text,
     total integer GENERATED ALWAYS AS (id * 2) STORED,
-    FOREIGN KEY (country, region_code) REFERENCES sales.regions (country, code)
+    FOREIGN KEY (country, region_code) REFERENCES sales.regions (country, code),
+    CONSTRAINT ex_shops_country EXCLUDE (country WITH =)
 );
 CREATE INDEX ix_shops_lower ON sales.shops (lower(region_code), id);
 CREATE TABLE events (id integer, at date, PRIMARY KEY (id, at)) PARTITION BY RANGE (at);
@@ -44,6 +45,9 @@ CREATE INDEX ix_shop_counts ON shop_counts (country);
 CREATE AGGREGATE my_sum(integer) (SFUNC = int4pl, STYPE = integer);
 CREATE FUNCTION add(a integer, b integer) RETURNS integer LANGUAGE sql AS 'SELECT a + b';
 CREATE FUNCTION add(a bigint) RETURNS bigint LANGUAGE sql AS 'SELECT a';
+CREATE TABLE ext_owned (id integer PRIMARY KEY);
+ALTER EXTENSION citext ADD TABLE ext_owned;
+CREATE TABLE ext_refs (id integer PRIMARY KEY, ext_id integer REFERENCES ext_owned (id));
 `
 
 // schemaCounts は、1 つの版のスキーマの数の要約。
@@ -116,7 +120,8 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "複数列の主キーと外部キーをキーの順に読む", check: checkFixtureCompositeKeys},
 		{name: "パーティションにした表を指す外部キーは 1 つ", check: checkFixturePartitionForeignKey},
 		{name: "生成列の式は既定値にしない", check: checkFixtureGenerated},
-		{name: "式の索引の列を式で読む", check: checkFixtureExpressionIndex},
+		{name: "式の索引の列を式で読み、排他制約は索引として読む", check: checkFixtureExpressionIndex},
+		{name: "拡張が入れた表と、それを指す外部キーを含めない", check: checkFixtureExtensionTable},
 		{name: "ビューを定義とコメント付きで読む", check: checkFixtureView},
 		{name: "マテリアライズドビューを索引付きで読む", check: checkFixtureMaterializedView},
 	}
@@ -418,7 +423,7 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 	t.Helper()
 
 	want := []string{
-		"public.event_refs", "public.events", "public.events_2026", "public.shop_counts",
+		"public.event_refs", "public.events", "public.events_2026", "public.ext_refs", "public.shop_counts",
 		"sales.regions", "sales.shop_names", "sales.shops",
 	}
 	if got := tableNames(s); !slices.Equal(got, want) {
@@ -499,8 +504,29 @@ func checkFixtureExpressionIndex(t *testing.T, s domain.Schema) {
 	t.Helper()
 
 	ix := table(t, s, "sales.shops").Indexes()
-	if len(ix) != 1 || !slices.Equal(ix[0].Columns(), []string{"lower(region_code)", "id"}) {
+	if len(ix) != 2 || ix[0].Name() != "ex_shops_country" || !strings.Contains(ix[0].Definition(), "USING btree") ||
+		ix[1].Name() != "ix_shops_lower" || !slices.Equal(ix[1].Columns(), []string{"lower(region_code)", "id"}) {
 		t.Errorf("shops indexes = %v", ix)
+	}
+
+	for _, c := range table(t, s, "sales.shops").Constraints() {
+		if c.Name() == "ex_shops_country" {
+			t.Errorf("exclusion constraint %s is read as a constraint", c.Name())
+		}
+	}
+}
+
+func checkFixtureExtensionTable(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	if slices.Contains(tableNames(s), "public.ext_owned") {
+		t.Error("ext_owned (a member of citext) is read")
+	}
+
+	for _, c := range table(t, s, "public.ext_refs").Constraints() {
+		if c.Kind() == domain.ConstraintKindForeignKey {
+			t.Errorf("foreign key %s to a table out of the schema is read", c.Name())
+		}
 	}
 }
 

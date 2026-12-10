@@ -43,6 +43,8 @@ WHERE a.attrelid IN (` + relationOids + `) AND a.attnum > 0 AND NOT a.attisdropp
 
 // constraintsOf は、主キー・UNIQUE・外部キー・CHECK を読む。NOT NULL（PostgreSQL 18 から contype n）は列で持つので読まない。
 // パーティションにした表を指す外部キーは、パーティションごとの子の制約を同じ表に同じ名前で作るので、子は除く。
+// 読まない表（拡張が入れた表など）を指す外部キーも、指す先がスキーマに無いので除く。
+// 排他制約（contype x）は制約に入れず、それが作る索引を索引として読む。
 const constraintsOf = `
 SELECT con.conrelid, con.conname, con.contype::text,
        ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(num, ord)
@@ -55,10 +57,11 @@ FROM pg_constraint con
 LEFT JOIN pg_class fc ON fc.oid = con.confrelid
 LEFT JOIN pg_namespace fn ON fn.oid = fc.relnamespace
 WHERE con.conrelid IN (` + relationOids + `) AND con.contype IN ('p', 'u', 'f', 'c')
+  AND (con.confrelid = 0 OR con.confrelid IN (` + relationOids + `))
   AND NOT EXISTS (SELECT 1 FROM pg_constraint parent
                   WHERE parent.oid = con.conparentid AND parent.conrelid = con.conrelid)`
 
-// indexesOf は索引を読む。主キー・UNIQUE・排他制約が作る索引は、制約で表すので除く。
+// indexesOf は索引を読む。主キー・UNIQUE が作る索引は、制約で表すので除く。
 const indexesOf = `
 SELECT i.indrelid, ic.relname, i.indisunique,
        ARRAY(SELECT pg_get_indexdef(i.indexrelid, k, true) FROM generate_series(1, i.indnkeyatts) AS k ORDER BY k),
@@ -67,7 +70,7 @@ FROM pg_index i
 JOIN pg_class ic ON ic.oid = i.indexrelid
 WHERE i.indrelid IN (` + relationOids + `)
   AND NOT EXISTS (SELECT 1 FROM pg_constraint con
-                  WHERE con.conindid = i.indexrelid AND con.contype IN ('p', 'u', 'x'))`
+                  WHERE con.conindid = i.indexrelid AND con.contype IN ('p', 'u'))`
 
 // triggersOf はトリガーを読む。外部キーなどのために DB が作るトリガー（tgisinternal）は除く。
 const triggersOf = `
