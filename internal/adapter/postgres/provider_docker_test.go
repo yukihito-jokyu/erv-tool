@@ -250,9 +250,9 @@ func testDropsOrphans(t *testing.T, server domain.DatabaseURL) {
 	t.Helper()
 
 	// marked は、erv が作業用の DB に付ける COMMENT の印があること。消すのは、名前の形・印・ロックが無いことの 3 つが
-	// 揃ったものだけ。
+	// 揃い、誰もつないでいないものだけ。
 	// live は、別の機械で生きている erv が作業用の DB を持つときを模す。erv と同じ鍵の advisory lock を持ち続ける。
-	// connected は、ロックは無いが誰かがつないでいる DB。FORCE を使わないので消さない。
+	// connected は、ロックは無いが誰かがつないでいる DB。DROP を試さずに飛ばす（試すと 1 つごとに 5 秒待つ）。
 	tests := []struct {
 		name        string
 		marked      bool
@@ -262,6 +262,7 @@ func testDropsOrphans(t *testing.T, server domain.DatabaseURL) {
 	}{
 		{name: NamePrefix + randomName(), marked: true, wantDropped: true},
 		{name: NamePrefix + randomName(), marked: true, live: true},
+		{name: NamePrefix + randomName(), marked: true, connected: true},
 		{name: NamePrefix + randomName(), marked: true, connected: true},
 		// 利用者が同じ形の名前で作った DB。印が無いので消さない。
 		{name: NamePrefix + randomName()},
@@ -294,8 +295,14 @@ func testDropsOrphans(t *testing.T, server domain.DatabaseURL) {
 		}
 	}
 
+	start := time.Now()
+
 	if err := provide(t, server).Release(t.Context()); err != nil {
 		t.Fatalf("Release: %v", err)
+	}
+
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Errorf("Provide and Release took %v, want no wait for the connected leftovers", elapsed)
 	}
 
 	for _, tt := range tests {

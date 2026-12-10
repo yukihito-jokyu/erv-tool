@@ -52,8 +52,8 @@ var _ usecase.DatabaseProvider = (*WorkDatabaseProvider)(nil)
 // ロックはサーバーの上にあり、pg_locks にはどの DB につないだ接続のロックも見えるので、どの機械のどの名前空間の erv
 // から見ても、生きている持ち主の DB を見分けられる。
 //
-// 消してよい DB：名前が workName の形で、COMMENT が workMark で、その鍵のロックを誰も持たないものだけ。
-// 作る前にこれを消す。消すときは FORCE を付けず、誰かがつないでいれば消さない。渡された接続先の DB そのものには何も作らず、消さない。
+// 消してよい DB：名前が workName の形で、COMMENT が workMark で、その鍵のロックを誰も持たず、誰もつないでいないもの
+// だけ。作る前にこれを消す。消すときは FORCE を付けない。渡された接続先の DB そのものには何も作らず、消さない。
 type WorkDatabaseProvider struct {
 	signalGrace time.Duration
 }
@@ -172,17 +172,18 @@ func lockNewName(ctx context.Context, lease *pgx.Conn) (string, error) {
 	return "", ErrLockTaken
 }
 
-// dropOrphans は、持ち主のいない作業用の DB を消す。名前が workName の形で、COMMENT が workMark で、
-// その鍵のロックを誰も持っていない（持ち主の接続が切れた）ものだけを消す。
+// dropOrphans は、持ち主のいない作業用の DB を消す。名前が workName の形で、COMMENT が workMark で、誰もつないで
+// おらず、その鍵のロックを誰も持っていない（持ち主の接続が切れた）ものだけを消す。
 //
 // 先に DB の一覧を読み、後でロックを読む。持ち主はロックを取ってから DB を作るので、一覧に見えた DB の持ち主が
 // 生きていれば、後で読むロックの一覧に必ず入っている。逆の順で読むと、間に作られた DB を持ち主のいないものと見誤る。
 //
-// 消せない DB（別の利用者のもの、権限が無い、誰かがつないでいる）は飛ばす。自分の作業用の DB を
+// 消せない DB（別の利用者のもの、権限が無い、一覧を読んだ後に誰かがつないだ）は飛ばす。自分の作業用の DB を
 // 作るのには差し支えない。
 func dropOrphans(ctx context.Context, conn *pgx.Conn) error {
 	rows, err := conn.Query(ctx, `SELECT d.datname FROM pg_database AS d
-		WHERE starts_with(d.datname, $1) AND shobj_description(d.oid, 'pg_database') = $2`, NamePrefix, workMark)
+		WHERE starts_with(d.datname, $1) AND shobj_description(d.oid, 'pg_database') = $2
+		AND NOT EXISTS (SELECT FROM pg_stat_activity AS a WHERE a.datid = d.oid)`, NamePrefix, workMark)
 	if err != nil {
 		return fmt.Errorf("list work databases: %w", err)
 	}
