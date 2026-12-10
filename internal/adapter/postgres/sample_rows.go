@@ -190,10 +190,8 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 		}
 	}
 
-	for _, t := range tables {
-		if insertErr := insertTable(ctx, tx, t); insertErr != nil {
-			return insertErr
-		}
+	if err := insertTables(ctx, tx, tables); err != nil {
+		return err
 	}
 
 	before := map[foreignKeyLabelKey]foreignKeyLabel{}
@@ -393,6 +391,23 @@ JOIN pg_constraint c ON c.oid = t.oid`, tableOIDs, names)
 	}
 
 	return labels, nil
+}
+
+// insertTables は、テーブルを書いた順に入れ、入れた行で待っている DEFERRABLE INITIALLY DEFERRED の制約トリガーを動かす。
+// 待っているものがあると、外部キーを付け直す ALTER TABLE が 55006（pending trigger events）で断られる。
+// どのみちコミットのときに動くものなので、早めても確かめる中身は変わらない。
+func insertTables(ctx context.Context, tx pgx.Tx, tables []domain.SampleTable) error {
+	for _, t := range tables {
+		if err := insertTable(ctx, tx, t); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.Exec(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
+		return fmt.Errorf("check deferred constraints: %w", err)
+	}
+
+	return nil
 }
 
 // insertTable は、テーブル 1 つの仮の行を 1 行ずつ入れる。誤りには何行目（1 から数える）かを付ける。
