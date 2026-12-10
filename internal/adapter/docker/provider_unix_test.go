@@ -32,7 +32,9 @@ image) [ -n "$FAKE_IMAGE_SLEEP" ] && sleep "$FAKE_IMAGE_SLEEP"; [ -z "$FAKE_IMAG
 pull) exit 0 ;;
 run) [ -n "$FAKE_RUN_SLEEP" ] && sleep "$FAKE_RUN_SLEEP"; echo run-finished >> "$FAKE_LOG" ;;
 exec) [ -z "$FAKE_EXEC_FAILS" ] ;;
-inspect) [ -n "$FAKE_GONE" ] && { echo "Error: No such object: $4" >&2; exit 1; }; echo "${FAKE_STATUS:-running}" ;;
+inspect)
+  [ -n "$FAKE_INSPECT_SLEEP" ] && sleep "$FAKE_INSPECT_SLEEP"
+  [ -n "$FAKE_GONE" ] && { echo "Error: No such object: $4" >&2; exit 1; }; echo "${FAKE_STATUS:-running}" ;;
 port) echo "127.0.0.1:$FAKE_PORT" ;;
 esac
 `
@@ -97,18 +99,32 @@ func TestProviderFailsWhenContainerStops(t *testing.T) {
 func TestProviderFailsWhenPortIsUnreachable(t *testing.T) {
 	t.Parallel()
 
-	f := newFake(t)
-	p := NewProvider(f.docker, []string{"FAKE_LOG=" + f.log, "FAKE_PORT=" + closedPort(t)},
-		testUnitOwner(t), func(int) bool { return true })
-	p.portTimeout = 300 * time.Millisecond
-
-	_, err := p.Provide(t.Context(), usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
-	if !errors.Is(err, ErrPortUnreachable) || !strings.Contains(err.Error(), "database.url") {
-		t.Fatalf("err = %v, want %v that suggests database.url", err, ErrPortUnreachable)
+	tests := []struct {
+		name string
+		env  []string
+	}{
+		{name: "ポートに届かない"},
+		// 待つ時間の上限が、コンテナが動いているかを確かめる docker inspect の最中に切れる。
+		{name: "上限が docker inspect の最中に切れる", env: []string{"FAKE_INSPECT_SLEEP=1"}},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	if calls := f.calls(t); calls[len(calls)-1] != "rm" {
-		t.Errorf("calls = %v, want rm at the end", calls)
+			f := newFake(t)
+			p := NewProvider(f.docker, append([]string{"FAKE_LOG=" + f.log, "FAKE_PORT=" + closedPort(t)}, tt.env...),
+				testUnitOwner(t), func(int) bool { return true })
+			p.portTimeout = 300 * time.Millisecond
+
+			_, err := p.Provide(t.Context(), usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
+			if !errors.Is(err, ErrPortUnreachable) || !strings.Contains(err.Error(), "database.url") {
+				t.Fatalf("err = %v, want %v that suggests database.url", err, ErrPortUnreachable)
+			}
+
+			if calls := f.calls(t); calls[len(calls)-1] != "rm" {
+				t.Errorf("calls = %v, want rm at the end", calls)
+			}
+		})
 	}
 }
 

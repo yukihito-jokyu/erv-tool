@@ -229,8 +229,9 @@ func (p *Provider) checkRunning(ctx context.Context, name string) error {
 
 // waitPort は、ホストに出したポートに TCP でつながるまで待つ。
 // colima などでは、コンテナの中で接続を受けるようになっても、ホストへの転送が少し遅れて始まる。
-// portTimeout の間つながらなければ ErrPortUnreachable を返す。docker.sock を渡したコンテナの中で erv を動かすと、
-// ポートは Docker のホストに出るので、コンテナの 127.0.0.1 からは届かない。
+// portTimeout の間つながらなければ ErrPortUnreachable を返す。コンテナが動いているかは親の ctx で確かめ、
+// 上限が docker inspect の最中に切れても、親の ctx が切れていなければ ErrPortUnreachable にする。
+// docker.sock を渡したコンテナの中で erv を動かすと、ポートは Docker のホストに出るので、コンテナの 127.0.0.1 からは届かない。
 func (p *Provider) waitPort(ctx context.Context, name, hostPort string) error {
 	parent := ctx
 
@@ -249,7 +250,7 @@ func (p *Provider) waitPort(ctx context.Context, name, hostPort string) error {
 			return nil
 		}
 
-		if stopErr := p.checkRunning(ctx, name); stopErr != nil {
+		if stopErr := p.checkRunning(parent, name); stopErr != nil {
 			return stopErr
 		}
 
