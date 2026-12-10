@@ -198,25 +198,29 @@ func TestProviderLetsRunFinishOnCancel(t *testing.T) {
 }
 
 // TestProviderBoundsRunOnlyAfterSignal は、docker run を待つ時間に上限を付けるのが、合図（ctx の取り消し）を
-// 受けた後だけであることを確かめる。偽の docker run は 2 秒かかり、上限は 300 ミリ秒にする。
+// 受けた後だけであることを確かめる。上限は 300 ミリ秒にし、偽の docker run はそれより長くかける。
+// 合図を受けた行は、止めずに終わりまで待ったときと見分けやすいよう、docker run を 5 秒にする。
 func TestProviderBoundsRunOnlyAfterSignal(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		cancel  bool
-		wantErr error
-		want    []string
+		name     string
+		runSleep string
+		cancel   bool
+		wantErr  error
+		want     []string
 	}{
 		{
-			name: "合図が無ければ、上限を過ぎても終わるまで待つ",
-			want: []string{"ps", "image", "run", "run-finished", "exec", "port"},
+			name:     "合図が無ければ、上限を過ぎても終わるまで待つ",
+			runSleep: "1",
+			want:     []string{"ps", "image", "run", "run-finished", "exec", "port"},
 		},
 		{
-			name:    "合図を受けたら、上限で止めて名前で消す",
-			cancel:  true,
-			wantErr: context.Canceled,
-			want:    []string{"ps", "image", "run", "rm"},
+			name:     "合図を受けたら、上限で止めて名前で消す",
+			runSleep: "5",
+			cancel:   true,
+			wantErr:  context.Canceled,
+			want:     []string{"ps", "image", "run", "rm"},
 		},
 	}
 	for _, tt := range tests {
@@ -224,8 +228,12 @@ func TestProviderBoundsRunOnlyAfterSignal(t *testing.T) {
 			t.Parallel()
 
 			f := newFake(t)
-			p := NewProvider(f.docker, []string{"FAKE_LOG=" + f.log, "FAKE_PORT=" + listen(t), "FAKE_RUN_SLEEP=2"},
-				testUnitOwner(t), func(int) bool { return true })
+			p := NewProvider(
+				f.docker,
+				[]string{"FAKE_LOG=" + f.log, "FAKE_PORT=" + listen(t), "FAKE_RUN_SLEEP=" + tt.runSleep},
+				testUnitOwner(t),
+				func(int) bool { return true },
+			)
 			p.signalGrace = 300 * time.Millisecond
 
 			ctx, cancel := context.WithCancel(t.Context())
@@ -246,8 +254,8 @@ func TestProviderBoundsRunOnlyAfterSignal(t *testing.T) {
 				t.Errorf("calls = %v, want %v", got, tt.want)
 			}
 
-			if elapsed := time.Since(start); tt.cancel && elapsed > 1500*time.Millisecond {
-				t.Errorf("Provide took %v after the signal, want about %v", elapsed, p.signalGrace)
+			if elapsed := time.Since(start); tt.cancel && elapsed > 3*time.Second {
+				t.Errorf("Provide took %v, want to stop about %v after the signal", elapsed, p.signalGrace)
 			}
 		})
 	}
