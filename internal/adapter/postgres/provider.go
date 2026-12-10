@@ -21,8 +21,9 @@ import (
 const (
 	// NamePrefix は、erv が作る作業用の DB の名前の頭。後ろに randomName の 26 文字が続く。
 	NamePrefix = "erv_"
-	// cleanupTimeout は、作業用の DB を作り終えるのと、作りかけを消すのを待つ時間の上限。
-	cleanupTimeout = 30 * time.Second
+	// signalGrace は、合図（ctx の取り消し）を受けた後、作業用の DB を作り終えるのと、作りかけを消すのを待つ時間の上限。
+	// 合図が無ければ上限なしで待つ。
+	signalGrace = 30 * time.Second
 	// lockClass は、作業用の DB の持ち主が持つ advisory lock の 1 つ目の鍵。2 つ目は名前から決める（lockKey）。
 	lockClass int32 = 0x65727600 // "erv\0"
 	// maxNameTries は、ロックの鍵が他と重なったときに名前を選び直す回数の上限。
@@ -51,17 +52,19 @@ var _ usecase.DatabaseProvider = (*WorkDatabaseProvider)(nil)
 //
 // 消してよい DB：名前が workName の形で、その鍵のロックを誰も持っていないものだけ。作る前にこれを消す。
 // 消すときは FORCE を付けず、誰かがつないでいれば消さない。渡された接続先の DB そのものには何も作らず、消さない。
-type WorkDatabaseProvider struct{}
+type WorkDatabaseProvider struct {
+	signalGrace time.Duration
+}
 
 // NewWorkDatabaseProvider は WorkDatabaseProvider を作る。
 func NewWorkDatabaseProvider() *WorkDatabaseProvider {
-	return &WorkDatabaseProvider{}
+	return &WorkDatabaseProvider{signalGrace: signalGrace}
 }
 
 // Provide は、req.URL につなぎ、ロックを取ってから作業用の DB を作り、その DB への接続先を返す。
 // ロックを持つ接続は、返した Release が DB を消すまで開いたままにする。
 // 誤りには、パスワードを除いた接続先だけを出す。
-func (*WorkDatabaseProvider) Provide(ctx context.Context, req usecase.DatabaseRequest) (usecase.Database, error) {
+func (p *WorkDatabaseProvider) Provide(ctx context.Context, req usecase.DatabaseRequest) (usecase.Database, error) {
 	if req.Dialect != domain.DialectPostgres {
 		return usecase.Database{}, fmt.Errorf("%w: %s", ErrUnsupportedDialect, req.Dialect)
 	}
@@ -71,7 +74,7 @@ func (*WorkDatabaseProvider) Provide(ctx context.Context, req usecase.DatabaseRe
 		return usecase.Database{}, err
 	}
 
-	name, err := create(ctx, lease)
+	name, err := p.create(ctx, lease)
 	if err != nil {
 		_ = lease.Close(context.WithoutCancel(ctx))
 
@@ -107,7 +110,8 @@ func (*WorkDatabaseProvider) Provide(ctx context.Context, req usecase.DatabaseRe
 // create は、持ち主のいない残りを消してから、ロックを取って作業用の DB を作り、その名前を返す。
 // CREATE DATABASE は ctx が切れても最後まで走らせ、作り終えてから ctx を見る。切れていれば作った DB を消す。
 // 途中で止めると、サーバーでは作り終えたのに erv は知らない DB が残りうる。
-func create(ctx context.Context, lease *pgx.Conn) (string, error) {
+// 合図を受けてから signalGrace たっても終わらなければ止める。
+func (p *WorkDatabaseProvider) create(ctx context.Context, lease *pgx.Conn) (string, error) {
 	if err := dropOrphans(ctx, lease); err != nil {
 		return "", err
 	}
@@ -117,11 +121,16 @@ func create(ctx context.Context, lease *pgx.Conn) (string, error) {
 		return "", err
 	}
 
-	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	createCtx, cancel := afterSignal(ctx, p.signalGrace)
 	defer cancel()
 
-	if _, err := lease.Exec(createCtx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
-		return "", fmt.Errorf("create: %w", err)
+	_, err = lease.Exec(createCtx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize())
+	if err != nil {
+		if createCtx.Err() != nil {
+			err = fmt.Errorf("gave up %v after the signal: %w", p.signalGrace, err)
+		}
+
+		return "", errors.Join(ctx.Err(), fmt.Errorf("create: %w", err))
 	}
 
 	if ctx.Err() != nil {
@@ -159,7 +168,8 @@ func lockNewName(ctx context.Context, lease *pgx.Conn) (string, error) {
 // 先に DB の一覧を読み、後でロックを読む。持ち主はロックを取ってから DB を作るので、一覧に見えた DB の持ち主が
 // 生きていれば、後で読むロックの一覧に必ず入っている。逆の順で読むと、間に作られた DB を持ち主のいないものと見誤る。
 //
-// 消せない DB（別の利用者のもの、権限が無い、誰かがつないでいる）は飛ばす。自分の作業用の DB を作るのには差し支えない。
+// 消せない DB（別の利用者のもの、権限が無い、誰かがつないでいる）は飛ばす。自分の作業用の DB を
+// 作るのには差し支えない。
 func dropOrphans(ctx context.Context, conn *pgx.Conn) error {
 	rows, err := conn.Query(ctx, "SELECT datname FROM pg_database WHERE starts_with(datname, $1)", NamePrefix)
 	if err != nil {
@@ -225,6 +235,27 @@ func connect(ctx context.Context, url domain.DatabaseURL) (*pgx.Conn, error) {
 	}
 
 	return conn, nil
+}
+
+// afterSignal は、ctx が切れても切れず、ctx が切れてから grace たつと切れる ctx を返す。
+// 合図を受けても最後まで走らせたいが、いつまでも待たせたくない文に使う。
+func afterSignal(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	inner, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+
+		select {
+		case <-timer.C:
+			cancel()
+		case <-inner.Done():
+		}
+	})
+
+	return inner, func() {
+		stop()
+		cancel()
+	}
 }
 
 // randomName は、作業用の DB の名前に使う、推測できない小文字の英数字（26 文字）を返す。

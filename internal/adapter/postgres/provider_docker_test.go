@@ -50,6 +50,24 @@ func TestWorkDatabaseProviderDropsOrphans(t *testing.T) {
 	testSkipsUndroppable(t, server)
 }
 
+// TestWorkDatabaseProviderBoundsCreateOnlyAfterSignal は、CREATE DATABASE を待つ時間に上限を付けるのが、合図（ctx の取り消し）を
+// 受けた後だけであることを確かめる。別のセッションが pg_database をロックして CREATE DATABASE を待たせる。
+// ロックはサーバー全体に効くので、行ごとに別のサーバーを使う。
+func TestWorkDatabaseProviderBoundsCreateOnlyAfterSignal(t *testing.T) {
+	t.Parallel()
+
+	tests := []boundsCase{
+		{name: "合図が無ければ、上限を過ぎても作り終えるまで待つ", block: 2 * time.Second},
+		{name: "合図を受けたら、上限で止めて何も残さない", block: 5 * time.Second, cancel: true, wantErr: context.Canceled},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			testBoundsCreate(t, tt)
+		})
+	}
+}
+
 // TestWorkDatabaseProviderCanceledDuringCreate は、CREATE DATABASE の最中に ctx が切れても（SIGINT）、
 // 作業用の DB を残さないことを確かめる。CREATE DATABASE が長くかかるよう、template1 に大きな表を入れた別のサーバーを使う。
 func TestWorkDatabaseProviderCanceledDuringCreate(t *testing.T) {
@@ -71,6 +89,79 @@ func TestWorkDatabaseProviderCanceledDuringCreate(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
+	cancelWhenCreating(ctx, t, server, cancel)
+
+	req := usecase.DatabaseRequest{Dialect: domain.DialectPostgres, URL: server}
+
+	start := time.Now()
+	_, err := NewWorkDatabaseProvider().Provide(ctx, req)
+	t.Logf("Provide returned after %v: %v", time.Since(start), err)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want %v", err, context.Canceled)
+	}
+
+	if names := workDatabases(t, server); len(names) != 0 {
+		t.Errorf("work databases after cancel = %v, want none", names)
+	}
+}
+
+// boundsCase は、TestWorkDatabaseProviderBoundsCreateOnlyAfterSignal の 1 行。block は CREATE DATABASE を待たせる時間。
+type boundsCase struct {
+	name    string
+	block   time.Duration
+	cancel  bool
+	wantErr error
+}
+
+func testBoundsCreate(t *testing.T, tt boundsCase) {
+	t.Helper()
+
+	server := startServer(t)
+	released := blockCreate(t, server, tt.block)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	if tt.cancel {
+		cancelWhenCreating(ctx, t, server, cancel)
+	}
+
+	p := NewWorkDatabaseProvider()
+	p.signalGrace = 300 * time.Millisecond
+
+	start := time.Now()
+	db, err := p.Provide(ctx, usecase.DatabaseRequest{Dialect: domain.DialectPostgres, URL: server})
+	elapsed := time.Since(start)
+	t.Logf("Provide returned after %v: %v", elapsed, err)
+
+	if !errors.Is(err, tt.wantErr) {
+		t.Fatalf("err = %v, want %v", err, tt.wantErr)
+	}
+
+	if err == nil {
+		if err := db.Release(t.Context()); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+	}
+
+	if tt.cancel && elapsed > tt.block-time.Second {
+		t.Errorf("Provide took %v, want to stop about %v after the signal", elapsed, p.signalGrace)
+	}
+
+	if err := <-released; err != nil {
+		t.Errorf("release the lock on pg_database: %v", err)
+	}
+
+	if names := workDatabases(t, server); len(names) != 0 {
+		t.Errorf("work databases = %v, want none", names)
+	}
+}
+
+// cancelWhenCreating は、サーバーで CREATE DATABASE が動き始めたら cancel を呼ぶ。CREATE の最中に合図を受けたときを模す。
+func cancelWhenCreating(ctx context.Context, t *testing.T, server domain.DatabaseURL, cancel context.CancelFunc) {
+	t.Helper()
+
 	watcher := connectT(t, server)
 
 	go func() {
@@ -88,20 +179,29 @@ func TestWorkDatabaseProviderCanceledDuringCreate(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
+}
 
-	req := usecase.DatabaseRequest{Dialect: domain.DialectPostgres, URL: server}
+// blockCreate は、別のセッションで pg_database をロックし、d の間 CREATE DATABASE を待たせる。
+// ロックを放したら、放した結果を送る chan を返す。
+func blockCreate(t *testing.T, server domain.DatabaseURL, d time.Duration) <-chan error {
+	t.Helper()
 
-	start := time.Now()
-	_, err := NewWorkDatabaseProvider().Provide(ctx, req)
-	t.Logf("Provide returned after %v: %v", time.Since(start), err)
+	ctx := context.WithoutCancel(t.Context())
 
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want %v", err, context.Canceled)
+	tx, err := connectT(t, server).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	if names := workDatabases(t, server); len(names) != 0 {
-		t.Errorf("work databases after cancel = %v, want none", names)
+	if _, err := tx.Exec(ctx, "LOCK TABLE pg_database IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
 	}
+
+	released := make(chan error, 1)
+
+	time.AfterFunc(d, func() { released <- tx.Commit(ctx) })
+
+	return released
 }
 
 func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
