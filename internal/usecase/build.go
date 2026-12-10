@@ -40,7 +40,7 @@ type VersionOutput struct {
 	Functions   int
 	Extensions  int
 	// DataSummary は、版の文が変えた行のまとめ。"insert"（足しただけ。データ投入）・"update"（変えたか消した。データ更新）・
-	// "unknown"（行をどう変えたかが分からないものだけ）のどれかで、行を変えていなければ空。
+	// "unknown"（変えたか消したものが無く、どう変えたかが分からないものがある）のどれかで、行を変えていなければ空。
 	DataSummary string
 	// DataChanges は、版の文が変えた行を、種類とテーブルの組ごとにまとめたもの。並びは最初に出た順。無ければ nil。
 	DataChanges []DataChangeOutput

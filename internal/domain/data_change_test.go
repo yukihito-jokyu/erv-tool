@@ -184,13 +184,23 @@ func TestNewDataChanges(t *testing.T) {
 			wantSummary: domain.DataSummaryUnknown,
 		},
 		{
-			name: "数えられない文があっても、足したものがあればデータ投入",
+			name: "足したものがあっても、分からないものがあれば不明",
+			items: []domain.DataChangeParams{
+				{Kind: domain.DataChangeInsert, Table: categories, Rows: 1},
+				{Kind: domain.DataChangeUnknown},
+			},
+			want:        []string{"insert public.categories 1", "unknown ? ?"},
+			wantSummary: domain.DataSummaryUnknown,
+		},
+		{
+			name: "分からないものがあっても、消したものがあればデータ更新",
 			items: []domain.DataChangeParams{
 				{Kind: domain.DataChangeUnknown},
 				{Kind: domain.DataChangeInsert, Table: categories, Rows: 1},
+				{Kind: domain.DataChangeDelete, Table: categories, Rows: 1},
 			},
-			want:        []string{"unknown ? ?", "insert public.categories 1"},
-			wantSummary: domain.DataSummaryInsert,
+			want:        []string{"unknown ? ?", "insert public.categories 1", "delete public.categories 1"},
+			wantSummary: domain.DataSummaryUpdate,
 		},
 		{
 			name: "足した行数が上限ちょうどなら受け付ける",

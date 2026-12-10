@@ -94,7 +94,7 @@ const (
 	DataSummaryInsert DataSummary = "insert"
 	// DataSummaryUpdate は、行を変えたか消したこと（データ更新）。足してもいてもこちらにする。
 	DataSummaryUpdate DataSummary = "update"
-	// DataSummaryUnknown は、行を変えたかを数えられない文（DO・CALL）だけがあること。
+	// DataSummaryUnknown は、行を変えたか消したものが無く、どう変えたかが分からないものがあること。
 	DataSummaryUnknown DataSummary = "unknown"
 )
 
@@ -156,7 +156,9 @@ func (c DataChanges) All() []DataChange {
 }
 
 // Summary は版のデータの変わり方を返す。行を変えたか消したものがあれば DataSummaryUpdate、
-// 足したものだけなら DataSummaryInsert、数えられない文だけなら DataSummaryUnknown、何も無ければ DataSummaryNone。
+// そうでなく、どう変えたかが分からないもの（DataChangeUnknown）があれば DataSummaryUnknown、
+// 足したものだけなら DataSummaryInsert、何も無ければ DataSummaryNone。
+// 分からないものは中で行を変えたか消したかもしれないので、足したものがあってもデータ投入にしない。
 func (c DataChanges) Summary() DataSummary {
 	summary := DataSummaryNone
 
@@ -164,11 +166,11 @@ func (c DataChanges) Summary() DataSummary {
 		switch item.kind {
 		case DataChangeUpdate, DataChangeDelete:
 			return DataSummaryUpdate
-		case DataChangeInsert:
-			summary = DataSummaryInsert
 		case DataChangeUnknown:
+			summary = DataSummaryUnknown
+		case DataChangeInsert:
 			if summary == DataSummaryNone {
-				summary = DataSummaryUnknown
+				summary = DataSummaryInsert
 			}
 		}
 	}
