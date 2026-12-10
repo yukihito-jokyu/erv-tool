@@ -293,6 +293,60 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 			check:  foreignKeyCheck,
 			want:   []string{"(pt_1_a,fk_grand,f,)"},
 		},
+		{
+			name: "子と孫が受け継いだ外部キーのコメントも付け直す",
+			setup: partitionSetup + ";COMMENT ON CONSTRAINT fk_pt ON pt_1 IS '子のコメント';" +
+				"COMMENT ON CONSTRAINT fk_pt ON pt_1_a IS '孫のコメント'",
+			tables: []domain.SampleTableParams{{
+				Name: "pt_1", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "9")},
+			}},
+			check: foreignKeyCheck,
+			want:  []string{"(pt,fk_pt,f,)", "(pt_1,fk_pt,f,子のコメント)", "(pt_1_a,fk_pt,f,孫のコメント)"},
+		},
+		{
+			name: "自分の名前の外部キーを持ったまま ATTACH した子と孫は、元の名前とコメントに戻す",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE at (id int, k int, s int, p int, PRIMARY KEY (id, k, s)," +
+				" CONSTRAINT fk_at FOREIGN KEY (p) REFERENCES par (id)) PARTITION BY LIST (k);" +
+				"CREATE TABLE at_1 (id int NOT NULL, k int NOT NULL, s int NOT NULL, p int, PRIMARY KEY (id, k, s)," +
+				" CONSTRAINT fk_at_1_own FOREIGN KEY (p) REFERENCES par (id)) PARTITION BY LIST (s);" +
+				"CREATE TABLE at_1_a (id int NOT NULL, k int NOT NULL, s int NOT NULL, p int, PRIMARY KEY (id, k, s)," +
+				" CONSTRAINT fk_at_1_a_own FOREIGN KEY (p) REFERENCES par (id));" +
+				"COMMENT ON CONSTRAINT fk_at_1_own ON at_1 IS '子のコメント';" +
+				"ALTER TABLE at_1 ATTACH PARTITION at_1_a FOR VALUES IN (1);" +
+				"ALTER TABLE at ATTACH PARTITION at_1 FOR VALUES IN (1)",
+			tables: []domain.SampleTableParams{{
+				Name: "at_1_a", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "s", "1", "p", "9")},
+			}},
+			check: foreignKeyCheck,
+			want:  []string{"(at,fk_at,f,)", "(at_1,fk_at_1_own,f,子のコメント)", "(at_1_a,fk_at_1_a_own,f,)"},
+		},
+		{
+			name: "同じ表を指す 2 つの外部キーで、子の名前が入れ替わっていても元に戻す",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE sw (id int, k int, a int, b int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_a FOREIGN KEY (a) REFERENCES par (id)," +
+				" CONSTRAINT fk_b FOREIGN KEY (b) REFERENCES par (id)) PARTITION BY LIST (k);" +
+				"CREATE TABLE sw_1 (id int NOT NULL, k int NOT NULL, a int, b int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_b FOREIGN KEY (a) REFERENCES par (id)," +
+				" CONSTRAINT fk_a FOREIGN KEY (b) REFERENCES par (id));" +
+				"COMMENT ON CONSTRAINT fk_b ON sw_1 IS 'aの子';" +
+				"COMMENT ON CONSTRAINT fk_a ON sw_1 IS 'bの子';" +
+				"ALTER TABLE sw ATTACH PARTITION sw_1 FOR VALUES IN (1)",
+			tables: []domain.SampleTableParams{
+				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+				{Name: "sw_1", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "a", "1", "b", "1")}},
+			},
+			check: "SELECT conrelid::regclass, conname, pg_get_constraintdef(oid)," +
+				" obj_description(oid, 'pg_constraint') FROM pg_constraint WHERE contype = 'f'" +
+				" ORDER BY conrelid::regclass::text, conname",
+			want: []string{
+				`(sw,fk_a,"FOREIGN KEY (a) REFERENCES par(id)",)`,
+				`(sw,fk_b,"FOREIGN KEY (b) REFERENCES par(id)",)`,
+				`(sw_1,fk_a,"FOREIGN KEY (b) REFERENCES par(id)",bの子)`,
+				`(sw_1,fk_b,"FOREIGN KEY (a) REFERENCES par(id)",aの子)`,
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

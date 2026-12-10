@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -27,7 +28,7 @@ var (
 //
 // 外部キーの相手が無い行（デザインの「注文 104 の取引先 14」）も入れるため、入れるテーブルの外部キーを外してから入れ、
 // 入れた後に同じ定義で付け直す。相手の無い行がある外部キーだけは NOT VALID で付け直し、入れた行は確かめず、
-// この後の書き込みは確かめる。
+// この後の書き込みは確かめる。外部キーと、それを受け継いだパーティションの外部キーの名前とコメントは、外す前のものに戻す。
 // session_replication_role = replica で止める形は、superuser でないと使えず、渡された接続先（database.url）で断られる。
 // NOT NULL・CHECK・UNIQUE は DB にそのまま確かめさせる。テーブルは書いた順に入れ、全部を 1 つのトランザクションで入れる。
 type SampleRowsWriter struct{}
@@ -95,12 +96,30 @@ func checkNameBytes(rows domain.SampleRows) error {
 
 // foreignKey は、外して付け直す外部キー 1 つ。table は regclass の文字列で、引用符が要るものには付いている。
 type foreignKey struct {
+	tableOID    uint32
 	table       string
 	name        string
 	definition  string
 	partitioned bool
-	// COMMENT は引数（$1）を取れないので、名前とコメントを DB で引用した SQL を、外部キーを読むときに作る。
+}
+
+// foreignKeyLabel は、外して付け直す外部キーか、それを子孫のパーティションが受け継いだもの 1 つの、名前とコメント。
+// 付け直すと、受け継いだものの名前は親と同じになり（ATTACH した子は自分の名前を持てる）、コメントは消えるので、
+// 外す前に読んでおき、付け直した後に戻す。
+type foreignKeyLabel struct {
+	key   foreignKeyLabelKey
+	table string
+	oid   uint32
+	name  string
+	// COMMENT は引数（$1）を取れないので、名前とコメントを DB で引用した SQL を、外す前に読むときに作る。
 	commentStatement string
+}
+
+// foreignKeyLabelKey は、付け直す前と後の foreignKeyLabel を結ぶ。付け直した外部キー（表と名前）と、それを持つ表で決まる。
+type foreignKeyLabelKey struct {
+	rootTableOID uint32
+	rootName     string
+	tableOID     uint32
 }
 
 func (fk foreignKey) dropStatement() string {
@@ -161,6 +180,11 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 		return err
 	}
 
+	labels, err := foreignKeyLabels(ctx, tx, fks)
+	if err != nil {
+		return err
+	}
+
 	for _, fk := range fks {
 		if _, execErr := tx.Exec(ctx, fk.dropStatement()); execErr != nil {
 			return fmt.Errorf("drop foreign key %s on %s: %w", fk.name, fk.table, execErr)
@@ -177,13 +201,70 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 		if restoreErr := fk.restore(ctx, tx); restoreErr != nil {
 			return restoreErr
 		}
+	}
 
-		if fk.commentStatement == "" {
+	return restoreLabels(ctx, tx, fks, labels)
+}
+
+// restoreLabels は、付け直した外部キーとそれを受け継いだものを、外す前の名前とコメント（before）に戻す。
+func restoreLabels(ctx context.Context, tx pgx.Tx, fks []foreignKey, before []foreignKeyLabel) error {
+	after, err := foreignKeyLabels(ctx, tx, fks)
+	if err != nil {
+		return err
+	}
+
+	if renameErr := restoreNames(ctx, tx, before, after); renameErr != nil {
+		return renameErr
+	}
+
+	for _, l := range before {
+		if l.commentStatement == "" {
 			continue
 		}
 
-		if _, execErr := tx.Exec(ctx, fk.commentStatement); execErr != nil {
-			return fmt.Errorf("restore comment of foreign key %s on %s: %w", fk.name, fk.table, execErr)
+		if _, execErr := tx.Exec(ctx, l.commentStatement); execErr != nil {
+			return fmt.Errorf("restore comment of foreign key %s on %s: %w", l.name, l.table, execErr)
+		}
+	}
+
+	return nil
+}
+
+type rename struct {
+	table string
+	from  string
+	to    string
+}
+
+func (r rename) statement() string {
+	return "ALTER TABLE " + r.table + " RENAME CONSTRAINT " + pgx.Identifier{r.from}.Sanitize() +
+		" TO " + pgx.Identifier{r.to}.Sanitize()
+}
+
+// restoreNames は、付け直して名前が変わったもの（after）を、外す前の名前（before）に戻す。
+// 子は同じ表の 2 つの外部キーの名前を入れ替えて持てるので、いったん全部を重ならない仮の名前に変えてから戻す。
+func restoreNames(ctx context.Context, tx pgx.Tx, before, after []foreignKeyLabel) error {
+	current := map[foreignKeyLabelKey]foreignKeyLabel{}
+	for _, l := range after {
+		current[l.key] = l
+	}
+
+	var toTemporary, toOriginal []rename
+
+	for _, old := range before {
+		now, ok := current[old.key]
+		if !ok || now.name == old.name {
+			continue
+		}
+
+		temporary := fmt.Sprintf("erv_rename_%d", now.oid)
+		toTemporary = append(toTemporary, rename{table: old.table, from: now.name, to: temporary})
+		toOriginal = append(toOriginal, rename{table: old.table, from: temporary, to: old.name})
+	}
+
+	for _, r := range slices.Concat(toTemporary, toOriginal) {
+		if _, err := tx.Exec(ctx, r.statement()); err != nil {
+			return fmt.Errorf("rename foreign key %s on %s to %s: %w", r.from, r.table, r.to, err)
 		}
 	}
 
@@ -227,9 +308,7 @@ func foreignKeys(ctx context.Context, tx pgx.Tx, oids []uint32) ([]foreignKey, e
   UNION
   SELECT p.oid, p.conparentid FROM pg_constraint p JOIN up ON p.oid = up.conparentid
 )
-SELECT c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid), r.relkind = 'p',
-  COALESCE(format('COMMENT ON CONSTRAINT %I ON %s IS ', c.conname, c.conrelid::regclass) ||
-    quote_literal(obj_description(c.oid, 'pg_constraint')), '')
+SELECT c.conrelid, c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid), r.relkind = 'p'
 FROM pg_constraint c
 JOIN pg_class r ON r.oid = c.conrelid
 WHERE c.oid IN (SELECT oid FROM up WHERE conparentid = 0)
@@ -241,7 +320,7 @@ ORDER BY c.conrelid, c.conname`, oids)
 	fks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignKey, error) {
 		var fk foreignKey
 
-		scanErr := row.Scan(&fk.table, &fk.name, &fk.definition, &fk.partitioned, &fk.commentStatement)
+		scanErr := row.Scan(&fk.tableOID, &fk.table, &fk.name, &fk.definition, &fk.partitioned)
 		if scanErr != nil {
 			return foreignKey{}, fmt.Errorf("scan: %w", scanErr)
 		}
@@ -253,6 +332,52 @@ ORDER BY c.conrelid, c.conname`, oids)
 	}
 
 	return fks, nil
+}
+
+// foreignKeyLabels は、fks の外部キーと、それを子孫のパーティションが受け継いだものの、名前とコメントを返す。
+// 参照される側のパーティションのために作られるもの（持つ表が親と同じもの）は、親と一緒に作り直されるので含めない。
+func foreignKeyLabels(ctx context.Context, tx pgx.Tx, fks []foreignKey) ([]foreignKeyLabel, error) {
+	tableOIDs := make([]uint32, 0, len(fks))
+	names := make([]string, 0, len(fks))
+
+	for _, fk := range fks {
+		tableOIDs = append(tableOIDs, fk.tableOID)
+		names = append(names, fk.name)
+	}
+
+	rows, err := tx.Query(ctx, `WITH RECURSIVE tree AS (
+  SELECT c.oid, c.conrelid, c.conrelid AS root_table, c.conname AS root_name
+  FROM pg_constraint c JOIN unnest($1::oid[], $2::text[]) AS r (tbl, name) ON c.conrelid = r.tbl AND c.conname = r.name
+  WHERE c.contype = 'f'
+  UNION ALL
+  SELECT c.oid, c.conrelid, tree.root_table, tree.root_name
+  FROM pg_constraint c JOIN tree ON c.conparentid = tree.oid AND c.conrelid <> tree.conrelid
+)
+SELECT t.root_table, t.root_name, c.conrelid, c.conrelid::regclass::text, c.oid, c.conname,
+  COALESCE(format('COMMENT ON CONSTRAINT %I ON %s IS ', c.conname, c.conrelid::regclass) ||
+    quote_literal(obj_description(c.oid, 'pg_constraint')), '')
+FROM tree t
+JOIN pg_constraint c ON c.oid = t.oid`, tableOIDs, names)
+	if err != nil {
+		return nil, fmt.Errorf("read names and comments of foreign keys: %w", err)
+	}
+
+	labels, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignKeyLabel, error) {
+		var l foreignKeyLabel
+
+		scanErr := row.Scan(&l.key.rootTableOID, &l.key.rootName, &l.key.tableOID, &l.table, &l.oid, &l.name,
+			&l.commentStatement)
+		if scanErr != nil {
+			return foreignKeyLabel{}, fmt.Errorf("scan: %w", scanErr)
+		}
+
+		return l, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read names and comments of foreign keys: %w", err)
+	}
+
+	return labels, nil
 }
 
 // insertTable は、テーブル 1 つの仮の行を 1 行ずつ入れる。誤りには何行目（1 から数える）かを付ける。
