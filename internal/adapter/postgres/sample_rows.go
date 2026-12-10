@@ -118,6 +118,9 @@ func (fk foreignKey) addStatement(definition string) string {
 // foreignKeyViolation は、外部キーの相手が無い行があることを表す SQLSTATE。
 const foreignKeyViolation = "23503"
 
+// wrongObjectType は、PostgreSQL 17 以前で、パーティションにした表に NOT VALID の外部キーを付けようとして断られたときの SQLSTATE。
+const wrongObjectType = "42809"
+
 // restore は、外した外部キーを付け直す。まず元の定義のまま付け、DB に入っている行を確かめさせる。
 // 相手の無い行があって断られたときだけ、セーブポイントに戻して NOT VALID で付ける。
 // もとから NOT VALID・NOT ENFORCED のものは、元の定義のままで断られないので、そのまま残る。
@@ -144,7 +147,7 @@ func (fk foreignKey) restore(ctx context.Context, tx pgx.Tx) error {
 
 	// PostgreSQL 17 以前は、パーティションにした表に NOT VALID の外部キーを付けられない。
 	// どの行に相手が無いかが分かるよう、検証で断られたときの誤りを付ける。
-	if fk.partitioned {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](execErr); ok && fk.partitioned && pgErr.Code == wrongObjectType {
 		return fmt.Errorf("%w: PostgreSQL %s: table %s: foreign key %s: %w",
 			ErrSampleUnmatchedPartitioned, tx.Conn().PgConn().ParameterStatus("server_version"), fk.table, fk.name, err)
 	}
