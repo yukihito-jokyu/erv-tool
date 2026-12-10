@@ -124,7 +124,7 @@ func (p SQLStagePlan) Split() bool {
 	return p.unsplit == nil
 }
 
-// PlanSQLStages は、SELECT を、SQL が処理する順の段階に分ける（#33 の案 A）。
+// PlanSQLStages は、SELECT を、SQL が処理する順の段階に分ける。
 // 読む → 結合（JOIN 1 つごと）→ 条件（WHERE のトップレベルの AND 1 つごと）→ まとめる（GROUP BY・HAVING）か列を選ぶ
 // → 並べて絞る（ORDER BY・LIMIT・OFFSET）の順にする。分けられない形は、理由を付けて 1 段階にする。
 // params は SQL の $1 から順の値で、段階の SQL には、その SQL で使うものだけを振り直して渡す。
@@ -231,7 +231,6 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 	}, nil
 }
 
-// SELECT のトップレベルの句の名前。
 const (
 	clauseFrom   = "FROM"
 	clauseWhere  = "WHERE"

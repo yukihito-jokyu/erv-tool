@@ -259,7 +259,7 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 // CollectSQLStages は、plan の段階の SQL を流した結果 results（段階ごと、SQL ごと）から、段階ごとの行と外れた行を集める。
 // original は元の SQL の結果。plan が分けなかったものなら、original を 1 段階にする。
 // 最後の段階が original と違うか、条件・HAVING・LIMIT の段階の行が前の段階の行に含まれなければ、
-// 分け方を誤ったとみなして ErrSQLStageMismatch を返す（#33 の確かめ方）。
+// 分け方を誤ったとみなして ErrSQLStageMismatch を返す。
 func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQLQueryResult) (SQLStages, error) {
 	if !plan.Split() {
 		return WholeSQLStages(plan.sql, original, plan.Unsplit()), nil
