@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -30,6 +31,8 @@ const (
 	maxNameTries = 3
 	// workMark は、erv が作業用の DB に COMMENT で付ける印。
 	workMark = "erv.work-database"
+	// insufficientPrivilege は、権限が足りないことを表す SQLSTATE。
+	insufficientPrivilege = "42501"
 )
 
 // workName は、erv が作る作業用の DB の名前の形。
@@ -54,6 +57,7 @@ var _ usecase.DatabaseProvider = (*WorkDatabaseProvider)(nil)
 //
 // 消してよい DB：名前が workName の形で、COMMENT が workMark で、その鍵のロックを誰も持たず、誰もつないでいないもの
 // だけ。作る前にこれを消す。消すときは FORCE を付けない。渡された接続先の DB そのものには何も作らず、消さない。
+// ロックやつないでいる接続の一覧を読めない利用者では、何も消さない。
 type WorkDatabaseProvider struct {
 	signalGrace time.Duration
 }
@@ -178,30 +182,25 @@ func lockNewName(ctx context.Context, lease *pgx.Conn) (string, error) {
 // 先に DB の一覧を読み、後でロックを読む。持ち主はロックを取ってから DB を作るので、一覧に見えた DB の持ち主が
 // 生きていれば、後で読むロックの一覧に必ず入っている。逆の順で読むと、間に作られた DB を持ち主のいないものと見誤る。
 //
+// pg_locks や pg_stat_activity を読めない利用者では、持ち主が生きているかを見分けられないので、何も消さずに返す。
 // 消せない DB（別の利用者のもの、権限が無い、一覧を読んだ後に誰かがつないだ）は飛ばす。自分の作業用の DB を
 // 作るのには差し支えない。
 func dropOrphans(ctx context.Context, conn *pgx.Conn) error {
-	rows, err := conn.Query(ctx, `SELECT d.datname FROM pg_database AS d
+	names, err := queryAll[string](ctx, conn, "list work databases", `SELECT d.datname FROM pg_database AS d
 		WHERE starts_with(d.datname, $1) AND shobj_description(d.oid, 'pg_database') = $2
 		AND NOT EXISTS (SELECT FROM pg_stat_activity AS a WHERE a.datid = d.oid)`, NamePrefix, workMark)
-	if err != nil {
-		return fmt.Errorf("list work databases: %w", err)
+	if denied(err) {
+		return nil
+	} else if err != nil {
+		return err
 	}
 
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("list work databases: %w", err)
-	}
-
-	rows, err = conn.Query(ctx, `SELECT objid::bigint FROM pg_locks
+	keys, err := queryAll[int64](ctx, conn, "list locks", `SELECT objid::bigint FROM pg_locks
 		WHERE locktype = 'advisory' AND objsubid = 2 AND classid::bigint = $1`, lockClass)
-	if err != nil {
-		return fmt.Errorf("list locks: %w", err)
-	}
-
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return fmt.Errorf("list locks: %w", err)
+	if denied(err) {
+		return nil
+	} else if err != nil {
+		return err
 	}
 
 	held := make(map[int64]bool, len(keys))
@@ -218,6 +217,28 @@ func dropOrphans(ctx context.Context, conn *pgx.Conn) error {
 	}
 
 	return nil
+}
+
+// queryAll は、sql の結果の 1 列目を全行読んで返す。誤りには what を添える。
+func queryAll[T any](ctx context.Context, conn *pgx.Conn, what, sql string, args ...any) ([]T, error) {
+	rows, err := conn.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+
+	values, err := pgx.CollectRows(rows, pgx.RowTo[T])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+
+	return values, nil
+}
+
+// denied は、err が権限の足りない誤りかを返す。
+func denied(err error) bool {
+	var pgErr *pgconn.PgError
+
+	return errors.As(err, &pgErr) && pgErr.Code == insufficientPrivilege
 }
 
 // dropStatement は、DB を消す SQL を返す。force なら、消す DB への接続が残っていても消す（WITH (FORCE)、PostgreSQL 13 から）。

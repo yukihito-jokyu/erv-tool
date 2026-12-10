@@ -48,6 +48,7 @@ func TestWorkDatabaseProviderDropsOrphans(t *testing.T) {
 
 	testDropsOrphans(t, server)
 	testSkipsUndroppable(t, server)
+	testSkipsCleanupWithoutStats(t, server)
 }
 
 // TestWorkDatabaseProviderBoundsCreateOnlyAfterSignal は、CREATE DATABASE を待つ時間に上限を付けるのが、合図（ctx の取り消し）を
@@ -202,6 +203,43 @@ func blockCreate(t *testing.T, server domain.DatabaseURL, d time.Duration) <-cha
 	time.AfterFunc(d, func() { released <- tx.Commit(ctx) })
 
 	return released
+}
+
+// testSkipsCleanupWithoutStats は、pg_locks や pg_stat_activity を読めない利用者では、残りの片付けだけを飛ばして
+// 自分の作業用の DB を作れることを確かめる。読めないと、残りの持ち主が生きているか分からないので、何も消さない。
+func testSkipsCleanupWithoutStats(t *testing.T, server domain.DatabaseURL) {
+	t.Helper()
+
+	for _, view := range []string{"pg_locks", "pg_stat_activity"} {
+		role := "erv_it_" + randomName()
+		rolePassword := randomName()
+		admin := connectT(t, server)
+		execSQL(t, admin, "CREATE ROLE "+role+" LOGIN CREATEDB PASSWORD '"+rolePassword+"'")
+		t.Cleanup(func() { dropRole(t, server, role) })
+
+		// 持ち主のいない残り。読めれば消すもの。
+		orphan := NamePrefix + randomName()
+		execSQL(t, admin, "CREATE DATABASE "+orphan+" OWNER "+role)
+		execSQL(t, admin, "COMMENT ON DATABASE "+orphan+" IS '"+workMark+"'")
+		t.Cleanup(func() { dropDatabase(t, server, orphan) })
+
+		// 次の行の前に戻す。サーバーはこのテストの後に捨てる。
+		execSQL(t, admin, "REVOKE SELECT ON "+view+" FROM PUBLIC")
+
+		addr := strings.TrimPrefix(server.String(), "postgres://")
+		addr, _, _ = strings.Cut(addr, "/")
+		asRole := mustURL(t, "postgres://"+role+":"+rolePassword+"@"+addr+"/postgres?sslmode=disable")
+
+		if err := provide(t, asRole).Release(t.Context()); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+
+		if !exists(t, server, orphan) {
+			t.Errorf("%s was dropped although %s could not be read", orphan, view)
+		}
+
+		execSQL(t, admin, "GRANT SELECT ON "+view+" TO PUBLIC")
+	}
 }
 
 func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
