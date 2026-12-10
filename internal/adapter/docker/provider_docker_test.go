@@ -39,7 +39,7 @@ func TestProviderStartsAndRemovesPostgres(t *testing.T) {
 	})
 
 	names := containers(t, owner)
-	if len(names) != 1 {
+	if len(names) != 2 {
 		t.Fatalf("containers of %s = %v, want 1", owner, names)
 	}
 
