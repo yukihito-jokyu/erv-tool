@@ -29,9 +29,33 @@ jobs:
         run: nix develop .#ci -c go mod download
       - name: Run checks
         run: nix develop .#ci -c task check
+  test-docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      # テストの中の pull は時間を測るテストに混ざるので、先に pull する。版を 2 か所に書かないよう、tag は domain の既定の版から読む
+      - name: Download PostgreSQL image
+        run: |
+          tag="$(sed -n 's/^const DefaultPostgresVersion = "\(.*\)"$/\1/p' internal/domain/database.go)"
+          if [ -z "$tag" ]; then
+            echo "::error file=internal/domain/database.go::cannot read DefaultPostgresVersion; fix the sed above"
+            exit 1
+          fi
+          docker pull "postgres:$tag"
+      - name: Run Docker integration tests
+        run: nix develop .#ci -c task test:docker
   report:
     needs:
       - check
+      - test-docker
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
