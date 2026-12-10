@@ -35,6 +35,10 @@ runs:
         ERV_PATH: ${{ steps.install.outputs.erv-path }}
       run: |
         "$ERV_PATH" --version
-        out=$("$ERV_PATH" build --config "$CONFIG")
-        printf '%s\n' "$out"
-        echo "site-path=$(sed -n 's/^erv build: wrote //p' <<<"$out")" >>"$GITHUB_OUTPUT"
+        "$ERV_PATH" build --config "$CONFIG" | tee "$RUNNER_TEMP/erv-build/build.log"
+        site_path=$(sed -n 's/^erv build: wrote //p' "$RUNNER_TEMP/erv-build/build.log")
+        if [[ -z "$site_path" ]]; then
+          echo "::error::erv build printed no \"erv build: wrote <dir>\" line"
+          exit 1
+        fi
+        echo "site-path=$site_path" >>"$GITHUB_OUTPUT"
