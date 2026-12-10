@@ -22,7 +22,13 @@ func TestLineAt(t *testing.T) {
 		{name: "CRLF の CR と LF は前の行", sql: "a\r\nb", position: 3, want: 1},
 		{name: "位置はバイトでなく文字で数える", sql: "-- 日本語のコメント\nSELECT * FROM nope2;", position: 27, want: 2},
 		{name: "場所が無ければ 0", sql: "SELECT 1", position: 0, want: 0},
-		{name: "sql の外なら 0", sql: "SELECT 1", position: 9, want: 0},
+		{name: "入力の終わり（文字数 + 1）は最後の行", sql: "CREATE TABLE a (id int);\nSELECT * FROM", position: 39, want: 2},
+		{
+			name: "改行で終わる入力の終わりは、改行の前の行", sql: "CREATE TABLE a (id int);\nSELECT * FROM\r\n",
+			position: 41, want: 2,
+		},
+		{name: "空の入力の終わりは 1 行目", sql: "", position: 1, want: 1},
+		{name: "入力の終わりより後ろなら 0", sql: "SELECT 1", position: 10, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
