@@ -122,9 +122,12 @@ func TestSampleRowsWriterRefuses(t *testing.T) {
 	}
 }
 
+// shapeCase は、TestSampleRowsWriterShapes の 1 行。setup は superuser で流す。writer（利用者:パスワード）があれば、
+// 行はその利用者でつないで入れる。
 type shapeCase struct {
 	name    string
 	setup   string
+	writer  string
 	tables  []domain.SampleTableParams
 	wantErr error
 	check   string
@@ -193,6 +196,20 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 		"CREATE TABLE pt_3 (id int NOT NULL, k int NOT NULL, p int, PRIMARY KEY (id, k)," +
 		" CONSTRAINT fk_own FOREIGN KEY (p) REFERENCES par (id));" +
 		"ALTER TABLE pt ATTACH PARTITION pt_3 FOR VALUES IN (3)"
+
+	// 兄弟の pt_2 だけが、親の fk_pt と定義の違う（別の列で別の表を指す）自分の外部キー fk_o を持つ。
+	const siblingOwnForeignKeySetup = "CREATE TABLE par (id int PRIMARY KEY);" +
+		"CREATE TABLE other (id int PRIMARY KEY);" +
+		"CREATE TABLE pt (id int NOT NULL, k int NOT NULL, p int, q int, PRIMARY KEY (id, k)," +
+		" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES par (id)) PARTITION BY LIST (k);" +
+		"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+		"CREATE TABLE pt_2 PARTITION OF pt FOR VALUES IN (2);" +
+		"ALTER TABLE pt_2 ADD CONSTRAINT fk_o FOREIGN KEY (q) REFERENCES other (id);"
+
+	siblingOwnForeignKeyTables := []domain.SampleTableParams{
+		{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+		{Name: "pt_1", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "1")}},
+	}
 
 	rp := domain.SampleTableParams{Name: "rp", Rows: [][]domain.SampleCellParams{cells("id", "1")}}
 
@@ -523,6 +540,63 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 			},
 		},
 		{
+			name: "列の並びが親と違う書かない兄弟が、親と同じ定義の自分の外部キーも持つとき、その外部キーを残す",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE pt_2 (p int, k int NOT NULL, id int NOT NULL, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_extra FOREIGN KEY (p) REFERENCES par (id)," +
+				" CONSTRAINT fk_own FOREIGN KEY (p) REFERENCES par (id));" +
+				"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES par (id)) PARTITION BY LIST (k);" +
+				"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+				"ALTER TABLE pt ATTACH PARTITION pt_2 FOR VALUES IN (2);" +
+				"COMMENT ON CONSTRAINT fk_own ON pt_2 IS '子の外部キー'",
+			tables: []domain.SampleTableParams{
+				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+				{Name: "pt_1", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "1")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt_1,fk_pt,t,fk_pt,)",
+				"(pt_2,fk_extra,t,fk_pt,)",
+				"(pt_2,fk_own,t,,子の外部キー)",
+			},
+		},
+		{
+			name: "書かない兄弟が持つ、親と定義の違う自分の外部キーは外さず、もとから相手の無い行があっても検証済みのまま残す",
+			setup: siblingOwnForeignKeySetup +
+				"SET session_replication_role = replica;" +
+				"INSERT INTO pt VALUES (1, 2, NULL, 99);" +
+				"RESET session_replication_role",
+			tables: siblingOwnForeignKeyTables,
+			check:  cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt_1,fk_pt,t,fk_pt,)",
+				"(pt_2,fk_o,t,,)",
+				"(pt_2,fk_pt,t,fk_pt,)",
+			},
+		},
+		{
+			name: "書かない兄弟の持ち主が別のロールでも、親と定義の違う兄弟の外部キーには触らずに入れる",
+			setup: "CREATE ROLE erv_shape_writer LOGIN PASSWORD 'writer';" +
+				"CREATE ROLE erv_shape_sibling;" + siblingOwnForeignKeySetup +
+				"ALTER TABLE par OWNER TO erv_shape_writer;" +
+				"ALTER TABLE pt OWNER TO erv_shape_writer;" +
+				"ALTER TABLE pt_1 OWNER TO erv_shape_writer;" +
+				"ALTER TABLE pt_2 OWNER TO erv_shape_sibling;" +
+				"ALTER TABLE other OWNER TO erv_shape_sibling",
+			writer: "erv_shape_writer:writer",
+			tables: siblingOwnForeignKeyTables,
+			check:  cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt_1,fk_pt,t,fk_pt,)",
+				"(pt_2,fk_o,t,,)",
+				"(pt_2,fk_pt,t,fk_pt,)",
+			},
+		},
+		{
 			name:  "NOT VALID の外部キーを受け継いだ子のうち、検証済みだったものは検証済みに戻す",
 			setup: notValidParentSetup,
 			tables: []domain.SampleTableParams{
@@ -775,7 +849,19 @@ func testShape(t *testing.T, server domain.DatabaseURL, tt shapeCase) {
 	conn := connectT(t, db)
 	execSQL(t, conn, tt.setup)
 
-	err := NewSampleRowsWriter().Write(t.Context(), db, sampleRows(t, tt.tables...))
+	writeTo := db
+	if tt.writer != "" {
+		u, parseErr := url.Parse(db.Reveal())
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+
+		user, password, _ := strings.Cut(tt.writer, ":")
+		u.User = url.UserPassword(user, password)
+		writeTo = mustURL(t, u.String())
+	}
+
+	err := NewSampleRowsWriter().Write(t.Context(), writeTo, sampleRows(t, tt.tables...))
 	t.Logf("err: %v", err)
 
 	if !errors.Is(err, tt.wantErr) {
