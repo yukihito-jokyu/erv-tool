@@ -55,7 +55,43 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
-			name:   "名前を変えた列は、内部の番号で追い、名前の変更にする（主キーの定義が変わっても制約の変更にしない）",
+			name:   "同じ名前で定義を変えて作り直した制約と索引は、変更",
+			format: domain.MigrationFormatFlyway,
+			schemas: []domain.SchemaParams{
+				keyed("CHECK (a > 0)", "public.p1", "CREATE INDEX ix_t ON public.t USING btree (a)"),
+				keyed("CHECK (a > 100)", "public.p2",
+					"CREATE UNIQUE INDEX ix_t ON public.t USING btree (b) WHERE (b IS NOT NULL)"),
+			},
+			want: [][]string{nil, {
+				`constraint_changed public.t.ck_a "CHECK (a > 0)" -> "CHECK (a > 100)"`,
+				`constraint_changed public.t.fk_p "FOREIGN KEY (a) REFERENCES public.p1(id)" -> ` +
+					`"FOREIGN KEY (a) REFERENCES public.p2(id)"`,
+				`index_changed public.t.ix_t "CREATE INDEX ix_t ON public.t USING btree (a)" -> ` +
+					`"CREATE UNIQUE INDEX ix_t ON public.t USING btree (b) WHERE (b IS NOT NULL)"`,
+			}},
+		},
+		{
+			name:   "列の名前を変えただけで変わった定義は、変更にしない（入れ替え・引用符の要る名前・指す先の列も）",
+			format: domain.MigrationFormatFlyway,
+			schemas: []domain.SchemaParams{
+				renamedKeys([3]string{"a", "b", "user"}, "id",
+					`CHECK (a > 0 AND "user" <> ''::text)`,
+					"FOREIGN KEY (a) REFERENCES public.p(id)",
+					`CREATE INDEX ix_t ON public.t USING btree (lower("user"), b DESC) WHERE (a IS NOT NULL)`),
+				renamedKeys([3]string{"b", "a", "select"}, "pid",
+					`CHECK (b > 0 AND "select" <> ''::text)`,
+					"FOREIGN KEY (b) REFERENCES public.p(pid)",
+					`CREATE INDEX ix_t ON public.t USING btree (lower("select"), a DESC) WHERE (b IS NOT NULL)`),
+			},
+			want: [][]string{nil, {
+				`column_renamed public.p.pid "id" -> "pid"`,
+				`column_renamed public.t.b "a" -> "b"`,
+				`column_renamed public.t.a "b" -> "a"`,
+				`column_renamed public.t.select "user" -> "select"`,
+			}},
+		},
+		{
+			name:   "名前を変えた列は、内部の番号で追い、名前の変更にする",
 			format: domain.MigrationFormatFlyway,
 			schemas: []domain.SchemaParams{
 				contacts(col(1, "id", "bigint"), col(5, "tel", "text")),
@@ -308,6 +344,50 @@ func pk(name, column string) domain.ConstraintParams {
 		Name: name, Kind: domain.ConstraintKindPrimaryKey, Columns: []string{column},
 		Definition: "PRIMARY KEY (" + column + ")",
 	}
+}
+
+// keyed は、テーブル t（a, b）に、CHECK の ck_a、ref（public.p1 か public.p2）の id を指す外部キー fk_p、
+// 索引 ix_t を持たせたスキーマを返す。
+func keyed(check, ref, index string) domain.SchemaParams {
+	p1 := diffTable("p1", col(1, "id", "integer"))
+	p1.Constraints = []domain.ConstraintParams{pk("p1_pkey", "id")}
+	p2 := diffTable("p2", col(1, "id", "integer"))
+	p2.Constraints = []domain.ConstraintParams{pk("p2_pkey", "id")}
+
+	t := diffTable("t", col(1, "a", "integer"), col(2, "b", "integer"))
+	t.Constraints = []domain.ConstraintParams{
+		{Name: "ck_a", Kind: domain.ConstraintKindCheck, Columns: []string{"a"}, Definition: check},
+		{
+			Name: "fk_p", Kind: domain.ConstraintKindForeignKey, Columns: []string{"a"},
+			ReferencedNamespace: "public", ReferencedTable: strings.TrimPrefix(ref, "public."),
+			ReferencedColumns: []string{"id"}, Definition: "FOREIGN KEY (a) REFERENCES " + ref + "(id)",
+		},
+	}
+	t.Indexes = []domain.IndexParams{{Name: "ix_t", Keys: []domain.IndexKeyParams{{Column: "a"}}, Definition: index}}
+
+	return domain.SchemaParams{Tables: []domain.TableParams{p1, p2, t}}
+}
+
+// renamedKeys は、テーブル t の列 1〜3 を columns の名前に、p の列 1 を ref の名前にし、t に CHECK の ck、
+// p を指す外部キー fk、索引 ix_t を持たせたスキーマを返す。列の番号は変えないので、名前の変更を確かめられる。
+func renamedKeys(columns [3]string, ref, check, foreignKey, index string) domain.SchemaParams {
+	p := diffTable("p", col(1, ref, "integer"))
+	p.Constraints = []domain.ConstraintParams{pk("p_pkey", ref)}
+
+	t := diffTable("t", col(1, columns[0], "integer"), col(2, columns[1], "integer"), col(3, columns[2], "text"))
+	t.Constraints = []domain.ConstraintParams{
+		{Name: "ck", Kind: domain.ConstraintKindCheck, Columns: []string{columns[0], columns[2]}, Definition: check},
+		{
+			Name: "fk", Kind: domain.ConstraintKindForeignKey, Columns: []string{columns[0]},
+			ReferencedNamespace: "public", ReferencedTable: "p", ReferencedColumns: []string{ref},
+			Definition: foreignKey,
+		},
+	}
+	t.Indexes = []domain.IndexParams{{
+		Name: "ix_t", Keys: []domain.IndexKeyParams{{Expression: "lower(x)"}, {Column: columns[1]}}, Definition: index,
+	}}
+
+	return domain.SchemaParams{Tables: []domain.TableParams{p, t}}
 }
 
 // v1_0_21 は、examples の V1_0_22 の前の版のうち、V1_0_22 で変わるところ。

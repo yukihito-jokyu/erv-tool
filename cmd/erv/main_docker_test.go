@@ -116,42 +116,84 @@ func TestBuildRemovesContainerLeftBySIGKILL(t *testing.T) {
 	}
 }
 
-// TestBuildExamplesShowsChanges は、examples/postgres のマイグレーションを流し、版ごとの変更を書くことを確かめる。
-// V1_0_22 はデザインの「変更」と同じものを、V1_0_19 は列の名前の変更（contacts.tel → phone）を、削除と追加にせずに書く。
+// TestBuildExamplesShowsChanges は、マイグレーションを流し、版ごとの変更を書くことを確かめる。
+// examples/postgres の V1_0_22 はデザインの「変更」と同じものを、V1_0_19 は列の名前の変更（contacts.tel → phone）を、
+// 削除と追加にせずに書く。ほかの一式は、examples に無い変更の形を確かめる。
 func TestBuildExamplesShowsChanges(t *testing.T) {
 	t.Parallel()
 
-	bin, dir := buildErv(t), t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "examples", "postgres"))); err != nil {
-		t.Fatal(err)
+	migrations := map[string]map[string]string{
+		"examples": nil,
+		"keys": {
+			"V1__init.sql": "CREATE TABLE p1 (id int PRIMARY KEY);\n" +
+				"CREATE TABLE p2 (id int PRIMARY KEY);\n" +
+				"CREATE TABLE t (a int, b int, CONSTRAINT ck_a CHECK (a > 0),\n" +
+				"  CONSTRAINT fk_p FOREIGN KEY (a) REFERENCES p1 (id));\n" +
+				"CREATE INDEX ix_t ON t (a);\n",
+			"V2__recreate.sql": "ALTER TABLE t DROP CONSTRAINT ck_a, ADD CONSTRAINT ck_a CHECK (a > 100);\n" +
+				"ALTER TABLE t DROP CONSTRAINT fk_p, ADD CONSTRAINT fk_p FOREIGN KEY (a) REFERENCES p2 (id);\n" +
+				"DROP INDEX ix_t;\n" +
+				"CREATE UNIQUE INDEX ix_t ON t (b) WHERE b IS NOT NULL;\n",
+			"V3__rename.sql": "ALTER TABLE t RENAME a TO \"A b\";\n" +
+				"ALTER TABLE p2 RENAME id TO pid;\n",
+		},
 	}
 
-	cmd, out := startErv(t, bin, dir)
-	if code := exitCode(t, cmd.Wait()); code != 0 {
-		t.Fatalf("exit code = %d, want 0, output:\n%s", code, out)
+	bin := buildErv(t)
+	outs := make(map[string]string, len(migrations))
+
+	for name, files := range migrations {
+		dir := t.TempDir()
+		if files == nil {
+			if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "examples", "postgres"))); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			dir = projectWith(t, files)
+		}
+
+		cmd, out := startErv(t, bin, dir)
+		if code := exitCode(t, cmd.Wait()); code != 0 {
+			t.Fatalf("%s: exit code = %d, want 0, output:\n%s", name, code, out)
+		}
+
+		outs[name] = out.String()
 	}
 
 	tests := []struct {
-		version string
-		want    []string
+		migrations string
+		version    string
+		want       []string
 	}{
-		{version: "1.0.19", want: []string{
+		{migrations: "examples", version: "1.0.19", want: []string{
 			"table_added public.audit_logs",
 			`column_renamed public.contacts.phone: "tel" -> "phone"`,
 			"constraint_added public.contacts.ck_contacts_phone",
 			"column_added public.customers.note",
 		}},
-		{version: "1.0.22", want: []string{
+		{migrations: "examples", version: "1.0.22", want: []string{
 			"table_added public.invoices",
 			"table_dropped public.legacy_bills",
 			`column_type_changed public.orders.amount: "integer" -> "bigint"`,
 			"column_added public.orders.invoiced_at",
 			"index_added public.orders.ix_orders_invoiced_at",
 		}},
+		{migrations: "keys", version: "2", want: []string{
+			`constraint_changed public.t.ck_a: "CHECK (a > 0)" -> "CHECK (a > 100)"`,
+			`constraint_changed public.t.fk_p: "FOREIGN KEY (a) REFERENCES public.p1(id)" -> ` +
+				`"FOREIGN KEY (a) REFERENCES public.p2(id)"`,
+			`index_changed public.t.ix_t: "CREATE INDEX ix_t ON public.t USING btree (a)" -> ` +
+				`"CREATE UNIQUE INDEX ix_t ON public.t USING btree (b) WHERE (b IS NOT NULL)"`,
+		}},
+		{migrations: "keys", version: "3", want: []string{
+			`column_renamed public.p2.pid: "id" -> "pid"`,
+			`column_renamed public.t.A b: "a" -> "A b"`,
+		}},
 	}
 	for _, tt := range tests {
-		if got := changesOf(out.String(), tt.version); !slices.Equal(got, tt.want) {
-			t.Errorf("changes of %s =\n%s\nwant\n%s", tt.version, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		if got := changesOf(outs[tt.migrations], tt.version); !slices.Equal(got, tt.want) {
+			t.Errorf("changes of %s %s =\n%s\nwant\n%s",
+				tt.migrations, tt.version, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 		}
 	}
 }
@@ -207,15 +249,23 @@ func buildErv(t *testing.T) string {
 func project(t *testing.T) string {
 	t.Helper()
 
+	return projectWith(t, map[string]string{"V1__create_users.sql": "CREATE TABLE users (id bigint PRIMARY KEY);\n"})
+}
+
+// projectWith は、db/migration に migrations（ファイルの名前から中身）を置いた、Flyway の形式の一式を作る。
+func projectWith(t *testing.T, migrations map[string]string) string {
+	t.Helper()
+
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "db", "migration"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 
-	files := map[string]string{
-		"erv.yaml":                          ervYAML,
-		"db/migration/V1__create_users.sql": "CREATE TABLE users (id bigint PRIMARY KEY);\n",
+	files := map[string]string{"erv.yaml": ervYAML}
+	for name, body := range migrations {
+		files[filepath.Join("db", "migration", name)] = body
 	}
+
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
