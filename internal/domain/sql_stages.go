@@ -258,8 +258,8 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 
 // CollectSQLStages は、plan の段階の SQL を流した結果 results（段階ごと、SQL ごと）から、段階ごとの行と外れた行を集める。
 // original は元の SQL の結果。plan が分けなかったものなら、original を 1 段階にする。
-// 最後の段階が original と違うか、条件・HAVING・LIMIT の段階の行が前の段階の行に含まれなければ、
-// 分け方を誤ったとみなして ErrSQLStageMismatch を返す。
+// 最後の段階が original と違うか、条件・HAVING・LIMIT の段階の行が前の段階の行に含まれないか、
+// LIMIT・OFFSET の無い並べ替えの段階の行が前の段階の行と同じでなければ、分け方を誤ったとみなして ErrSQLStageMismatch を返す。
 func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQLQueryResult) (SQLStages, error) {
 	if !plan.Split() {
 		return WholeSQLStages(plan.sql, original, plan.Unsplit()), nil
@@ -419,11 +419,12 @@ func (c *collector) drops(i int, ps SQLPlannedStage, stage SQLStage) ([]SQLDropp
 	case SQLStageHaving:
 		return c.subsetDrops(i, stage.sets[0], SQLDropHaving, ps.clause)
 	case SQLStageOrder:
-		if !c.plan.limited {
-			return nil, nil
+		dropped, err := c.subsetDrops(i, stage.sets[0], SQLDropOutsideLimit, ps.clause)
+		if err == nil && !c.plan.limited && len(dropped) > 0 {
+			return nil, fmt.Errorf("%w: rows that the order stage does not have", ErrSQLStageMismatch)
 		}
 
-		return c.subsetDrops(i, stage.sets[0], SQLDropOutsideLimit, ps.clause)
+		return dropped, err
 
 	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole:
 		return nil, nil

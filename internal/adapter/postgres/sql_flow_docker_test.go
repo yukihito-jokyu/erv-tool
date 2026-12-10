@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -88,44 +89,53 @@ func TestSQLFlowParamType(t *testing.T) {
 }
 
 // shapeFlowSetup は、TestSQLFlowShapes の表と行。a は (id, k)、b は id だけ。
+// dup は全く同じ値の行を 2 つ、allnull は全部の列が NULL の行を持つ。log_call は呼ぶたびに audit に行を足す。
 const shapeFlowSetup = "CREATE TABLE a (id int, k int); CREATE TABLE b (id int);" +
-	"INSERT INTO a VALUES (1, 1), (2, 1), (3, 2); INSERT INTO b VALUES (1), (4)"
+	"INSERT INTO a VALUES (1, 1), (2, 1), (3, 2); INSERT INTO b VALUES (1), (4);" +
+	"CREATE TABLE dup (id int, k int); INSERT INTO dup VALUES (1, 1), (1, 1), (2, 2);" +
+	"CREATE TABLE allnull (id int, k int); INSERT INTO allnull VALUES (1, 1), (NULL, NULL);" +
+	"CREATE TABLE audit (id int);" +
+	"CREATE FUNCTION log_call(x int) RETURNS int LANGUAGE sql AS $$ INSERT INTO audit VALUES (x); SELECT x $$"
 
 // TestSQLFlowShapes は、デザインの例に無い形も PostgreSQL で段階に分けて流せることを確かめる。
-// stages は段階の種類と行の数、dropped は外れた行を「最初の列の値 理由」にして並べたもの（ORDER BY の無い段階の行の順は決まらないため）。
+// stages は段階の種類と、行の集まりごとの行の数。dropped は外れた行を「最初の列の値 理由」にして並べたもの
+// （ORDER BY の無い段階の行の順は決まらないため）。whole は 1 段階に落とすか。sourceRows は、段階ごとの行の SourceRows を
+// 並べたもので、空なら比べない。
 func TestSQLFlowShapes(t *testing.T) {
 	t.Parallel()
 
 	server := startServer(t)
 
 	tests := []struct {
-		name    string
-		sql     string
-		stages  string
-		dropped string
+		name       string
+		sql        string
+		stages     string
+		dropped    string
+		whole      bool
+		sourceRows string
 	}{
 		{
 			name:    "LEFT JOIN は相手の無い右の行だけを外す",
 			sql:     "SELECT a.id, b.id FROM a LEFT JOIN b ON b.id = a.id",
-			stages:  "read:3/join:3/select:3",
+			stages:  "read:3,2/join:3/select:3",
 			dropped: "4 no-partner",
 		},
 		{
 			name:   "FULL JOIN はどちらも外さない",
 			sql:    "SELECT * FROM a FULL JOIN b ON b.id = a.id",
-			stages: "read:3/join:4/select:4",
+			stages: "read:3,2/join:4/select:4",
 		},
 		{
 			name:    "カンマ区切りとスキーマ付きの別名の無い表",
 			sql:     "SELECT * FROM public.a, b WHERE a.id = b.id",
-			stages:  "read:3/join:6/filter:1/select:1",
+			stages:  "read:3,2/join:6/filter:1/select:1",
 			dropped: "1 condition, 2 condition, 2 condition, 3 condition, 3 condition",
 		},
 		{
 			name: "LATERAL と別名の無い関数",
 			sql: "SELECT a.id, l.v, generate_series FROM a CROSS JOIN LATERAL (SELECT a.id * 10 AS v) l" +
 				" JOIN generate_series(1, 2) ON generate_series = a.k",
-			stages:  "read:3/join:3/join:3/select:3",
+			stages:  "read:3,2/join:3/join:3/select:3",
 			dropped: "",
 		},
 		{
@@ -146,6 +156,12 @@ func TestSQLFlowShapes(t *testing.T) {
 			stages:  "read:3/select:3/order:1",
 			dropped: "2 outside-limit, 3 outside-limit",
 		},
+		{
+			name:   "DISTINCT ON で、並べ替えの段階に前の段階に無い行が出るなら 1 段階に落とす",
+			sql:    "SELECT DISTINCT ON (a.k) a.k, a.id FROM a ORDER BY a.k, a.id DESC",
+			stages: "whole:2",
+			whole:  true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -156,24 +172,18 @@ func TestSQLFlowShapes(t *testing.T) {
 
 			out := collectShape(t, db, tt.sql)
 
-			var stages, dropped []string
+			stages, dropped, refs := describeShape(out)
 
-			for _, s := range out.Stages {
-				stages = append(stages, fmt.Sprintf("%s:%d", s.Kind, len(s.Sets[0].Rows)))
-
-				for _, d := range s.Dropped {
-					row := out.Stages[d.Stage].Sets[d.Set].Rows[d.Row]
-					dropped = append(dropped, *row.Values[0]+" "+d.Reason)
-				}
-			}
-
-			slices.Sort(dropped)
-
-			t.Logf("stages %v dropped %v unsplit %q", stages, dropped, out.Unsplit)
+			t.Logf("stages %v dropped %v source rows %v unsplit %q", stages, dropped, refs, out.Unsplit)
 
 			if strings.Join(stages, "/") != tt.stages || strings.Join(dropped, ", ") != tt.dropped ||
-				out.Unsplit != "" {
-				t.Errorf("got %v %v %q, want %s %s", stages, dropped, out.Unsplit, tt.stages, tt.dropped)
+				(out.Unsplit != "") != tt.whole {
+				t.Errorf("got %v %v %q, want %s %s whole %v", stages, dropped, out.Unsplit, tt.stages, tt.dropped,
+					tt.whole)
+			}
+
+			if tt.sourceRows != "" && strings.Join(refs, "/") != tt.sourceRows {
+				t.Errorf("source rows = %s, want %s", strings.Join(refs, "/"), tt.sourceRows)
 			}
 		})
 	}
@@ -213,6 +223,49 @@ func TestSQLQueryRunnerSession(t *testing.T) {
 	if err == nil || errors.Is(err, domain.ErrSQLQueryRejected) {
 		t.Errorf("canceled: err = %v, want an error that is not %v", err, domain.ErrSQLQueryRejected)
 	}
+}
+
+// describeShape は、TestSQLFlowShapes で比べる形にする。stages は「種類:集まりごとの行の数」、dropped は
+// 「最初の列の値 理由」を並べたもの、refs は「種類:集まりごとの行の SourceRows」。
+func describeShape(out usecase.SQLFlowOutput) ([]string, []string, []string) {
+	var stages, dropped, refs []string
+
+	for _, s := range out.Stages {
+		counts := make([]string, 0, len(s.Sets))
+		setRefs := make([]string, 0, len(s.Sets))
+
+		for _, set := range s.Sets {
+			counts = append(counts, strconv.Itoa(len(set.Rows)))
+			setRefs = append(setRefs, sortedSourceRows(set))
+		}
+
+		stages = append(stages, s.Kind+":"+strings.Join(counts, ","))
+		refs = append(refs, s.Kind+":"+strings.Join(setRefs, ","))
+
+		for _, d := range s.Dropped {
+			row := out.Stages[d.Stage].Sets[d.Set].Rows[d.Row]
+			dropped = append(dropped, *row.Values[0]+" "+d.Reason)
+		}
+	}
+
+	slices.Sort(dropped)
+
+	return stages, dropped, refs
+}
+
+// sortedSourceRows は、行の SourceRows を並べてつなぐ。ORDER BY の無い段階の行の順は決まらないため。
+func sortedSourceRows(set usecase.SQLRowSetOutput) string {
+	var rows []string
+
+	for _, r := range set.Rows {
+		if r.SourceRows != nil {
+			rows = append(rows, fmt.Sprint(r.SourceRows))
+		}
+	}
+
+	slices.Sort(rows)
+
+	return strings.Join(rows, " ")
 }
 
 func collectShape(t *testing.T, db domain.DatabaseURL, sql string) usecase.SQLFlowOutput {

@@ -137,10 +137,11 @@ func TestCollectSQLStagesLimitAndOuterJoin(t *testing.T) {
 func TestCollectSQLStagesMismatch(t *testing.T) {
 	t.Parallel()
 
-	plan := domain.PlanSQLStages(domain.DialectPostgres, designSQL, params(1))
-
 	tests := []struct {
-		name     string
+		name string
+		// sql と results は、空ならデザインの SQL と designResults。
+		sql      string
+		results  func(t *testing.T) [][]domain.SQLQueryResult
 		change   func(results [][]domain.SQLQueryResult) [][]domain.SQLQueryResult
 		original func(results [][]domain.SQLQueryResult) domain.SQLQueryResult
 	}{
@@ -172,13 +173,33 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 				return r
 			},
 		},
+		{
+			name: "LIMIT の無い並べ替えの段階に、前の段階に無い行がある（DISTINCT ON）",
+			sql:  "SELECT DISTINCT ON (a.k) a.k, a.id FROM a ORDER BY a.k, a.id DESC",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"k", "id"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, []string{"id", "k", "erv:end"}, "1|1|NULL", "2|1|NULL", "3|2|NULL")},
+					{result(t, cols, "1|1", "2|3")},
+					{result(t, cols, "1|2", "2|3")},
+				}
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			results := designResults(t)
-			original := results[5][0]
+			sql, ps, results := designSQL, params(1), designResults(t)
+			if tt.sql != "" {
+				sql, ps, results = tt.sql, nil, tt.results(t)
+			}
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, sql, ps)
+			original := results[len(results)-1][0]
 
 			if tt.original != nil {
 				original = tt.original(results)
