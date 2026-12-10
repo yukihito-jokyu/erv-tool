@@ -183,6 +183,18 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 		" FROM pg_constraint c LEFT JOIN pg_constraint p ON p.oid = c.conparentid" +
 		` WHERE c.contype = 'f' ORDER BY c.conrelid::regclass::text, c.conname COLLATE "C"`
 
+	// pt の外部キー fk_nv は NOT VALID で、子のうち pt_1（VALIDATE した）と pt_3（検証済みの外部キーを持ったまま ATTACH した）
+	// だけが検証済み。PostgreSQL 18 から、パーティションにした表に NOT VALID の外部キーを付けられる。
+	const notValidParentSetup = "CREATE TABLE par (id int PRIMARY KEY);" +
+		"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)) PARTITION BY LIST (k);" +
+		"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+		"CREATE TABLE pt_2 PARTITION OF pt FOR VALUES IN (2);" +
+		"ALTER TABLE pt ADD CONSTRAINT fk_nv FOREIGN KEY (p) REFERENCES par (id) NOT VALID;" +
+		"ALTER TABLE pt_1 VALIDATE CONSTRAINT fk_nv;" +
+		"CREATE TABLE pt_3 (id int NOT NULL, k int NOT NULL, p int, PRIMARY KEY (id, k)," +
+		" CONSTRAINT fk_own FOREIGN KEY (p) REFERENCES par (id));" +
+		"ALTER TABLE pt ATTACH PARTITION pt_3 FOR VALUES IN (3)"
+
 	rp := domain.SampleTableParams{Name: "rp", Rows: [][]domain.SampleCellParams{cells("id", "1")}}
 
 	pt := domain.SampleTableParams{
@@ -459,6 +471,87 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 				"(pt,fk_to_rp_1_a,t,fk_to_rp_1,rp_1_aの複製)",
 				"(pt,fk_to_rp_2,t,fk_pt,rp_2の複製)",
 				"(pt_1,fk_pt,t,fk_pt,子のコメント)",
+			},
+		},
+		{
+			name: "親より先に作って ATTACH した子が、親と同じ定義の自分の外部キーも持つとき、子の外部キーと複製を残す",
+			setup: referencedPartitionSetup +
+				"CREATE TABLE pt_1 (id int NOT NULL, k int NOT NULL, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_extra FOREIGN KEY (p) REFERENCES rp (id)," +
+				" CONSTRAINT fk_own FOREIGN KEY (p) REFERENCES rp (id));" +
+				"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES rp (id)) PARTITION BY LIST (k);" +
+				"ALTER TABLE pt ATTACH PARTITION pt_1 FOR VALUES IN (1);" + labelReferencedClones + ";" +
+				"COMMENT ON CONSTRAINT fk_own ON pt_1 IS '子の外部キー'",
+			tables: []domain.SampleTableParams{
+				rp,
+				{Name: "pt", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "1")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt,fk_to_rp_1,t,fk_pt,rp_1の複製)",
+				"(pt,fk_to_rp_1_a,t,fk_to_rp_1,rp_1_aの複製)",
+				"(pt,fk_to_rp_2,t,fk_pt,rp_2の複製)",
+				"(pt_1,fk_extra,t,fk_pt,)",
+				"(pt_1,fk_own,t,,子の外部キー)",
+				"(pt_1,fk_to_rp_1,t,fk_own,rp_1の複製)",
+				"(pt_1,fk_to_rp_1_a,t,fk_to_rp_1,rp_1_aの複製)",
+				"(pt_1,fk_to_rp_2,t,fk_own,rp_2の複製)",
+			},
+		},
+		{
+			name: "書かない兄弟のパーティションが、親と同じ定義の自分の外部キーも持つとき、その外部キーを残す",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE pt_2 (id int NOT NULL, k int NOT NULL, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_extra FOREIGN KEY (p) REFERENCES par (id)," +
+				" CONSTRAINT fk_own FOREIGN KEY (p) REFERENCES par (id));" +
+				"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES par (id)) PARTITION BY LIST (k);" +
+				"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+				"ALTER TABLE pt ATTACH PARTITION pt_2 FOR VALUES IN (2);" +
+				"COMMENT ON CONSTRAINT fk_own ON pt_2 IS '子の外部キー'",
+			tables: []domain.SampleTableParams{
+				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+				{Name: "pt_1", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "1")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt_1,fk_pt,t,fk_pt,)",
+				"(pt_2,fk_extra,t,fk_pt,)",
+				"(pt_2,fk_own,t,,子の外部キー)",
+			},
+		},
+		{
+			name:  "NOT VALID の外部キーを受け継いだ子のうち、検証済みだったものは検証済みに戻す",
+			setup: notValidParentSetup,
+			tables: []domain.SampleTableParams{
+				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+				{Name: "pt", Rows: [][]domain.SampleCellParams{
+					cells("id", "1", "k", "1", "p", "1"), cells("id", "1", "k", "3", "p", "1"),
+				}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_nv,f,,)",
+				"(pt_1,fk_nv,t,fk_nv,)",
+				"(pt_2,fk_nv,f,fk_nv,)",
+				"(pt_3,fk_own,t,fk_nv,)",
+			},
+		},
+		{
+			name:  "検証済みだった子に相手の無い行を入れたときは、その子を NOT VALID のままにする",
+			setup: notValidParentSetup,
+			tables: []domain.SampleTableParams{
+				{Name: "pt", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "9")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_nv,f,,)",
+				"(pt_1,fk_nv,f,fk_nv,)",
+				"(pt_2,fk_nv,f,fk_nv,)",
+				"(pt_3,fk_own,t,fk_nv,)",
 			},
 		},
 	}
