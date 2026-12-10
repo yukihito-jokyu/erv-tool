@@ -22,13 +22,11 @@ WHERE c.relkind IN ('r', 'p', 'v', 'm')
   AND NOT EXISTS (SELECT 1 FROM pg_depend d
                   WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')`
 
-// userRelations は、relationFilter の表を読む。
 const userRelations = `
 SELECT c.oid, n.nspname, c.relname, c.relkind::text,
        coalesce(obj_description(c.oid, 'pg_class'), ''),
        CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) ELSE '' END` + relationFilter
 
-// relationOids は、relationFilter の表の oid を返す副問い合わせ。
 const relationOids = `SELECT c.oid` + relationFilter
 
 // columnsOf は、テーブルの列を読む。消した列（attisdropped）とシステムの列（attnum が 0 以下）は除く。
