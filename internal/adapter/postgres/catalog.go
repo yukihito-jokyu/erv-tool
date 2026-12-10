@@ -73,10 +73,12 @@ WHERE i.indrelid IN (` + relationOids + `)
                   WHERE con.conindid = i.indexrelid AND con.contype IN ('p', 'u'))`
 
 // triggersOf はトリガーを読む。外部キーなどのために DB が作るトリガー（tgisinternal）は除く。
+// パーティションにした表のトリガーは、パーティションごとに写される（tgparentid が親のトリガー）。
+// 写したものを 14 は tgisinternal にし、15 からはしないので、版に依らず親にだけ出すよう、写したものを除く。
 const triggersOf = `
 SELECT t.tgrelid, t.tgname, pg_get_triggerdef(t.oid, true)
 FROM pg_trigger t
-WHERE t.tgrelid IN (` + relationOids + `) AND NOT t.tgisinternal`
+WHERE t.tgrelid IN (` + relationOids + `) AND NOT t.tgisinternal AND t.tgparentid = 0`
 
 // userFunctions は、関数とプロシージャを読む。集約・ウィンドウ関数は pg_get_functiondef が定義を返せないので読まない。
 const userFunctions = `

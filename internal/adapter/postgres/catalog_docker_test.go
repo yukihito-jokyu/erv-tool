@@ -32,6 +32,8 @@ CREATE TABLE sales.shops (
 CREATE INDEX ix_shops_lower ON sales.shops (lower(region_code), id);
 CREATE TABLE events (id integer, at date, PRIMARY KEY (id, at)) PARTITION BY RANGE (at);
 CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+CREATE TRIGGER trg_events AFTER INSERT ON events FOR EACH ROW EXECUTE FUNCTION touch();
 CREATE TABLE event_refs (
     id integer PRIMARY KEY,
     event_id integer,
@@ -123,7 +125,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 	}{
 		{name: "テーブルとビューを名前の順に読む", check: checkFixtureTables},
 		{name: "拡張は citext だけ（plpgsql は pg_catalog にあるので含めない）", check: checkFixtureExtensions},
-		{name: "関数は同じ名前の 2 つだけ（拡張の関数と集約を含めない）", check: checkFixtureFunctions},
+		{name: "関数は同じ名前の 2 つとトリガーの関数だけ（拡張の関数と集約を含めない）", check: checkFixtureFunctions},
 		{name: "拡張の型はスキーマ付きで読む", check: checkFixtureExtensionType},
 		{name: "複数列の主キーと外部キーをキーの順に読む", check: checkFixtureCompositeKeys},
 		{name: "パーティションにした表を指す外部キーは 1 つ", check: checkFixturePartitionForeignKey},
@@ -132,6 +134,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "拡張が入れた表と、それを指す外部キーを含めない", check: checkFixtureExtensionTable},
 		{name: "外部キーの側で同じ列を 2 度使う外部キーを読む", check: checkFixtureRepeatedForeignKeyColumn},
 		{name: "CHECK の列にシステムの列と行全体を含めない", check: checkFixtureSystemColumnCheck},
+		{name: "パーティションに写されたトリガーを含めず、親にだけ読む", check: checkFixturePartitionTrigger},
 		{name: "ビューを定義とコメント付きで読む", check: checkFixtureView},
 		{name: "マテリアライズドビューを索引付きで読む", check: checkFixtureMaterializedView},
 	}
@@ -458,7 +461,8 @@ func checkFixtureFunctions(t *testing.T, s domain.Schema) {
 		got = append(got, f.Namespace()+"."+f.Name()+"("+f.Arguments()+")")
 	}
 
-	if want := []string{"public.add(a bigint)", "public.add(a integer, b integer)"}; !slices.Equal(got, want) {
+	want := []string{"public.add(a bigint)", "public.add(a integer, b integer)", "public.touch()"}
+	if !slices.Equal(got, want) {
 		t.Errorf("functions = %v, want %v", got, want)
 	}
 }
@@ -560,6 +564,18 @@ func checkFixtureSystemColumnCheck(t *testing.T, s domain.Schema) {
 		if got := constraint(t, s, "public.sys_checks", name).Columns(); !slices.Equal(got, columns) {
 			t.Errorf("%s columns = %v, want %v", name, got, columns)
 		}
+	}
+}
+
+func checkFixturePartitionTrigger(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	if tr := table(t, s, "public.events").Triggers(); len(tr) != 1 || tr[0].Name() != "trg_events" {
+		t.Errorf("events triggers = %v, want trg_events", tr)
+	}
+
+	if tr := table(t, s, "public.events_2026").Triggers(); len(tr) != 0 {
+		t.Errorf("events_2026 triggers = %v, want none (cloned from events)", tr)
 	}
 }
 
