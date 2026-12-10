@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -115,6 +116,151 @@ func TestBuildRemovesContainerLeftBySIGKILL(t *testing.T) {
 	}
 }
 
+// TestBuildExamplesShowsChanges は、マイグレーションを流し、版ごとの変更を書くことを確かめる。
+// examples/postgres の V1_0_22 はデザインの「変更」と同じものを、V1_0_19 は列の名前の変更（contacts.tel → phone）を、
+// 削除と追加にせずに書く。ほかの一式は、examples に無い変更の形を確かめる。
+func TestBuildExamplesShowsChanges(t *testing.T) {
+	t.Parallel()
+
+	migrations := map[string]map[string]string{
+		"examples": nil,
+		"keys": {
+			"V1__init.sql": "CREATE TABLE p1 (id int PRIMARY KEY);\n" +
+				"CREATE TABLE p2 (id int PRIMARY KEY);\n" +
+				"CREATE TABLE t (a int, b int, CONSTRAINT ck_a CHECK (a > 0),\n" +
+				"  CONSTRAINT fk_p FOREIGN KEY (a) REFERENCES p1 (id));\n" +
+				"CREATE INDEX ix_t ON t (a);\n",
+			"V2__recreate.sql": "ALTER TABLE t DROP CONSTRAINT ck_a, ADD CONSTRAINT ck_a CHECK (a > 100);\n" +
+				"ALTER TABLE t DROP CONSTRAINT fk_p, ADD CONSTRAINT fk_p FOREIGN KEY (a) REFERENCES p2 (id);\n" +
+				"DROP INDEX ix_t;\n" +
+				"CREATE UNIQUE INDEX ix_t ON t (b) WHERE b IS NOT NULL;\n",
+			"V3__rename.sql": "ALTER TABLE t RENAME a TO \"A b\";\n" +
+				"ALTER TABLE p2 RENAME id TO pid;\n",
+		},
+		"parents": {
+			"V1__init.sql": "CREATE TABLE logs (id int, at date, msg text) PARTITION BY RANGE (at);\n" +
+				"CREATE TABLE logs_2025 PARTITION OF logs FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');\n" +
+				"CREATE TABLE logs_2026 (id int, at date, msg text);\n" +
+				"CREATE INDEX ix_logs_2026_at ON logs_2026 (at);\n" +
+				"CREATE TABLE base_t (id int, note text);\n" +
+				"CREATE TABLE child_t (extra int) INHERITS (base_t);\n",
+			"V2__attach.sql": "ALTER TABLE logs ATTACH PARTITION logs_2026\n" +
+				"  FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');\n" +
+				"ALTER TABLE logs RENAME msg TO message;\n" +
+				"ALTER TABLE logs ADD COLUMN level int;\n" +
+				"CREATE INDEX ix_logs_id ON logs (id);\n" +
+				"ALTER TABLE base_t RENAME note TO memo;\n",
+			"V3__rename.sql": "ALTER TABLE logs RENAME at TO happened_at;\n",
+			"V4__detach.sql": "ALTER TABLE logs DETACH PARTITION logs_2025;\n" +
+				"ALTER TABLE child_t NO INHERIT base_t;\n",
+			"V5__inherit.sql": "ALTER TABLE child_t INHERIT base_t;\n",
+		},
+		"extension": {
+			"V1__init.sql":       "CREATE EXTENSION citext;\nCREATE SCHEMA ext;\n",
+			"V2__set_schema.sql": "ALTER EXTENSION citext SET SCHEMA ext;\n",
+		},
+	}
+
+	bin := buildErv(t)
+	outs := make(map[string]string, len(migrations))
+
+	for name, files := range migrations {
+		dir := t.TempDir()
+		if files == nil {
+			if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "examples", "postgres"))); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			dir = projectWith(t, files)
+		}
+
+		cmd, out := startErv(t, bin, dir)
+		if code := exitCode(t, cmd.Wait()); code != 0 {
+			t.Fatalf("%s: exit code = %d, want 0, output:\n%s", name, code, out)
+		}
+
+		outs[name] = out.String()
+	}
+
+	tests := []struct {
+		migrations string
+		version    string
+		want       []string
+	}{
+		{migrations: "examples", version: "1.0.19", want: []string{
+			"table_added public.audit_logs",
+			`column_renamed public.contacts.phone: "tel" -> "phone"`,
+			"constraint_added public.contacts.ck_contacts_phone",
+			"column_added public.customers.note",
+		}},
+		{migrations: "examples", version: "1.0.22", want: []string{
+			"table_added public.invoices",
+			"table_dropped public.legacy_bills",
+			`column_type_changed public.orders.amount: "integer" -> "bigint"`,
+			"column_added public.orders.invoiced_at",
+			"index_added public.orders.ix_orders_invoiced_at",
+		}},
+		{migrations: "keys", version: "2", want: []string{
+			`constraint_changed public.t.ck_a: "CHECK (a > 0)" -> "CHECK (a > 100)"`,
+			`constraint_changed public.t.fk_p: "FOREIGN KEY (a) REFERENCES public.p1(id)" -> ` +
+				`"FOREIGN KEY (a) REFERENCES public.p2(id)"`,
+			`index_changed public.t.ix_t: "CREATE INDEX ix_t ON public.t USING btree (a)" -> ` +
+				`"CREATE UNIQUE INDEX ix_t ON public.t USING btree (b) WHERE (b IS NOT NULL)"`,
+		}},
+		{migrations: "keys", version: "3", want: []string{
+			`column_renamed public.p2.pid: "id" -> "pid"`,
+			`column_renamed public.t.A b: "a" -> "A b"`,
+		}},
+		{migrations: "parents", version: "2", want: []string{
+			`column_renamed public.base_t.memo: "note" -> "memo"`,
+			`column_renamed public.logs.message: "msg" -> "message"`,
+			"column_added public.logs.level",
+			"index_added public.logs.ix_logs_id",
+			`partition_attached public.logs_2026: "" -> "public.logs"`,
+		}},
+		{migrations: "parents", version: "3", want: []string{
+			`column_renamed public.logs.happened_at: "at" -> "happened_at"`,
+		}},
+		{migrations: "parents", version: "4", want: []string{
+			`inheritance_dropped public.child_t: "public.base_t" -> ""`,
+			`partition_detached public.logs_2025: "public.logs" -> ""`,
+		}},
+		{migrations: "parents", version: "5", want: []string{
+			`inheritance_added public.child_t: "" -> "public.base_t"`,
+		}},
+		{migrations: "extension", version: "2", want: []string{
+			`extension_schema_changed citext: "public" -> "ext"`,
+		}},
+	}
+	for _, tt := range tests {
+		if got := changesOf(outs[tt.migrations], tt.version); !slices.Equal(got, tt.want) {
+			t.Errorf("changes of %s %s =\n%s\nwant\n%s",
+				tt.migrations, tt.version, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		}
+	}
+}
+
+// changesOf は、erv build の出力 out から、版 version の行の下に書いた変更を返す。
+func changesOf(out, version string) []string {
+	var (
+		changes []string
+		inside  bool
+	)
+
+	for line := range strings.Lines(out) {
+		line = strings.TrimSuffix(line, "\n")
+
+		switch {
+		case strings.HasPrefix(line, "erv build: applied "):
+			inside = strings.HasPrefix(line, "erv build: applied "+version+" (")
+		case inside && strings.HasPrefix(line, "erv build:   "):
+			changes = append(changes, strings.TrimPrefix(line, "erv build:   "))
+		}
+	}
+
+	return changes
+}
+
 // signalWhenStarted は、持ち主のコンテナが現れたら（running なら、動き出して少し経ったら）合図を送る。
 func signalWhenStarted(t *testing.T, cmd *exec.Cmd, owner string, sig os.Signal, running bool) {
 	t.Helper()
@@ -145,15 +291,23 @@ func buildErv(t *testing.T) string {
 func project(t *testing.T) string {
 	t.Helper()
 
+	return projectWith(t, map[string]string{"V1__create_users.sql": "CREATE TABLE users (id bigint PRIMARY KEY);\n"})
+}
+
+// projectWith は、db/migration に migrations（ファイルの名前から中身）を置いた、Flyway の形式の一式を作る。
+func projectWith(t *testing.T, migrations map[string]string) string {
+	t.Helper()
+
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "db", "migration"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 
-	files := map[string]string{
-		"erv.yaml":                          ervYAML,
-		"db/migration/V1__create_users.sql": "CREATE TABLE users (id bigint PRIMARY KEY);\n",
+	files := map[string]string{"erv.yaml": ervYAML}
+	for name, body := range migrations {
+		files[filepath.Join("db", "migration", name)] = body
 	}
+
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)

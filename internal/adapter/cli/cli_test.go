@@ -16,6 +16,10 @@ var errBuild = errors.New("disk full")
 const buildStdout = "erv build: read 2 versions from db/migration\n" +
 	"erv build: applied 1.0.15 (V1_0_15__a.sql) in 1.235ms: tables 9, columns 52, constraints 12, indexes 3, " +
 	"triggers 1, functions 1, extensions 0\n" +
+	"erv build:   table_added public.orders\n" +
+	"erv build:   column_renamed public.contacts.phone: \"tel\" -> \"phone\"\n" +
+	"erv build:   function_changed public.set_updated_at()\n" +
+	"erv build:   extension_changed pgcrypto: \"1.3\" -> \"1.4\"\n" +
 	"erv build: applied 1.0.16 (V1_0_16__b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
 	"triggers 0, functions 0, extensions 0\n" +
 	"erv build: wrote out/site\n"
@@ -112,6 +116,21 @@ func TestCLIRun(t *testing.T) {
 						{
 							Version: "1.0.15", File: "V1_0_15__a.sql", Elapsed: 1234567 * time.Nanosecond,
 							Tables: 9, Columns: 52, Constraints: 12, Indexes: 3, Triggers: 1, Functions: 1,
+							Changes: []usecase.ChangeOutput{
+								{Kind: "table_added", Table: "public.orders"},
+								{
+									Kind:   "column_renamed",
+									Table:  "public.contacts",
+									Name:   "phone",
+									Before: "tel",
+									After:  "phone",
+								},
+								{
+									Kind: "function_changed", Name: "public.set_updated_at()",
+									Before: "BEGIN\n  RETURN 1;\nEND", After: "BEGIN\n  RETURN 2;\nEND",
+								},
+								{Kind: "extension_changed", Name: "pgcrypto", Before: "1.3", After: "1.4"},
+							},
 						},
 						{Version: "1.0.16", File: "V1_0_16__b.sql"},
 					},
@@ -134,6 +153,56 @@ func TestCLIRun(t *testing.T) {
 
 			if !slices.Equal(b.gotPath, tt.wantConfigs) {
 				t.Errorf("config paths = %v, want %v", b.gotPath, tt.wantConfigs)
+			}
+		})
+	}
+}
+
+func TestChangeLine(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		ch   usecase.ChangeOutput
+		want string
+	}{
+		{
+			name: "テーブルの変更",
+			ch:   usecase.ChangeOutput{Kind: "table_added", Table: "public.orders"},
+			want: "table_added public.orders",
+		},
+		{
+			name: "空白や日本語の名前は、そのまま書く",
+			ch:   usecase.ChangeOutput{Kind: "column_added", Table: "public.顧客", Name: "A b"},
+			want: "column_added public.顧客.A b",
+		},
+		{
+			name: "親とのつながりの変更は、前後に親の名前",
+			ch:   usecase.ChangeOutput{Kind: "partition_attached", Table: "public.logs_2026", After: "public.logs"},
+			want: `partition_attached public.logs_2026: "" -> "public.logs"`,
+		},
+		{
+			name: "改行のある表の名前は、逃がして 1 行に収める",
+			ch:   usecase.ChangeOutput{Kind: "table_added", Table: "public.x\nerv build: wrote /evil"},
+			want: `table_added "public.x\nerv build: wrote /evil"`,
+		},
+		{
+			name: "復帰や行区切りのある名前も、逃がして 1 行に収める",
+			ch:   usecase.ChangeOutput{Kind: "column_added", Table: "public.t", Name: "a\rb\u2028c"},
+			want: `column_added "public.t.a\rb\u2028c"`,
+		},
+		{
+			name: "引用符のある名前は、逃がして名前の切れ目を見分けられるようにする",
+			ch:   usecase.ChangeOutput{Kind: "index_added", Table: "public.t", Name: `ix"a`},
+			want: `index_added "public.t.ix\"a"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := changeLine(tt.ch); got != tt.want {
+				t.Errorf("changeLine = %q, want %q", got, tt.want)
 			}
 		})
 	}
