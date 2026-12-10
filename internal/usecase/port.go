@@ -9,6 +9,8 @@ import (
 // SettingReader は erv build の設定ファイルを読む。
 type SettingReader interface {
 	Read(ctx context.Context, path string) (domain.BuildSetting, error)
+	// Locate は、設定を読んだ後に見つかった設定の誤り（*domain.FieldError をまとめたもの）に、設定ファイルの中の場所を付けて返す。
+	Locate(ctx context.Context, path string, err error) error
 }
 
 // SiteWriter はサイトを書き出す。

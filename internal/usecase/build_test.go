@@ -3,6 +3,7 @@ package usecase_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -18,12 +19,22 @@ var (
 	errProvide        = errors.New("provide failed")
 	errRelease        = errors.New("release failed")
 	errReadSchema     = errors.New("read schema failed")
+	errLocated        = errors.New("located")
 )
 
 type fakeReader struct {
 	setting  domain.BuildSetting
 	err      error
 	gotPaths []string
+	// gotLocates は、Locate に渡されたパスと誤りを「<パス> <誤り>」の形で持つ。
+	gotLocates []string
+}
+
+// Locate は、渡された誤りを errLocated で包んで返す。
+func (f *fakeReader) Locate(_ context.Context, path string, err error) error {
+	f.gotLocates = append(f.gotLocates, path+" "+err.Error())
+
+	return fmt.Errorf("%w: %w", errLocated, err)
 }
 
 func (f *fakeReader) Read(_ context.Context, path string) (domain.BuildSetting, error) {
@@ -110,10 +121,28 @@ func TestBuildUsecaseBuild(t *testing.T) {
 	}
 
 	migrations := newMigrations(t, "1", "2")
+	withFlow := func(version string) *domain.BuildSetting {
+		t.Helper()
+
+		s, flowErr := domain.NewBuildSetting(domain.BuildSettingParams{
+			BaseDir:          "/repo",
+			MigrationsDir:    "db/migration",
+			MigrationsFormat: "flyway",
+			Dialect:          "postgres",
+			OutputDir:        "erv-site",
+			SQLFlows:         []domain.SQLFlowParams{{Name: "q", Version: version, SQL: "SELECT 1"}},
+		})
+		if flowErr != nil {
+			t.Fatalf("NewBuildSetting: %v", flowErr)
+		}
+
+		return &s
+	}
 
 	tests := []struct {
 		name               string
 		setting            *domain.BuildSetting
+		wantLocates        []string
 		readErr            error
 		readMigrationsErr  error
 		writeErr           error
@@ -140,6 +169,29 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			wantWriteCalls:     []string{"/repo/erv-site"},
 			wantSchemaReads:    1,
 			wantReleased:       1,
+		},
+		{
+			name:    "SQL の動きの版がマイグレーションにあれば書き出す",
+			setting: withFlow("2.0"),
+			want: usecase.BuildOutput{
+				MigrationsPath: "/repo/db/migration",
+				VersionCount:   2,
+				OutputPath:     "/repo/erv-site",
+			},
+			wantMigrationCalls: []string{"/repo/db/migration postgres"},
+			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
+			wantWriteCalls:     []string{"/repo/erv-site"},
+			wantSchemaReads:    1,
+			wantReleased:       1,
+		},
+		{
+			name:    "SQL の動きの版がマイグレーションに無ければ、設定の場所を付けて返し、DB を用意しない",
+			setting: withFlow("3"),
+			wantErr: errLocated,
+			wantLocates: []string{
+				"conf/erv.yaml sqlFlows[0].version: " + domain.ErrSQLFlowVersionNotFound.Error(),
+			},
+			wantMigrationCalls: []string{"/repo/db/migration postgres"},
 		},
 		{
 			name:    "設定を読めないとマイグレーションを読まず書き出さない",
@@ -236,14 +288,12 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			}
 
 			assertCalls(t, "read paths", reader.gotPaths, []string{"conf/erv.yaml"})
+			assertCalls(t, "locates", reader.gotLocates, tt.wantLocates)
 			assertCalls(t, "migration calls", migrationReader.gotCalls, tt.wantMigrationCalls)
 			assertCalls(t, "write paths", writer.gotPaths, tt.wantWriteCalls)
 			assertCalls(t, "provide calls", docker.gotCalls, tt.wantProvideCalls)
 
-			if len(schemas.gotURLs) != tt.wantSchemaReads {
-				t.Errorf("schema reads = %d, want %d", len(schemas.gotURLs), tt.wantSchemaReads)
-			}
-
+			assertCount(t, "schema reads", len(schemas.gotURLs), tt.wantSchemaReads)
 			assertDatabaseUse(t, err, tt.writeErr, docker.released, tt.wantReleased)
 		})
 	}
@@ -484,5 +534,13 @@ func assertCalls(t *testing.T, name string, got, want []string) {
 
 	if !slices.Equal(got, want) {
 		t.Errorf("%s = %v, want %v", name, got, want)
+	}
+}
+
+func assertCount(t *testing.T, name string, got, want int) {
+	t.Helper()
+
+	if got != want {
+		t.Errorf("%s = %d, want %d", name, got, want)
 	}
 }
