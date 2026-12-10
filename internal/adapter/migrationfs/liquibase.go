@@ -73,7 +73,6 @@ func liquibaseVersions(_ fileName, sql string, dialect domain.Dialect) ([]fileVe
 		return nil, domain.ErrMigrationSQLNotUTF8
 	}
 
-	sql = strings.TrimPrefix(sql, "\uFEFF")
 	if sql == "" {
 		return nil, fmt.Errorf("%w: %w", ErrLiquibaseSQL, lineError(0, "file is empty"))
 	}

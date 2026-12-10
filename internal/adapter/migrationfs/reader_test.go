@@ -45,6 +45,55 @@ func TestReaderReadWholeFileAsOneStatement(t *testing.T) {
 	}
 }
 
+func TestReaderReadDropsBOM(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		reader *Reader
+		file   string
+		sql    string
+		want   []string
+	}{
+		{
+			name: "Flyway", reader: NewFlywayReader(), file: "V1__a.sql",
+			sql: "\xef\xbb\xbfCREATE TABLE a (id int);\n", want: []string{"CREATE TABLE a (id int);\n"},
+		},
+		{
+			name: "golang-migrate", reader: NewGolangMigrateReader(), file: "1_a.up.sql",
+			sql: "\xef\xbb\xbfCREATE TABLE a (id int);\n", want: []string{"CREATE TABLE a (id int);\n"},
+		},
+		{
+			name: "Prisma", reader: NewPrismaReader(), file: "20240101000000_a/migration.sql",
+			sql: "\xef\xbb\xbfCREATE TABLE a (id int);\n", want: []string{"CREATE TABLE a (id int);\n"},
+		},
+		{
+			name: "goose", reader: NewGooseReader(), file: "1_a.sql",
+			sql: "\xef\xbb\xbf-- +goose Up\nCREATE TABLE a (id int);\n", want: []string{"CREATE TABLE a (id int);"},
+		},
+		{
+			name: "Liquibase の SQL だけのファイル", reader: NewLiquibaseReader(), file: "a.sql",
+			sql: "\xef\xbb\xbfCREATE TABLE a (id int);\n", want: []string{"CREATE TABLE a (id int);"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeFiles(t, map[string]string{tt.file: tt.sql})
+
+			ms, err := tt.reader.Read(t.Context(), source(dir, domain.DialectPostgres))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if got := ms.All()[0].Statements(); !slices.Equal(got, tt.want) {
+				t.Errorf("Statements() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func migrationLines(t *testing.T, dir string, ms domain.Migrations) []string {
 	t.Helper()
 

@@ -94,7 +94,7 @@ func isGooseVersion(version string) bool {
 func gooseDescriptionSQL(sql string) string {
 	var b strings.Builder
 
-	for line := range strings.Lines(strings.TrimPrefix(sql, "\uFEFF")) {
+	for line := range strings.Lines(sql) {
 		if isGooseAnnotation(line) {
 			if a, err := gooseAnnotation(strings.TrimRight(line, "\r\n")); err == nil && a == annotationDown {
 				break
@@ -148,10 +148,8 @@ func gooseUpStatements(sql string) ([]string, error) {
 	return p.stmts, nil
 }
 
-// gooseLines は、goose（bufio.ScanLines）と同じく、\n で行に分け、行末の \r を1つ除く。先頭の BOM は除く。
+// gooseLines は、goose（bufio.ScanLines）と同じく、\n で行に分け、行末の \r を1つ除く。
 func gooseLines(sql string) []string {
-	sql = strings.TrimPrefix(sql, "\uFEFF")
-
 	var lines []string
 	for line := range strings.Lines(sql) {
 		lines = append(lines, strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"))

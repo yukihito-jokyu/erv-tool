@@ -345,7 +345,8 @@ func (s *scan) file(path, name string) {
 		return
 	}
 
-	versions, err := s.format.versions(fn, string(data), s.dialect)
+	// 先頭の BOM は、説明にも流す文にも入れないよう、形式ごとの読み方に渡す前に除く。
+	versions, err := s.format.versions(fn, strings.TrimPrefix(string(data), "\uFEFF"), s.dialect)
 	if err != nil {
 		s.fail(path, err)
 
