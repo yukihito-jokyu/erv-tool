@@ -74,7 +74,26 @@ var (
 	ErrSnapshotVersionRequired = errors.New("snapshot: version is required")
 	// ErrSnapshotVersionOrder は、スナップショットが版の順に並んでいないか、同じ版が2つ以上あることを表す。
 	ErrSnapshotVersionOrder = errors.New("snapshot: versions must be in ascending order without duplicates")
-
+	// ErrSampleTablesTooMany は、仮の行を入れるテーブルが MaxSampleTables より多いことを表す。
+	ErrSampleTablesTooMany = errors.New("sample rows: too many tables (max 100)")
+	// ErrSampleTableDuplicate は、同じテーブルを 2 回書いたことを表す。
+	ErrSampleTableDuplicate = errors.New("sample rows: table is duplicated")
+	// ErrSampleRowsRequired は、テーブルに仮の行が 1 つも無いことを表す。
+	ErrSampleRowsRequired = errors.New("sample rows: table needs at least one row")
+	// ErrSampleRowsTooMany は、テーブル 1 つの仮の行が MaxSampleRows より多いことを表す。
+	ErrSampleRowsTooMany = errors.New("sample rows: too many rows in a table (max 1000)")
+	// ErrSampleCellsTooMany は、仮の行 1 つの列が MaxSampleCells より多いことを表す。
+	ErrSampleCellsTooMany = errors.New("sample rows: too many columns in a row (max 1600)")
+	// ErrSampleColumnDuplicate は、仮の行 1 つに同じ列を 2 回書いたことを表す。
+	ErrSampleColumnDuplicate = errors.New("sample rows: column is duplicated in a row")
+	// ErrSampleNameRequired は、テーブル・スキーマ・列の名前が空であることを表す。
+	ErrSampleNameRequired = errors.New("sample rows: name is required")
+	// ErrSampleNameInvalid は、名前が UTF-8 でないか、NUL を含むか、MaxSampleNameLength 文字より長いことを表す。
+	ErrSampleNameInvalid = errors.New("sample rows: name must be UTF-8 without NUL and up to 64 characters")
+	// ErrSampleValueTooLong は、値が MaxSampleValueBytes バイトより長いことを表す。
+	ErrSampleValueTooLong = errors.New("sample rows: value must be up to 4096 bytes")
+	// ErrSampleValueInvalid は、値が UTF-8 でないか、NUL を含むことを表す。
+	ErrSampleValueInvalid = errors.New("sample rows: value must be UTF-8 without NUL")
 	// ErrSchemaNameRequired は、スキーマの中のものの名前が空であることを表す。
 	ErrSchemaNameRequired = errors.New("schema: name is required")
 	// ErrSchemaNameTooLong は、名前が 64 文字より長いことを表す。
