@@ -204,6 +204,8 @@ func insertTable(ctx context.Context, tx pgx.Tx, t domain.SampleTable) error {
 }
 
 // insertStatement は、行 1 つを入れる SQL と、その引数を返す。列を 1 つも書かない行は、全部の列を既定値にする。
+// GENERATED ALWAYS AS IDENTITY の列に書いた値も入れるため、OVERRIDING SYSTEM VALUE を付ける。
+// identity の列の無いテーブルでは、付けても何も変わらない。
 func insertStatement(ident string, cells []domain.SampleCell) (string, []any) {
 	if len(cells) == 0 {
 		return "INSERT INTO " + ident + " DEFAULT VALUES", nil
@@ -224,7 +226,7 @@ func insertStatement(ident string, cells []domain.SampleCell) (string, []any) {
 		}
 	}
 
-	return "INSERT INTO " + ident + " (" + strings.Join(columns, ", ") + ") VALUES (" +
+	return "INSERT INTO " + ident + " (" + strings.Join(columns, ", ") + ") OVERRIDING SYSTEM VALUE VALUES (" +
 		strings.Join(params, ", ") + ")", args
 }
 
