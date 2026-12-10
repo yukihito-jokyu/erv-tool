@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -19,6 +21,9 @@ var (
 	errProvide        = errors.New("provide failed")
 	errRelease        = errors.New("release failed")
 	errReadSchema     = errors.New("read schema failed")
+	errExec           = errors.New("exec failed")
+	errConnect        = errors.New("connect failed")
+	errClose          = errors.New("close failed")
 	errLocated        = errors.New("located")
 )
 
@@ -67,23 +72,83 @@ func (f *fakeWriter) Write(_ context.Context, outputPath string) error {
 	return f.err
 }
 
-// fakeSchemaReader は、スキーマを読んだ DB の接続先（パスワードを除いたもの）を記録する。
-type fakeSchemaReader struct {
-	err     error
-	gotURLs []string
+// step は、fakeDB の時計が、文を 1 つ流すごとに進む時間。
+const step = 10 * time.Millisecond
+
+// fakeDB は、MigrationRunner と SchemaReader を兼ねる、DB の手書きのフェイク。
+// 流した文を接続先（パスワードを除いたもの）ごとに記録し、スキーマを読むと、その接続先に流した文の数だけテーブルを返す。
+// 時計は、文を 1 つ流すごとに step、接続を開く・閉じる・スキーマを読むごとに 1 秒進む。版の時間が流した文だけを測ることを確かめるため。
+type fakeDB struct {
+	// failOn は、流すと誤りになる文。
+	failOn     string
+	connectErr error
+	closeErr   error
+	readErr    error
+
+	clock    time.Time
+	executed map[string][]string
+	// gotReads は、スキーマを読んだ接続先。
+	gotReads []string
+	// gotCloses は、接続を閉じた回数。
+	gotCloses int
 }
 
-func (f *fakeSchemaReader) Read(_ context.Context, url domain.DatabaseURL) (domain.Schema, error) {
-	f.gotURLs = append(f.gotURLs, url.String())
+func (f *fakeDB) Connect(_ context.Context, url domain.DatabaseURL) (usecase.MigrationSession, error) {
+	f.clock = f.clock.Add(time.Second)
+	if f.connectErr != nil {
+		return usecase.MigrationSession{}, f.connectErr
+	}
 
-	return domain.Schema{}, f.err
+	return usecase.MigrationSession{
+		Exec: func(_ context.Context, sql string) error {
+			f.clock = f.clock.Add(step)
+			if sql == f.failOn {
+				return errExec
+			}
+
+			f.executed[url.String()] = append(f.executed[url.String()], sql)
+
+			return nil
+		},
+		Close: func(context.Context) error {
+			f.clock = f.clock.Add(time.Second)
+			f.gotCloses++
+
+			return f.closeErr
+		},
+	}, nil
+}
+
+func (f *fakeDB) Read(_ context.Context, url domain.DatabaseURL) (domain.Schema, error) {
+	f.clock = f.clock.Add(time.Second)
+	f.gotReads = append(f.gotReads, url.String())
+
+	if f.readErr != nil {
+		return domain.Schema{}, f.readErr
+	}
+
+	tables := make([]domain.TableParams, 0, len(f.executed[url.String()]))
+	for i := range f.executed[url.String()] {
+		tables = append(tables, domain.TableParams{
+			Namespace: "public", Name: fmt.Sprintf("t%d", i), Kind: domain.TableKindTable,
+			Columns: []domain.ColumnParams{{Number: 1, Name: "id", Type: "integer"}},
+		})
+	}
+
+	return domain.NewSchema(domain.SchemaParams{Tables: tables})
+}
+
+func (f *fakeDB) now() time.Time {
+	return f.clock
 }
 
 // password は、テストの接続先のパスワード。
 const password = "secret"
 
 // fakeProvider は、頼まれた DB を「<種類> <版> <接続先>」の形で記録し、後片付けの回数と、そのときの ctx の誤りを記録する。
+// 接続先を渡されれば、その DB 名を「work<何回目か>」に替えて返し（作業用の DB）、渡されなければ url を返す（Docker で立てたサーバー）。
 type fakeProvider struct {
+	url        domain.DatabaseURL
 	provideErr error
 	releaseErr error
 	gotCalls   []string
@@ -98,7 +163,12 @@ func (f *fakeProvider) Provide(_ context.Context, req usecase.DatabaseRequest) (
 		return usecase.Database{}, f.provideErr
 	}
 
-	return usecase.Database{URL: req.URL, Release: func(ctx context.Context) error {
+	url := f.url
+	if !req.URL.IsZero() {
+		url = req.URL.WithDatabase(fmt.Sprintf("work%d", len(f.gotCalls)))
+	}
+
+	return usecase.Database{URL: url, Release: func(ctx context.Context) error {
 		f.released++
 		f.releaseCtxErr = ctx.Err()
 
@@ -121,6 +191,10 @@ func TestBuildUsecaseBuild(t *testing.T) {
 	}
 
 	migrations := newMigrations(t, "1", "2")
+	twoVersions := []usecase.VersionOutput{
+		{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1},
+		{Version: "2", File: "V2__x.sql", Elapsed: step, Tables: 2, Columns: 2},
+	}
 	withFlow := func(version string) *domain.BuildSetting {
 		t.Helper()
 
@@ -161,13 +235,13 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			name: "設定とマイグレーションを読んで書き出す",
 			want: usecase.BuildOutput{
 				MigrationsPath: "/repo/db/migration",
-				VersionCount:   2,
 				OutputPath:     "/repo/erv-site",
+				Versions:       twoVersions,
 			},
 			wantMigrationCalls: []string{"/repo/db/migration postgres"},
 			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
 			wantWriteCalls:     []string{"/repo/erv-site"},
-			wantSchemaReads:    1,
+			wantSchemaReads:    2,
 			wantReleased:       1,
 		},
 		{
@@ -175,13 +249,13 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			setting: withFlow("2.0"),
 			want: usecase.BuildOutput{
 				MigrationsPath: "/repo/db/migration",
-				VersionCount:   2,
 				OutputPath:     "/repo/erv-site",
+				Versions:       twoVersions,
 			},
 			wantMigrationCalls: []string{"/repo/db/migration postgres"},
 			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
 			wantWriteCalls:     []string{"/repo/erv-site"},
-			wantSchemaReads:    1,
+			wantSchemaReads:    2,
 			wantReleased:       1,
 		},
 		{
@@ -216,7 +290,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			wantMigrationCalls: []string{"/repo/db/migration postgres"},
 			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
 			wantWriteCalls:     []string{"/repo/erv-site"},
-			wantSchemaReads:    1,
+			wantSchemaReads:    2,
 			wantReleased:       1,
 		},
 		{
@@ -242,7 +316,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			wantMigrationCalls: []string{"/repo/db/migration postgres"},
 			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
 			wantWriteCalls:     []string{"/repo/erv-site"},
-			wantSchemaReads:    1,
+			wantSchemaReads:    2,
 			wantReleased:       1,
 		},
 		{
@@ -253,7 +327,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			wantMigrationCalls: []string{"/repo/db/migration postgres"},
 			wantProvideCalls:   []string{"postgres " + domain.DefaultPostgresVersion + " "},
 			wantWriteCalls:     []string{"/repo/erv-site"},
-			wantSchemaReads:    1,
+			wantSchemaReads:    2,
 			wantReleased:       1,
 		},
 	}
@@ -269,13 +343,14 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			migrationReader := &fakeMigrationReader{migrations: migrations, err: tt.readMigrationsErr}
 			writer := &fakeWriter{err: tt.writeErr}
 			docker := &fakeProvider{provideErr: tt.provideErr, releaseErr: tt.releaseErr}
-			schemas := &fakeSchemaReader{err: tt.readSchemaErr}
+			db := newFakeDB()
+			db.readErr = tt.readSchemaErr
 			u := usecase.NewBuildUsecase(
 				reader,
 				usecase.MigrationReaders{Flyway: migrationReader},
-				usecase.DatabaseProviders{Docker: docker, Server: &fakeProvider{}},
-				schemas,
+				usecase.Databases{Docker: docker, Server: &fakeProvider{}, Runner: db, Schemas: db},
 				writer,
+				db.now,
 			)
 
 			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "conf/erv.yaml"})
@@ -283,9 +358,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
 
-			if got != tt.want {
-				t.Errorf("output = %+v, want %+v", got, tt.want)
-			}
+			assertOutput(t, got, tt.want)
 
 			assertCalls(t, "read paths", reader.gotPaths, []string{"conf/erv.yaml"})
 			assertCalls(t, "locates", reader.gotLocates, tt.wantLocates)
@@ -293,7 +366,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			assertCalls(t, "write paths", writer.gotPaths, tt.wantWriteCalls)
 			assertCalls(t, "provide calls", docker.gotCalls, tt.wantProvideCalls)
 
-			assertCount(t, "schema reads", len(schemas.gotURLs), tt.wantSchemaReads)
+			assertCount(t, "schema reads", len(db.gotReads), tt.wantSchemaReads)
 			assertDatabaseUse(t, err, tt.writeErr, docker.released, tt.wantReleased)
 		})
 	}
@@ -308,25 +381,27 @@ func TestBuildUsecaseBuildPicksDatabaseProvider(t *testing.T) {
 		version    string
 		wantDocker []string
 		wantServer []string
-		// wantSchema は、スキーマを読んだ接続先。用意した DB（fakeProvider は頼まれた接続先をそのまま返す）を読む。
+		// wantSchema は、スキーマを読んだ接続先。作業用の DB を読む。
 		wantSchema []string
 	}{
 		{
-			name:       "接続先が無ければ Docker で既定の版を立てる",
+			name:       "接続先が無ければ Docker で既定の版を立て、その上に作業用の DB を作る",
 			wantDocker: []string{"postgres " + domain.DefaultPostgresVersion + " "},
-			wantSchema: []string{""},
+			wantServer: []string{"postgres  postgres://127.0.0.1:5432/postgres"},
+			wantSchema: []string{"postgres://127.0.0.1:5432/work1"},
 		},
 		{
 			name:       "版を選ぶ",
 			version:    "17.12-alpine3.24",
 			wantDocker: []string{"postgres 17.12-alpine3.24 "},
-			wantSchema: []string{""},
+			wantServer: []string{"postgres  postgres://127.0.0.1:5432/postgres"},
+			wantSchema: []string{"postgres://127.0.0.1:5432/work1"},
 		},
 		{
-			name:       "接続先があれば Docker を使わない",
+			name:       "接続先があれば Docker を使わず、接続先に作業用の DB を作る",
 			url:        "postgres://erv:" + password + "@db.example.com/app",
 			wantServer: []string{"postgres  postgres://db.example.com/app"},
-			wantSchema: []string{"postgres://db.example.com/app"},
+			wantSchema: []string{"postgres://db.example.com/work1"},
 		},
 	}
 	for _, tt := range tests {
@@ -346,13 +421,13 @@ func TestBuildUsecaseBuildPicksDatabaseProvider(t *testing.T) {
 				t.Fatalf("NewBuildSetting: %v", err)
 			}
 
-			docker, server, schemas := &fakeProvider{}, &fakeProvider{}, &fakeSchemaReader{}
+			docker, server, db := &fakeProvider{url: dockerURL(t)}, &fakeProvider{}, newFakeDB()
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
 				usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: newMigrations(t, "1")}},
-				usecase.DatabaseProviders{Docker: docker, Server: server},
-				schemas,
+				usecase.Databases{Docker: docker, Server: server, Runner: db, Schemas: db},
 				&fakeWriter{},
+				db.now,
 			)
 
 			if _, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"}); err != nil {
@@ -361,11 +436,159 @@ func TestBuildUsecaseBuildPicksDatabaseProvider(t *testing.T) {
 
 			assertCalls(t, "docker calls", docker.gotCalls, tt.wantDocker)
 			assertCalls(t, "server calls", server.gotCalls, tt.wantServer)
-			assertCalls(t, "schema reads", schemas.gotURLs, tt.wantSchema)
+			assertCalls(t, "schema reads", db.gotReads, tt.wantSchema)
 
-			if docker.released+server.released != 1 {
-				t.Errorf("released = %d + %d, want 1", docker.released, server.released)
+			if docker.released != len(tt.wantDocker) || server.released != 1 {
+				t.Errorf("released = docker %d, server %d, want %d and 1", docker.released, server.released,
+					len(tt.wantDocker))
 			}
+		})
+	}
+}
+
+func TestBuildUsecaseBuildSnapshots(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		format     string
+		failOn     string
+		connectErr error
+		closeErr   error
+		want       []usecase.VersionOutput
+		wantErr    error
+		// wantErrText は、誤りの文に含まれるもの。
+		wantErrText string
+		// wantServer は、作業用の DB を頼んだ回数。
+		wantServer int
+		// wantExecuted は、作業用の DB ごとに流した文。
+		wantExecuted map[string][]string
+		wantReads    []string
+		wantCloses   int
+	}{
+		{
+			name:   "前の版に重ねる形式は、1 つの作業用の DB に版の順に流し、1 つ流すごとに読む",
+			format: "flyway",
+			want: []usecase.VersionOutput{
+				{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1},
+				{Version: "2", File: "V2__x.sql", Elapsed: 2 * step, Tables: 3, Columns: 3},
+			},
+			wantServer:   1,
+			wantExecuted: map[string][]string{"postgres://db.example.com/work1": {"a", "b", "c"}},
+			wantReads:    []string{"postgres://db.example.com/work1", "postgres://db.example.com/work1"},
+			wantCloses:   2,
+		},
+		{
+			name:   "宣言型は、版ごとに新しい作業用の DB に流す",
+			format: "declarative",
+			want: []usecase.VersionOutput{
+				{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1},
+				{Version: "2", File: "V2__x.sql", Elapsed: 2 * step, Tables: 2, Columns: 2},
+			},
+			wantServer: 2,
+			wantExecuted: map[string][]string{
+				"postgres://db.example.com/work1": {"a"},
+				"postgres://db.example.com/work2": {"b", "c"},
+			},
+			wantReads:  []string{"postgres://db.example.com/work1", "postgres://db.example.com/work2"},
+			wantCloses: 2,
+		},
+		{
+			name:         "流せない文があれば、ファイル・版・何番目の文かを付けて止まり、後の版は流さない",
+			format:       "flyway",
+			failOn:       "c",
+			wantErr:      errExec,
+			wantErrText:  "apply migration: V2__x.sql: version 2: statement 2 of 2: exec failed",
+			wantServer:   1,
+			wantExecuted: map[string][]string{"postgres://db.example.com/work1": {"a", "b"}},
+			wantReads:    []string{"postgres://db.example.com/work1"},
+			wantCloses:   2,
+		},
+		{
+			name:         "文が 1 つの版では、何番目の文かを付けない",
+			format:       "flyway",
+			failOn:       "a",
+			wantErr:      errExec,
+			wantErrText:  "apply migration: V1__x.sql: version 1: exec failed",
+			wantServer:   1,
+			wantExecuted: map[string][]string{},
+			wantCloses:   1,
+		},
+		{
+			name:         "宣言型で流せない版があれば、そこで止まる",
+			format:       "declarative",
+			failOn:       "a",
+			wantErr:      errExec,
+			wantErrText:  "apply migration: V1__x.sql: version 1: exec failed",
+			wantServer:   1,
+			wantExecuted: map[string][]string{},
+			wantCloses:   1,
+		},
+		{
+			name:         "つなげなければ、ファイルと版を付けて止まる",
+			format:       "flyway",
+			connectErr:   errConnect,
+			wantErr:      errConnect,
+			wantErrText:  "apply migration: V1__x.sql: version 1: connect failed",
+			wantServer:   1,
+			wantExecuted: map[string][]string{},
+		},
+		{
+			name:         "閉じるときの誤り（トランザクションを開いたままなど）で止まる",
+			format:       "flyway",
+			closeErr:     errClose,
+			wantErr:      errClose,
+			wantErrText:  "apply migration: V1__x.sql: version 1: close failed",
+			wantServer:   1,
+			wantExecuted: map[string][]string{"postgres://db.example.com/work1": {"a"}},
+			wantCloses:   1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			params := domain.BuildSettingParams{
+				BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: tt.format, Dialect: "postgres",
+				DatabaseURL: "postgres://erv:" + password + "@db.example.com/app", OutputDir: "out",
+			}
+			if tt.format == string(domain.MigrationFormatDeclarative) {
+				params.MigrationsPaths = []string{"schema.sql"}
+			}
+
+			setting, err := domain.NewBuildSetting(params)
+			if err != nil {
+				t.Fatalf("NewBuildSetting: %v", err)
+			}
+
+			migrations := newMigrationsOf(t, map[string][]string{"1": {"a"}, "2": {"b", "c"}})
+			server, writer, db := &fakeProvider{}, &fakeWriter{}, newFakeDB()
+			db.failOn, db.connectErr, db.closeErr = tt.failOn, tt.connectErr, tt.closeErr
+			reader := &fakeMigrationReader{migrations: migrations}
+			u := usecase.NewBuildUsecase(
+				&fakeReader{setting: setting},
+				usecase.MigrationReaders{Flyway: reader, Declarative: reader},
+				usecase.Databases{Docker: &fakeProvider{}, Server: server, Runner: db, Schemas: db},
+				writer,
+				db.now,
+			)
+
+			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
+			assertBuildError(t, err, tt.wantErr, tt.wantErrText)
+
+			if !slices.Equal(got.Versions, tt.want) {
+				t.Errorf("versions = %+v, want %+v", got.Versions, tt.want)
+			}
+
+			if !maps.EqualFunc(db.executed, tt.wantExecuted, slices.Equal) {
+				t.Errorf("executed = %v, want %v", db.executed, tt.wantExecuted)
+			}
+
+			assertCalls(t, "schema reads", db.gotReads, tt.wantReads)
+			assertCount(t, "closes", db.gotCloses, tt.wantCloses)
+			assertCount(t, "work databases", len(server.gotCalls), tt.wantServer)
+			assertCount(t, "released work databases", server.released, tt.wantServer)
+			assertCount(t, "writes", len(writer.gotPaths), min(len(tt.want), 1))
 		})
 	}
 }
@@ -394,13 +617,13 @@ func TestBuildUsecaseBuildReleasesAfterCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	docker := &fakeProvider{}
+	docker, db := &fakeProvider{}, newFakeDB()
 	u := usecase.NewBuildUsecase(
 		&fakeReader{setting: setting},
 		usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: newMigrations(t, "1")}},
-		usecase.DatabaseProviders{Docker: docker, Server: &fakeProvider{}},
-		&fakeSchemaReader{},
+		usecase.Databases{Docker: docker, Server: &fakeProvider{}, Runner: db, Schemas: db},
 		&cancelingWriter{cancel: cancel},
+		db.now,
 	)
 
 	if _, err := u.Build(ctx, usecase.BuildInput{ConfigPath: "erv.yaml"}); err != nil {
@@ -462,6 +685,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 			liquibase := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3", "4")}
 			prisma := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3", "4", "5")}
 			declarative := &fakeMigrationReader{migrations: newMigrations(t, "1", "2", "3", "4", "5", "6")}
+			db := newFakeDB()
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
 				usecase.MigrationReaders{
@@ -472,9 +696,9 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 					Prisma:        prisma,
 					Declarative:   declarative,
 				},
-				usecase.DatabaseProviders{Docker: &fakeProvider{}, Server: &fakeProvider{}},
-				&fakeSchemaReader{},
+				usecase.Databases{Docker: &fakeProvider{}, Server: &fakeProvider{}, Runner: db, Schemas: db},
 				&fakeWriter{},
+				db.now,
 			)
 
 			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
@@ -482,8 +706,8 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 				t.Fatalf("err = %v", err)
 			}
 
-			if got.VersionCount != tt.wantVersionCount {
-				t.Errorf("VersionCount = %d, want %d", got.VersionCount, tt.wantVersionCount)
+			if len(got.Versions) != tt.wantVersionCount {
+				t.Errorf("versions = %d, want %d", len(got.Versions), tt.wantVersionCount)
 			}
 
 			assertCalls(t, "flyway calls", flyway.gotCalls, tt.wantFlywayDirs)
@@ -494,6 +718,60 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 			assertCalls(t, "declarative calls", declarative.gotCalls, tt.wantDeclarative)
 		})
 	}
+}
+
+// assertBuildError は、err が wantErr を包み、wantText を含むことを確かめる。wantErr が nil なら err も nil。
+func assertBuildError(t *testing.T, err, wantErr error, wantText string) {
+	t.Helper()
+
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("err = %v, want %v", err, wantErr)
+	}
+
+	if err == nil {
+		return
+	}
+
+	var fileErr *domain.MigrationFileError
+	if !errors.As(err, &fileErr) || !strings.Contains(err.Error(), wantText) {
+		t.Errorf("err = %q, want a *domain.MigrationFileError containing %q", err, wantText)
+	}
+}
+
+// newMigrationsOf は、版ごとの文から Migrations を作る。ファイルは「V<版>__x.sql」。
+func newMigrationsOf(t *testing.T, statements map[string][]string) domain.Migrations {
+	t.Helper()
+
+	ms := make([]domain.Migration, 0, len(statements))
+	for v, sqls := range statements {
+		m, err := domain.NewMigration(domain.MigrationParams{File: "V" + v + "__x.sql", Version: v, Statements: sqls})
+		if err != nil {
+			t.Fatalf("NewMigration: %v", err)
+		}
+
+		ms = append(ms, m)
+	}
+
+	migrations, err := domain.NewMigrations(ms)
+	if err != nil {
+		t.Fatalf("NewMigrations: %v", err)
+	}
+
+	return migrations
+}
+
+func dockerURL(t *testing.T) domain.DatabaseURL {
+	t.Helper()
+
+	url, err := domain.NewDatabaseURL(
+		domain.DialectPostgres,
+		"postgres://postgres:"+password+"@127.0.0.1:5432/postgres",
+	)
+	if err != nil {
+		t.Fatalf("NewDatabaseURL: %v", err)
+	}
+
+	return url
 }
 
 func assertDatabaseUse(t *testing.T, err, writeErr error, released, wantReleased int) {
@@ -513,7 +791,9 @@ func newMigrations(t *testing.T, versions ...string) domain.Migrations {
 
 	ms := make([]domain.Migration, 0, len(versions))
 	for _, v := range versions {
-		m, err := domain.NewMigration(domain.MigrationParams{File: "V" + v + "__x.sql", Version: v})
+		m, err := domain.NewMigration(domain.MigrationParams{
+			File: "V" + v + "__x.sql", Version: v, Statements: []string{"SQL " + v},
+		})
 		if err != nil {
 			t.Fatalf("NewMigration: %v", err)
 		}
@@ -527,6 +807,15 @@ func newMigrations(t *testing.T, versions ...string) domain.Migrations {
 	}
 
 	return migrations
+}
+
+func assertOutput(t *testing.T, got, want usecase.BuildOutput) {
+	t.Helper()
+
+	if got.MigrationsPath != want.MigrationsPath || got.OutputPath != want.OutputPath ||
+		!slices.Equal(got.Versions, want.Versions) {
+		t.Errorf("output = %+v, want %+v", got, want)
+	}
 }
 
 func assertCalls(t *testing.T, name string, got, want []string) {
@@ -543,4 +832,8 @@ func assertCount(t *testing.T, name string, got, want int) {
 	if got != want {
 		t.Errorf("%s = %d, want %d", name, got, want)
 	}
+}
+
+func newFakeDB() *fakeDB {
+	return &fakeDB{clock: time.Date(2026, time.December, 10, 0, 0, 0, 0, time.UTC), executed: map[string][]string{}}
 }

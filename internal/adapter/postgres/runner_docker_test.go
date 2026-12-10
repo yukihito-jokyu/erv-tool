@@ -1,0 +1,153 @@
+//go:build docker
+
+package postgres
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+// TestMigrationRunner は、作業用の DB に 1 つの版の文を流し、流した後のテーブルと誤りを確かめる。
+// 文の形は、ファイル全体を 1 つにする形式（Flyway・golang-migrate・Prisma）と、文ごとに分ける形式（goose・Liquibase）の両方。
+func TestMigrationRunner(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+
+	tests := []struct {
+		name       string
+		statements []string
+		wantTables []string
+		wantErr    error
+		// wantErrText は、誤りの文に含まれるもの。
+		wantErrText string
+		// noLine は、誤りに行を付けないこと。
+		noLine bool
+	}{
+		{
+			name:       "ファイル全体の複数の文を 1 つの問い合わせで流す",
+			statements: []string{"CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n"},
+			wantTables: []string{"public.a", "public.b"},
+		},
+		{
+			name:       "文ごとに分けた版では、CREATE INDEX CONCURRENTLY を流せる",
+			statements: []string{"CREATE TABLE a (id int);", "CREATE INDEX CONCURRENTLY ix_a ON a (id);"},
+			wantTables: []string{"public.a"},
+		},
+		{
+			name:       "CREATE INDEX CONCURRENTLY だけのファイルは流せる",
+			statements: []string{"CREATE TABLE a (id int);", "-- 索引を足す\nCREATE INDEX CONCURRENTLY ix_a ON a (id);\n"},
+			wantTables: []string{"public.a"},
+		},
+		{
+			name:        "CREATE INDEX CONCURRENTLY をほかの文と同じファイルに書くと、案内を付けて誤りにする",
+			statements:  []string{"CREATE TABLE a (id int);\nCREATE INDEX CONCURRENTLY ix_a ON a (id);"},
+			wantErrText: "(SQLSTATE 25001); erv sends a migration statement as one query",
+			noLine:      true,
+		},
+		{
+			name:        "誤りに、文の中の行を付ける。同じ問い合わせの前の文も取り消される",
+			statements:  []string{"CREATE TABLE a (id int);\n\n-- 日本語のコメント\nSELECT * FROM nope;"},
+			wantErrText: `line 4: ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,
+		},
+		{
+			name:       "BEGIN と COMMIT を書いた版は流せる",
+			statements: []string{"BEGIN;", "CREATE TABLE a (id int);", "COMMIT;"},
+			wantTables: []string{"public.a"},
+		},
+		{
+			name:       "BEGIN だけで COMMIT が無ければ、閉じるときに誤りにし、流したものは残らない",
+			statements: []string{"BEGIN;\nCREATE TABLE a (id int);"},
+			wantErr:    ErrTransactionLeftOpen,
+		},
+		{
+			name:       "空の文とコメントだけの文",
+			statements: []string{"", "-- コメントだけ\n"},
+		},
+		{
+			name: "関数の中で起きた誤りには、行を付けない",
+			statements: []string{
+				"CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN (SELECT 1 FROM nope); " +
+					"END $$;\nSELECT f();",
+			},
+			wantErrText: `ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,
+			noLine:      true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			db := provide(t, server)
+			t.Cleanup(func() {
+				if err := db.Release(context.WithoutCancel(t.Context())); err != nil {
+					t.Errorf("Release: %v", err)
+				}
+			})
+
+			checkRunError(t, runStatements(t, db.URL, tt.statements), tt.wantErr, tt.wantErrText, tt.noLine)
+
+			s, readErr := NewCatalogReader().Read(t.Context(), db.URL)
+			if readErr != nil {
+				t.Fatalf("Read: %v", readErr)
+			}
+
+			if got := tableNames(s); !slices.Equal(got, tt.wantTables) && len(got)+len(tt.wantTables) > 0 {
+				t.Errorf("tables = %v, want %v", got, tt.wantTables)
+			}
+		})
+	}
+}
+
+// checkRunError は、err が wantErr を包み、wantText を含むことを確かめる。どちらも無ければ err も nil。
+// noLine なら、誤りに行が付いていないことも確かめる。
+func checkRunError(t *testing.T, err, wantErr error, wantText string, noLine bool) {
+	t.Helper()
+
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+
+	switch {
+	case wantErr == nil && wantText == "" && err != nil:
+		t.Fatalf("err = %v, want nil", err)
+	case wantErr != nil && !errors.Is(err, wantErr):
+		t.Fatalf("err = %v, want %v", err, wantErr)
+	case !strings.Contains(text, wantText):
+		t.Errorf("err = %q, want one containing %q", text, wantText)
+	case noLine && strings.Contains(text, "line "):
+		t.Errorf("err = %q, want no line", text)
+	}
+}
+
+// runStatements は、usecase と同じく 1 本の接続で statements を順に流し、最初の誤りか、閉じるときの誤りを返す。
+func runStatements(t *testing.T, url domain.DatabaseURL, statements []string) error {
+	t.Helper()
+
+	session, err := NewMigrationRunner().Connect(t.Context(), url)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	var execErr error
+
+	for _, sql := range statements {
+		if execErr = session.Exec(t.Context(), sql); execErr != nil {
+			break
+		}
+	}
+
+	closeErr := session.Close(t.Context())
+
+	if execErr != nil {
+		return execErr
+	}
+
+	return closeErr
+}
