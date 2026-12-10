@@ -1,6 +1,9 @@
 package domain
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // PostgresStatement は、SQL を PostgreSQL の文に分けた 1 つ。
 type PostgresStatement struct {
@@ -35,6 +38,60 @@ func (s PostgresStatement) CopyFromStdinLine() int {
 // SAVEPOINT・RELEASE も入らない。
 func (s PostgresStatement) ControlsTransaction() bool {
 	return s.controlsTx
+}
+
+// maxTargetTokens は、Target が読む、文の先頭の字句の数の上限。
+// COPY の列の並び（テーブルの列は 1600 まで。名前と「,」で 3200 字句）の後ろの FROM まで読める数にする。
+const maxTargetTokens = 3300
+
+const (
+	wordInto = "INTO"
+	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
+	wordOnly = "ONLY"
+)
+
+// targetLeads は、行を変える文の最初の語ごとに、対象のテーブルの前に来る語の並び。
+// 各段は、その位置に来てよい語で、空の語があれば、その段を飛ばしてよい。
+var targetLeads = map[string][][]string{
+	"INSERT":   {{wordInto}},
+	"UPDATE":   {{wordOnly, ""}},
+	"DELETE":   {{"FROM"}, {wordOnly, ""}},
+	"MERGE":    {{wordInto}, {wordOnly, ""}},
+	"TRUNCATE": {{"TABLE", ""}, {wordOnly, ""}},
+	"COPY":     {},
+}
+
+// Target は、行を変える文の対象のテーブルを、文に書いたまま（引用符・スキーマを含めて）返す。読めなければ空。
+// 読むのは次の形だけで、WITH で始まる文などは読まない。
+//
+//	INSERT INTO <テーブル>
+//	UPDATE [ONLY] <テーブル>
+//	DELETE FROM [ONLY] <テーブル>
+//	MERGE INTO [ONLY] <テーブル>
+//	TRUNCATE [TABLE] [ONLY] <テーブル>   （テーブルが 1 つのときだけ）
+//	COPY <テーブル> [(<列>, …)] FROM
+func (s PostgresStatement) Target() string {
+	toks := lexPostgresN(s.sql, maxTargetTokens)
+	if len(toks) == 0 {
+		return ""
+	}
+
+	lead, ok := targetLeads[toks[0].word]
+	if !ok {
+		return ""
+	}
+
+	i, ok := skipLead(toks, lead)
+	if !ok {
+		return ""
+	}
+
+	next := qualifiedName(toks, i)
+	if next == i || !targetEnds(toks[0].word, toks, next) {
+		return ""
+	}
+
+	return s.sql[toks[i].start:toks[next-1].end]
 }
 
 // SplitPostgresSQL は、sql を PostgreSQL の文に分ける。文は「;」で終わる。
@@ -81,61 +138,45 @@ type postgresSplitter struct {
 	head []string
 }
 
-// next は、sql[i] から始まる字句を 1 つ読み、その後ろの位置を返す。
+// next は、sql[i] から始まる字句を 1 つ読み（lexPostgresOne）、その後ろの位置を返す。
 func (sp *postgresSplitter) next(i int) int {
-	sql := sp.sql
-
-	switch c := sql[i]; {
-	case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
-		return i + 1
-	case strings.HasPrefix(sql[i:], "--"):
-		return skipLine(sql, i, "\n\r")
-	case strings.HasPrefix(sql[i:], "/*"):
-		return skipPostgresBlockComment(sql, i)
+	tok, end := lexPostgresOne(sp.sql, i)
+	if tok.end == tok.start {
+		return end
 	}
 
 	sp.begin(i)
 
-	switch c := sql[i]; {
-	case c == '\'':
-		return sp.token(skipPostgresString(sql, i, false))
-	case (c == 'e' || c == 'E') && i+1 < len(sql) && sql[i+1] == '\'':
-		return sp.token(skipPostgresString(sql, i+1, true))
-	case c == '"':
-		return sp.token(skipQuoted(sql, i, '"', false))
-	case c == '$':
-		end, _ := scanDollar(sql, i)
-
-		return sp.token(end)
-
-	case isIdentByte(c):
-		end := i
-		for end < len(sql) && (isIdentByte(sql[end]) || sql[end] == '$') {
-			end++
-		}
-
-		sp.word(i, sql[i:end])
+	switch tok.kind {
+	case sqlTokenWord:
+		sp.word(i, tok.word)
 
 		return end
 
-	case c == '.':
+	case sqlTokenDot:
 		sp.prev, sp.afterDot = "", true
 
-		return i + 1
+		return end
 
-	case c == '(':
+	case sqlTokenOpen:
 		sp.depth++
-	case c == ')':
+	case sqlTokenClose:
 		sp.depth = max(sp.depth-1, 0)
-	case c == ';' && sp.depth == 0 && sp.atomic == 0:
+	case sqlTokenSemicolon:
+		if sp.depth > 0 || sp.atomic > 0 {
+			break
+		}
+
 		sp.ended = true
 
 		if sp.fromStdin {
-			return sp.token(copyDataEnd(sql, i+1))
+			return sp.token(copyDataEnd(sp.sql, end))
 		}
+
+	default:
 	}
 
-	return sp.token(i + 1)
+	return sp.token(end)
 }
 
 // begin は、i から字句が始まる前に呼ぶ。前の文が「;」で終わっていれば、i の前までを前の文として切り出す。
@@ -309,4 +350,79 @@ func lineEnd(sql string, i int) int {
 	}
 
 	return len(sql)
+}
+
+// skipLead は、toks の最初の語の後ろから、lead の段の順に語を読み、読んだ後ろの位置を返す。
+// 飛ばせない段の語が無ければ ok は偽。
+func skipLead(toks []sqlToken, lead [][]string) (int, bool) {
+	i := 1
+
+	for _, words := range lead {
+		switch {
+		case i < len(toks) && toks[i].kind == sqlTokenWord && slices.Contains(words, toks[i].word):
+			i++
+		case !slices.Contains(words, ""):
+			return i, false
+		}
+	}
+
+	return i, true
+}
+
+// targetEnds は、最初の語が first の文で、テーブルの名前の後ろ toks[next] からが、対象を 1 つに決める形かを返す。
+// TRUNCATE はテーブルが 1 つのとき、COPY は列の並びの後ろが FROM のとき（行を足すとき）だけ真。
+func targetEnds(first string, toks []sqlToken, next int) bool {
+	switch first {
+	case "TRUNCATE":
+		return next >= len(toks) || toks[next].kind != sqlTokenComma
+	case "COPY":
+		if next < len(toks) && toks[next].kind == sqlTokenOpen {
+			next = skipParens(toks, next)
+		}
+
+		return next < len(toks) && toks[next].word == "FROM"
+	}
+
+	return true
+}
+
+// qualifiedName は、toks[i] から「名前 [. 名前]…」を読み、読んだ後ろの位置を返す。読めなければ i を返す。
+// 「.」の後ろに名前が無ければ、「.」の前までを読む。
+func qualifiedName(toks []sqlToken, i int) int {
+	next := i
+
+	for j := i; j < len(toks) && isNameToken(toks[j]); j += 2 {
+		next = j + 1
+		if next >= len(toks) || toks[next].kind != sqlTokenDot {
+			break
+		}
+	}
+
+	return next
+}
+
+// isNameToken は、tok が名前（引用符で囲んだものを含む）かを返す。
+func isNameToken(tok sqlToken) bool {
+	return tok.kind == sqlTokenWord || tok.kind == sqlTokenQuoted
+}
+
+// skipParens は、toks[i] の「(」から、対になる「)」の後ろの位置を返す。閉じていなければ len(toks) を返す。
+func skipParens(toks []sqlToken, i int) int {
+	depth := 0
+
+	for ; i < len(toks); i++ {
+		switch toks[i].kind {
+		case sqlTokenOpen:
+			depth++
+		case sqlTokenClose:
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+
+		default:
+		}
+	}
+
+	return len(toks)
 }
