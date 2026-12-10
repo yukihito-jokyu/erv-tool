@@ -55,8 +55,6 @@ func MySQLColumnRenames(statements []string) []ColumnRename {
 	return c.renames()
 }
 
-// startsMySQLStatement は、stmt[i] が文の始まりかを返す。; の後のほかに、手続きの本体の中で文を続けて書ける
-// BEGIN・THEN・ELSE・DO・LOOP・REPEAT の後も文の始まりとする。
 func startsMySQLStatement(stmt []sqlToken, i int) bool {
 	if i == 0 {
 		return true
@@ -71,15 +69,11 @@ func startsMySQLStatement(stmt []sqlToken, i int) bool {
 	return false
 }
 
-// renameChain は、版の中の列の名前の変更を、版の前の名前（from）と今の名前（to）の組で追う。
-// from が空のものは版の中で足した列、to が空のものは DROP した列で、どちらも返さない。
 type renameChain struct {
 	items []ColumnRename
-	// gone は、版の前の列をもう指さない名前（名前を変えた前の名前と、DROP した名前）。
-	gone []ColumnRename
+	gone  []ColumnRename
 }
 
-// columnChange は、ALTER TABLE の句 1 つが変える列。to が空なら DROP。
 type columnChange struct {
 	from string
 	to   string
@@ -167,7 +161,6 @@ func changedColumn(sql string, spec []sqlToken) (columnChange, bool) {
 	}
 }
 
-// droppedNotColumn は、COLUMN を省いた DROP の句が、列でないもの（索引・キー・制約・パーティション）を消すかを返す。
 func droppedNotColumn(spec []sqlToken) bool {
 	for _, word := range []string{wordIndex, "KEY", "PRIMARY", "FOREIGN", "CHECK", "CONSTRAINT", "PARTITION"} {
 		if wordAt(spec, 1, word) {
@@ -178,7 +171,6 @@ func droppedNotColumn(spec []sqlToken) bool {
 	return false
 }
 
-// apply は、1 つの ALTER TABLE の句を同時に当てる。どの句の前の名前も、その文より前の名前として探す。
 func (c *renameChain) apply(table string, changes []columnChange) {
 	type update struct {
 		item int
@@ -213,7 +205,6 @@ func (c *renameChain) apply(table string, changes []columnChange) {
 	}
 }
 
-// current は、table の今の名前が name の列を追っていれば、その位置を返す。追っていなければ -1。
 func (c *renameChain) current(table, name string) int {
 	for i, r := range c.items {
 		if r.table == table && r.to != "" && strings.EqualFold(r.to, name) {
@@ -330,10 +321,8 @@ func lexMySQL(sql string) []sqlToken {
 	return toks
 }
 
-// skipMySQLComment は、sql[i] で始まるコメントの後ろの位置と、その後ろが実行コメントの中かを返す。
 // 実行コメントは、開き（/*! と版の番号）と閉じ（*/）だけを飛ばし、中は SQL として読ませる。番号がサーバーの版より大きいと
 // MySQL は中を読まないが、erv はサーバーの版を知らないので読む側に倒す（countMySQLPlaceholders と同じ）。
-// コメントでなければ i をそのまま返す。
 func skipMySQLComment(sql string, i int, inExecutable bool) (int, bool) {
 	switch {
 	case sql[i] == '#', strings.HasPrefix(sql[i:], "--") && startsMySQLDashComment(sql[i+2:]):
