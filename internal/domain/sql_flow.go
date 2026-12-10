@@ -253,6 +253,7 @@ func countPostgresPlaceholders(sql string) int {
 
 func countMySQLPlaceholders(sql string) int {
 	n := 0
+	inExecutable := false
 
 	for i := 0; i < len(sql); {
 		switch c := sql[i]; {
@@ -262,10 +263,15 @@ func countMySQLPlaceholders(sql string) int {
 			i = skipQuoted(sql, i, '`', false)
 		case c == '#', strings.HasPrefix(sql[i:], "--") && startsMySQLDashComment(sql[i+2:]):
 			i = skipLine(sql, i, "\n")
-		case strings.HasPrefix(sql[i:], "/*!"):
-			// 実行コメントの中は SQL として読む。版の番号の数字と閉じの */ は ? を含まないので、そのまま読み進める。
+		case !inExecutable && strings.HasPrefix(sql[i:], "/*!"):
+			// 実行コメントの中は SQL として読む。版の番号の数字は ? を含まないので、そのまま読み進める。
 			// 番号がサーバーの版より大きいと MySQL は中を読まないが、erv はサーバーの版を知らないので数える側に倒す。
+			inExecutable = true
 			i += len("/*!")
+		case inExecutable && strings.HasPrefix(sql[i:], "*/"):
+			// 閉じの */ まで読み進める。直後の * を、/* の始まりと読まないため。
+			inExecutable = false
+			i += len("*/")
 		case strings.HasPrefix(sql[i:], "/*"):
 			i = skipMySQLBlockComment(sql, i)
 		case c == '?':

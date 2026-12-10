@@ -226,6 +226,13 @@ func TestNewBuildSettingSQLFlowsPlaceholders(t *testing.T) {
 		{name: "mysql の未来の版の実行コメントも数える", dialect: "mysql", sql: "SELECT 1 /*!99999 , ? */", want: 1},
 		{name: "mysql の実行コメントの中のコメント", dialect: "mysql", sql: "SELECT 1 /*! /* ? */ , ? */ + ?", want: 2},
 		{name: "mysql の実行コメントの中の文字列の */", dialect: "mysql", sql: "SELECT 1 /*! , '*/ ?', ? */", want: 1},
+		{
+			name:    "mysql の実行コメントの閉じの直後の *",
+			dialect: "mysql",
+			sql:     "SELECT /*! STRAIGHT_JOIN */* FROM t WHERE id = ?",
+			want:    1,
+		},
+		{name: "mysql の実行コメントの閉じの直後の *?", dialect: "mysql", sql: "SELECT 1 /*!80400 +?*/*?", want: 2},
 		{name: "mysql のオプティマイザのヒントは数えない", dialect: "mysql", sql: "SELECT /*+ ? */ ?", want: 1},
 	}
 	for _, tt := range tests {
