@@ -386,19 +386,16 @@ func targetEnds(first string, toks []sqlToken, next int) bool {
 	return true
 }
 
-// qualifiedName は、toks[i] から「名前 [. 名前]…」を読み、読んだ後ろの位置を返す。読めなければ i を返す。
-// 「.」の後ろに名前が無ければ、「.」の前までを読む。
+// qualifiedName は、toks[i] から「名前 [. 名前]…」を読み、読んだ後ろの位置を返す。
+// 読めなければ（「.」の後ろが名前でないときも）i を返す。
 func qualifiedName(toks []sqlToken, i int) int {
-	next := i
-
 	for j := i; j < len(toks) && isNameToken(toks[j]); j += 2 {
-		next = j + 1
-		if next >= len(toks) || toks[next].kind != sqlTokenDot {
-			break
+		if j+1 >= len(toks) || toks[j+1].kind != sqlTokenDot {
+			return j + 1
 		}
 	}
 
-	return next
+	return i
 }
 
 // isNameToken は、tok が名前（引用符で囲んだものを含む）かを返す。

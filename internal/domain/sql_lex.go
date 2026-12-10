@@ -13,6 +13,8 @@ const (
 	// sqlTokenWord は、引用符の無い名前・キーワード・数。
 	sqlTokenWord sqlTokenKind = iota
 	sqlTokenQuoted
+	// sqlTokenUnicodeQuoted は、U&"…" の名前。中の \XXXX と UESCAPE は解かない。
+	sqlTokenUnicodeQuoted
 	sqlTokenString
 	sqlTokenParam
 	sqlTokenOpen
@@ -79,6 +81,16 @@ func lexPostgresOne(sql string, i int) (sqlToken, int) {
 		end := skipQuoted(sql, i, '"', false)
 
 		return sqlToken{kind: sqlTokenQuoted, start: i, end: end}, end
+
+	case (c == 'u' || c == 'U') && strings.HasPrefix(sql[i+1:], `&"`):
+		end := skipQuoted(sql, i+len("U&"), '"', false)
+
+		return sqlToken{kind: sqlTokenUnicodeQuoted, start: i, end: end}, end
+
+	case (c == 'u' || c == 'U') && strings.HasPrefix(sql[i+1:], "&'"):
+		end := skipPostgresString(sql, i+len("U&"), false)
+
+		return sqlToken{kind: sqlTokenString, start: i, end: end}, end
 
 	case strings.HasPrefix(sql[i:], "--"):
 		return sqlToken{}, skipLine(sql, i, "\n\r")

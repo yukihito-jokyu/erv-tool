@@ -342,6 +342,8 @@ func TestPostgresStatementTarget(t *testing.T) {
 		},
 		{name: "スキーマと引用符はそのまま", stmt: `UPDATE public."Order ""x""" SET a = 1`, want: `public."Order ""x"""`},
 		{name: "名前と「.」の間の空白とコメントもそのまま", stmt: "UPDATE s /* c */ . t SET a = 1", want: "s /* c */ . t"},
+		{name: "U&\"…\" の名前は読まない", stmt: `INSERT INTO U&"t_unicode" VALUES (1)`, want: ""},
+		{name: "小文字の u&\"…\" も読まない", stmt: `insert into s.u&"d\0061t" values (1)`, want: ""},
 		{name: "UPDATE ONLY", stmt: "UPDATE ONLY t SET a = 1", want: "t"},
 		{name: "DELETE FROM ONLY", stmt: "DELETE FROM ONLY s.t WHERE a = 1", want: "s.t"},
 		{name: "MERGE INTO", stmt: "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE", want: "t"},
