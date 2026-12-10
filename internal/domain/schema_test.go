@@ -101,9 +101,10 @@ func TestNewSchemaKeepsParents(t *testing.T) {
 
 	p := domain.SchemaParams{Tables: validTables()}
 	p.Tables = append(p.Tables,
+		domain.TableParams{Namespace: "public", Name: "events", Kind: domain.TableKindTable},
 		domain.TableParams{
-			Namespace: "public", Name: "orders_2026", Kind: domain.TableKindTable,
-			Parents:    []domain.TableNameParams{{Namespace: "public", Name: "orders"}},
+			Namespace: "public", Name: "events_2026", Kind: domain.TableKindTable,
+			Parents:    []domain.TableNameParams{{Namespace: "public", Name: "events"}},
 			ParentKind: domain.ParentKindPartition,
 		},
 		domain.TableParams{
@@ -126,7 +127,7 @@ func TestNewSchemaKeepsParents(t *testing.T) {
 	})
 
 	want := []string{
-		"customers  ", "orders  ", "orders_2026 partition public.orders",
+		"customers  ", "events  ", "events_2026 partition public.events", "orders  ",
 		"vip_orders inheritance public.orders,public.customers",
 	}
 	if !slices.Equal(got, want) {
@@ -290,6 +291,52 @@ func TestNewSchemaRejects(t *testing.T) {
 				p.Tables[0].Parents = []domain.TableNameParams{{Namespace: "public", Name: "customers"}}
 			},
 			want: domain.ErrSchemaParentNotFound,
+		},
+		{
+			name:   "自分を親にする",
+			modify: func(p *domain.SchemaParams) { setParents(&p.Tables[0], domain.ParentKindInheritance, "orders") },
+			want:   domain.ErrSchemaParentCycle,
+		},
+		{
+			name: "2 つの継承の親が輪になる",
+			modify: func(p *domain.SchemaParams) {
+				setParents(&p.Tables[0], domain.ParentKindInheritance, "customers")
+				setParents(&p.Tables[1], domain.ParentKindInheritance, "orders")
+			},
+			want: domain.ErrSchemaParentCycle,
+		},
+		{
+			name: "2 つのパーティションの親が輪になる",
+			modify: func(p *domain.SchemaParams) {
+				setParents(&p.Tables[0], domain.ParentKindPartition, "customers")
+				setParents(&p.Tables[1], domain.ParentKindPartition, "orders")
+			},
+			want: domain.ErrSchemaParentCycle,
+		},
+		{
+			name: "3 つの親が輪になる",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables = append(
+					p.Tables,
+					domain.TableParams{Namespace: "public", Name: "c", Kind: domain.TableKindTable},
+				)
+				setParents(&p.Tables[0], domain.ParentKindInheritance, "customers")
+				setParents(&p.Tables[1], domain.ParentKindPartition, "c")
+				setParents(&p.Tables[2], domain.ParentKindInheritance, "orders")
+			},
+			want: domain.ErrSchemaParentCycle,
+		},
+		{
+			name: "同じ親に、パーティションの子と継承の子がある",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables = append(
+					p.Tables,
+					domain.TableParams{Namespace: "public", Name: "c", Kind: domain.TableKindTable},
+				)
+				setParents(&p.Tables[0], domain.ParentKindPartition, "customers")
+				setParents(&p.Tables[2], domain.ParentKindInheritance, "customers")
+			},
+			want: domain.ErrSchemaParentKindMixed,
 		},
 		{
 			name:   "列の内部の番号が 0",
@@ -494,6 +541,29 @@ func TestNewSchemaAccepts(t *testing.T) {
 			},
 		},
 		{
+			name: "2 つの親が同じ親を持つ（ひし形の継承）",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables = append(p.Tables,
+					domain.TableParams{Namespace: "public", Name: "a", Kind: domain.TableKindTable},
+					domain.TableParams{Namespace: "public", Name: "b", Kind: domain.TableKindTable},
+				)
+				setParents(&p.Tables[2], domain.ParentKindInheritance, "customers")
+				setParents(&p.Tables[3], domain.ParentKindInheritance, "customers")
+				setParents(&p.Tables[0], domain.ParentKindInheritance, "a", "b")
+			},
+		},
+		{
+			name: "パーティションの子がさらにパーティションの親になる",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables = append(
+					p.Tables,
+					domain.TableParams{Namespace: "public", Name: "c", Kind: domain.TableKindTable},
+				)
+				setParents(&p.Tables[0], domain.ParentKindPartition, "customers")
+				setParents(&p.Tables[2], domain.ParentKindPartition, "orders")
+			},
+		},
+		{
 			name: "外部キーの側の列が重なる（FOREIGN KEY (a, a)）",
 			modify: func(p *domain.SchemaParams) {
 				fk := &p.Tables[0].Constraints[1]
@@ -605,6 +675,14 @@ func validTables() []domain.TableParams {
 				{Number: 2, Name: "created_at", Type: "timestamp with time zone", Default: "now()"},
 			},
 		},
+	}
+}
+
+// setParents は、tp の親を public スキーマの parents にする。
+func setParents(tp *domain.TableParams, kind domain.ParentKind, parents ...string) {
+	tp.ParentKind, tp.Parents = kind, nil
+	for _, name := range parents {
+		tp.Parents = append(tp.Parents, domain.TableNameParams{Namespace: "public", Name: name})
 	}
 }
 

@@ -67,6 +67,10 @@ var (
 	)
 	// ErrSchemaParentNotFound は、親のテーブルがスキーマに無いか、テーブルでないことを表す。
 	ErrSchemaParentNotFound = errors.New("schema: parent table is not found")
+	// ErrSchemaParentCycle は、親をたどると自分に戻ることを表す（自分を親にするものを含む）。
+	ErrSchemaParentCycle = errors.New("schema: parent tables form a cycle")
+	// ErrSchemaParentKindMixed は、同じ親に、パーティションの子と継承の子の両方があることを表す。
+	ErrSchemaParentKindMixed = errors.New("schema: a parent has both partitions and inheritance children")
 	// ErrSchemaColumnNumberOutOfRange は、列の内部の番号が 1 から 32767 の外にあることを表す。
 	ErrSchemaColumnNumberOutOfRange = errors.New("schema: column number must be between 1 and 32767")
 	// ErrSchemaColumnNumberDuplicate は、1 つのテーブルに同じ内部の番号の列が2つ以上あることを表す。

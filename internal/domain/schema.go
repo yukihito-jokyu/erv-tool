@@ -817,7 +817,8 @@ func newTriggers(ps []TriggerParams) ([]Trigger, error) {
 	return triggers, nil
 }
 
-// validateTables は、名前の順に並んだ tables に同じ名前が無く、親のテーブルと、外部キーの指す先のテーブルと列があるかを確かめる。
+// validateTables は、名前の順に並んだ tables に同じ名前が無く、親のテーブルと、外部キーの指す先のテーブルと列があり、
+// 親のつながりが PostgreSQL で作れる形かを確かめる。
 func validateTables(tables []Table) error {
 	for i := 1; i < len(tables); i++ {
 		if tables[i].name == tables[i-1].name {
@@ -833,6 +834,69 @@ func validateTables(tables []Table) error {
 	for _, t := range tables {
 		if err := t.validateLinks(byName); err != nil {
 			return fmt.Errorf("table %s: %w", t.name, err)
+		}
+	}
+
+	if err := validateParentKinds(tables); err != nil {
+		return err
+	}
+
+	return validateNoParentCycle(tables, byName)
+}
+
+// validateParentKinds は、同じ親に、パーティションの子と継承の子が混ざらないかを確かめる。PostgreSQL では作れない。
+func validateParentKinds(tables []Table) error {
+	childKind := map[TableName]ParentKind{}
+
+	for _, t := range tables {
+		for _, parent := range t.parents {
+			if kind, ok := childKind[parent]; ok && kind != t.parentKind {
+				return fmt.Errorf("table %s: %w", parent, ErrSchemaParentKindMixed)
+			}
+
+			childKind[parent] = t.parentKind
+		}
+	}
+
+	return nil
+}
+
+// validateNoParentCycle は、親をたどって自分に戻る輪が無いかを確かめる。PostgreSQL では作れない。
+// 2 つの親が同じ親を持つ形（ひし形の継承）は輪ではないので通す。
+func validateNoParentCycle(tables []Table, byName map[TableName]Table) error {
+	const (
+		visiting = 1
+		visited  = 2
+	)
+
+	state := make(map[TableName]int, len(tables))
+
+	var visit func(name TableName) error
+
+	visit = func(name TableName) error {
+		switch state[name] {
+		case visiting:
+			return fmt.Errorf("table %s: %w", name, ErrSchemaParentCycle)
+		case visited:
+			return nil
+		}
+
+		state[name] = visiting
+
+		for _, parent := range byName[name].parents {
+			if err := visit(parent); err != nil {
+				return err
+			}
+		}
+
+		state[name] = visited
+
+		return nil
+	}
+
+	for _, t := range tables {
+		if err := visit(t.name); err != nil {
+			return err
 		}
 	}
 
