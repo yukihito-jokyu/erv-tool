@@ -39,7 +39,7 @@ func (s PostgresStatement) ControlsTransaction() bool {
 
 // SplitPostgresSQL は、sql を PostgreSQL の文に分ける。文は「;」で終わる。
 // 文字列（'…'・E'…'）、引用符で囲んだ名前、コメント（-- と、入れ子にできる /* */）、ドル引用符（$$…$$・$tag$…$tag$）、
-// 括弧の中、SQL で書いた関数の本体（BEGIN ATOMIC … END）の中の「;」では分けない。
+// 括弧の中、SQL で書いた関数と手続きの本体（CREATE [OR REPLACE] FUNCTION・PROCEDURE の括弧の外の BEGIN ATOMIC … END）の中の「;」では分けない。
 // COPY … FROM STDIN の文には、psql と同じく、後ろのデータの行を「\.」だけの行まで（無ければ終わりまで）入れる。
 //
 // 文は sql をそのまま切り出し、つなぐと sql に戻る。文と文の間の空白とコメントは前の文の後ろに付け、
@@ -65,12 +65,13 @@ type postgresSplitter struct {
 	line  int
 	// ended は、文が「;」で終わり、次の文の始まりを待っていること。
 	ended bool
-	// depth は閉じていない括弧の数、atomic は閉じていない BEGIN ATOMIC と、その中の CASE の数。
+	// depth は閉じていない括弧の数。atomic は、BEGIN ATOMIC の本体の中にいること。
 	depth  int
-	atomic int
-	// prev は、すぐ前の字句が語ならその語。語でなければ空。afterDot は、すぐ前の字句が「.」であること。
-	prev     string
-	afterDot bool
+	atomic bool
+	// bodyStart は、BEGIN ATOMIC の本体の中で、すぐ前の字句が ATOMIC か「;」であること。
+	bodyStart bool
+	// prev は、すぐ前の字句が語ならその語。語でなければ空。
+	prev string
 	// tokens は、文の中の字句の数。
 	tokens int
 	// copyAt は、文が COPY で始まるなら、その sql の中の位置。fromStdin は、その文が括弧の外に FROM STDIN を持つこと。
@@ -118,16 +119,17 @@ func (sp *postgresSplitter) next(i int) int {
 
 		return end
 
-	case c == '.':
-		sp.prev, sp.afterDot = "", true
-
-		return i + 1
-
 	case c == '(':
 		sp.depth++
 	case c == ')':
 		sp.depth = max(sp.depth-1, 0)
-	case c == ';' && sp.depth == 0 && sp.atomic == 0:
+	case c == ';' && sp.atomic:
+		end := sp.token(i + 1)
+		sp.bodyStart = true
+
+		return end
+
+	case c == ';' && sp.depth == 0:
 		sp.ended = true
 
 		if sp.fromStdin {
@@ -170,12 +172,12 @@ func (sp *postgresSplitter) emit(end int) {
 
 // token は、語でない字句を読んだ後に呼び、その後ろの位置 end をそのまま返す。
 func (sp *postgresSplitter) token(end int) int {
-	sp.prev, sp.afterDot = "", false
+	sp.prev, sp.bodyStart = "", false
 
 	return end
 }
 
-// word は、sql[i] から始まる語 w を読んだ後に呼ぶ。COPY … FROM STDIN を見分け、文の先頭の語を集め、BEGIN ATOMIC と、その中の CASE と END を数える。
+// word は、sql[i] から始まる語 w を読んだ後に呼ぶ。COPY … FROM STDIN を見分け、文の先頭の語を集め、BEGIN ATOMIC の本体の始まりと終わりを見分ける。
 func (sp *postgresSplitter) word(i int, w string) {
 	if sp.tokens == 1 && strings.EqualFold(w, "copy") {
 		sp.isCopy, sp.copyAt = true, i
@@ -189,18 +191,20 @@ func (sp *postgresSplitter) word(i int, w string) {
 		sp.fromStdin = true
 	}
 
-	// 「.」の後ろの語（t.end など）は名前なので、END や CASE として数えない。
+	// 本体の中の文は、どれも「;」で終わる。本体を閉じる END は、文の後ろの「;」か ATOMIC のすぐ後ろにしか来ない。
+	// ほかの位置の end は、CASE … END の END か、別名（AS end・AS の無い end）や名前（t.end）なので数えない。
+	// 括弧の外の begin atomic が本体以外の意味で来る形は、関数と手続きの定義には無い（PostgreSQL 18.7 で構文の誤り）。
+	opens := !sp.atomic && sp.depth == 0 && definesRoutine(sp.head) &&
+		strings.EqualFold(sp.prev, "begin") && strings.EqualFold(w, "atomic")
+
 	switch {
-	case sp.afterDot:
-	case sp.atomic == 0 && strings.EqualFold(sp.prev, "begin") && strings.EqualFold(w, "atomic"):
-		sp.atomic = 1
-	case sp.atomic > 0 && strings.EqualFold(w, "case"):
-		sp.atomic++
-	case sp.atomic > 0 && strings.EqualFold(w, "end"):
-		sp.atomic--
+	case opens:
+		sp.atomic = true
+	case sp.bodyStart && strings.EqualFold(w, "end"):
+		sp.atomic = false
 	}
 
-	sp.prev, sp.afterDot = w, false
+	sp.prev, sp.bodyStart = w, opens
 }
 
 // SQLLineAt は、position（text の 1 から数えた文字の位置）が text の何行目かを返す。
@@ -257,8 +261,22 @@ func controlsTransaction(head []string) bool {
 	return false
 }
 
-// maxHeadWords は、controlsTransaction が見る、文の先頭の語の数。ROLLBACK WORK TO の 3 つ。
-const maxHeadWords = 3
+// definesRoutine は、文の先頭から続く語 head（小文字）から、文が CREATE [OR REPLACE] FUNCTION・PROCEDURE かを返す。
+func definesRoutine(head []string) bool {
+	if len(head) < 2 || head[0] != "create" {
+		return false
+	}
+
+	kind := head[1]
+	if len(head) == 4 && head[1] == "or" && head[2] == "replace" {
+		kind = head[3]
+	}
+
+	return kind == "function" || kind == "procedure"
+}
+
+// maxHeadWords は、文の先頭の語を集める数。definesRoutine が見る CREATE OR REPLACE FUNCTION の 4 つ。
+const maxHeadWords = 4
 
 // countLineBreaks は、text の改行（\n・\r\n・\r）の数を返す。
 func countLineBreaks(text string) int {
