@@ -73,7 +73,7 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 				"CREATE PROCEDURE p() LANGUAGE sql AS $$ INSERT INTO t VALUES (4, 1) $$;",
 				"CALL p();",
 			},
-			want: []string{"insert ? 1", "delete public.t ?", "unknown ? ?", "unknown ? ?"},
+			want: []string{"unknown ? ?", "insert ? 1", "delete public.t ?", "unknown ? ?", "unknown ? ?"},
 		},
 		{
 			name: "空の文を飛ばして文と結果を組み、COPY … TO は数えない",
@@ -107,6 +107,16 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 				"INSERT INTO t VALUES (2, 3), (3, 3) ON CONFLICT DO NOTHING;",
 			},
 			want: []string{"insert public.t 1", "unknown public.t 2", "insert public.t 1"},
+		},
+		{
+			name: "データを変える CTE と、括弧の中で行を変える文は unknown にする",
+			statements: []string{
+				table, "CREATE TABLE log (id int, v int);", "INSERT INTO t VALUES (1, 1), (2, 1);",
+				"WITH u AS (UPDATE t SET v = 2 RETURNING id) SELECT count(*) FROM u;",
+				"WITH d AS (DELETE FROM t WHERE id = 1 RETURNING id, v) INSERT INTO log SELECT id, v FROM d;",
+				"COPY (DELETE FROM t RETURNING id) TO '/tmp/fix86-copy-delete.csv';",
+			},
+			want: []string{"insert public.t 2", "unknown ? ?", "unknown ? ?", "unknown ? ?"},
 		},
 		{
 			name:          "囲んだために断られて流し直した版は、取り消した分を数えない",

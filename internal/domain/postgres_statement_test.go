@@ -429,6 +429,33 @@ func TestPostgresStatementUpdatesOnConflict(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementNestsRowChange(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want bool
+	}{
+		{sql: "WITH u AS (UPDATE t SET v = 1 RETURNING id) SELECT count(*) FROM u", want: true},
+		{sql: "with d as materialized (delete from t returning *) insert into log select * from d", want: true},
+		{sql: "WITH x AS (INSERT INTO t VALUES (1) RETURNING id) SELECT * FROM x", want: true},
+		{sql: "WITH m AS (MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE RETURNING *) SELECT 1", want: true},
+		{sql: "COPY (DELETE FROM t RETURNING id) TO STDOUT", want: true},
+		{sql: "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", want: false},
+		{sql: "INSERT INTO t SELECT * FROM (SELECT 1) s", want: false},
+		{sql: "INSERT INTO t VALUES ('(update')", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].NestsRowChange(); got != tt.want {
+				t.Errorf("NestsRowChange(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementTarget(t *testing.T) {
 	t.Parallel()
 

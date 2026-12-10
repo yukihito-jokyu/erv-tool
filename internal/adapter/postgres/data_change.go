@@ -88,11 +88,11 @@ func pairStatements(sql string, tags []pgconn.CommandTag) []domain.PostgresState
 	}
 
 	for i, tag := range tags {
-		verb, _, _ := strings.Cut(tag.String(), " ")
-		if !slices.Contains(rowTagVerbs, verb) {
+		if !isRowTag(tag) {
 			continue
 		}
 
+		verb, _, _ := strings.Cut(tag.String(), " ")
 		if v := stmts[i].Verb(); v != verb && v != "WITH" && v != "EXECUTE" {
 			return nil
 		}
@@ -101,10 +101,22 @@ func pairStatements(sql string, tags []pgconn.CommandTag) []domain.PostgresState
 	return stmts
 }
 
+// isRowTag は、tag が行を変えたことを返すタグ（rowTagVerbs で始まる）かを返す。
+func isRowTag(tag pgconn.CommandTag) bool {
+	verb, _, _ := strings.Cut(tag.String(), " ")
+
+	return slices.Contains(rowTagVerbs, verb)
+}
+
 // dataChangeOf は、コマンドタグ tag から、文が変えた行の種類と行数を返す。行を変えていなければ ok は偽。
 // stmt は、そのタグを返した文。分からなければ nil。COPY は、stmt が COPY … TO なら行を変えていないとし、
 // stmt が分からなければ DataChangeUnknown にする。
 func dataChangeOf(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (domain.DataChangeParams, bool) {
+	// 括弧の中で行を変えた文（データを変える CTE など）の行は、タグに出ない。
+	if stmt != nil && (tag.Select() || isRowTag(tag)) && stmt.NestsRowChange() {
+		return domain.DataChangeParams{Kind: domain.DataChangeUnknown}, true
+	}
+
 	var kind domain.DataChangeKind
 
 	switch {

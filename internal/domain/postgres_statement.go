@@ -86,7 +86,7 @@ func (s PostgresStatement) CopiesIn() bool {
 // PostgreSQL は、足した行と直した行を合わせた数を INSERT 0 n で返すので、足したか直したかを区別できない。
 func (s PostgresStatement) UpdatesOnConflict() bool {
 	toks := lexPostgres(s.sql)
-	if len(toks) == 0 || (toks[0].word != "INSERT" && toks[0].word != wordWith) {
+	if len(toks) == 0 || (toks[0].word != wordInsert && toks[0].word != wordWith) {
 		return false
 	}
 
@@ -101,7 +101,25 @@ func (s PostgresStatement) UpdatesOnConflict() bool {
 		case depth != 0 || i == 0:
 		case t.word == "CONFLICT" && toks[i-1].word == "ON":
 			conflict = true
-		case conflict && t.word == "UPDATE" && toks[i-1].word == "DO":
+		case conflict && t.word == wordUpdate && toks[i-1].word == "DO":
+			return true
+		}
+	}
+
+	return false
+}
+
+// rowChangeVerbs は、行を変える文の最初の語。
+var rowChangeVerbs = []string{wordInsert, wordUpdate, "DELETE", "MERGE"}
+
+// NestsRowChange は、文が、括弧の中に行を変える文（データを変える CTE の WITH x AS (UPDATE …) や、
+// COPY (DELETE … RETURNING …) TO）を持つかを返す。「(」のすぐ後ろが INSERT・UPDATE・DELETE・MERGE の語なら真。
+// その文が変えた行は、外の文のコマンドタグに出ない。
+func (s PostgresStatement) NestsRowChange() bool {
+	toks := lexPostgres(s.sql)
+
+	for i := 1; i < len(toks); i++ {
+		if toks[i-1].kind == sqlTokenOpen && slices.Contains(rowChangeVerbs, toks[i].word) {
 			return true
 		}
 	}
@@ -114,9 +132,11 @@ func (s PostgresStatement) UpdatesOnConflict() bool {
 const maxTargetTokens = 3300
 
 const (
-	wordInto = "INTO"
-	wordCopy = "COPY"
-	wordWith = "WITH"
+	wordInto   = "INTO"
+	wordCopy   = "COPY"
+	wordWith   = "WITH"
+	wordInsert = "INSERT"
+	wordUpdate = "UPDATE"
 	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
 	wordOnly = "ONLY"
 )
@@ -124,8 +144,8 @@ const (
 // targetLeads は、行を変える文の最初の語ごとに、対象のテーブルの前に来る語の並び。
 // 各段は、その位置に来てよい語で、空の語があれば、その段を飛ばしてよい。
 var targetLeads = map[string][][]string{
-	"INSERT":   {{wordInto}},
-	"UPDATE":   {{wordOnly, ""}},
+	wordInsert: {{wordInto}},
+	wordUpdate: {{wordOnly, ""}},
 	"DELETE":   {{"FROM"}, {wordOnly, ""}},
 	"MERGE":    {{wordInto}, {wordOnly, ""}},
 	"TRUNCATE": {{"TABLE", ""}, {wordOnly, ""}},
