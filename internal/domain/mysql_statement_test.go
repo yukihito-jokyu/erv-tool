@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -85,6 +86,53 @@ func TestMySQLColumnRenames(t *testing.T) {
 
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("MySQLColumnRenames = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSplitMySQLDelimiters(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		want []string
+	}{
+		{name: "空", sql: "", want: nil},
+		{name: "DELIMITER が無ければ全体を 1 つ", sql: "SELECT 1; SELECT 2;", want: []string{"1:SELECT 1; SELECT 2;"}},
+		{
+			name: "区切りを変えた間は区切りで分け、; の間はまとめる",
+			sql: "CREATE TABLE a (id int);\n\ndelimiter $$\nCREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW BEGIN\n" +
+				"  SET NEW.id = 1;\nEND$$\n  DELIMITER ;\nSELECT 1;\nSELECT 2;\n",
+			want: []string{
+				"1:CREATE TABLE a (id int);\n\n",
+				"4:CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW BEGIN\n  SET NEW.id = 1;\nEND",
+				"8:SELECT 1;\nSELECT 2;\n",
+			},
+		},
+		{
+			name: "文字列・名前・コメントの中の区切りと DELIMITER は読まない",
+			sql: "DELIMITER //\nSELECT '//', `a//b`, \"//\" /* // */ -- //\n# //\n//\n" +
+				"SELECT 'x\nDELIMITER ;\n'//\n",
+			want: []string{
+				"2:SELECT '//', `a//b`, \"//\" /* // */ -- //\n# //\n",
+				"5:SELECT 'x\nDELIMITER ;\n'",
+			},
+		},
+		{name: "行の途中の DELIMITER は命令でない", sql: "SELECT 1 DELIMITER;", want: []string{"1:SELECT 1 DELIMITER;"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got []string
+			for _, s := range domain.SplitMySQLDelimiters(tt.sql) {
+				got = append(got, fmt.Sprintf("%d:%s", s.Line(), s.SQL()))
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("SplitMySQLDelimiters =\n%q\nwant\n%q", got, tt.want)
 			}
 		})
 	}

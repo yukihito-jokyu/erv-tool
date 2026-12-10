@@ -85,7 +85,12 @@ func NewFlywayReader() *Reader {
 
 // flywayStatements は、流す先が PostgreSQL なら sql を文に分け、文と、文が始まるファイルの中の行を返す。
 // 文の全部を 1 つのトランザクションで囲んで流す。ただし、版が自分でトランザクションを開け閉めするなら囲まない。
+// MySQL では、Flyway と同じく DELIMITER の命令を読み、区切りで問い合わせに分ける（mysqlStatements）。
 func flywayStatements(sql string, dialect domain.Dialect) (fileVersion, error) {
+	if dialect == domain.DialectMySQL {
+		return mysqlStatements(sql), nil
+	}
+
 	if dialect != domain.DialectPostgres {
 		return wholeFileStatement(sql, dialect)
 	}
@@ -103,6 +108,23 @@ func flywayStatements(sql string, dialect domain.Dialect) (fileVersion, error) {
 	}
 
 	return v, nil
+}
+
+// mysqlStatements は、sql を DELIMITER の命令で問い合わせに分ける。DELIMITER が無ければ、ファイルの全体を 1 つの問い合わせにする。
+// MySQL は DDL の前後で暗黙に確定するので、トランザクションで囲まない。
+func mysqlStatements(sql string) fileVersion {
+	var v fileVersion
+
+	for _, s := range domain.SplitMySQLDelimiters(sql) {
+		v.statements = append(v.statements, s.SQL())
+		v.lines = append(v.lines, s.Line())
+	}
+
+	if len(v.statements) == 0 {
+		return fileVersion{statements: []string{sql}}
+	}
+
+	return v
 }
 
 func parseFlywayName(name string) (fileName, bool, error) {
