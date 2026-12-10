@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -25,7 +27,8 @@ type BuildOutput struct {
 // VersionOutput は、1 つの版を流した結果。
 type VersionOutput struct {
 	Version string
-	File    string
+	// File は、マイグレーションのフォルダからの相対パス。フォルダの中に無いもの（宣言型の <コミット>:<ファイル> など）はそのまま。
+	File string
 	// Elapsed は、版の SQL を流すのにかかった時間。接続を開く時間と、流した後にスキーマを読む時間は含めない。
 	Elapsed time.Duration
 	// Tables からは、流した後のスキーマにあるものの数。Tables はビューも含み、Columns などは全部のテーブルの合計。
@@ -104,7 +107,7 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 			return snapErr
 		}
 
-		versions = summarize(migrations, snapshots, elapsed)
+		versions = summarize(setting.MigrationsPath(), migrations, snapshots, elapsed)
 
 		if writeErr := u.writer.Write(ctx, setting.OutputPath()); writeErr != nil {
 			return fmt.Errorf("write site: %w", writeErr)
@@ -285,14 +288,17 @@ func execAll(ctx context.Context, session MigrationSession, statements []string,
 }
 
 // summarize は、版ごとの結果を、版の順に並べる。migrations・snapshots・elapsed は同じ順に並んでいる。
-func summarize(migrations domain.Migrations, snapshots domain.Snapshots, elapsed []time.Duration) []VersionOutput {
+// ファイルは、マイグレーションのフォルダ dir からの相対パスにする。
+func summarize(
+	dir string, migrations domain.Migrations, snapshots domain.Snapshots, elapsed []time.Duration,
+) []VersionOutput {
 	all := migrations.All()
 	out := make([]VersionOutput, 0, snapshots.Len())
 
 	for i, s := range snapshots.All() {
 		v := VersionOutput{
 			Version:    s.Version().String(),
-			File:       all[i].File(),
+			File:       relativeFile(dir, all[i].File()),
 			Elapsed:    elapsed[i],
 			Tables:     len(s.Schema().Tables()),
 			Functions:  len(s.Schema().Functions()),
@@ -310,6 +316,16 @@ func summarize(migrations domain.Migrations, snapshots domain.Snapshots, elapsed
 	}
 
 	return out
+}
+
+// relativeFile は、file が dir の中にあれば dir からの相対パスを、無ければ file をそのまま返す。
+func relativeFile(dir, file string) string {
+	rel, err := filepath.Rel(dir, file)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return file
+	}
+
+	return rel
 }
 
 // withServer は、マイグレーションを流すサーバーの接続先を use に渡す。

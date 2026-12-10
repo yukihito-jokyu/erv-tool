@@ -709,6 +709,57 @@ func TestBuildUsecaseBuildDeclarativeFailsOnSecondVersion(t *testing.T) {
 	}
 }
 
+func TestBuildUsecaseBuildVersionFiles(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		format string
+		paths  []string
+		file   string
+		want   string
+	}{
+		{name: "マイグレーションのフォルダからの相対パスにする", format: "flyway", file: "/repo/db/V1__a.sql", want: "V1__a.sql"},
+		{name: "中のフォルダも付ける", format: "flyway", file: "/repo/db/sub/V1__a.sql", want: "sub/V1__a.sql"},
+		{
+			name: "宣言型の <コミット>:<ファイル> はそのまま", format: "declarative", paths: []string{"schema.sql"},
+			file: "abc1234:schema.sql", want: "abc1234:schema.sql",
+		},
+		{name: "フォルダの外のファイルはそのまま", format: "flyway", file: "/other/V1__a.sql", want: "/other/V1__a.sql"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+				BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: tt.format, MigrationsPaths: tt.paths,
+				Dialect: "postgres", OutputDir: "out",
+			})
+			if err != nil {
+				t.Fatalf("NewBuildSetting: %v", err)
+			}
+
+			reader, db := &fakeMigrationReader{migrations: newMigrationIn(t, tt.file)}, newFakeDB()
+			u := usecase.NewBuildUsecase(
+				&fakeReader{setting: setting},
+				usecase.MigrationReaders{Flyway: reader, Declarative: reader},
+				usecase.Databases{Docker: &fakeProvider{}, Server: &fakeProvider{}, Runner: db, Schemas: db},
+				&fakeWriter{},
+				db.now,
+			)
+
+			got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			if len(got.Versions) != 1 || got.Versions[0].File != tt.want {
+				t.Errorf("versions = %+v, want one with file %q", got.Versions, tt.want)
+			}
+		})
+	}
+}
+
 // cancelingWriter は、書き出しの途中で ctx が切れた（SIGINT を受けた）ときを模す。
 type cancelingWriter struct {
 	cancel context.CancelFunc
@@ -954,4 +1005,21 @@ func assertCount(t *testing.T, name string, got, want int) {
 
 func newFakeDB() *fakeDB {
 	return &fakeDB{clock: time.Date(2026, time.December, 10, 0, 0, 0, 0, time.UTC), executed: map[string][]string{}}
+}
+
+// newMigrationIn は、ファイル file の 1 つの版だけの Migrations を作る。
+func newMigrationIn(t *testing.T, file string) domain.Migrations {
+	t.Helper()
+
+	m, err := domain.NewMigration(domain.MigrationParams{File: file, Version: "1", Statements: []string{"a"}})
+	if err != nil {
+		t.Fatalf("NewMigration: %v", err)
+	}
+
+	migrations, err := domain.NewMigrations([]domain.Migration{m})
+	if err != nil {
+		t.Fatalf("NewMigrations: %v", err)
+	}
+
+	return migrations
 }
