@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -116,11 +117,45 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 				"functions %d, extensions %d\n",
 			v.Version, v.File, v.Elapsed.Round(time.Microsecond),
 			v.Tables, v.Columns, v.Constraints, v.Indexes, v.Triggers, v.Functions, v.Extensions)
+		c.printDataChanges(v)
 	}
 
 	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", out.OutputPath)
 
 	return ExitOK
+}
+
+// printDataChanges は、版の文が変えた行を、まとめ（insert・update・unknown）の行と、種類とテーブルの組ごとの行で出す。
+// 行を変えていない版は何も出さない。
+func (c *CLI) printDataChanges(v usecase.VersionOutput) {
+	if v.DataSummary == "" {
+		return
+	}
+
+	c.printfIgnoringWriteError(c.stdout, "erv build:   data summary: %s\n", v.DataSummary)
+
+	for _, d := range v.DataChanges {
+		if d.Kind == "unknown" {
+			c.printfIgnoringWriteError(
+				c.stdout,
+				"erv build:   data unknown: DO or CALL may change rows that erv cannot count\n",
+			)
+
+			continue
+		}
+
+		table := d.Table
+		if table == "" {
+			table = "(table unknown)"
+		}
+
+		rows := "rows unknown"
+		if d.Rows > 0 {
+			rows = strconv.FormatInt(d.Rows, 10) + " rows"
+		}
+
+		c.printfIgnoringWriteError(c.stdout, "erv build:   data %s: %s, %s\n", d.Kind, table, rows)
+	}
 }
 
 func (c *CLI) printError(err error) {

@@ -18,6 +18,10 @@ const buildStdout = "erv build: read 2 versions from db/migration\n" +
 	"triggers 1, functions 1, extensions 0\n" +
 	"erv build: applied 1.0.16 (V1_0_16__b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
 	"triggers 0, functions 0, extensions 0\n" +
+	"erv build:   data summary: update\n" +
+	"erv build:   data update: public.categories, 4 rows\n" +
+	"erv build:   data delete: (table unknown), rows unknown\n" +
+	"erv build:   data unknown: DO or CALL may change rows that erv cannot count\n" +
 	"erv build: wrote out/site\n"
 
 type fakeBuilder struct {
@@ -113,7 +117,14 @@ func TestCLIRun(t *testing.T) {
 							Version: "1.0.15", File: "V1_0_15__a.sql", Elapsed: 1234567 * time.Nanosecond,
 							Tables: 9, Columns: 52, Constraints: 12, Indexes: 3, Triggers: 1, Functions: 1,
 						},
-						{Version: "1.0.16", File: "V1_0_16__b.sql"},
+						{
+							Version: "1.0.16", File: "V1_0_16__b.sql", DataSummary: "update",
+							DataChanges: []usecase.DataChangeOutput{
+								{Kind: "update", Table: "public.categories", Rows: 4},
+								{Kind: "delete"},
+								{Kind: "unknown"},
+							},
+						},
 					},
 				},
 				err: tt.buildErr,
