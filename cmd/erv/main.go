@@ -80,12 +80,23 @@ func currentOwner() (domain.DatabaseOwner, error) {
 }
 
 func resolveVersion(ldflagsVersion string) string {
+	var buildInfoVersion string
+	if info, ok := debug.ReadBuildInfo(); ok {
+		buildInfoVersion = info.Main.Version
+	}
+
+	return chooseVersion(ldflagsVersion, buildInfoVersion)
+}
+
+// chooseVersion は、リリースのビルドが -ldflags で入れた版を先に使い、無ければ go install …@vX などで
+// Go がビルド情報に刻んだ版を使う。どちらも無ければ devel を返す。
+func chooseVersion(ldflagsVersion, buildInfoVersion string) string {
 	if ldflagsVersion != "" {
 		return ldflagsVersion
 	}
 
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
-		return info.Main.Version
+	if buildInfoVersion != "" && buildInfoVersion != "(devel)" {
+		return buildInfoVersion
 	}
 
 	return "devel"
