@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
@@ -21,7 +22,8 @@ var (
 // SampleRowsWriter は、仮の行を使い捨ての DB に入れる。
 //
 // 外部キーの相手が無い行（デザインの「注文 104 の取引先 14」）も入れるため、入れるテーブルの外部キーを外してから入れ、
-// 入れた後に同じ定義を NOT VALID で付け直す。付け直した外部キーは、入れた行は確かめず、この後の書き込みは確かめる。
+// 入れた後に同じ定義で付け直す。相手の無い行がある外部キーだけは NOT VALID で付け直し、入れた行は確かめず、
+// この後の書き込みは確かめる。
 // session_replication_role = replica で止める形は、superuser でないと使えず、渡された接続先（database.url）で断られる。
 // NOT NULL・CHECK・UNIQUE は DB にそのまま確かめさせる。テーブルは書いた順に入れ、全部を 1 つのトランザクションで入れる。
 type SampleRowsWriter struct{}
@@ -99,11 +101,38 @@ func (fk foreignKey) dropStatement() string {
 	return "ALTER TABLE " + fk.table + " DROP CONSTRAINT " + pgx.Identifier{fk.name}.Sanitize()
 }
 
-// restoreStatement は、同じ定義の外部キーを NOT VALID で付け直す SQL を返す。
-// もとから NOT VALID だったものは、定義の終わりに NOT VALID が付いているので、二重に付けない。
-func (fk foreignKey) restoreStatement() string {
-	return "ALTER TABLE " + fk.table + " ADD CONSTRAINT " + pgx.Identifier{fk.name}.Sanitize() + " " +
-		strings.TrimSuffix(fk.definition, " NOT VALID") + " NOT VALID"
+// addStatement は、definition の外部キーを付ける SQL を返す。
+func (fk foreignKey) addStatement(definition string) string {
+	return "ALTER TABLE " + fk.table + " ADD CONSTRAINT " + pgx.Identifier{fk.name}.Sanitize() + " " + definition
+}
+
+// foreignKeyViolation は、外部キーの相手が無い行があることを表す SQLSTATE。
+const foreignKeyViolation = "23503"
+
+// restore は、外した外部キーを付け直す。まず元の定義のまま付け、DB に入っている行を確かめさせる。
+// 相手の無い行があって断られたときだけ、セーブポイントに戻して NOT VALID で付ける。
+// もとから NOT VALID・NOT ENFORCED のものは、元の定義のままで断られないので、そのまま残る。
+func (fk foreignKey) restore(ctx context.Context, tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
+		if _, execErr := sp.Exec(ctx, fk.addStatement(fk.definition)); execErr != nil {
+			return fmt.Errorf("add: %w", execErr)
+		}
+
+		return nil
+	})
+	if err == nil {
+		return nil
+	}
+
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != foreignKeyViolation {
+		return fmt.Errorf("restore foreign key %s on %s: %w", fk.name, fk.table, err)
+	}
+
+	if _, execErr := tx.Exec(ctx, fk.addStatement(fk.definition+" NOT VALID")); execErr != nil {
+		return fmt.Errorf("restore foreign key %s on %s as NOT VALID: %w", fk.name, fk.table, execErr)
+	}
+
+	return nil
 }
 
 func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) error {
@@ -132,8 +161,8 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 	}
 
 	for _, fk := range fks {
-		if _, execErr := tx.Exec(ctx, fk.restoreStatement()); execErr != nil {
-			return fmt.Errorf("restore foreign key %s on %s: %w", fk.name, fk.table, execErr)
+		if restoreErr := fk.restore(ctx, tx); restoreErr != nil {
+			return restoreErr
 		}
 	}
 

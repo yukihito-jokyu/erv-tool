@@ -205,6 +205,31 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 			want:  []string{"(11,a)", "(1,b)", "(21,c)", "(1,d)"},
 		},
 		{
+			name: "相手の無い行がある外部キーだけを NOT VALID にし、ほかは元の定義で付け直す",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE ch (id int PRIMARY KEY, p int, q int," +
+				" CONSTRAINT fk_p FOREIGN KEY (p) REFERENCES par (id)," +
+				" CONSTRAINT fk_q FOREIGN KEY (q) REFERENCES par (id) DEFERRABLE INITIALLY DEFERRED);" +
+				"CREATE TABLE nv (id int PRIMARY KEY, p int);" +
+				"ALTER TABLE nv ADD CONSTRAINT fk_nv FOREIGN KEY (p) REFERENCES par (id) NOT VALID;" +
+				"CREATE TABLE ne (id int PRIMARY KEY, p int," +
+				" CONSTRAINT fk_ne FOREIGN KEY (p) REFERENCES par (id) NOT ENFORCED)",
+			tables: []domain.SampleTableParams{
+				{Name: "ch", Rows: [][]domain.SampleCellParams{cells("id", "1", "p", "1", "q", "9")}},
+				{Name: "nv", Rows: [][]domain.SampleCellParams{cells("id", "1", "p", "1")}},
+				{Name: "ne", Rows: [][]domain.SampleCellParams{cells("id", "1", "p", "9")}},
+				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+			},
+			check: "SELECT conname, convalidated, pg_get_constraintdef(oid) FROM pg_constraint" +
+				" WHERE contype = 'f' ORDER BY conname",
+			want: []string{
+				`(fk_ne,f,"FOREIGN KEY (p) REFERENCES par(id) NOT ENFORCED")`,
+				`(fk_nv,f,"FOREIGN KEY (p) REFERENCES par(id) NOT VALID")`,
+				`(fk_p,t,"FOREIGN KEY (p) REFERENCES par(id)")`,
+				`(fk_q,f,"FOREIGN KEY (q) REFERENCES par(id) DEFERRABLE INITIALLY DEFERRED NOT VALID")`,
+			},
+		},
+		{
 			name:   "パーティションの子の子に直接書いても、親から受け継いだ外部キーを外して入れる",
 			setup:  partitionSetup,
 			tables: []domain.SampleTableParams{pt1a},
