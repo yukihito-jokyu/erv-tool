@@ -15,7 +15,6 @@ import (
 var ErrSampleTableNotFound = errors.New("postgres: table not found")
 
 // SampleRowsWriter は、仮の行を使い捨ての DB に入れる。
-// usecase の port は、使う側（#36 の段階ごとの行を集める usecase）を作るときに足す。
 //
 // 外部キーの相手が無い行（デザインの「注文 104 の取引先 14」）も入れるため、入れるテーブルの外部キーを外してから入れ、
 // 入れた後に同じ定義を NOT VALID で付け直す。付け直した外部キーは、入れた行は確かめず、この後の書き込みは確かめる。

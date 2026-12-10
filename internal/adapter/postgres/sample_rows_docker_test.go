@@ -17,7 +17,7 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
-// designSQL は、デザイン「SQL の動き」の SQL（#33 の決め。#34 で examples/postgres/erv.yaml の sqlFlows に書くもの）。
+// designSQL は、デザイン「SQL の動き」の SQL。
 const designSQL = `SELECT c.name, SUM(o.amount) AS total
 FROM orders o
 JOIN customers c ON c.id = o.customer_id
@@ -26,7 +26,7 @@ WHERE c.tenant_id = $1
 GROUP BY c.name
 ORDER BY total DESC LIMIT 10`
 
-// designJoinSQL は、デザインの段階 2（customers を結合する）の行。#33 の段階の SQL と同じ形。
+// designJoinSQL は、デザインの段階 2（customers を結合する）の行。
 const designJoinSQL = `SELECT o.id, c.id, c.tenant_id
 FROM orders o
 JOIN customers c ON c.id = o.customer_id
@@ -235,7 +235,6 @@ func designRows(t *testing.T) domain.SampleRows {
 }
 
 // migratedDatabase は、server に作業用の DB を作り、examples/postgres のマイグレーションを版の順に全部流す。
-// #10（版ごとに流す）がまだ無いので、ファイルを 1 本ずつそのまま流す。
 func migratedDatabase(t *testing.T, server domain.DatabaseURL) domain.DatabaseURL {
 	t.Helper()
 
