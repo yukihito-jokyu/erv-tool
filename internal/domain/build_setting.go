@@ -272,13 +272,16 @@ func validateDatabaseVersion(version, url string) error {
 	}
 }
 
-// defaultVersion は、DB の種類ごとの既定の版を返す。MySQL は #13 で決める。
+// defaultVersion は、DB の種類ごとの既定の版を返す。
 func defaultVersion(dialect Dialect) string {
-	if dialect == DialectPostgres {
+	switch dialect {
+	case DialectPostgres:
 		return DefaultPostgresVersion
+	case DialectMySQL:
+		return DefaultMySQLVersion
+	default:
+		return ""
 	}
-
-	return ""
 }
 
 func validateDialect(dialect string) error {
