@@ -193,6 +193,8 @@ func TestNewBuildSettingSQLFlowsPlaceholders(t *testing.T) {
 		{name: "文字列の中", dialect: "postgres", sql: "SELECT '$1 it''s $2', $1", want: 1},
 		{name: "E の文字列の \\'", dialect: "postgres", sql: `SELECT E'\'$2', $1`, want: 1},
 		{name: "E で終わる名前の後の文字列では \\ は普通の文字", dialect: "postgres", sql: `SELECT name'\', $1`, want: 1},
+		{name: "$ を含み e で終わる名前の後の文字列", dialect: "postgres", sql: `SELECT a$e'\', $1`, want: 1},
+		{name: "$ を含み e で終わる名前の後の文字列の続き", dialect: "postgres", sql: "SELECT a$e'a'\n'\\', $1", want: 1},
 		{name: "改行をはさんだ E の文字列の続きの \\'", dialect: "postgres", sql: "SELECT E'a'\n'\\' $2 ', $1", want: 1},
 		{name: "コメントと改行をはさんだ E の文字列の続き", dialect: "postgres", sql: "SELECT E'a' -- c\n '\\' $2 ', $1", want: 1},
 		{name: "\\r をはさんだ E の文字列の続き", dialect: "postgres", sql: "SELECT E'a'\r'\\' $2 ', $1", want: 1},

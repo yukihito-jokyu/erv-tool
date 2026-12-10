@@ -226,7 +226,10 @@ func countPostgresPlaceholders(sql string) int {
 
 		switch {
 		case c == '\'':
-			i = skipPostgresString(sql, i)
+			i = skipPostgresString(sql, i, false)
+		case (c == 'e' || c == 'E') && i+1 < len(sql) && sql[i+1] == '\'':
+			// 名前の途中の e は、下の名前の読み進めで飛ばすので、ここに来るのは E'…' の始まりだけ。
+			i = skipPostgresString(sql, i+1, true)
 		case c == '"':
 			i = skipQuoted(sql, i, '"', false)
 		case strings.HasPrefix(sql[i:], "--"):
@@ -303,11 +306,8 @@ func skipQuoted(sql string, start int, quote byte, backslash bool) int {
 }
 
 // skipPostgresString は、sql[start] の ' で始まる PostgreSQL の文字列の後ろの位置を返す。
-// 改行をはさんで続く断片は、最初の断片と同じ文字列として読む（E'…' なら \ も同じく扱う）。
-func skipPostgresString(sql string, start int) int {
-	backslash := start > 0 && (sql[start-1] == 'e' || sql[start-1] == 'E') &&
-		(start < 2 || !isIdentByte(sql[start-2]))
-
+// backslash は E'…' の文字列か。改行をはさんで続く断片は、最初の断片と同じ文字列として読む（E'…' なら \ も同じく扱う）。
+func skipPostgresString(sql string, start int, backslash bool) int {
 	i := skipQuoted(sql, start, '\'', backslash)
 	for next, ok := postgresStringContinues(sql, i); ok; next, ok = postgresStringContinues(sql, i) {
 		i = skipQuoted(sql, next, '\'', backslash)
