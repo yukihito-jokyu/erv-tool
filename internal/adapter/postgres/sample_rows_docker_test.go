@@ -166,6 +166,14 @@ func testDesign(t *testing.T, db domain.DatabaseURL) {
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != "fk_orders_customer_id" {
 		t.Errorf("insert after restore: err = %v, want the foreign key fk_orders_customer_id to refuse it", err)
 	}
+
+	// 付け直して NOT VALID になった外部キーのある DB に、もう一度入れられる（定義に NOT VALID を二重に付けない）。
+	again := sampleRows(t, domain.SampleTableParams{Name: "orders", Rows: [][]domain.SampleCellParams{
+		cells("id", "106", "customer_id", "15", "status", "placed", "amount", "1", "ordered_at", "2026-11-06"),
+	}})
+	if err := NewSampleRowsWriter().Write(t.Context(), db, again); err != nil {
+		t.Errorf("write again: %v", err)
+	}
 }
 
 func testRefuses(t *testing.T, server domain.DatabaseURL, tt refuseCase) {
