@@ -237,8 +237,8 @@ func TestBuildUsecaseBuild(t *testing.T) {
 
 	migrations := newMigrations(t, "1", "2")
 	twoVersions := []usecase.VersionOutput{
-		{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1},
-		{Version: "2", File: "V2__x.sql", Elapsed: step, Tables: 2, Columns: 2},
+		{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1, Changes: tablesAdded("t0")},
+		{Version: "2", File: "V2__x.sql", Elapsed: step, Tables: 2, Columns: 2, Changes: tablesAdded("t1")},
 	}
 	withFlow := func(version string) *domain.BuildSetting {
 		t.Helper()
@@ -514,8 +514,11 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 			name:   "前の版に重ねる形式は、1 つの作業用の DB に版の順に流し、1 つ流すごとに読む",
 			format: "flyway",
 			want: []usecase.VersionOutput{
-				{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1},
-				{Version: "2", File: "V2__x.sql", Elapsed: 2 * step, Tables: 3, Columns: 3},
+				{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1, Changes: tablesAdded("t0")},
+				{
+					Version: "2", File: "V2__x.sql", Elapsed: 2 * step, Tables: 3, Columns: 3,
+					Changes: tablesAdded("t1", "t2"),
+				},
 			},
 			wantServer:   1,
 			wantExecuted: map[string][]string{"postgres://db.example.com/work1": {"a", "b", "c"}},
@@ -526,8 +529,8 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 			name:   "宣言型は、版ごとに新しい作業用の DB に流す",
 			format: "declarative",
 			want: []usecase.VersionOutput{
-				{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1},
-				{Version: "2", File: "V2__x.sql", Elapsed: 2 * step, Tables: 2, Columns: 2},
+				{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1, Changes: tablesAdded("t0")},
+				{Version: "2", File: "V2__x.sql", Elapsed: 2 * step, Tables: 2, Columns: 2, Changes: tablesAdded("t1")},
 			},
 			wantServer: 2,
 			wantExecuted: map[string][]string{
@@ -1195,6 +1198,16 @@ func newMigrations(t *testing.T, versions ...string) domain.Migrations {
 	}
 
 	return migrations
+}
+
+// tablesAdded は、fakeDB が作るテーブル（public.<名前>）を足した変更を返す。
+func tablesAdded(names ...string) []usecase.ChangeOutput {
+	changes := make([]usecase.ChangeOutput, 0, len(names))
+	for _, name := range names {
+		changes = append(changes, usecase.ChangeOutput{Kind: "table_added", Table: "public." + name})
+	}
+
+	return changes
 }
 
 func assertOutput(t *testing.T, got, want usecase.BuildOutput) {
