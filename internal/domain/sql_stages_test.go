@@ -24,7 +24,7 @@ func TestCollectSQLStagesDesign(t *testing.T) {
 	plan := domain.PlanSQLStages(domain.DialectPostgres, designSQL, params(1))
 	results := designResults(t)
 
-	stages, err := domain.CollectSQLStages(plan, results[5][0], results)
+	stages, err := domain.CollectSQLStages(plan, results[5][1], results)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,10 +88,31 @@ func TestCollectSQLStagesLimitAndOuterJoin(t *testing.T) {
 				return [][]domain.SQLQueryResult{
 					{result(t, []string{"id", "erv:end"}, "2|NULL", "1|NULL")},
 					{result(t, []string{"id"}, "2", "1")},
-					{result(t, []string{"id"}, "1")},
+					{result(t, []string{"id"}, "1", "2"), result(t, []string{"id"}, "1")},
 				}
 			},
 			want: []string{"read [2 1]", "select [2 1]", "order [1] × [1/0/0 2 outside-limit ORDER BY o.id LIMIT 1]"},
+		},
+		{
+			name: "INNER JOIN で相手の無い、全部の列が NULL の読む段階の行も外す",
+			sql:  "SELECT n.id FROM n JOIN b ON b.id = n.id",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				nCols := []string{"id", "k", "erv:end"}
+				bCols := []string{"id", "erv:end"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, nCols, "1|1|NULL", "NULL|NULL|NULL"), result(t, bCols, "1|NULL", "4|NULL")},
+					{result(t, slices.Concat(nCols, bCols), "1|1|NULL|1|NULL")},
+					{result(t, []string{"id"}, "1")},
+				}
+			},
+			want: []string{
+				"read [1 NULL] [1 4]",
+				"join [1] × [0/0/1 NULL no-partner JOIN b ON b.id = n.id, 0/1/1 4 no-partner JOIN b ON b.id = n.id]",
+				"select [1]",
+			},
 		},
 		{
 			name: "LEFT JOIN は左の行を外さず、相手の無い右の行だけを外す。外部結合で NULL の項目は使わない",
@@ -120,7 +141,7 @@ func TestCollectSQLStagesLimitAndOuterJoin(t *testing.T) {
 
 			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
 			results := tt.results(t)
-			last := results[len(results)-1][0]
+			last := results[len(results)-1][len(results[len(results)-1])-1]
 
 			stages, err := domain.CollectSQLStages(plan, last, results)
 			if err != nil {
@@ -197,6 +218,20 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 			},
 			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[0 0] [-1 -1]]", "[[] []]"},
 		},
+		{
+			name: "全部の列が NULL の項目を持つ同じ値の行は、その項目の行が見分けられないので、残りの項目で同じ行を指してよい",
+			sql:  "SELECT t.id FROM t CROSS JOIN u",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, cols, "NULL|NULL", "NULL|NULL"), result(t, cols, "5|NULL")},
+					{result(t, slices.Concat(cols, cols), "NULL|NULL|5|NULL", "NULL|NULL|5|NULL")},
+					{result(t, []string{"id"}, "NULL", "NULL")},
+				}
+			},
+			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[-1 0] [-1 0]]", "[[] []]"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -272,6 +307,36 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "LIMIT の前の並べ替えた行が、前の段階の行と違う（DISTINCT ON と LIMIT）",
+			sql:  "SELECT DISTINCT ON (d.k) d.k, d.id FROM dso d ORDER BY d.k, d.id DESC LIMIT 1",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"k", "id"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, []string{"k", "id", "erv:end"}, "1|1|NULL", "2|3|NULL", "2|4|NULL")},
+					{result(t, cols, "1|1", "2|3")},
+					{result(t, cols, "1|1", "2|4"), result(t, cols, "1|1")},
+				}
+			},
+		},
+		{
+			name: "結合の結果の同じ値の行が、読む段階の行の組の数より多い",
+			sql:  "SELECT t.id FROM t JOIN u ON u.id = t.id",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"id", "erv:end"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, cols, "1|NULL"), result(t, cols, "1|NULL")},
+					{result(t, slices.Concat(cols, cols), "1|NULL|1|NULL", "1|NULL|1|NULL")},
+					{result(t, []string{"id"}, "1", "1")},
+				}
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -283,7 +348,8 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 			}
 
 			plan := domain.PlanSQLStages(domain.DialectPostgres, sql, ps)
-			original := results[len(results)-1][0]
+			last := results[len(results)-1]
+			original := last[len(last)-1]
 
 			if tt.original != nil {
 				original = tt.original(results)
@@ -363,7 +429,7 @@ func designResults(t *testing.T) [][]domain.SQLQueryResult {
 		{result(t, joinedCols, joined(0, 1, 2, 5)...)},
 		{result(t, joinedCols, joined(0, 1, 2)...)},
 		{result(t, totalCols, totals[1], totals[0])},
-		{result(t, totalCols, totals...)},
+		{result(t, totalCols, totals...), result(t, totalCols, totals...)},
 	}
 }
 

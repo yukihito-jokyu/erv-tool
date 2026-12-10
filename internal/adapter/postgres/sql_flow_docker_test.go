@@ -89,11 +89,13 @@ func TestSQLFlowParamType(t *testing.T) {
 }
 
 // shapeFlowSetup は、TestSQLFlowShapes の表と行。a は (id, k)、b は id だけ。
-// dup は全く同じ値の行を 2 つ、allnull は全部の列が NULL の行を持つ。log_call は呼ぶたびに audit に行を足す。
+// dup は全く同じ値の行を 2 つ、allnull は全部の列が NULL の行を持つ。dso は k が 2 の行を 2 つ持ち、
+// ORDER BY の無い DISTINCT ON (k) が先に入れた (2, 3) を選ぶ。log_call は呼ぶたびに audit に行を足す。
 const shapeFlowSetup = "CREATE TABLE a (id int, k int); CREATE TABLE b (id int);" +
 	"INSERT INTO a VALUES (1, 1), (2, 1), (3, 2); INSERT INTO b VALUES (1), (4);" +
 	"CREATE TABLE dup (id int, k int); INSERT INTO dup VALUES (1, 1), (1, 1), (2, 2);" +
 	"CREATE TABLE allnull (id int, k int); INSERT INTO allnull VALUES (1, 1), (NULL, NULL);" +
+	"CREATE TABLE dso (k int, id int); INSERT INTO dso VALUES (1, 1), (2, 3), (2, 4);" +
 	"CREATE TABLE audit (id int);" +
 	"CREATE FUNCTION log_call(x int) RETURNS int LANGUAGE sql AS $$ INSERT INTO audit VALUES (x); SELECT x $$"
 
@@ -163,6 +165,18 @@ func TestSQLFlowShapes(t *testing.T) {
 			whole:  true,
 		},
 		{
+			name:   "DISTINCT ON で、LIMIT の前の行が前の段階の行と違うなら 1 段階に落とす",
+			sql:    "SELECT DISTINCT ON (d.k) d.k, d.id FROM dso d ORDER BY d.k, d.id DESC LIMIT 1",
+			stages: "whole:1",
+			whole:  true,
+		},
+		{
+			name:    "DISTINCT ON でも、LIMIT の前の行が前の段階の行と同じなら分ける",
+			sql:     "SELECT DISTINCT ON (d.k) d.k, d.id FROM dso d ORDER BY d.k, d.id LIMIT 1",
+			stages:  "read:3/select:2/order:1",
+			dropped: "2 outside-limit",
+		},
+		{
 			name:    "元の SQL が呼んだ関数の変更は、段階の SQL に見えない",
 			sql:     "SELECT a.id, log_call(a.id) FROM a LEFT JOIN audit au ON au.id = a.id",
 			stages:  "read:3,0/join:3/select:3",
@@ -187,6 +201,13 @@ func TestSQLFlowShapes(t *testing.T) {
 			stages:     "read:2,2/join:2/select:2",
 			dropped:    "4 no-partner",
 			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[-1 -1] [0 0]/select:",
+		},
+		{
+			name:       "全部の列が NULL の行も、INNER JOIN で相手が無ければ外れた理由に載せる",
+			sql:        "SELECT n.id FROM allnull n JOIN b ON b.id = n.id",
+			stages:     "read:2,2/join:1/select:1",
+			dropped:    "4 no-partner, NULL no-partner",
+			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[0 0]/select:",
 		},
 	}
 	for _, tt := range tests {
@@ -270,7 +291,13 @@ func describeShape(out usecase.SQLFlowOutput) ([]string, []string, []string) {
 
 		for _, d := range s.Dropped {
 			row := out.Stages[d.Stage].Sets[d.Set].Rows[d.Row]
-			dropped = append(dropped, *row.Values[0]+" "+d.Reason)
+
+			first := "NULL"
+			if row.Values[0] != nil {
+				first = *row.Values[0]
+			}
+
+			dropped = append(dropped, first+" "+d.Reason)
 		}
 	}
 
