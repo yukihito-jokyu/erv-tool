@@ -43,6 +43,9 @@ var (
 	ErrUnsupportedDialect = errors.New("postgres: unsupported dialect")
 	// ErrLockTaken は、作業用の DB の名前から決まるロックが、何度選び直しても他に取られていたことを表す。
 	ErrLockTaken = errors.New("postgres: advisory lock for a new work database is taken")
+	// ErrLockNotKept は、取った advisory lock が、自分の接続のサーバー側のセッションに付いていないことを表す。
+	// transaction モードの接続のプール（PgBouncer の pool_mode=transaction など）越しにつないだときに起きる。
+	ErrLockNotKept = errors.New("postgres: the advisory lock is not kept by this connection's server session")
 )
 
 var _ usecase.DatabaseProvider = (*WorkDatabaseProvider)(nil)
@@ -53,7 +56,8 @@ var _ usecase.DatabaseProvider = (*WorkDatabaseProvider)(nil)
 // advisory lock を取り、後片付けまで接続ごと持ち続ける。持ち主が SIGKILL で死ぬと、OS が接続を閉じ、サーバーが
 // ロックを外す。機械ごと消えて接続の終わりが届かないときは、サーバーが接続の切れに気づくまでロックが残る（消さないほうに外れる）。
 // ロックはサーバーの上にあり、pg_locks にはどの DB につないだ接続のロックも見えるので、どの機械のどの名前空間の erv
-// から見ても、生きている持ち主の DB を見分けられる。
+// から見ても、生きている持ち主の DB を見分けられる。ロックが接続のサーバー側のセッションに付かない接続
+// （transaction モードのプール越し）は、作る前に見分けて断る。
 //
 // 消してよい DB：名前が workName の形で、COMMENT が workMark で、その鍵のロックを誰も持たず、誰もつないでいないもの
 // だけ。作る前にこれを消す。消すときは FORCE を付けない。渡された接続先の DB そのものには何も作らず、消さない。
@@ -80,7 +84,7 @@ func (p *WorkDatabaseProvider) Provide(ctx context.Context, req usecase.Database
 		return usecase.Database{}, err
 	}
 
-	name, err := p.create(ctx, lease)
+	name, err := p.create(ctx, lease, req.URL)
 	if err != nil {
 		_ = lease.Close(context.WithoutCancel(ctx))
 
@@ -117,12 +121,17 @@ func (p *WorkDatabaseProvider) Provide(ctx context.Context, req usecase.Database
 // CREATE DATABASE と COMMENT は、ctx が切れても最後まで走らせ、終えてから ctx を見る。切れていれば作った DB を消す。
 // 途中で止めると、サーバーでは作り終えたのに erv は知らない DB や、印の無い DB が残りうる。
 // 合図を受けてから signalGrace たっても終わらなければ止める。
-func (p *WorkDatabaseProvider) create(ctx context.Context, lease *pgx.Conn) (string, error) {
+func (p *WorkDatabaseProvider) create(ctx context.Context, lease *pgx.Conn, url domain.DatabaseURL) (string, error) {
 	if err := dropOrphans(ctx, lease); err != nil {
 		return "", err
 	}
 
 	name, err := lockNewName(ctx, lease)
+	if err != nil {
+		return "", err
+	}
+
+	err = checkLockKept(ctx, lease, url, name)
 	if err != nil {
 		return "", err
 	}
@@ -174,6 +183,50 @@ func lockNewName(ctx context.Context, lease *pgx.Conn) (string, error) {
 	}
 
 	return "", ErrLockTaken
+}
+
+// checkLockKept は、lockNewName で取ったロックが、lease の接続のサーバー側のセッションに付いていることを確かめる。
+//
+// transaction モードのプール越しでは、ロックは文を流したサーバーの接続に付き、文が終わるとその接続はプールに戻る。
+// プールがその接続を閉じるとロックが外れ、生きている erv の DB が残りに見える。逆に erv が死んでも、ロックが残る。
+// そこで、別の接続（probe）でトランザクションを開いてサーバーの接続を 1 つ押さえたまま、同じ鍵を取れるかを試す。
+// probe が取れたら、probe がロックを持つサーバーの接続に入った（共有されている）。lease が取れなければ、lease の
+// 文はロックを持たないサーバーの接続で動いた。どちらもプール越しと見なして断る。直につないだときと session モードの
+// プールでは、probe は取れず、lease は取れる（同じセッションは同じ鍵を重ねて取れる）。
+// どちらもトランザクションの終わりに外れる pg_try_advisory_xact_lock で試すので、pg_locks を読む権限は要らない。
+func checkLockKept(ctx context.Context, lease *pgx.Conn, url domain.DatabaseURL, name string) error {
+	probe, err := connect(ctx, url)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = probe.Close(context.WithoutCancel(ctx)) }()
+
+	// probe のトランザクションは、probe を閉じると終わる。
+	tx, err := probe.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("check lock: %w", err)
+	}
+
+	const try = "SELECT pg_try_advisory_xact_lock($1, $2)"
+
+	var probeGot, leaseGot bool
+
+	if err := tx.QueryRow(ctx, try, lockClass, lockKey(name)).Scan(&probeGot); err != nil {
+		return fmt.Errorf("check lock: %w", err)
+	}
+
+	if err := lease.QueryRow(ctx, try, lockClass, lockKey(name)).Scan(&leaseGot); err != nil {
+		return fmt.Errorf("check lock: %w", err)
+	}
+
+	if probeGot || !leaseGot {
+		return fmt.Errorf("%w (database.url seems to go through a pool in transaction mode, "+
+			"such as PgBouncer with pool_mode=transaction; use session mode or connect to the server directly)",
+			ErrLockNotKept)
+	}
+
+	return nil
 }
 
 // dropOrphans は、持ち主のいない作業用の DB を消す。名前が workName の形で、COMMENT が workMark で、誰もつないで
