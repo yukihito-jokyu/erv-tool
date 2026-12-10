@@ -41,7 +41,7 @@ jobs:
           persist-credentials: false
       - name: Install Nix
         uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-      # テストの中の pull は時間を測るテストに混ざるので、先に pull する。tag は domain の既定の版から読む
+      # テストの中の pull は時間を測るテストに混ざるので、先に pull する。版を 2 か所に書かないよう、tag は domain の既定の版から読む
       - name: Download PostgreSQL image
         run: |
           tag="$(sed -n 's/^const DefaultPostgresVersion = "\(.*\)"$/\1/p' internal/domain/database.go)"
