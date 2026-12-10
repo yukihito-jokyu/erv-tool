@@ -88,8 +88,6 @@ func resolveVersion(ldflagsVersion string) string {
 	return chooseVersion(ldflagsVersion, buildInfoVersion)
 }
 
-// chooseVersion は、リリースのビルドが -ldflags で入れた版を先に使い、無ければ go install …@vX などで
-// Go がビルド情報に刻んだ版を使う。どちらも無ければ devel を返す。
 func chooseVersion(ldflagsVersion, buildInfoVersion string) string {
 	if ldflagsVersion != "" {
 		return ldflagsVersion
