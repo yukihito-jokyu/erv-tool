@@ -81,12 +81,21 @@ func currentOwner() (domain.DatabaseOwner, error) {
 }
 
 func resolveVersion(ldflagsVersion string) string {
+	var buildInfoVersion string
+	if info, ok := debug.ReadBuildInfo(); ok {
+		buildInfoVersion = info.Main.Version
+	}
+
+	return chooseVersion(ldflagsVersion, buildInfoVersion)
+}
+
+func chooseVersion(ldflagsVersion, buildInfoVersion string) string {
 	if ldflagsVersion != "" {
 		return ldflagsVersion
 	}
 
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
-		return info.Main.Version
+	if buildInfoVersion != "" && buildInfoVersion != "(devel)" {
+		return buildInfoVersion
 	}
 
 	return "devel"
