@@ -70,8 +70,8 @@ type MigrationRunner interface {
 type MigrationSession struct {
 	// Exec は、sql を 1 つの問い合わせとして DB に送る。erv はトランザクションで囲まない。
 	// sql に複数の文があれば、DB が 1 つのトランザクションとして流す（PostgreSQL の simple query）。
-	// DB が誤りの場所を返したら、誤りに sql の中の行を「line <行>: 」の形で付ける。
-	Exec func(ctx context.Context, sql string) error
+	// line は、sql が始まるファイルの中の行。DB が誤りの場所を返したら、誤りにファイルの中の行を「line <行>: 」の形で付ける。
+	Exec func(ctx context.Context, sql string, line int) error
 	// Close は接続を閉じる。マイグレーションがトランザクションを開いたまま（BEGIN だけで COMMIT が無い）なら、
 	// 流したものを取り消して誤りを返す。閉じると黙って取り消され、スキーマが違って見えるため。
 	Close func(ctx context.Context) error

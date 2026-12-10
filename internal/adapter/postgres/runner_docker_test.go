@@ -20,8 +20,10 @@ func TestMigrationRunner(t *testing.T) {
 	server := startServer(t)
 
 	tests := []struct {
-		name        string
-		statements  []string
+		name       string
+		statements []string
+		// lines は、文が始まるファイルの中の行。無ければどの文も 1 行目から。
+		lines       []int
 		wantTables  []string
 		wantErr     error
 		wantErrText string
@@ -52,6 +54,13 @@ func TestMigrationRunner(t *testing.T) {
 		{
 			name:        "誤りに、文の中の行を付ける。同じ問い合わせの前の文も取り消される",
 			statements:  []string{"CREATE TABLE a (id int);\n\n-- 日本語のコメント\nSELECT * FROM nope;"},
+			wantErrText: `line 4: ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,
+		},
+		{
+			name:        "誤りの行は、文が始まるファイルの中の行から数える",
+			statements:  []string{"CREATE TABLE a (id int);\n\n", "-- b\nSELECT * FROM nope;"},
+			lines:       []int{1, 3},
+			wantTables:  []string{"public.a"},
 			wantErrText: `line 4: ERROR: relation "nope" does not exist (SQLSTATE 42P01)`,
 		},
 		{
@@ -89,7 +98,7 @@ func TestMigrationRunner(t *testing.T) {
 				}
 			})
 
-			checkRunError(t, runStatements(t, db.URL, tt.statements), tt.wantErr, tt.wantErrText, tt.noLine)
+			checkRunError(t, runStatements(t, db.URL, tt.statements, tt.lines), tt.wantErr, tt.wantErrText, tt.noLine)
 
 			s, readErr := NewCatalogReader().Read(t.Context(), db.URL)
 			if readErr != nil {
@@ -126,7 +135,8 @@ func checkRunError(t *testing.T, err, wantErr error, wantText string, noLine boo
 }
 
 // runStatements は、usecase と同じく 1 本の接続で statements を順に流し、最初の誤りか、閉じるときの誤りを返す。
-func runStatements(t *testing.T, url domain.DatabaseURL, statements []string) error {
+// lines は文が始まるファイルの中の行で、無ければどの文も 1 行目から。
+func runStatements(t *testing.T, url domain.DatabaseURL, statements []string, lines []int) error {
 	t.Helper()
 
 	session, err := NewMigrationRunner().Connect(t.Context(), url)
@@ -136,8 +146,13 @@ func runStatements(t *testing.T, url domain.DatabaseURL, statements []string) er
 
 	var execErr error
 
-	for _, sql := range statements {
-		if execErr = session.Exec(t.Context(), sql); execErr != nil {
+	for i, sql := range statements {
+		line := 1
+		if lines != nil {
+			line = lines[i]
+		}
+
+		if execErr = session.Exec(t.Context(), sql, line); execErr != nil {
 			break
 		}
 	}

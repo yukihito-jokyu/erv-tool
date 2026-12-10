@@ -222,7 +222,7 @@ func (u *BuildUsecase) applyAll(
 func (u *BuildUsecase) apply(
 	ctx context.Context, url domain.DatabaseURL, m domain.Migration,
 ) (domain.Snapshot, time.Duration, error) {
-	elapsed, err := u.run(ctx, url, m.Statements())
+	elapsed, err := u.run(ctx, url, m)
 	if err != nil {
 		return domain.Snapshot{}, 0, fmt.Errorf("apply migration: %w",
 			&domain.MigrationFileError{Files: []string{m.File()}, Err: fmt.Errorf("version %s: %w", m.Version(), err)})
@@ -241,15 +241,15 @@ func (u *BuildUsecase) apply(
 	return snapshot, elapsed, nil
 }
 
-// run は、1 本の接続で statements を順に流し、流すのにかかった時間を返す。接続を開く時間と閉じる時間は含めない。
-func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, statements []string) (time.Duration, error) {
+// run は、1 本の接続で m の文を順に流し、流すのにかかった時間を返す。接続を開く時間と閉じる時間は含めない。
+func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, m domain.Migration) (time.Duration, error) {
 	session, err := u.databases.Runner.Connect(ctx, url)
 	if err != nil {
 		return 0, err
 	}
 
 	start := u.now()
-	execErr := execAll(ctx, session, statements)
+	execErr := execAll(ctx, session, m.Statements(), m.StatementLines())
 	elapsed := u.now().Sub(start)
 	closeErr := session.Close(ctx)
 
@@ -265,10 +265,11 @@ func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, statemen
 	return elapsed, nil
 }
 
-// execAll は statements を順に流す。文が 2 つ以上あれば、誤りに何番目の文かを付ける。
-func execAll(ctx context.Context, session MigrationSession, statements []string) error {
+// execAll は statements を順に流す。lines は文ごとの、ファイルの中で文が始まる行。
+// 文が 2 つ以上あれば、誤りに何番目の文かを付ける。
+func execAll(ctx context.Context, session MigrationSession, statements []string, lines []int) error {
 	for i, sql := range statements {
-		err := session.Exec(ctx, sql)
+		err := session.Exec(ctx, sql, lines[i])
 		if err == nil {
 			continue
 		}

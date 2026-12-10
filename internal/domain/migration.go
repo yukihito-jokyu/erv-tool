@@ -2,6 +2,7 @@ package domain
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,7 +64,12 @@ type MigrationParams struct {
 	Name        string
 	Description string
 	Statements  []string
+	// StatementLines は、Statements の文ごとの、ファイルの中で文が始まる行。無ければ、どの文も 1 行目から始まるとする。
+	StatementLines []int
 }
+
+// maxStatementLine は、文が始まる行の上限。PostgreSQL が返す誤りの場所（int32）と同じ。
+const maxStatementLine = math.MaxInt32
 
 // Migration は1つの版のマイグレーション。
 type Migration struct {
@@ -72,6 +78,7 @@ type Migration struct {
 	name        string
 	description string
 	statements  []string
+	lines       []int
 }
 
 // NewMigration は値を検証して Migration を作る。
@@ -86,12 +93,23 @@ func NewMigration(p MigrationParams) (Migration, error) {
 		return Migration{}, &MigrationFileError{Files: []string{p.File}, Err: err}
 	}
 
+	lines := slices.Clone(p.StatementLines)
+	if lines == nil {
+		lines = slices.Repeat([]int{1}, len(p.Statements))
+	}
+
+	if len(lines) != len(p.Statements) ||
+		slices.ContainsFunc(lines, func(n int) bool { return n < 1 || n > maxStatementLine }) {
+		return Migration{}, &MigrationFileError{Files: []string{p.File}, Err: ErrMigrationStatementLine}
+	}
+
 	return Migration{
 		file:        p.File,
 		version:     v,
 		name:        p.Name,
 		description: p.Description,
 		statements:  slices.Clone(p.Statements),
+		lines:       lines,
 	}, nil
 }
 
@@ -127,6 +145,12 @@ func (m Migration) Description() string {
 // 全部で、前の版に足すのでなく、新しい DB に流すスキーマの全体になる。
 func (m Migration) Statements() []string {
 	return slices.Clone(m.statements)
+}
+
+// StatementLines は、Statements の文ごとの、ファイルの中で文が始まる行（1 から）を返す。
+// 誤りの場所が文の何行目かを、ファイルの何行目かに直すのに使う。
+func (m Migration) StatementLines() []int {
+	return slices.Clone(m.lines)
 }
 
 // Migrations は版の順に並んだマイグレーション。同じ版は2つ無い。

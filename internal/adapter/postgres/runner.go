@@ -50,7 +50,8 @@ type migrationSession struct {
 
 // exec は、sql を simple query の 1 つの問い合わせとして送る。sql に複数の文があれば、PostgreSQL が 1 つの暗黙の
 // トランザクションとして流す。そのため、トランザクションの中で流せない文は、sql にそれ 1 つのときだけ流せる。
-func (s *migrationSession) exec(ctx context.Context, sql string) error {
+// line は sql が始まるファイルの中の行で、誤りの行をファイルの中で数えるのに使う。
+func (s *migrationSession) exec(ctx context.Context, sql string, line int) error {
 	_, err := s.conn.Exec(ctx, sql)
 	if err == nil {
 		return nil
@@ -66,8 +67,8 @@ func (s *migrationSession) exec(ctx context.Context, sql string) error {
 			"so a statement that cannot run in a transaction block must be the only one in it", err)
 	}
 
-	if line := domain.SQLLineAt(sql, int(pgErr.Position)); line > 0 {
-		err = fmt.Errorf("line %d: %w", line, err)
+	if n := domain.SQLLineAt(sql, int(pgErr.Position)); n > 0 {
+		err = fmt.Errorf("line %d: %w", line+n-1, err)
 	}
 
 	return err

@@ -97,10 +97,10 @@ func (f *fakeDB) Connect(_ context.Context, url domain.DatabaseURL) (usecase.Mig
 	}
 
 	return usecase.MigrationSession{
-		Exec: func(_ context.Context, sql string) error {
+		Exec: func(_ context.Context, sql string, line int) error {
 			f.clock = f.clock.Add(step)
 			if sql == f.failOn {
-				return errExec
+				return fmt.Errorf("from line %d: %w", line, errExec)
 			}
 
 			f.executed[url.String()] = append(f.executed[url.String()], sql)
@@ -494,7 +494,7 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 			format:       "flyway",
 			failOn:       "c",
 			wantErr:      errExec,
-			wantErrText:  "apply migration: V2__x.sql: version 2: statement 2 of 2: exec failed",
+			wantErrText:  "apply migration: V2__x.sql: version 2: statement 2 of 2: from line 4: exec failed",
 			wantServer:   1,
 			wantExecuted: map[string][]string{"postgres://db.example.com/work1": {"a", "b"}},
 			wantReads:    []string{"postgres://db.example.com/work1"},
@@ -505,7 +505,7 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 			format:       "flyway",
 			failOn:       "a",
 			wantErr:      errExec,
-			wantErrText:  "apply migration: V1__x.sql: version 1: exec failed",
+			wantErrText:  "apply migration: V1__x.sql: version 1: from line 1: exec failed",
 			wantServer:   1,
 			wantExecuted: map[string][]string{},
 			wantCloses:   1,
@@ -515,7 +515,7 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 			format:       "declarative",
 			failOn:       "a",
 			wantErr:      errExec,
-			wantErrText:  "apply migration: V1__x.sql: version 1: exec failed",
+			wantErrText:  "apply migration: V1__x.sql: version 1: from line 1: exec failed",
 			wantServer:   1,
 			wantExecuted: map[string][]string{},
 			wantCloses:   1,
@@ -557,7 +557,11 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 				t.Fatalf("NewBuildSetting: %v", err)
 			}
 
-			migrations := newMigrationsOf(t, map[string][]string{"1": {"a"}, "2": {"b", "c"}})
+			migrations := newMigrationsOf(
+				t,
+				map[string][]string{"1": {"a"}, "2": {"b", "c"}},
+				map[string][]int{"2": {1, 4}},
+			)
 			server, writer, db := &fakeProvider{}, &fakeWriter{}, newFakeDB()
 			db.failOn, db.connectErr, db.closeErr = tt.failOn, tt.connectErr, tt.closeErr
 			reader := &fakeMigrationReader{migrations: migrations}
@@ -734,13 +738,15 @@ func assertBuildError(t *testing.T, err, wantErr error, wantText string) {
 	}
 }
 
-// newMigrationsOf は、版ごとの文から Migrations を作る。ファイルは「V<版>__x.sql」。
-func newMigrationsOf(t *testing.T, statements map[string][]string) domain.Migrations {
+// newMigrationsOf は、版ごとの文と、文が始まる行（無ければ 1 行目）から Migrations を作る。ファイルは「V<版>__x.sql」。
+func newMigrationsOf(t *testing.T, statements map[string][]string, lines map[string][]int) domain.Migrations {
 	t.Helper()
 
 	ms := make([]domain.Migration, 0, len(statements))
 	for v, sqls := range statements {
-		m, err := domain.NewMigration(domain.MigrationParams{File: "V" + v + "__x.sql", Version: v, Statements: sqls})
+		m, err := domain.NewMigration(domain.MigrationParams{
+			File: "V" + v + "__x.sql", Version: v, Statements: sqls, StatementLines: lines[v],
+		})
 		if err != nil {
 			t.Fatalf("NewMigration: %v", err)
 		}
