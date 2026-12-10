@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,9 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
+
+// workName は、erv が作る作業用の DB の名前の形。
+var workName = regexp.MustCompile(`^` + NamePrefix + `[a-z2-7]{26}$`)
 
 // TestWorkDatabaseProviderOnServer は、名前を付けて立てた PostgreSQL を「渡された接続先」として使う。
 // erv のラベルは付けず、テストの終わりに名前で消す。
@@ -30,26 +34,14 @@ func TestWorkDatabaseProviderOnServer(t *testing.T) {
 		t.Parallel()
 		testCreatesAndDrops(t, server)
 	})
-	t.Run("別の DB につないだ erv の生きている作業用の DB を消さない", func(t *testing.T) {
+	t.Run("ほかの DB を消さない", func(t *testing.T) {
 		t.Parallel()
-		testKeepsLiveAcrossDatabases(t, server)
+		testKeepsOthers(t, server)
 	})
 	t.Run("パスワードが違う誤りにパスワードを出さない", func(t *testing.T) {
 		t.Parallel()
 		testHidesPassword(t, server)
 	})
-}
-
-// TestWorkDatabaseProviderDropsOrphans は、残りを消す決まりを確かめる。ほかのテストの erv が仕込んだ残りを
-// 消さないよう、別のサーバーを使い、2 つを並べずに続けて流す。
-func TestWorkDatabaseProviderDropsOrphans(t *testing.T) {
-	t.Parallel()
-
-	server := startServer(t)
-
-	testDropsOrphans(t, server)
-	testSkipsUndroppable(t, server)
-	testSkipsCleanupWithoutStats(t, server)
 }
 
 // TestWorkDatabaseProviderBoundsCreateOnlyAfterSignal は、CREATE DATABASE を待つ時間に上限を付けるのが、合図（ctx の取り消し）を
@@ -241,43 +233,6 @@ func blockCreate(t *testing.T, server domain.DatabaseURL, d time.Duration) <-cha
 	return released
 }
 
-// testSkipsCleanupWithoutStats は、pg_locks や pg_stat_activity を読めない利用者では、残りの片付けだけを飛ばして
-// 自分の作業用の DB を作れることを確かめる。読めないと、残りの持ち主が生きているか分からないので、何も消さない。
-func testSkipsCleanupWithoutStats(t *testing.T, server domain.DatabaseURL) {
-	t.Helper()
-
-	for _, view := range []string{"pg_locks", "pg_stat_activity"} {
-		role := "erv_it_" + randomName()
-		rolePassword := randomName()
-		admin := connectT(t, server)
-		execSQL(t, admin, "CREATE ROLE "+role+" LOGIN CREATEDB PASSWORD '"+rolePassword+"'")
-		t.Cleanup(func() { dropRole(t, server, role) })
-
-		// 持ち主のいない残り。読めれば消すもの。
-		orphan := NamePrefix + randomName()
-		execSQL(t, admin, "CREATE DATABASE "+orphan+" OWNER "+role)
-		execSQL(t, admin, "COMMENT ON DATABASE "+orphan+" IS '"+workMark+"'")
-		t.Cleanup(func() { dropDatabase(t, server, orphan) })
-
-		// 次の行の前に戻す。サーバーはこのテストの後に捨てる。
-		execSQL(t, admin, "REVOKE SELECT ON "+view+" FROM PUBLIC")
-
-		addr := strings.TrimPrefix(server.String(), "postgres://")
-		addr, _, _ = strings.Cut(addr, "/")
-		asRole := mustURL(t, "postgres://"+role+":"+rolePassword+"@"+addr+"/postgres?sslmode=disable")
-
-		if err := provide(t, asRole).Release(t.Context()); err != nil {
-			t.Fatalf("Release: %v", err)
-		}
-
-		if !exists(t, server, orphan) {
-			t.Errorf("%s was dropped although %s could not be read", orphan, view)
-		}
-
-		execSQL(t, admin, "GRANT SELECT ON "+view+" TO PUBLIC")
-	}
-}
-
 func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
 	t.Helper()
 
@@ -291,13 +246,17 @@ func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
 		t.Errorf("work database %s does not match %s", name, workName)
 	}
 
-	if !locked(t, server, name) {
-		t.Errorf("no advisory lock for %s while in use", name)
+	var mark string
+
+	err := connectT(t, server).QueryRow(t.Context(),
+		"SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1", name).Scan(&mark)
+	if err != nil || mark != workMark {
+		t.Errorf("COMMENT on %s = %q, %v, want %q", name, mark, err, workMark)
 	}
 
 	var current string
 
-	err := connectT(t, db.URL).QueryRow(t.Context(), "SELECT current_database()").Scan(&current)
+	err = connectT(t, db.URL).QueryRow(t.Context(), "SELECT current_database()").Scan(&current)
 	if err != nil || current != name {
 		t.Errorf("current_database() = %q, %v, want %q", current, err, name)
 	}
@@ -307,8 +266,8 @@ func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
 		t.Fatalf("Release: %v", err)
 	}
 
-	if exists(t, server, name) || locked(t, server, name) {
-		t.Errorf("work database %s or its lock remains after Release", name)
+	if exists(t, server, name) {
+		t.Errorf("work database %s remains after Release", name)
 	}
 
 	if !exists(t, server, server.DatabaseName()) {
@@ -320,126 +279,52 @@ func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
 	}
 }
 
-func testDropsOrphans(t *testing.T, server domain.DatabaseURL) {
+// testKeepsOthers は、erv が自分の作業用の DB だけを消し、ほかの DB を消さないことを確かめる。
+// 持ち主のいない印付きの残りも、生きている別の erv の作業用の DB と見分けられないので消さない。
+func testKeepsOthers(t *testing.T, server domain.DatabaseURL) {
 	t.Helper()
 
-	// marked は、erv が作業用の DB に付ける COMMENT の印があること。消すのは、名前の形・印・ロックが無いことの 3 つが
-	// 揃い、誰もつないでいないものだけ。
-	// live は、別の機械で生きている erv が作業用の DB を持つときを模す。erv と同じ鍵の advisory lock を持ち続ける。
-	// connected は、ロックは無いが誰かがつないでいる DB。DROP を試さずに飛ばす（試すと 1 つごとに 5 秒待つ）。
-	tests := []struct {
-		name        string
-		marked      bool
-		live        bool
-		connected   bool
-		wantDropped bool
-	}{
-		{name: NamePrefix + randomName(), marked: true, wantDropped: true},
-		{name: NamePrefix + randomName(), marked: true, live: true},
-		{name: NamePrefix + randomName(), marked: true, connected: true},
-		{name: NamePrefix + randomName(), marked: true, connected: true},
-		// 利用者が同じ形の名前で作った DB。印が無いので消さない。
-		{name: NamePrefix + randomName()},
-		{name: NamePrefix + "userdata", marked: true},
-		{name: "app_" + randomName(), marked: true},
-	}
-
-	admin := connectT(t, server)
-
-	for _, tt := range tests {
-		if tt.live {
-			_, err := connectT(
-				t,
-				server,
-			).Exec(t.Context(), "SELECT pg_advisory_lock($1, $2)", lockClass, lockKey(tt.name))
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		execSQL(t, admin, "CREATE DATABASE "+tt.name)
-		t.Cleanup(func() { dropDatabase(t, server, tt.name) })
-
-		if tt.marked {
-			execSQL(t, admin, "COMMENT ON DATABASE "+tt.name+" IS '"+workMark+"'")
-		}
-
-		if tt.connected {
-			connectT(t, server.WithDatabase(tt.name))
-		}
-	}
-
-	start := time.Now()
-
-	if err := provide(t, server).Release(t.Context()); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
-
-	if elapsed := time.Since(start); elapsed > 4*time.Second {
-		t.Errorf("Provide and Release took %v, want no wait for the connected leftovers", elapsed)
-	}
-
-	for _, tt := range tests {
-		if exists(t, server, tt.name) == tt.wantDropped {
-			t.Errorf("%s (marked %v, live %v, connected %v): dropped = %v, want %v",
-				tt.name, tt.marked, tt.live, tt.connected, !tt.wantDropped, tt.wantDropped)
-		}
-	}
-}
-
-// testSkipsUndroppable は、権限の無い利用者で erv を動かし、別の利用者の残り（消せない DB）があっても、
-// 飛ばして自分の作業用の DB を作れることを確かめる。
-func testSkipsUndroppable(t *testing.T, server domain.DatabaseURL) {
-	t.Helper()
-
-	role := "erv_it_" + randomName()
-	rolePassword := randomName()
-	admin := connectT(t, server)
-	execSQL(t, admin, "CREATE ROLE "+role+" LOGIN CREATEDB PASSWORD '"+rolePassword+"'")
-	t.Cleanup(func() { dropRole(t, server, role) })
-
-	orphan := NamePrefix + randomName()
-	execSQL(t, admin, "CREATE DATABASE "+orphan)
-	execSQL(t, admin, "COMMENT ON DATABASE "+orphan+" IS '"+workMark+"'")
-	t.Cleanup(func() { dropDatabase(t, server, orphan) })
-
-	addr := strings.TrimPrefix(server.String(), "postgres://")
-	addr, _, _ = strings.Cut(addr, "/")
-	asRole := mustURL(t, "postgres://"+role+":"+rolePassword+"@"+addr+"/postgres?sslmode=disable")
-
-	db := provide(t, asRole)
-	if err := db.Release(t.Context()); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
-
-	if !exists(t, server, orphan) {
-		t.Errorf("%s owned by another role was dropped", orphan)
-	}
-}
-
-// testKeepsLiveAcrossDatabases は、渡された接続先の DB 名が違う 2 つの erv でも、生きている相手の作業用の DB を
-// 消さないことを確かめる。advisory lock はつないだ DB ごとに分かれるが、pg_locks にはどの DB のロックも見える。
-// 相手の作業用の DB には誰もつないでいないので、守るのはロックだけ。
-func testKeepsLiveAcrossDatabases(t *testing.T, server domain.DatabaseURL) {
-	t.Helper()
-
+	// live は、別の DB につないで生きている erv の作業用の DB。誰もつないでいない。
 	other := "app_" + randomName()
 	execSQL(t, connectT(t, server), "CREATE DATABASE "+other)
 	t.Cleanup(func() { dropDatabase(t, server, other) })
 
-	live := provide(t, server)
+	live := provide(t, server.WithDatabase(other))
 	t.Cleanup(func() {
 		if err := live.Release(context.WithoutCancel(t.Context())); err != nil {
 			t.Errorf("Release: %v", err)
 		}
 	})
 
-	if err := provide(t, server.WithDatabase(other)).Release(t.Context()); err != nil {
+	tests := []struct {
+		name   string
+		marked bool
+	}{
+		// 持ち主が SIGKILL で死んで残った作業用の DB を模す。
+		{name: NamePrefix + randomName(), marked: true},
+		// 利用者が同じ形の名前で作った DB。
+		{name: NamePrefix + randomName()},
+	}
+
+	admin := connectT(t, server)
+
+	for _, tt := range tests {
+		execSQL(t, admin, "CREATE DATABASE "+tt.name)
+		t.Cleanup(func() { dropDatabase(t, server, tt.name) })
+
+		if tt.marked {
+			execSQL(t, admin, "COMMENT ON DATABASE "+tt.name+" IS '"+workMark+"'")
+		}
+	}
+
+	if err := provide(t, server).Release(t.Context()); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
-	if name := live.URL.DatabaseName(); !exists(t, server, name) {
-		t.Errorf("live work database %s was dropped by an erv connected to %s", name, other)
+	for _, name := range []string{live.URL.DatabaseName(), other, tests[0].name, tests[1].name} {
+		if !exists(t, server, name) {
+			t.Errorf("%s was dropped by another erv", name)
+		}
 	}
 }
 
@@ -600,22 +485,6 @@ func exists(t *testing.T, server domain.DatabaseURL, name string) bool {
 	return n == 1
 }
 
-// locked は、作業用の DB の名前から決まる鍵の advisory lock を、誰かが持っているかを返す。
-func locked(t *testing.T, server domain.DatabaseURL, name string) bool {
-	t.Helper()
-
-	var held bool
-
-	err := connectT(t, server).QueryRow(t.Context(), `SELECT count(*) > 0 FROM pg_locks
-		WHERE locktype = 'advisory' AND objsubid = 2 AND classid::bigint = $1 AND objid::bigint = $2`,
-		lockClass, lockKey(name)).Scan(&held)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return held
-}
-
 // workDatabases は、erv の作業用の DB の名前の形に合う DB を返す。
 func workDatabases(t *testing.T, server domain.DatabaseURL) []string {
 	t.Helper()
@@ -639,23 +508,4 @@ func workDatabases(t *testing.T, server domain.DatabaseURL) []string {
 	}
 
 	return work
-}
-
-func dropRole(t *testing.T, server domain.DatabaseURL, role string) {
-	t.Helper()
-
-	ctx := context.WithoutCancel(t.Context())
-
-	conn, err := pgx.Connect(ctx, server.Reveal())
-	if err != nil {
-		t.Errorf("connect: %v", err)
-
-		return
-	}
-
-	defer func() { _ = conn.Close(ctx) }()
-
-	if _, err := conn.Exec(ctx, "DROP ROLE IF EXISTS "+role); err != nil {
-		t.Errorf("drop role %s: %v", role, err)
-	}
 }
