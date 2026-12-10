@@ -554,6 +554,8 @@ func TestPostgresStatementTargetName(t *testing.T) {
 		{sql: "INSERT INTO Items VALUES (1)", want: "items"},
 		{sql: `UPDATE s."Order ""x""" SET a = 1`, want: `Order "x"`},
 		{sql: "INSERT INTO Ä VALUES (1)", want: "Ä"},
+		{sql: `INSERT INTO "`, want: `"`},
+		{sql: `INSERT INTO "ab`, want: `"ab`},
 		{sql: "SELECT 1", want: ""},
 	}
 	for _, tt := range tests {

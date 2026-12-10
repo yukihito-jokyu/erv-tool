@@ -789,7 +789,8 @@ func renamedTo(sql string, toks []sqlToken) (string, bool) {
 // 引用符の無いものは ASCII の英字を小文字にする（PostgreSQL は、UTF-8 では ASCII の外の文字を小文字にしない）。
 func relationName(sql string, tok sqlToken) string {
 	text := sql[tok.start:tok.end]
-	if tok.kind == sqlTokenQuoted {
+	// 閉じていない「"」の名前は、閉じた形でないので、書いたまま返す。
+	if tok.kind == sqlTokenQuoted && len(text) >= len(`""`) && strings.HasSuffix(text, `"`) {
 		return strings.ReplaceAll(text[1:len(text)-1], `""`, `"`)
 	}
 
