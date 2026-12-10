@@ -3,7 +3,9 @@
 package postgres
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -83,6 +85,156 @@ func TestSQLFlowParamType(t *testing.T) {
 	if !errors.Is(err, domain.ErrSQLParamType) {
 		t.Errorf("err = %v, want %v", err, domain.ErrSQLParamType)
 	}
+}
+
+// shapeFlowSetup は、TestSQLFlowShapes の表と行。a は (id, k)、b は id だけ。
+const shapeFlowSetup = "CREATE TABLE a (id int, k int); CREATE TABLE b (id int);" +
+	"INSERT INTO a VALUES (1, 1), (2, 1), (3, 2); INSERT INTO b VALUES (1), (4)"
+
+// TestSQLFlowShapes は、デザインの例に無い形も PostgreSQL で段階に分けて流せることを確かめる。
+// stages は段階の種類と行の数、dropped は外れた行を「最初の列の値 理由」にして並べたもの（ORDER BY の無い段階の行の順は決まらないため）。
+func TestSQLFlowShapes(t *testing.T) {
+	t.Parallel()
+
+	server := startServer(t)
+
+	tests := []struct {
+		name    string
+		sql     string
+		stages  string
+		dropped string
+	}{
+		{
+			name:    "LEFT JOIN は相手の無い右の行だけを外す",
+			sql:     "SELECT a.id, b.id FROM a LEFT JOIN b ON b.id = a.id",
+			stages:  "read:3/join:3/select:3",
+			dropped: "4 no-partner",
+		},
+		{
+			name:   "FULL JOIN はどちらも外さない",
+			sql:    "SELECT * FROM a FULL JOIN b ON b.id = a.id",
+			stages: "read:3/join:4/select:4",
+		},
+		{
+			name:    "カンマ区切りとスキーマ付きの別名の無い表",
+			sql:     "SELECT * FROM public.a, b WHERE a.id = b.id",
+			stages:  "read:3/join:6/filter:1/select:1",
+			dropped: "1 condition, 2 condition, 2 condition, 3 condition, 3 condition",
+		},
+		{
+			name: "LATERAL と別名の無い関数",
+			sql: "SELECT a.id, l.v, generate_series FROM a CROSS JOIN LATERAL (SELECT a.id * 10 AS v) l" +
+				" JOIN generate_series(1, 2) ON generate_series = a.k",
+			stages:  "read:3/join:3/join:3/select:3",
+			dropped: "",
+		},
+		{
+			name:    "VALUES の副問い合わせ",
+			sql:     "SELECT v.x FROM (VALUES (1), (2)) AS v(x) WHERE v.x > 1",
+			stages:  "read:2/filter:1/select:1",
+			dropped: "1 condition",
+		},
+		{
+			name:    "HAVING で外れたまとまり",
+			sql:     "SELECT a.k, count(*) FROM a GROUP BY a.k HAVING count(*) > 1 ORDER BY a.k",
+			stages:  "read:3/group:2/having:1/order:1",
+			dropped: "2 having",
+		},
+		{
+			name:    "LIMIT で外れた行",
+			sql:     "SELECT a.id FROM a ORDER BY a.id LIMIT 1",
+			stages:  "read:3/select:3/order:1",
+			dropped: "2 outside-limit, 3 outside-limit",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			db := provide(t, server).URL
+			execSQL(t, connectT(t, db), shapeFlowSetup)
+
+			out := collectShape(t, db, tt.sql)
+
+			var stages, dropped []string
+
+			for _, s := range out.Stages {
+				stages = append(stages, fmt.Sprintf("%s:%d", s.Kind, len(s.Sets[0].Rows)))
+
+				for _, d := range s.Dropped {
+					row := out.Stages[d.Stage].Sets[d.Set].Rows[d.Row]
+					dropped = append(dropped, *row.Values[0]+" "+d.Reason)
+				}
+			}
+
+			slices.Sort(dropped)
+
+			t.Logf("stages %v dropped %v unsplit %q", stages, dropped, out.Unsplit)
+
+			if strings.Join(stages, "/") != tt.stages || strings.Join(dropped, ", ") != tt.dropped ||
+				out.Unsplit != "" {
+				t.Errorf("got %v %v %q, want %s %s", stages, dropped, out.Unsplit, tt.stages, tt.dropped)
+			}
+		})
+	}
+}
+
+// TestSQLQueryRunnerSession は、断られた SQL の後も同じ接続で流せることと、ctx が切れた誤りを断られた誤りにしないことを確かめる。
+func TestSQLQueryRunnerSession(t *testing.T) {
+	t.Parallel()
+
+	db := provide(t, startServer(t)).URL
+
+	session, err := NewSQLQueryRunner().Connect(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := session.Close(context.WithoutCancel(t.Context())); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	_, err = session.Query(t.Context(), "SELECT * FROM no_such_table", nil)
+	if !errors.Is(err, domain.ErrSQLQueryRejected) {
+		t.Errorf("err = %v, want %v", err, domain.ErrSQLQueryRejected)
+	}
+
+	res, err := session.Query(t.Context(), "SELECT 1 AS one", nil)
+	if err != nil || len(res.Rows()) != 1 {
+		t.Errorf("after rejection: %v %v, want one row", res, err)
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = session.Query(canceled, "SELECT 1", nil)
+	if err == nil || errors.Is(err, domain.ErrSQLQueryRejected) {
+		t.Errorf("canceled: err = %v, want an error that is not %v", err, domain.ErrSQLQueryRejected)
+	}
+}
+
+func collectShape(t *testing.T, db domain.DatabaseURL, sql string) usecase.SQLFlowOutput {
+	t.Helper()
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		MigrationsDir: "db/migration", MigrationsFormat: "flyway", Dialect: "postgres", OutputDir: "erv-site",
+		SQLFlows: []domain.SQLFlowParams{{Name: "shape", Version: "1", SQL: sql}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := usecase.NewSQLFlowUsecase(NewSampleRowsWriter(), NewSQLQueryRunner()).Collect(t.Context(),
+		usecase.CollectSQLFlowInput{
+			Database: db, Dialect: domain.DialectPostgres, Flow: setting.SQLFlows()[0], Rows: sampleRows(t),
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return out
 }
 
 // sqlFlowStep は、段階 1 つの見たいもの。rows は段階の行を cols の列だけ「,」でつないだもの、
