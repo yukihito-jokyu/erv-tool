@@ -1,0 +1,411 @@
+package domain_test
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+func TestNewSchemaSortsAndKeepsValues(t *testing.T) {
+	t.Parallel()
+
+	s, err := domain.NewSchema(domain.SchemaParams{
+		Tables: validTables(),
+		Functions: []domain.FunctionParams{
+			{Namespace: "public", Name: "set_updated_at", Definition: "CREATE FUNCTION set_updated_at()"},
+			{Namespace: "public", Name: "add", Arguments: "integer, integer", Definition: "CREATE FUNCTION add(a, b)"},
+			{Namespace: "public", Name: "add", Arguments: "bigint", Definition: "CREATE FUNCTION add(a)"},
+		},
+		Extensions: []domain.ExtensionParams{
+			{Name: "pgcrypto", Version: "1.3", Namespace: "public"},
+			{Name: "citext", Version: "1.6", Namespace: "public"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	tables := names(s.Tables(), func(tb domain.Table) string { return tb.Name().String() })
+
+	wantTables := []string{"public.customers", "public.orders"}
+	if !slices.Equal(tables, wantTables) {
+		t.Errorf("tables = %v, want %v", tables, wantTables)
+	}
+
+	orders := s.Tables()[1]
+
+	columns := names(orders.Columns(), domain.Column.Name)
+
+	if want := []string{"id", "customer_id", "status"}; !slices.Equal(columns, want) {
+		t.Errorf("columns = %v, want %v (by number)", columns, want)
+	}
+
+	status := orders.Columns()[2]
+	if status.Number() != 3 || status.Type() != "text" || !status.NotNull() || status.Comment() != "注文の状態" {
+		t.Errorf("status = %d %q %v %q", status.Number(), status.Type(), status.NotNull(), status.Comment())
+	}
+
+	if d := s.Tables()[0].Columns()[1].Default(); d != "now()" {
+		t.Errorf("customers.created_at default = %q, want now()", d)
+	}
+
+	constraints := orders.Constraints()
+	if constraints[0].Name() != "fk_orders_customer_id" || constraints[1].Name() != "orders_pkey" {
+		t.Errorf("constraints = %s, %s, want by name", constraints[0].Name(), constraints[1].Name())
+	}
+
+	fk := constraints[0]
+	if fk.ReferencedTable().String() != "public.customers" || !slices.Equal(fk.ReferencedColumns(), []string{"id"}) {
+		t.Errorf("fk references %s %v", fk.ReferencedTable(), fk.ReferencedColumns())
+	}
+
+	if constraints[1].ReferencedTable() != (domain.TableName{}) {
+		t.Errorf("primary key references %s, want none", constraints[1].ReferencedTable())
+	}
+
+	functions := names(s.Functions(), func(f domain.Function) string { return f.Name() + "(" + f.Arguments() + ")" })
+
+	if want := []string{"add(bigint)", "add(integer, integer)", "set_updated_at()"}; !slices.Equal(functions, want) {
+		t.Errorf("functions = %v, want %v", functions, want)
+	}
+
+	if e := s.Extensions(); e[0].Name() != "citext" || e[1].Name() != "pgcrypto" || e[1].Version() != "1.3" {
+		t.Errorf("extensions = %v", e)
+	}
+}
+
+func TestNewSchemaCopiesSlices(t *testing.T) {
+	t.Parallel()
+
+	tables := validTables()
+
+	s, err := domain.NewSchema(domain.SchemaParams{Tables: tables})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	tables[0].Constraints[0].Columns[0] = "changed"
+	s.Tables()[1].Constraints()[0].Columns()[0] = "changed"
+	s.Tables()[1].Indexes()[0].Columns()[0] = "changed"
+
+	orders := s.Tables()[1]
+	if got := orders.Constraints()[1].Columns()[0]; got != "id" {
+		t.Errorf("primary key column = %q, want id", got)
+	}
+
+	if got := orders.Indexes()[0].Columns()[0]; got != "status" {
+		t.Errorf("index column = %q, want status", got)
+	}
+}
+
+func TestNewSchemaRejects(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		modify func(p *domain.SchemaParams)
+		want   error
+	}{
+		{
+			name:   "テーブルの名前が空",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Name = "" },
+			want:   domain.ErrSchemaNameRequired,
+		},
+		{
+			name:   "スキーマの名前が空",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Namespace = "" },
+			want:   domain.ErrSchemaNameRequired,
+		},
+		{
+			name:   "名前が 65 文字",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Name = strings.Repeat("あ", 65) },
+			want:   domain.ErrSchemaNameTooLong,
+		},
+		{
+			name:   "同じ名前のテーブル",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].Name = "orders" },
+			want:   domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name:   "テーブルの種類が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Kind = "" },
+			want:   domain.ErrSchemaTableKindInvalid,
+		},
+		{
+			name:   "テーブルに定義がある",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].Definition = "SELECT 1" },
+			want:   domain.ErrSchemaTableHasDefinition,
+		},
+		{
+			name:   "ビューに定義が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].Kind = domain.TableKindView },
+			want:   domain.ErrSchemaViewDefinitionRequired,
+		},
+		{
+			name: "ビューに制約がある",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].Kind, p.Tables[0].Definition, p.Tables[0].Indexes = domain.TableKindView, "SELECT 1", nil
+			},
+			want: domain.ErrSchemaViewHasKeys,
+		},
+		{
+			name: "マテリアライズドでないビューに索引がある",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].Kind, p.Tables[0].Definition = domain.TableKindView, "SELECT 1"
+				p.Tables[0].Constraints = nil
+			},
+			want: domain.ErrSchemaViewHasKeys,
+		},
+		{
+			name:   "列の内部の番号が 0",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].Columns[0].Number = 0 },
+			want:   domain.ErrSchemaColumnNumberOutOfRange,
+		},
+		{
+			name:   "列の内部の番号が 32768",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].Columns[0].Number = 32768 },
+			want:   domain.ErrSchemaColumnNumberOutOfRange,
+		},
+		{
+			name:   "列の内部の番号が重なる",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].Columns[1].Number = 1 },
+			want:   domain.ErrSchemaColumnNumberDuplicate,
+		},
+		{
+			name:   "同じ名前の列",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].Columns[1].Name = "id" },
+			want:   domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name:   "列の型が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].Columns[1].Type = "" },
+			want:   domain.ErrSchemaColumnTypeRequired,
+		},
+		{
+			name:   "制約の種類が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].Kind = "not_null" },
+			want:   domain.ErrSchemaConstraintKindInvalid,
+		},
+		{
+			name:   "主キーに列が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].Columns = nil },
+			want:   domain.ErrSchemaConstraintColumnsRequired,
+		},
+		{
+			name:   "制約がテーブルに無い列を指す",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].Columns = []string{"missing"} },
+			want:   domain.ErrSchemaColumnNotFound,
+		},
+		{
+			name:   "制約の列が重なる",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].Columns = []string{"id", "id"} },
+			want:   domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name:   "同じ名前の制約",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[1].Name = "orders_pkey" },
+			want:   domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name:   "制約の定義が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].Definition = "" },
+			want:   domain.ErrSchemaDefinitionRequired,
+		},
+		{
+			name:   "外部キーの列と指す先の列の数が違う",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[1].ReferencedColumns = []string{"id", "x"} },
+			want:   domain.ErrSchemaForeignKeyColumnsMismatch,
+		},
+		{
+			name:   "外部キーの指す先のテーブルの名前が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[1].ReferencedTable = "" },
+			want:   domain.ErrSchemaNameRequired,
+		},
+		{
+			name:   "外部キーの指す先のテーブルが無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[1].ReferencedTable = "clients" },
+			want:   domain.ErrSchemaReferencedTableNotFound,
+		},
+		{
+			name:   "外部キーの指す先の列が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[1].ReferencedColumns = []string{"code"} },
+			want:   domain.ErrSchemaColumnNotFound,
+		},
+		{
+			name:   "外部キーでない制約に指す先がある",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].ReferencedTable = "customers" },
+			want:   domain.ErrSchemaReferenceNotForeignKey,
+		},
+		{
+			name:   "索引に列が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Indexes[0].Columns = nil },
+			want:   domain.ErrSchemaIndexColumnsRequired,
+		},
+		{
+			name:   "索引の定義が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Indexes[0].Definition = "" },
+			want:   domain.ErrSchemaDefinitionRequired,
+		},
+		{
+			name: "同じ名前の索引",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].Indexes = append(p.Tables[0].Indexes, p.Tables[0].Indexes[0])
+			},
+			want: domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name:   "トリガーの定義が無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Triggers[0].Definition = "" },
+			want:   domain.ErrSchemaDefinitionRequired,
+		},
+		{
+			name: "同じ名前のトリガー",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].Triggers = append(p.Tables[0].Triggers, p.Tables[0].Triggers[0])
+			},
+			want: domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name: "関数の定義が無い",
+			modify: func(p *domain.SchemaParams) {
+				p.Functions = []domain.FunctionParams{{Namespace: "public", Name: "f"}}
+			},
+			want: domain.ErrSchemaDefinitionRequired,
+		},
+		{
+			name: "同じ名前と引数の関数",
+			modify: func(p *domain.SchemaParams) {
+				f := domain.FunctionParams{Namespace: "public", Name: "f", Arguments: "integer", Definition: "CREATE"}
+				p.Functions = []domain.FunctionParams{f, f}
+			},
+			want: domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name: "拡張の版が無い",
+			modify: func(p *domain.SchemaParams) {
+				p.Extensions = []domain.ExtensionParams{{Name: "pgcrypto", Namespace: "public"}}
+			},
+			want: domain.ErrSchemaExtensionVersionRequired,
+		},
+		{
+			name: "同じ名前の拡張",
+			modify: func(p *domain.SchemaParams) {
+				e := domain.ExtensionParams{Name: "pgcrypto", Version: "1.3", Namespace: "public"}
+				p.Extensions = []domain.ExtensionParams{e, e}
+			},
+			want: domain.ErrSchemaNameDuplicate,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := domain.SchemaParams{Tables: validTables()}
+			tt.modify(&p)
+
+			_, err := domain.NewSchema(p)
+			if !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestNewSchemaAcceptsViews(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		kind    domain.TableKind
+		indexes []domain.IndexParams
+	}{
+		{name: "ビュー", kind: domain.TableKindView},
+		{
+			name: "索引のあるマテリアライズドビュー",
+			kind: domain.TableKindMaterializedView,
+			indexes: []domain.IndexParams{
+				{Name: "ix_v", Columns: []string{"id"}, Definition: "CREATE INDEX ix_v ON public.v USING btree (id)"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, err := domain.NewSchema(domain.SchemaParams{Tables: []domain.TableParams{{
+				Namespace: "public", Name: "v", Kind: tt.kind, Definition: " SELECT 1 AS id;",
+				Columns: []domain.ColumnParams{{Number: 1, Name: "id", Type: "integer"}},
+				Indexes: tt.indexes,
+			}}})
+			if err != nil {
+				t.Fatalf("NewSchema: %v", err)
+			}
+
+			if v := s.Tables()[0]; v.Kind() != tt.kind || v.Definition() != " SELECT 1 AS id;" {
+				t.Errorf("view = %s %q", v.Kind(), v.Definition())
+			}
+		})
+	}
+}
+
+// validTables は、customers と、customers を指す orders の 2 つのテーブル。テストごとに作り直して書き換える。
+func validTables() []domain.TableParams {
+	return []domain.TableParams{
+		{
+			Namespace: "public",
+			Name:      "orders",
+			Kind:      domain.TableKindTable,
+			Comment:   "注文",
+			Columns: []domain.ColumnParams{
+				{Number: 3, Name: "status", Type: "text", NotNull: true, Comment: "注文の状態"},
+				{Number: 1, Name: "id", Type: "bigint", NotNull: true},
+				{Number: 2, Name: "customer_id", Type: "bigint"},
+			},
+			Constraints: []domain.ConstraintParams{
+				{
+					Name: "orders_pkey", Kind: domain.ConstraintKindPrimaryKey,
+					Columns: []string{"id"}, Definition: "PRIMARY KEY (id)",
+				},
+				{
+					Name:                "fk_orders_customer_id",
+					Kind:                domain.ConstraintKindForeignKey,
+					Columns:             []string{"customer_id"},
+					ReferencedNamespace: "public",
+					ReferencedTable:     "customers",
+					ReferencedColumns:   []string{"id"},
+					Definition:          "FOREIGN KEY (customer_id) REFERENCES customers(id)",
+				},
+			},
+			Indexes: []domain.IndexParams{
+				{
+					Name: "ix_orders_status", Columns: []string{"status"},
+					Definition: "CREATE INDEX ix_orders_status ON public.orders USING btree (status)",
+				},
+			},
+			Triggers: []domain.TriggerParams{
+				{Name: "trg_orders", Definition: "CREATE TRIGGER trg_orders BEFORE UPDATE ON orders"},
+			},
+		},
+		{
+			Namespace: "public",
+			Name:      "customers",
+			Kind:      domain.TableKindTable,
+			Columns: []domain.ColumnParams{
+				{Number: 1, Name: "id", Type: "bigint", NotNull: true},
+				{Number: 2, Name: "created_at", Type: "timestamp with time zone", Default: "now()"},
+			},
+		},
+	}
+}
+
+func names[T any](items []T, name func(T) string) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		out = append(out, name(item))
+	}
+
+	return out
+}
