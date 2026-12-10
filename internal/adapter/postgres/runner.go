@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -90,6 +91,7 @@ func (s *migrationSession) close(ctx context.Context) error {
 }
 
 // lineAt は、PostgreSQL が返した誤りの場所 position（sql の 1 から数えた文字の位置）が、sql の何行目かを返す。
+// 改行は \n・\r\n・\r のどれでもよく、改行の文字はその前の行に数える。
 // 場所が無い（0）か sql の外なら 0 を返す。PL/pgSQL の関数の中で起きた誤りなどは、場所が無い。
 func lineAt(sql string, position int32) int {
 	if position <= 0 {
@@ -100,13 +102,13 @@ func lineAt(sql string, position int32) int {
 
 	var n int32
 
-	for _, r := range sql {
+	for i, r := range sql {
 		n++
 		if n == position {
 			return line
 		}
 
-		if r == '\n' {
+		if r == '\n' || (r == '\r' && !strings.HasPrefix(sql[i+1:], "\n")) {
 			line++
 		}
 	}
