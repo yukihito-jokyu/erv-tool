@@ -1,0 +1,40 @@
+# チェックサムを確かめた Release の erv で、設定ファイルからサイトを書き出し、書き出し先のパスを出力に出す
+name: erv-build
+description: Release の erv を SHA256SUMS で確かめて入れ、erv build でサイトを書き出す（Linux と macOS のランナー）
+inputs:
+  config:
+    description: erv の設定ファイルのパス。書き出し先は、その中の output.dir で決まる
+    required: false
+    default: erv.yaml
+  release-url:
+    description: 版のフォルダの下に erv_<版>_<os>_<arch>.tar.gz と SHA256SUMS を置いた所（写しの置き場や試験に使う）
+    required: false
+    default: https://github.com/yukihito-jokyu/erv-tool/releases/download
+  version:
+    description: 使う erv の Release のタグ（v1.2.3 の形）
+    required: true
+outputs:
+  site-path:
+    description: 書き出したサイトのフォルダのパス（erv build の出力の wrote の行）
+    value: ${{ steps.build.outputs.site-path }}
+runs:
+  using: composite
+  steps:
+    - name: Install erv
+      id: install
+      shell: bash
+      env:
+        RELEASE_URL: ${{ inputs.release-url }}
+        VERSION: ${{ inputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
+    - name: Build site
+      id: build
+      shell: bash
+      env:
+        CONFIG: ${{ inputs.config }}
+        ERV_PATH: ${{ steps.install.outputs.erv-path }}
+      run: |
+        "$ERV_PATH" --version
+        out=$("$ERV_PATH" build --config "$CONFIG")
+        printf '%s\n' "$out"
+        echo "site-path=$(sed -n 's/^erv build: wrote //p' <<<"$out")" >>"$GITHUB_OUTPUT"
