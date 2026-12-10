@@ -65,4 +65,62 @@ var (
 	ErrMigrationVersionDuplicate = errors.New("migration: version is duplicated")
 	// ErrMigrationSQLNotUTF8 は、マイグレーションの SQL が UTF-8 でないことを表す。
 	ErrMigrationSQLNotUTF8 = errors.New("migration: sql must be UTF-8")
+
+	// ErrSchemaNameRequired は、スキーマの中のものの名前が空であることを表す。
+	ErrSchemaNameRequired = errors.New("schema: name is required")
+	// ErrSchemaNameTooLong は、名前が 64 文字より長いことを表す。
+	ErrSchemaNameTooLong = errors.New("schema: name must be at most 64 characters")
+	// ErrSchemaNameDuplicate は、同じ所に同じ名前（列では同じ内部の番号）のものが2つ以上あることを表す。
+	ErrSchemaNameDuplicate = errors.New("schema: name is duplicated")
+	// ErrSchemaNotUTF8 は、名前・コメント・定義などの文字列が UTF-8 でないことを表す。
+	ErrSchemaNotUTF8 = errors.New("schema: text must be valid UTF-8")
+	// ErrSchemaTableKindInvalid は、テーブルの種類が table・view・materialized_view のどれでもないことを表す。
+	ErrSchemaTableKindInvalid = errors.New("schema: table kind must be table, view or materialized_view")
+	// ErrSchemaTableHasDefinition は、ビューでないテーブルに定義があることを表す。
+	ErrSchemaTableHasDefinition = errors.New("schema: only a view has a definition")
+	// ErrSchemaViewDefinitionRequired は、ビューの定義が無いことを表す。
+	ErrSchemaViewDefinitionRequired = errors.New("schema: view definition is required")
+	// ErrSchemaViewHasKeys は、ビューに制約があるか、マテリアライズドでないビューに索引があることを表す。
+	ErrSchemaViewHasKeys = errors.New("schema: a view has no constraints, and only a materialized view has indexes")
+	// ErrSchemaParentsInvalid は、親の数がつながりの種類と合わないか（パーティションは 1 つ、継承は 1 つ以上、ほかは無し）、
+	// つながりの種類が partition・inheritance のどちらでもないか、テーブルでないものに親があることを表す。
+	ErrSchemaParentsInvalid = errors.New(
+		"schema: a partition has one parent, an inheriting table has one or more, and others have none",
+	)
+	// ErrSchemaParentNotFound は、親のテーブルがスキーマに無いか、テーブルでないことを表す。
+	ErrSchemaParentNotFound = errors.New("schema: parent table is not found")
+	// ErrSchemaParentCycle は、親をたどると自分に戻ることを表す（自分を親にするものを含む）。
+	ErrSchemaParentCycle = errors.New("schema: parent tables form a cycle")
+	// ErrSchemaParentKindMixed は、同じ親に、パーティションの子と継承の子の両方があることを表す。
+	ErrSchemaParentKindMixed = errors.New("schema: a parent has both partitions and inheritance children")
+	// ErrSchemaInheritedWithoutParent は、親の無いテーブルに、親から写した列・制約・索引があることを表す。
+	ErrSchemaInheritedWithoutParent = errors.New("schema: only a table with parents has inherited items")
+	// ErrSchemaColumnNumberOutOfRange は、列の内部の番号が 1 から 32767 の外にあることを表す。
+	ErrSchemaColumnNumberOutOfRange = errors.New("schema: column number must be between 1 and 32767")
+	// ErrSchemaColumnNumberDuplicate は、1 つのテーブルに同じ内部の番号の列が2つ以上あることを表す。
+	ErrSchemaColumnNumberDuplicate = errors.New("schema: column number is duplicated")
+	// ErrSchemaColumnTypeRequired は、列の型が無いことを表す。
+	ErrSchemaColumnTypeRequired = errors.New("schema: column type is required")
+	// ErrSchemaColumnNotFound は、制約や索引が、テーブルに無い列を指していることを表す。
+	ErrSchemaColumnNotFound = errors.New("schema: column is not found")
+	// ErrSchemaConstraintKindInvalid は、制約の種類が primary_key・unique・foreign_key・check のどれでもないことを表す。
+	ErrSchemaConstraintKindInvalid = errors.New(
+		"schema: constraint kind must be primary_key, unique, foreign_key or check",
+	)
+	// ErrSchemaConstraintColumnsRequired は、主キー・UNIQUE・外部キーに列が無いことを表す。
+	ErrSchemaConstraintColumnsRequired = errors.New("schema: key constraint needs columns")
+	// ErrSchemaForeignKeyColumnsMismatch は、外部キーの列と、指す先の列の数が違うことを表す。
+	ErrSchemaForeignKeyColumnsMismatch = errors.New("schema: foreign key must reference as many columns as it has")
+	// ErrSchemaReferenceNotForeignKey は、外部キーでない制約に指す先があることを表す。
+	ErrSchemaReferenceNotForeignKey = errors.New("schema: only a foreign key references a table")
+	// ErrSchemaReferencedTableNotFound は、外部キーの指す先のテーブルがスキーマに無いことを表す。
+	ErrSchemaReferencedTableNotFound = errors.New("schema: referenced table is not found")
+	// ErrSchemaIndexColumnsRequired は、索引にキーの列も式も無いことを表す。
+	ErrSchemaIndexColumnsRequired = errors.New("schema: index needs columns")
+	// ErrSchemaIndexKeyInvalid は、索引のキーが、列と式のどちらか一方だけを持つのでないことを表す。
+	ErrSchemaIndexKeyInvalid = errors.New("schema: index key must be either a column or an expression")
+	// ErrSchemaDefinitionRequired は、制約・索引・トリガー・関数の定義が無いことを表す。
+	ErrSchemaDefinitionRequired = errors.New("schema: definition is required")
+	// ErrSchemaExtensionVersionRequired は、拡張の版が無いことを表す。
+	ErrSchemaExtensionVersionRequired = errors.New("schema: extension version is required")
 )
