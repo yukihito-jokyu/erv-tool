@@ -612,6 +612,15 @@ func (q Sequence) OwnerColumn() string {
 	return q.ownerColumn
 }
 
+// owner は、シーケンスを持つ列を「<テーブル>.<列>」の形で返す。持つ列が無ければ空。
+func (q Sequence) owner() string {
+	if q.ownerColumn == "" {
+		return ""
+	}
+
+	return q.ownerTable.String() + "." + q.ownerColumn
+}
+
 // Namespace はスキーマ（名前空間）の名前を返す。
 func (f Function) Namespace() string {
 	return f.namespace

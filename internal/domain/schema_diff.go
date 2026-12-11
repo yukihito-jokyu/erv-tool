@@ -79,6 +79,9 @@ const (
 	ChangeSequenceDropped ChangeKind = "sequence_dropped"
 	// ChangeSequenceChanged は、シーケンスの定義の変更（ALTER SEQUENCE）。前後は定義。今の値の変更は含めない。
 	ChangeSequenceChanged ChangeKind = "sequence_changed"
+	// ChangeSequenceOwnerChanged は、シーケンスを持つ列の変更（OWNED BY で付け替える・外す・付ける）。
+	// 前後は「<テーブル>.<列>」で、持つ列が無ければ空。
+	ChangeSequenceOwnerChanged ChangeKind = "sequence_owner_changed"
 
 	// ChangeFunctionAdded は、関数の追加。
 	ChangeFunctionAdded ChangeKind = "function_added"
@@ -257,7 +260,7 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 	}
 
 	changes = append(changes, diffEnums(before.enums, after.enums)...)
-	changes = append(changes, diffSequences(before.sequences, after.sequences)...)
+	changes = append(changes, diffSequences(before.sequences, after.sequences, changes)...)
 	changes = append(changes, diffFunctions(before.functions, after.functions)...)
 
 	return append(changes, diffExtensions(before.extensions, after.extensions)...)
@@ -731,13 +734,19 @@ func enumValuesText(values []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// diffSequences は、シーケンスの追加・削除と定義の変更を返す。シーケンスはスキーマと名前の組で追う。
-// 列が持つシーケンスは、列（serial・IDENTITY）やテーブルと一緒に作られて消えるので、追加と削除は列とテーブルの変更に
-// 含め、定義の変更だけを出す。
-func diffSequences(before, after []Sequence) []Change {
-	unlessOwned := func(kind ChangeKind) func(Sequence) Change {
+// diffSequences は、シーケンスの追加・削除と、定義と持つ列の変更を返す。シーケンスはスキーマと名前の組で追う。
+// 列が持つシーケンスの追加と削除は、同じ版でその列かテーブルを足す・消すとき（serial や IDENTITY の列、テーブルと一緒に
+// 作って消すとき）だけ、tableChanges のその変更に含めて出さない。持つ列の名前が変わっただけのとき（列の名前の変更や、
+// テーブルの名前の変更で前のテーブルを消して後のテーブルを足したとき）も、持つ列の変更にしない。
+func diffSequences(before, after []Sequence, tableChanges []Change) []Change {
+	stated := make(changeSet, len(tableChanges))
+	for _, c := range tableChanges {
+		stated[c] = true
+	}
+
+	withOwner := func(kind, table, column ChangeKind) func(Sequence) Change {
 		return func(q Sequence) Change {
-			if q.ownerColumn != "" {
+			if stated.ownerGoes(q, table, column) {
 				return Change{}
 			}
 
@@ -747,20 +756,62 @@ func diffSequences(before, after []Sequence) []Change {
 
 	changes := tracker[Sequence, [2]string]{
 		key:     func(q Sequence) [2]string { return [2]string{q.namespace, q.name} },
-		dropped: unlessOwned(ChangeSequenceDropped),
-		added:   unlessOwned(ChangeSequenceAdded),
+		dropped: withOwner(ChangeSequenceDropped, ChangeTableDropped, ChangeColumnDropped),
+		added:   withOwner(ChangeSequenceAdded, ChangeTableAdded, ChangeColumnAdded),
 		changed: func(b, a Sequence) []Change {
-			if b.definition == a.definition {
-				return nil
-			}
-
 			name := qualify(a.namespace, a.name)
 
-			return []Change{{kind: ChangeSequenceChanged, name: name, before: b.definition, after: a.definition}}
+			var changes []Change
+			if b.definition != a.definition {
+				changes = append(changes, Change{
+					kind: ChangeSequenceChanged, name: name, before: b.definition, after: a.definition,
+				})
+			}
+
+			if b.owner() != a.owner() && !stated.ownerRenamed(b, a) {
+				changes = append(changes, Change{
+					kind: ChangeSequenceOwnerChanged, name: name, before: b.owner(), after: a.owner(),
+				})
+			}
+
+			return changes
 		},
 	}.diff(before, after)
 
 	return slices.DeleteFunc(changes, func(c Change) bool { return c.kind == "" })
+}
+
+// changeSet は、同じ版のテーブルと列の変更の集まり。
+type changeSet map[Change]bool
+
+// ownerGoes は、シーケンスを持つ列のテーブルか列が、この版で table か column の種類の変更（足す・消す）を受けたかを返す。
+func (s changeSet) ownerGoes(q Sequence, table, column ChangeKind) bool {
+	if q.ownerColumn == "" {
+		return false
+	}
+
+	return s[Change{kind: table, table: q.ownerTable}] ||
+		s[Change{kind: column, table: q.ownerTable, name: q.ownerColumn}]
+}
+
+// ownerRenamed は、シーケンスを持つ列が、テーブルの名前の変更（前のテーブルの削除と後のテーブルの追加）か、列の名前の
+// 変更で b から a に変わっただけかを返す。
+func (s changeSet) ownerRenamed(b, a Sequence) bool {
+	if b.ownerColumn == "" || a.ownerColumn == "" {
+		return false
+	}
+
+	if s[Change{kind: ChangeTableDropped, table: b.ownerTable}] &&
+		s[Change{kind: ChangeTableAdded, table: a.ownerTable}] {
+		return true
+	}
+
+	renamed := Change{
+		kind: ChangeColumnRenamed, table: a.ownerTable, name: a.ownerColumn,
+		before: b.ownerColumn, after: a.ownerColumn,
+	}
+
+	return b.ownerTable == a.ownerTable && s[renamed]
 }
 
 // diffFunctions は、関数の追加・削除と定義の変更を返す。関数はスキーマ・名前・引数の型の組で追う。
