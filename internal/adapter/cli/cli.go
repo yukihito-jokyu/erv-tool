@@ -162,7 +162,10 @@ func (c *CLI) printDataChanges(v usecase.VersionOutput) {
 func changeLine(ch usecase.ChangeOutput) string {
 	target := ch.Name
 	if ch.Table != "" {
-		target = strings.TrimSuffix(ch.Table+"."+ch.Name, ".")
+		target = ch.Table
+		if ch.Name != "" {
+			target += "." + ch.Name
+		}
 	}
 
 	if quoted := strconv.Quote(target); quoted != `"`+target+`"` {
