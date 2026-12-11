@@ -129,6 +129,45 @@ func TestNewSchemaKeepsEnumsSequencesAndTriggerStates(t *testing.T) {
 	}
 }
 
+// TestNewSchemaKeepsMySQLAttributes は、照合順序・生成列・列のほかの属性と、パーティションをテーブルの中の順のまま持つことを
+// 確かめる。
+func TestNewSchemaKeepsMySQLAttributes(t *testing.T) {
+	t.Parallel()
+
+	tables := validTables()
+	tables[1].Collation = "utf8mb4_bin"
+	tables[1].Columns = append(tables[1].Columns,
+		domain.ColumnParams{
+			Number: 3, Name: "code", Type: "varchar(5)", Collation: "utf8mb4_bin", Extra: "INVISIBLE",
+			Generation: "GENERATED ALWAYS AS (upper(`id`)) VIRTUAL",
+		},
+	)
+	tables[1].PartitionBy = "RANGE (`id`)"
+	tables[1].Partitions = []domain.PartitionParams{
+		{Name: "z", Definition: "VALUES LESS THAN (10)"}, {Name: "a", Definition: "VALUES LESS THAN MAXVALUE"},
+	}
+
+	s, err := domain.NewSchema(domain.SchemaParams{Tables: tables})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	got := s.Tables()[0]
+
+	c := got.Columns()[2]
+	if c.Collation() != "utf8mb4_bin" || c.Extra() != "INVISIBLE" ||
+		c.Generation() != "GENERATED ALWAYS AS (upper(`id`)) VIRTUAL" {
+		t.Errorf("column = %q %q %q", c.Collation(), c.Extra(), c.Generation())
+	}
+
+	partitions := names(got.Partitions(), func(p domain.Partition) string { return p.Name() + " " + p.Definition() })
+	want := []string{"z VALUES LESS THAN (10)", "a VALUES LESS THAN MAXVALUE"}
+
+	if got.Collation() != "utf8mb4_bin" || got.PartitionBy() != "RANGE (`id`)" || !slices.Equal(partitions, want) {
+		t.Errorf("table = %q %q %q, want partitions %q", got.Collation(), got.PartitionBy(), partitions, want)
+	}
+}
+
 func TestNewSchemaKeepsIndexes(t *testing.T) {
 	t.Parallel()
 
@@ -687,6 +726,46 @@ func TestNewSchemaRejects(t *testing.T) {
 			want: domain.ErrSchemaExtensionVersionRequired,
 		},
 		{
+			name: "生成列に既定値がある",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Columns[1].Generation = "GENERATED ALWAYS AS (1) STORED"
+			},
+			want: domain.ErrSchemaColumnGeneratedWithDefault,
+		},
+		{
+			name:   "パーティションの分け方があるのにパーティションが無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].PartitionBy = "HASH (`id`)" },
+			want:   domain.ErrSchemaPartitionsInvalid,
+		},
+		{
+			name:   "パーティションの分け方が無いのにパーティションがある",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].Partitions = []domain.PartitionParams{{Name: "p0"}} },
+			want:   domain.ErrSchemaPartitionsInvalid,
+		},
+		{
+			name: "ビューにパーティションがある",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Kind, p.Tables[1].Definition = domain.TableKindView, "SELECT 1"
+				p.Tables[1].PartitionBy, p.Tables[1].Partitions = "HASH (`id`)", []domain.PartitionParams{{Name: "p0"}}
+			},
+			want: domain.ErrSchemaPartitionsInvalid,
+		},
+		{
+			name: "パーティションの名前が空",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].PartitionBy, p.Tables[1].Partitions = "HASH (`id`)", []domain.PartitionParams{{}}
+			},
+			want: domain.ErrSchemaNameRequired,
+		},
+		{
+			name: "同じ名前のパーティション",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].PartitionBy = "HASH (`id`)"
+				p.Tables[1].Partitions = []domain.PartitionParams{{Name: "p0"}, {Name: "p0"}}
+			},
+			want: domain.ErrSchemaNameDuplicate,
+		},
+		{
 			name: "同じ名前の拡張",
 			modify: func(p *domain.SchemaParams) {
 				e := domain.ExtensionParams{Name: "pgcrypto", Version: "1.3", Namespace: "public"}
@@ -771,6 +850,41 @@ func TestNewSchemaRejectsNonUTF8(t *testing.T) {
 			name:   "列のコメント",
 			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Comment = latin1 },
 			where:  "table public.orders: column status: comment",
+		},
+		{
+			name:   "列の照合順序",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Collation = latin1 },
+			where:  "table public.orders: column status: collation",
+		},
+		{
+			name:   "生成列の式",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Generation = latin1 },
+			where:  "table public.orders: column status: generation",
+		},
+		{
+			name:   "列のほかの属性",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Extra = latin1 },
+			where:  "table public.orders: column status: extra",
+		},
+		{
+			name:   "テーブルの照合順序",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Collation = latin1 },
+			where:  "table public.orders: collation",
+		},
+		{
+			name: "パーティションの分け方",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].PartitionBy, p.Tables[0].Partitions = latin1, []domain.PartitionParams{{Name: "p0"}}
+			},
+			where: "table public.orders: partition by",
+		},
+		{
+			name: "パーティションの範囲",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].PartitionBy = "LIST (`id`)"
+				p.Tables[0].Partitions = []domain.PartitionParams{{Name: "p0", Definition: latin1}}
+			},
+			where: `table public.orders: partition "p0": definition`,
 		},
 		{
 			name:   "制約の名前",

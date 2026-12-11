@@ -89,7 +89,14 @@ type TableParams struct {
 	// Parents は、親のテーブル。パーティションなら 1 つ、継承なら INHERITS に書いた順。親が無ければ空。
 	Parents []TableNameParams
 	// ParentKind は、親とのつながりの種類。親が無ければ空。
-	ParentKind  ParentKind
+	ParentKind ParentKind
+	// Collation は、テーブルの既定の照合順序（MySQL の TABLE_COLLATION）。読まない DB（PostgreSQL）とビューでは空。
+	Collation string
+	// PartitionBy は、MySQL のパーティションの分け方（RANGE (year(`d`)) など。サブパーティションがあれば
+	// SUBPARTITION BY … まで）。パーティションの無いテーブルと、PostgreSQL（子のテーブルを Parents で持つ）では空。
+	PartitionBy string
+	// Partitions は、MySQL のパーティション。PartitionBy があるときだけ、1 つ以上ある。
+	Partitions  []PartitionParams
 	Columns     []ColumnParams
 	Constraints []ConstraintParams
 	Indexes     []IndexParams
@@ -115,6 +122,22 @@ type ColumnParams struct {
 	Comment string
 	// Inherited は、親（パーティション・継承）から写したものか。親の表を読まないときは偽にする。
 	Inherited bool
+	// Collation は、文字列の列の照合順序（MySQL の COLLATION_NAME）。文字列でない列と、読まない DB（PostgreSQL）では空。
+	Collation string
+	// Generation は、生成列の式と保存の仕方（GENERATED ALWAYS AS (…) STORED など）。生成列でなければ空。
+	// 生成列は既定値を持たない。
+	Generation string
+	// Extra は、型・NULL・既定値・生成のほかの列の属性（MySQL の AUTO_INCREMENT・ON UPDATE …・INVISIBLE）を、
+	// 空白でつないだもの。無ければ空。
+	Extra string
+}
+
+// PartitionParams は、MySQL のパーティション 1 つの値。
+type PartitionParams struct {
+	Name string
+	// Definition は、パーティションの範囲（VALUES LESS THAN (2000)・VALUES IN (1,2) など）と、サブパーティションの
+	// 名前。HASH・KEY のパーティションでサブパーティションが無ければ空。
+	Definition string
 }
 
 // ConstraintParams は、制約 1 つの値。
@@ -229,6 +252,9 @@ type Table struct {
 	definition  string
 	parents     []TableName
 	parentKind  ParentKind
+	collation   string
+	partitionBy string
+	partitions  []Partition
 	columns     []Column
 	constraints []Constraint
 	indexes     []Index
@@ -244,6 +270,15 @@ type Column struct {
 	defaultValue string
 	comment      string
 	inherited    bool
+	collation    string
+	generation   string
+	extra        string
+}
+
+// Partition は MySQL のパーティション 1 つ。
+type Partition struct {
+	name       string
+	definition string
 }
 
 // Constraint は制約 1 つ。
@@ -430,6 +465,21 @@ func (t Table) ParentKind() ParentKind {
 	return t.parentKind
 }
 
+// Collation は、テーブルの既定の照合順序を返す。読まない DB とビューでは空。
+func (t Table) Collation() string {
+	return t.collation
+}
+
+// PartitionBy は、MySQL のパーティションの分け方を返す。パーティションの無いテーブルでは空。
+func (t Table) PartitionBy() string {
+	return t.partitionBy
+}
+
+// Partitions は、MySQL のパーティションを、テーブルの中の順に返す。
+func (t Table) Partitions() []Partition {
+	return slices.Clone(t.partitions)
+}
+
 // Columns は列を内部の番号の順に返す。
 func (t Table) Columns() []Column {
 	return slices.Clone(t.columns)
@@ -484,6 +534,31 @@ func (c Column) Comment() string {
 // Inherited は、親（パーティション・継承）から写したものかを返す。親の表を読まないときは偽。
 func (c Column) Inherited() bool {
 	return c.inherited
+}
+
+// Collation は、文字列の列の照合順序を返す。文字列でない列と、読まない DB では空。
+func (c Column) Collation() string {
+	return c.collation
+}
+
+// Generation は、生成列の式と保存の仕方を返す。生成列でなければ空。
+func (c Column) Generation() string {
+	return c.generation
+}
+
+// Extra は、型・NULL・既定値・生成のほかの列の属性（AUTO_INCREMENT など）を返す。無ければ空。
+func (c Column) Extra() string {
+	return c.extra
+}
+
+// Name は名前を返す。
+func (p Partition) Name() string {
+	return p.name
+}
+
+// Definition は、パーティションの範囲とサブパーティションの名前を返す。
+func (p Partition) Definition() string {
+	return p.definition
 }
 
 // Name は名前を返す。
@@ -703,7 +778,14 @@ func newTable(p TableParams) (Table, error) {
 }
 
 func buildTable(name TableName, p TableParams) (Table, error) {
-	t := Table{id: p.ID, name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition}
+	t := Table{
+		id: p.ID, name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition,
+		collation: p.Collation, partitionBy: p.PartitionBy,
+	}
+
+	for _, pp := range p.Partitions {
+		t.partitions = append(t.partitions, Partition{name: pp.Name, definition: pp.Definition})
+	}
 
 	err := validateUTF8(textField{"comment", p.Comment}, textField{definitionField, p.Definition})
 	if err != nil {
@@ -850,6 +932,7 @@ func newColumns(ps []ColumnParams) ([]Column, error) {
 		columns = append(columns, Column{
 			number: p.Number, name: p.Name, dataType: p.Type, notNull: p.NotNull,
 			defaultValue: p.Default, comment: p.Comment, inherited: p.Inherited,
+			collation: p.Collation, generation: p.Generation, extra: p.Extra,
 		})
 	}
 

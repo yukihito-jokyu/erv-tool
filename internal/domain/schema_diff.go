@@ -19,6 +19,17 @@ const (
 	ChangeTableCommentChanged ChangeKind = "table_comment_changed"
 	// ChangeViewDefinitionChanged は、ビューの定義の変更。
 	ChangeViewDefinitionChanged ChangeKind = "view_definition_changed"
+	// ChangeTableCollationChanged は、テーブルの既定の照合順序の変更（MySQL）。前後は照合順序。
+	ChangeTableCollationChanged ChangeKind = "table_collation_changed"
+	// ChangeTablePartitioningChanged は、MySQL のパーティションの分け方の変更（PARTITION BY・REMOVE PARTITIONING）。
+	// 前後は分け方で、パーティションが無ければ空。
+	ChangeTablePartitioningChanged ChangeKind = "table_partitioning_changed"
+	// ChangePartitionAdded は、MySQL のパーティションの追加（ADD・REORGANIZE PARTITION など）。
+	ChangePartitionAdded ChangeKind = "partition_added"
+	// ChangePartitionDropped は、MySQL のパーティションの削除（DROP・COALESCE・REORGANIZE PARTITION など）。
+	ChangePartitionDropped ChangeKind = "partition_dropped"
+	// ChangePartitionChanged は、同じ名前の MySQL のパーティションの範囲の変更（REORGANIZE PARTITION など）。前後は範囲。
+	ChangePartitionChanged ChangeKind = "partition_changed"
 	// ChangePartitionAttached は、テーブルを親のパーティションにしたこと（ATTACH PARTITION）。後は親の名前。
 	ChangePartitionAttached ChangeKind = "partition_attached"
 	// ChangePartitionDetached は、テーブルを親のパーティションから外したこと（DETACH PARTITION）。前は親の名前。
@@ -42,6 +53,15 @@ const (
 	ChangeColumnDefaultChanged ChangeKind = "column_default_changed"
 	// ChangeColumnCommentChanged は、列のコメントの変更。
 	ChangeColumnCommentChanged ChangeKind = "column_comment_changed"
+	// ChangeColumnCollationChanged は、文字列の列の照合順序の変更（MySQL）。前後は照合順序。文字列の型と、そうでない型の
+	// 間の変更は、型の変更として出るので含めない。
+	ChangeColumnCollationChanged ChangeKind = "column_collation_changed"
+	// ChangeColumnGenerationChanged は、生成列の式か保存の仕方の変更と、生成列とふつうの列の間の変更（MySQL）。
+	// 前後は GENERATED ALWAYS AS (…) STORED などで、生成列でなければ空。
+	ChangeColumnGenerationChanged ChangeKind = "column_generation_changed"
+	// ChangeColumnExtraChanged は、列のほかの属性の変更（MySQL の AUTO_INCREMENT・ON UPDATE …・INVISIBLE）。
+	// 前後は属性を空白でつないだもので、無ければ空。
+	ChangeColumnExtraChanged ChangeKind = "column_extra_changed"
 
 	// ChangeConstraintAdded は、制約の追加。
 	ChangeConstraintAdded ChangeKind = "constraint_added"
