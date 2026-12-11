@@ -161,7 +161,6 @@ func (c *CLI) printDataChanges(v usecase.VersionOutput) {
 
 // changeLine は、変更 1 つを「<種類> <テーブル>.<名前>: "<前>" -> "<後>"」の形にする。
 // テーブルか名前が無ければ、その分を省く。前後の値は、どちらも 1 行のときだけ書く（関数の定義などは長いので省く）。
-// テーブルと名前は quoteName で逃がす。
 func changeLine(ch usecase.ChangeOutput) string {
 	target := ch.Name
 	if ch.Table != "" {
@@ -181,9 +180,7 @@ func changeLine(ch usecase.ChangeOutput) string {
 	return line
 }
 
-// quotePath は、見えない文字（Cc・Cf・Zl・Zp）か不正な UTF-8 のあるパスを Go の文字列の形にする。
-// 行が折れて偽の erv build の行（wrote など）ができず、端末で見た目が崩れないようにする。
-// 引用符とバックスラッシュは逃がさない。erv-build の Action が wrote の行からパスをそのまま読むため。
+// quotePath は引用符とバックスラッシュを逃がさない。erv-build の Action が wrote の行からパスをそのまま読むため。
 func quotePath(s string) string {
 	if hasHidden(s) {
 		return strconv.Quote(s)
@@ -192,8 +189,6 @@ func quotePath(s string) string {
 	return s
 }
 
-// quoteName は、名前（表・列などの名前）を quotePath と同じ文字に加えて引用符かバックスラッシュがあるときも逃がす。
-// 逃がした名前と、もとから \n などの字面を持つ名前を見分けられるようにするため。
 func quoteName(s string) string {
 	if hasHidden(s) || strings.ContainsAny(s, `"\`) {
 		return strconv.Quote(s)
@@ -208,7 +203,6 @@ func hasHidden(s string) bool {
 	return !utf8.ValidString(s) || strings.ContainsFunc(s, hidden)
 }
 
-// lineBreakEscaper は、エラーの文を 1 件 1 行にするため、行区切りの文字だけを \n などの形に置き換える。
 var lineBreakEscaper = strings.NewReplacer(
 	"\n", `\n`, "\r", `\r`, "\v", `\v`, "\f", `\f`, "\u0085", `\u0085`, "\u2028", `\u2028`, "\u2029", `\u2029`,
 )

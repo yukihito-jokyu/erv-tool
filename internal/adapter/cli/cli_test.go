@@ -240,9 +240,6 @@ func TestCLIRunEscapesPaths(t *testing.T) {
 	}
 }
 
-// 名前（表・列などの名前）は、データの行と変更の行で同じ規則で逃がす。
-// Cc・Cf・Zl・Zp・不正な UTF-8・引用符・バックスラッシュのどれかがあれば Go の文字列の形にし、無ければそのまま書く。
-// 逃がした名前と、もとから \n という字面を持つ名前が同じに見えないよう、引用符とバックスラッシュも逃がす。
 func TestCLIRunEscapesNames(t *testing.T) {
 	t.Parallel()
 
@@ -330,7 +327,6 @@ func TestCLIRunWritesUnknownTable(t *testing.T) {
 	}
 }
 
-// エラーの文は 1 件を 1 行にする。改行などの行区切りだけを \n などの形に置き換え、ほかの文字は変えない。
 func TestCLIRunWritesErrorOnOneLine(t *testing.T) {
 	t.Parallel()
 
