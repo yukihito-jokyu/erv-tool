@@ -86,14 +86,29 @@ func definedKind(stmt []sqlToken) int {
 }
 
 // eventBody は、stmt がイベントの定義（CREATE EVENT・ALTER EVENT）なら、DO の後ろの字句（本体の始まり）を返す。
+// DO は、イベントの名前と RENAME TO の後ろの名前（do という名前もある）を除いて探す。
 func eventBody(stmt []sqlToken) ([]sqlToken, bool) {
+	// IF NOT EXISTS は 3 つ、RENAME TO は 2 つ。
+	const (
+		ifNotExists = 3
+		renameTo    = 2
+	)
+
 	kind := definedKind(stmt)
 	if kind < 0 || !wordAt(stmt, kind, "EVENT") {
 		return nil, false
 	}
 
-	for i := kind + 1; i < len(stmt); i++ {
-		if wordAt(stmt, i, "DO") {
+	i := kind + 1
+	if wordAt(stmt, i, "IF") {
+		i += ifNotExists
+	}
+
+	for i = afterMySQLObjectName(stmt, i); i < len(stmt); i++ {
+		switch {
+		case wordAt(stmt, i, "RENAME") && wordAt(stmt, i+1, "TO"):
+			i = afterMySQLObjectName(stmt, i+renameTo) - 1
+		case wordAt(stmt, i, "DO"):
 			return stmt[i+1:], true
 		}
 	}
@@ -101,12 +116,21 @@ func eventBody(stmt []sqlToken) ([]sqlToken, bool) {
 	return nil, true
 }
 
+// afterMySQLObjectName は、stmt[i] から始まる、DB 名で修飾できる名前（db.do）の後ろの位置を返す。
+func afterMySQLObjectName(stmt []sqlToken, i int) int {
+	for i+1 < len(stmt) && stmt[i+1].kind == sqlTokenDot {
+		i += 2
+	}
+
+	return i + 1
+}
+
 // mysqlStatements は、複合文（BEGIN・CASE・IF・LOOP・WHILE・REPEAT）の中の、; で区切った sql の字句 toks を、文の始まりの位置
 // from から読む。toks の中の文の始まりの位置と、depth 個の閉じていない複合文の中で読んだ後の、閉じていない数を返す。
 // 複合文の始まりと END は、文の始まりの位置（と、REPEAT の UNTIL の条件の後ろ）にあるものだけを数える。
 // 文の中の関数の IF(…)、式の CASE … END、begin や end という名前の列は数えない。
 func mysqlStatements(sql string, toks []sqlToken, from, depth int) ([]int, int) {
-	// ラベル（l: BEGIN など）は名前と : の 2 つ。DECLARE CONTINUE HANDLER FOR の HANDLER は 3 つ目、FOR は 4 つ目。
+	// ラベル（l: BEGIN・`l`: BEGIN など）は名前と : の 2 つ。DECLARE CONTINUE HANDLER FOR の HANDLER は 3 つ目、FOR は 4 つ目。
 	const (
 		label      = 2
 		handler    = 2
@@ -116,7 +140,8 @@ func mysqlStatements(sql string, toks []sqlToken, from, depth int) ([]int, int) 
 	var starts []int
 
 	for i := from; i < len(toks); {
-		if i+1 < len(toks) && toks[i].kind == sqlTokenWord && sql[toks[i+1].start:toks[i+1].end] == ":" &&
+		if i+1 < len(toks) && (toks[i].kind == sqlTokenWord || toks[i].kind == sqlTokenQuoted) &&
+			sql[toks[i+1].start:toks[i+1].end] == ":" &&
 			slices.ContainsFunc([]string{"BEGIN", "LOOP", "WHILE", "REPEAT"}, func(w string) bool {
 				return wordAt(toks, i+label, w)
 			}) {
@@ -133,14 +158,14 @@ func mysqlStatements(sql string, toks []sqlToken, from, depth int) ([]int, int) 
 			i++
 		case wordAt(toks, i, "IF"), wordAt(toks, i, "CASE"):
 			depth++
-			i = afterMySQLCondition(toks, i+1, "THEN")
+			i = afterMySQLCondition(sql, toks, i+1, "THEN")
 		case wordAt(toks, i, "WHILE"):
 			depth++
-			i = afterMySQLCondition(toks, i+1, "DO")
+			i = afterMySQLCondition(sql, toks, i+1, "DO")
 		case wordAt(toks, i, "ELSEIF"), wordAt(toks, i, "WHEN"):
-			i = afterMySQLCondition(toks, i+1, "THEN")
+			i = afterMySQLCondition(sql, toks, i+1, "THEN")
 		case wordAt(toks, i, "UNTIL"):
-			if afterMySQLCondition(toks, i+1, "END") <= len(toks) {
+			if afterMySQLCondition(sql, toks, i+1, "END") <= len(toks) {
 				depth--
 			}
 
@@ -158,23 +183,53 @@ func mysqlStatements(sql string, toks []sqlToken, from, depth int) ([]int, int) 
 	return starts, depth
 }
 
-// afterMySQLCondition は、toks[i:] の条件の後ろの word（THEN・DO・END）の次の位置を返す。条件の中の式の CASE … END の
-// 中は見ない。word が無ければ len(toks)+1。
-func afterMySQLCondition(toks []sqlToken, i int, word string) int {
-	cases := 0
+// afterMySQLCondition は、toks[i:] の条件の後ろの word（THEN・DO・END）の次の位置を返す。word と数えるのは、括弧の外で、
+// 式の値（名前・数・文字列・閉じ括弧）の後ろにあるものだけ。@do・u.then という変数や列、式の値の位置の do や end という
+// 名前、括弧の中、条件の中の式の CASE … END の中は見ない。word が無ければ len(toks)+1。
+func afterMySQLCondition(sql string, toks []sqlToken, i int, word string) int {
+	cases, parens := 0, 0
 
-	for ; i < len(toks); i++ {
+	for j := i; j < len(toks); j++ {
 		switch {
-		case cases == 0 && wordAt(toks, i, word):
-			return i + 1
-		case wordAt(toks, i, "CASE"):
+		case toks[j].kind == sqlTokenOpen:
+			parens++
+		case toks[j].kind == sqlTokenClose:
+			parens = max(parens-1, 0)
+		case parens > 0 || qualifiedMySQLName(sql, toks, j):
+		case wordAt(toks, j, "CASE"):
 			cases++
-		case cases > 0 && wordAt(toks, i, "END"):
+		case j == i || !endsMySQLOperand(sql, toks, j-1):
+		case cases == 0 && wordAt(toks, j, word):
+			return j + 1
+		case cases > 0 && wordAt(toks, j, "END"):
 			cases--
 		}
 	}
 
 	return len(toks) + 1
+}
+
+// qualifiedMySQLName は、toks[i] が @ か . の直後の名前（@then・@@do・u.end）なら true。
+func qualifiedMySQLName(sql string, toks []sqlToken, i int) bool {
+	return i > 0 && (toks[i-1].kind == sqlTokenDot ||
+		(toks[i-1].kind == sqlTokenOther && sql[toks[i-1].start:toks[i-1].end] == "@"))
+}
+
+// endsMySQLOperand は、toks[i] が式の値の終わり（名前・数・文字列・閉じ括弧。AND や WHEN などの演算のキーワードは除く）
+// なら true。
+func endsMySQLOperand(sql string, toks []sqlToken, i int) bool {
+	switch t := toks[i]; t.kind {
+	case sqlTokenQuoted, sqlTokenString, sqlTokenClose:
+		return true
+	case sqlTokenWord:
+		return qualifiedMySQLName(sql, toks, i) || !slices.Contains([]string{
+			"AND", "OR", "XOR", wordNot, "IS", "LIKE", "BETWEEN", "DIV", "MOD", "REGEXP", "RLIKE", "INTERVAL",
+			"BINARY", "CASE", "WHEN", "THEN", "ELSE",
+		}, t.word)
+
+	default:
+		return false
+	}
 }
 
 // afterHandlerConditions は、DECLARE … HANDLER FOR の後ろの toks[i:] の条件（SQLEXCEPTION・NOT FOUND・
