@@ -395,8 +395,6 @@ func (r diffRules) diffTable(before, after Table, renames columnRenames) []Chang
 	return append(changes, diffTriggers(name, before.triggers, after.triggers)...)
 }
 
-// diffTriggers は、トリガーの追加・削除と、定義と状態の変更を返す。定義と状態が両方変われば、変更を 2 つにする。
-// 追加したトリガーの状態は、変更にしない。
 func diffTriggers(table TableName, before, after []Trigger) []Change {
 	tr := named(table, Trigger.Name, Trigger.Definition, changeKinds{
 		added: ChangeTriggerAdded, dropped: ChangeTriggerDropped, changed: ChangeTriggerChanged,
@@ -706,7 +704,6 @@ func named[T any](
 	}
 }
 
-// diffEnums は、列挙型の追加・削除と、値の変更を返す。列挙型はスキーマと名前の組で追う。
 func diffEnums(before, after []Enum) []Change {
 	return tracker[Enum, [2]string]{
 		key:     func(e Enum) [2]string { return [2]string{e.namespace, e.name} },
@@ -725,7 +722,6 @@ func diffEnums(before, after []Enum) []Change {
 	}.diff(before, after)
 }
 
-// enumValuesText は、値を SQL の文字列の形（'it”s'）にして、カンマでつなぐ。カンマや引用符を含む値でも読み分けられる。
 func enumValuesText(values []string) string {
 	quoted := make([]string, 0, len(values))
 	for _, v := range values {
@@ -739,7 +735,6 @@ func enumValuesText(values []string) string {
 // 列が持つシーケンスは、列（serial・IDENTITY）やテーブルと一緒に作られて消えるので、追加と削除は列とテーブルの変更に
 // 含め、定義の変更だけを出す。
 func diffSequences(before, after []Sequence) []Change {
-	// unlessOwned は、列が持つシーケンスでは、空の変更（後で除く）を返す。
 	unlessOwned := func(kind ChangeKind) func(Sequence) Change {
 		return func(q Sequence) Change {
 			if q.ownedByColumn {

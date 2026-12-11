@@ -487,7 +487,6 @@ func readExtensions(ctx context.Context, tx pgx.Tx) ([]domain.ExtensionParams, e
 	})
 }
 
-// readList は sql を流し、行ごとに fields が返す T の欄へ読んで並べる。配列の欄を持つ T には使わない（forEach を見よ）。
 func readList[T any](ctx context.Context, tx pgx.Tx, what, sql string, fields func(*T) []any) ([]T, error) {
 	var (
 		items []T
@@ -532,7 +531,6 @@ func tableKind(relkind string) domain.TableKind {
 	}
 }
 
-// triggerState は、tgenabled をトリガーの状態にする。知らない値は、そのまま渡して domain.NewSchema に断らせる。
 func triggerState(tgenabled string) domain.TriggerState {
 	switch tgenabled {
 	case "O":

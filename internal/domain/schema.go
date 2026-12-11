@@ -1148,7 +1148,6 @@ func validateReference(byName map[TableName]Table, c Constraint) error {
 	return nil
 }
 
-// triggerStateSQL は、トリガーの状態ごとの、ALTER TABLE … <状態> TRIGGER の書き方。ここに無い状態は誤りにする。
 var triggerStateSQL = map[TriggerState]string{
 	TriggerStateEnabled:  "ENABLE",
 	TriggerStateDisabled: "DISABLE",
@@ -1209,7 +1208,6 @@ func newSequences(ps []SequenceParams) ([]Sequence, error) {
 	})
 }
 
-// sortedByQualifiedName は、items をスキーマと名前の組 key の順に並べ、同じ組が無いかを確かめる。
 func sortedByQualifiedName[T any](kind string, items []T, key func(T) [2]string) ([]T, error) {
 	slices.SortFunc(items, func(a, b T) int {
 		ka, kb := key(a), key(b)
