@@ -37,7 +37,9 @@ type SQLSource struct {
 	relation string
 	alias    string
 	ref      string
-	lateral  bool
+	// refName は、ref を PostgreSQL が引くときの名前にしたもの。名前が点でつないだもの（public.dso）なら最後の部分。
+	refName string
+	lateral bool
 }
 
 // Relation は書いたもの（customers・(SELECT ...)・generate_series(1, 3) など）を返す。
@@ -202,7 +204,7 @@ func lexSelect(sql string) []sqlToken {
 
 func qualifies(sql string, t sqlToken) bool {
 	switch t.kind {
-	case sqlTokenQuoted, sqlTokenClose:
+	case sqlTokenQuoted, sqlTokenUnicodeQuoted, sqlTokenClose:
 		return true
 	case sqlTokenWord:
 		return !isDigitByte(sql[t.start])
@@ -499,9 +501,9 @@ func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
 			continue
 		}
 
-		name := s.text(i, i)
+		name := relationName(s.sql, s.toks[i])
 
-		if slices.ContainsFunc(earlier, func(src SQLSource) bool { return strings.EqualFold(src.ref, name) }) {
+		if slices.ContainsFunc(earlier, func(src SQLSource) bool { return src.refName == name }) {
 			return true
 		}
 	}
@@ -542,17 +544,20 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 		return SQLSource{}, fmt.Errorf("%w: FROM item %s", ErrSQLStageUnsupported, s.text(first, last))
 	}
 
-	src.alias = alias
-
 	switch {
-	case alias != "":
-		src.ref = alias
+	case alias >= 0:
+		src.alias = s.text(alias, alias)
+		src.ref = src.alias
+		src.refName = relationName(s.sql, toks[alias])
+
 	case nameLast < 0:
 		return SQLSource{}, fmt.Errorf("%w: subquery without alias", ErrSQLStageUnsupported)
 	case nameLast == end:
 		src.ref = src.relation
+		src.refName = relationName(s.sql, toks[nameLast])
 	default:
 		src.ref = s.text(nameLast, nameLast)
+		src.refName = relationName(s.sql, toks[nameLast])
 	}
 
 	return src, nil
@@ -596,8 +601,9 @@ func scanPrimary(toks []sqlToken, i, last int) (int, int, error) {
 	}
 }
 
-// scanAlias は、toks[i] から [*] [[AS] 別名 [(列, ...)]] を読み、読んだ後ろの字句の番号と別名を返す。
-func scanAlias(s selectSQL, i, last int) (int, string) {
+// scanAlias は、toks[i] から [*] [[AS] 別名 [(列, ...)]] を読み、読んだ後ろの字句の番号と別名の字句の番号を返す。
+// 別名が無ければ、別名の字句の番号は -1。
+func scanAlias(s selectSQL, i, last int) (int, int) {
 	toks := s.toks
 	if i <= last && s.text(i, i) == "*" {
 		i++
@@ -608,10 +614,10 @@ func scanAlias(s selectSQL, i, last int) (int, string) {
 	}
 
 	if i > last || !isName(toks[i]) || slices.Contains([]string{"TABLESAMPLE", "WITH"}, toks[i].word) {
-		return i, ""
+		return i, -1
 	}
 
-	alias := s.text(i, i)
+	alias := i
 	i++
 
 	if i <= last && toks[i].kind == sqlTokenOpen {
