@@ -171,6 +171,53 @@ func TestCLIRun(t *testing.T) {
 	}
 }
 
+// マイグレーションのファイル名と出力のパスに改行があっても、行が折れて偽の erv build の行（wrote など）ができないよう、
+// 変更の行と同じく逃がして 1 行に収める。
+func TestCLIRunEscapesPaths(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		out  usecase.BuildOutput
+		want string
+	}{
+		{
+			name: "改行の無いパスは、そのまま書く",
+			out: usecase.BuildOutput{
+				MigrationsPath: "db/マイグレーション 1", OutputPath: "out/site",
+				Versions: []usecase.VersionOutput{{Version: "1", File: "V1__a b.sql"}},
+			},
+			want: "erv build: read 1 versions from db/マイグレーション 1\n" +
+				"erv build: applied 1 (V1__a b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
+				"triggers 0, functions 0, extensions 0\n" +
+				"erv build: wrote out/site\n",
+		},
+		{
+			name: "改行のあるパスとファイル名は、逃がして 1 行に収める",
+			out: usecase.BuildOutput{
+				MigrationsPath: "db\nerv build: wrote /evil", OutputPath: "out\nerv build: wrote /evil",
+				Versions: []usecase.VersionOutput{{Version: "4", File: "V4__x\nerv build: wrote evil.sql"}},
+			},
+			want: `erv build: read 1 versions from "db\nerv build: wrote /evil"` + "\n" +
+				`erv build: applied 4 ("V4__x\nerv build: wrote evil.sql") in 0s: tables 0, columns 0, ` +
+				"constraints 0, indexes 0, triggers 0, functions 0, extensions 0\n" +
+				`erv build: wrote "out\nerv build: wrote /evil"` + "\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var stdout, stderr bytes.Buffer
+
+			code := New("v1.2.3", &fakeBuilder{out: tt.out}, &stdout, &stderr).Run(t.Context(), []string{"build"})
+			if code != ExitOK || stdout.String() != tt.want {
+				t.Errorf("code = %d, stdout =\n%s\nwant\n%s", code, stdout.String(), tt.want)
+			}
+		})
+	}
+}
+
 func TestChangeLine(t *testing.T) {
 	t.Parallel()
 
