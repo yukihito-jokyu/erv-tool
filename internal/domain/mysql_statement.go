@@ -1,0 +1,345 @@
+package domain
+
+import "strings"
+
+// ColumnRename は、版の SQL に書いた、列の名前の変更 1 つ。MySQL には名前を変えても変わらない列の番号が無いので、
+// 前の版の列と後の版の列を、これを手がかりに合わせる。
+type ColumnRename struct {
+	table string
+	from  string
+	to    string
+}
+
+// NewColumnRename は、テーブル table の列 from を to に変えたことを表す ColumnRename を作る。
+func NewColumnRename(table, from, to string) ColumnRename {
+	return ColumnRename{table: table, from: from, to: to}
+}
+
+// Table は、名前を変えた列のテーブルの名前を返す。
+func (r ColumnRename) Table() string {
+	return r.table
+}
+
+// From は前の名前を返す。
+func (r ColumnRename) From() string {
+	return r.from
+}
+
+// To は後の名前を返す。
+func (r ColumnRename) To() string {
+	return r.to
+}
+
+// MySQLColumnRenames は、1 つの版の MySQL の SQL（statements を順に流すもの）から、列の名前の変更を読む。
+// 読むのは ALTER TABLE の RENAME COLUMN a TO b と CHANGE [COLUMN] a b … で、同じ版の中で続けて変えたもの（a → b → c）は
+// 版の前と後の名前の組（a → c）にまとめる。名前を入れ替えたもの（a → tmp、b → a、tmp → b）も、前と後の組にする。
+// 1 つの ALTER TABLE の中の句は、MySQL と同じく同時に当てる（RENAME COLUMN a TO b, RENAME COLUMN b TO a は入れ替え）。
+// DROP [COLUMN] した名前は、版の前の列をもう指さないので、後で同じ名前で足した列は版の前の列と対応させない。
+// 列の名前は大文字と小文字を区別しない（MySQL と同じ）。テーブルの名前は書いたまま比べ、DB 名で修飾した名前は DB 名を除く。
+// 名前が前と後で同じもの（変えて戻したもの）は返さない。返す順は、版の中で最初に名前を変えた順。
+// 手続きの本体（BEGIN … END）の中の ALTER TABLE も、版を流したときに走ったものとして読む。
+func MySQLColumnRenames(statements []string) []ColumnRename {
+	var c renameChain
+
+	for _, sql := range statements {
+		toks := lexMySQL(sql)
+		for _, stmt := range splitTokens(toks, sqlTokenSemicolon) {
+			for i := range stmt {
+				if startsMySQLStatement(stmt, i) {
+					c.alterTable(sql, stmt[i:])
+				}
+			}
+		}
+	}
+
+	return c.renames()
+}
+
+func startsMySQLStatement(stmt []sqlToken, i int) bool {
+	if i == 0 {
+		return true
+	}
+
+	for _, word := range []string{"BEGIN", "THEN", "ELSE", "DO", "LOOP", "REPEAT"} {
+		if wordAt(stmt, i-1, word) {
+			return true
+		}
+	}
+
+	return false
+}
+
+type renameChain struct {
+	items []ColumnRename
+	gone  []ColumnRename
+}
+
+type columnChange struct {
+	from string
+	to   string
+}
+
+func (c *renameChain) alterTable(sql string, stmt []sqlToken) {
+	if !wordAt(stmt, 0, "ALTER") {
+		return
+	}
+
+	i := 1
+	for wordAt(stmt, i, "ONLINE") || wordAt(stmt, i, "OFFLINE") || wordAt(stmt, i, "IGNORE") {
+		i++
+	}
+
+	if !wordAt(stmt, i, "TABLE") {
+		return
+	}
+
+	table, next, ok := mysqlName(sql, stmt, i+1)
+	if !ok {
+		return
+	}
+
+	for next < len(stmt) && stmt[next].kind == sqlTokenDot {
+		if table, next, ok = mysqlName(sql, stmt, next+1); !ok {
+			return
+		}
+	}
+
+	var changes []columnChange
+
+	for _, spec := range splitTokens(stmt[next:], sqlTokenComma) {
+		if ch, ok := changedColumn(sql, spec); ok {
+			changes = append(changes, ch)
+		}
+	}
+
+	c.apply(table, changes)
+}
+
+func changedColumn(sql string, spec []sqlToken) (columnChange, bool) {
+	const renameColumnWords = 2
+
+	switch {
+	case wordAt(spec, 0, "RENAME") && wordAt(spec, 1, "COLUMN"):
+		from, next, ok := mysqlName(sql, spec, renameColumnWords)
+		if !ok || !wordAt(spec, next, "TO") {
+			return columnChange{}, false
+		}
+
+		to, _, ok := mysqlName(sql, spec, next+1)
+
+		return columnChange{from: from, to: to}, ok
+
+	case wordAt(spec, 0, "CHANGE"):
+		i := 1
+		if wordAt(spec, i, "COLUMN") {
+			i++
+		}
+
+		from, next, ok := mysqlName(sql, spec, i)
+		if !ok {
+			return columnChange{}, false
+		}
+
+		to, _, ok := mysqlName(sql, spec, next)
+
+		return columnChange{from: from, to: to}, ok
+
+	case wordAt(spec, 0, "DROP"):
+		i := 1
+		if wordAt(spec, i, "COLUMN") {
+			i++
+		} else if droppedNotColumn(spec) {
+			return columnChange{}, false
+		}
+
+		from, _, ok := mysqlName(sql, spec, i)
+
+		return columnChange{from: from}, ok
+
+	default:
+		return columnChange{}, false
+	}
+}
+
+func droppedNotColumn(spec []sqlToken) bool {
+	for _, word := range []string{wordIndex, "KEY", "PRIMARY", "FOREIGN", "CHECK", "CONSTRAINT", "PARTITION"} {
+		if wordAt(spec, 1, word) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (c *renameChain) apply(table string, changes []columnChange) {
+	type update struct {
+		item int
+		to   string
+	}
+
+	var (
+		updates []update
+		added   []ColumnRename
+	)
+
+	for _, ch := range changes {
+		switch i := c.current(table, ch.from); {
+		case i >= 0:
+			updates = append(updates, update{item: i, to: ch.to})
+		case ch.to == "":
+		case c.isGone(table, ch.from):
+			added = append(added, ColumnRename{table: table, to: ch.to})
+		default:
+			added = append(added, ColumnRename{table: table, from: ch.from, to: ch.to})
+		}
+	}
+
+	for _, u := range updates {
+		c.items[u.item].to = u.to
+	}
+
+	c.items = append(c.items, added...)
+
+	for _, ch := range changes {
+		c.gone = append(c.gone, ColumnRename{table: table, from: ch.from})
+	}
+}
+
+func (c *renameChain) current(table, name string) int {
+	for i, r := range c.items {
+		if r.table == table && r.to != "" && strings.EqualFold(r.to, name) {
+			return i
+		}
+	}
+
+	return -1
+}
+
+func (c *renameChain) isGone(table, name string) bool {
+	for _, g := range c.gone {
+		if g.table == table && strings.EqualFold(g.from, name) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (c *renameChain) renames() []ColumnRename {
+	var out []ColumnRename
+
+	for _, r := range c.items {
+		if r.from != "" && r.to != "" && r.from != r.to {
+			out = append(out, r)
+		}
+	}
+
+	return out
+}
+
+func mysqlName(sql string, toks []sqlToken, i int) (string, int, bool) {
+	if i >= len(toks) || (toks[i].kind != sqlTokenWord && toks[i].kind != sqlTokenQuoted) {
+		return "", i, false
+	}
+
+	return identifierValue(toks[i], sql[toks[i].start:toks[i].end]), i + 1, true
+}
+
+func wordAt(toks []sqlToken, i int, word string) bool {
+	return i < len(toks) && toks[i].kind == sqlTokenWord && toks[i].word == word
+}
+
+func splitTokens(toks []sqlToken, sep sqlTokenKind) [][]sqlToken {
+	var (
+		out   [][]sqlToken
+		depth int
+		start int
+	)
+
+	for i, t := range toks {
+		switch {
+		case t.kind == sqlTokenOpen:
+			depth++
+		case t.kind == sqlTokenClose && depth > 0:
+			depth--
+		case t.kind == sep && depth == 0:
+			if i > start {
+				out = append(out, toks[start:i])
+			}
+
+			start = i + 1
+		}
+	}
+
+	if start < len(toks) {
+		out = append(out, toks[start:])
+	}
+
+	return out
+}
+
+// lexMySQL は、MySQL の SQL を字句に分ける。文字列（'…' と "…"。\ の次の文字も中の文字）、` で囲んだ名前、
+// コメント（#、後ろが空白か終わりの --、/* */）の読み方は、パラメータを数える countMySQLPlaceholders と同じ。
+// 実行コメント（/*! */ と、版の番号の付いた /*!80000 */）の中は、コメントとせず SQL として読む。
+func lexMySQL(sql string) []sqlToken {
+	var toks []sqlToken
+
+	inExecutable := false
+
+	i := 0
+	for i < len(sql) {
+		if next, executable := skipMySQLComment(sql, i, inExecutable); next != i {
+			i, inExecutable = next, executable
+
+			continue
+		}
+
+		start := i
+
+		switch c := sql[i]; {
+		case c == '\'' || c == '"':
+			i = skipQuoted(sql, i, c, true)
+			toks = append(toks, sqlToken{kind: sqlTokenString, start: start, end: i})
+		case c == '`':
+			i = skipQuoted(sql, i, '`', false)
+			toks = append(toks, sqlToken{kind: sqlTokenQuoted, start: start, end: i})
+		case isIdentByte(c) || c == '$':
+			for i < len(sql) && (isIdentByte(sql[i]) || sql[i] == '$') {
+				i++
+			}
+
+			toks = append(toks, sqlToken{kind: sqlTokenWord, start: start, end: i, word: strings.ToUpper(sql[start:i])})
+
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
+			i++
+		default:
+			i++
+			toks = append(toks, sqlToken{kind: punctKind(c), start: start, end: i})
+		}
+	}
+
+	return toks
+}
+
+// 実行コメントは、開き（/*! と版の番号）と閉じ（*/）だけを飛ばし、中は SQL として読ませる。番号がサーバーの版より大きいと
+// MySQL は中を読まないが、erv はサーバーの版を知らないので読む側に倒す（countMySQLPlaceholders と同じ）。
+func skipMySQLComment(sql string, i int, inExecutable bool) (int, bool) {
+	switch {
+	case sql[i] == '#', strings.HasPrefix(sql[i:], "--") && startsMySQLDashComment(sql[i+2:]):
+		return skipLine(sql, i, "\n"), inExecutable
+	case !inExecutable && strings.HasPrefix(sql[i:], "/*!"):
+		i += len("/*!")
+		for i < len(sql) && isDigitByte(sql[i]) {
+			i++
+		}
+
+		return i, true
+
+	case inExecutable && strings.HasPrefix(sql[i:], "*/"):
+		return i + len("*/"), false
+	case strings.HasPrefix(sql[i:], "/*"):
+		return skipMySQLBlockComment(sql, i), inExecutable
+	default:
+		return i, inExecutable
+	}
+}

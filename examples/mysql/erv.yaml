@@ -1,0 +1,7 @@
+migrations:
+  dir: db/migration
+  format: flyway
+database:
+  dialect: mysql
+output:
+  dir: erv-site

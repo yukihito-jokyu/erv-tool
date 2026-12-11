@@ -220,6 +220,7 @@ linters:
       allowed: # 外の部品を足すときは、先に人の承認を得てからここに足す
         - module: go.yaml.in/yaml/v3 # 設定ファイルの読み取り（#5 で承認）
         - module: github.com/jackc/pgx/v5 # PostgreSQL への接続。adapter の中だけで使う（#8 で承認）
+        - module: github.com/go-sql-driver/mysql # MySQL への接続。adapter の中だけで使う（#13 で承認）
 
     govet:
       enable-all: true

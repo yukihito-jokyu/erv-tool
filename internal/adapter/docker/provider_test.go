@@ -23,9 +23,9 @@ func TestProviderProvideFails(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name:    "MySQL はまだ立てない（#13）",
+			name:    "Docker で立てられない DB の種類",
 			docker:  "docker",
-			dialect: domain.DialectMySQL,
+			dialect: domain.Dialect("sqlite"),
 			wantErr: ErrUnsupportedDialect,
 		},
 		{

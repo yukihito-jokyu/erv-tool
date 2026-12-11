@@ -363,7 +363,7 @@ func TestSnapshotsDiffs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			assertDiffs(t, mustSnapshots(t, tt.schemas).Diffs(tt.format), tt.want)
+			assertDiffs(t, mustSnapshots(t, tt.schemas).Diffs(tt.format, domain.DialectPostgres), tt.want)
 		})
 	}
 }

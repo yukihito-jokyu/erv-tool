@@ -27,7 +27,9 @@ var (
 //
 // 外部キーの相手が無い行（デザインの「注文 104 の取引先 14」）も入れるため、入れるテーブルの外部キーを外してから入れ、
 // 入れた後に同じ定義で付け直す。相手の無い行がある外部キーだけは NOT VALID で付け直し、入れた行は確かめず、
-// この後の書き込みは確かめる。外部キーと、それを受け継いだパーティションの外部キーの名前とコメントは、外す前のものに戻す。
+// この後の書き込みは確かめる。外部キーと、それを受け継いだパーティションの外部キーと、参照される側がパーティションにした表の
+// ときにできる複製の、名前とコメントは、外す前のものに戻す。受け継いだパーティションの外部キーのうち、外す前に検証済みだった
+// ものは、入れた行が満たせば検証済みに戻す。
 // session_replication_role = replica で止める形は、superuser でないと使えず、渡された接続先（database.url）で断られる。
 // NOT NULL・CHECK・UNIQUE は DB にそのまま確かめさせる。テーブルは書いた順に入れ、全部を 1 つのトランザクションで入れる。
 type SampleRowsWriter struct{}
@@ -102,23 +104,28 @@ type foreignKey struct {
 	partitioned bool
 }
 
-// foreignKeyLabel は、外して付け直す外部キーか、それを子孫のパーティションが受け継いだもの 1 つの、名前とコメント。
-// 付け直すと、受け継いだものの名前は親と同じになり（ATTACH した子は自分の名前を持てる）、コメントは消えるので、
-// 外す前に読んでおき、付け直した後に戻す。
+// foreignKeyLabel は、外して付け直す外部キーか、それを子孫のパーティションが受け継いだものか、参照される側のパーティションを
+// 指す複製 1 つの、名前とコメント。
+// 付け直すと、受け継いだものの名前は親と同じになり（ATTACH した子は自分の名前を持てる）、複製の名前は付け直したときに
+// PostgreSQL が選び直し、コメントは消えるので、外す前に読んでおき、付け直した後に戻す。
 type foreignKeyLabel struct {
 	key   foreignKeyLabelKey
 	table string
 	oid   uint32
 	name  string
+	// PostgreSQL 18 では、NOT VALID の外部キーを受け継いだ子だけを検証済みにできる。
+	validated bool
 	// COMMENT は引数（$1）を取れないので、名前とコメントを DB で引用した SQL を、外す前に読むときに作る。
 	commentStatement string
 }
 
-// foreignKeyLabelKey は、付け直す前と後の foreignKeyLabel を結ぶ。付け直した外部キー（表と名前）と、それを持つ表で決まる。
+// foreignKeyLabelKey は、付け直す前と後の foreignKeyLabel を結ぶ。付け直した外部キー（表と名前）と、それを持つ表と、
+// 指す表で決まる。複製は、付け直した外部キーと同じ表が持ち、指す表で分かれる。
 type foreignKeyLabelKey struct {
-	rootTableOID uint32
-	rootName     string
-	tableOID     uint32
+	rootTableOID       uint32
+	rootName           string
+	tableOID           uint32
+	referencedTableOID uint32
 }
 
 func (fk foreignKey) dropStatement() string {
@@ -214,7 +221,46 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 		toOriginal = append(toOriginal, renamed...)
 	}
 
-	return restoreLabels(ctx, tx, toOriginal, labels)
+	if err := restoreLabels(ctx, tx, toOriginal, labels); err != nil {
+		return err
+	}
+
+	return revalidate(ctx, tx, fks, before)
+}
+
+// NOT VALID で付け直すと、PostgreSQL は受け継いだ子孫の外部キーも NOT VALID にする。
+// 参照される側のための複製は、付け直した外部キーと同じ表が持ち、その外部キーと一緒に検証される。
+func revalidate(ctx context.Context, tx pgx.Tx, fks []foreignKey, before map[foreignKeyLabelKey]foreignKeyLabel) error {
+	after, err := foreignKeyLabels(ctx, tx, fks)
+	if err != nil {
+		return err
+	}
+
+	for _, now := range after {
+		old, ok := before[now.key]
+		if !ok || !old.validated || now.validated || now.key.tableOID == now.key.rootTableOID {
+			continue
+		}
+
+		validate := "ALTER TABLE " + now.table + " VALIDATE CONSTRAINT " + pgx.Identifier{now.name}.Sanitize()
+
+		validateErr := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
+			if _, execErr := sp.Exec(ctx, validate); execErr != nil {
+				return fmt.Errorf("validate: %w", execErr)
+			}
+
+			return nil
+		})
+		if validateErr == nil {
+			continue
+		}
+
+		if pgErr, ok := errors.AsType[*pgconn.PgError](validateErr); !ok || pgErr.Code != foreignKeyViolation {
+			return fmt.Errorf("validate foreign key %s on %s: %w", now.name, now.table, validateErr)
+		}
+	}
+
+	return nil
 }
 
 type rename struct {
@@ -233,9 +279,9 @@ func (r rename) exec(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// renameAside は、付け直した fk を子孫のパーティションが受け継いだもののうち、名前が外す前（before）と変わったものを、
-// 重ならない仮の名前に変える。変わった名前は、同じ子が持っていた別の外部キーの名前（この後に付け直すものや、
-// 入れ替えて持っていたもの）と重なることがあるため。返すのは、仮の名前を外す前の名前に戻す rename。
+// renameAside は、付け直した fk を子孫のパーティションが受け継いだものと、参照される側のパーティションを指す複製のうち、
+// 名前が外す前（before）と変わったものを、重ならない仮の名前に変える。変わった名前は、同じ表が持っていた別の外部キーの名前
+// （この後に付け直すものや、入れ替えて持っていたもの）と重なることがあるため。返すのは、仮の名前を外す前の名前に戻す rename。
 func renameAside(
 	ctx context.Context, tx pgx.Tx, fk foreignKey, before map[foreignKeyLabelKey]foreignKeyLabel,
 ) ([]rename, error) {
@@ -310,6 +356,13 @@ func tableOIDs(ctx context.Context, tx pgx.Tx, tables []domain.SampleTable) ([]u
 // パーティションが親から受け継いだもの（conparentid が 0 でないもの）は、受け継いだ子の側では外せないので、
 // conparentid をたどった先の、パーティションにした表の外部キーを返す。
 // それを外すと、子が受け継いだものも一緒に外れる。同じ外部キーは 1 回だけ返す。
+//
+// パーティションにした表に外部キーを付けると、PostgreSQL は、子孫のパーティションが持つ自分の外部キーのうち、
+// 指す表・列の名前・指す列・比べる演算子・DEFERRABLE・ON UPDATE・ON DELETE・MATCH が同じものを、受け継いだものとして
+// 取り込む（tablecmds.c の tryAttachPartitionForeignKey）。外していない子孫の外部キーや、先に付け直した子孫の外部キーが
+// 取り込まれて消えないよう、外すパーティションにした表の子孫の外部キーのうち、そのように取り込まれうるものも外し、
+// 付け直すときは親を子孫より先にする（パーティションの深さの順）。
+// 14 は検証済みのものだけを取り込み、18 は NOT ENFORCED かどうかが違うと断るので、この 2 つは比べずに外す。
 func foreignKeys(ctx context.Context, tx pgx.Tx, oids []uint32) ([]foreignKey, error) {
 	rows, err := tx.Query(ctx, `WITH RECURSIVE down AS (
   SELECT unnest($1::oid[]) AS oid
@@ -320,12 +373,32 @@ func foreignKeys(ctx context.Context, tx pgx.Tx, oids []uint32) ([]foreignKey, e
   SELECT oid, conparentid FROM pg_constraint WHERE contype = 'f' AND conrelid IN (SELECT oid FROM down)
   UNION
   SELECT p.oid, p.conparentid FROM pg_constraint p JOIN up ON p.oid = up.conparentid
+), below AS (
+  SELECT up.oid AS fk, i.inhrelid AS rel
+  FROM up JOIN pg_constraint f ON f.oid = up.oid JOIN pg_inherits i ON i.inhparent = f.conrelid
+  JOIN pg_class p ON p.oid = i.inhrelid AND p.relispartition
+  WHERE up.conparentid = 0
+  UNION
+  SELECT below.fk, i.inhrelid FROM pg_inherits i JOIN below ON i.inhparent = below.rel
+  JOIN pg_class p ON p.oid = i.inhrelid AND p.relispartition
+), absorbable AS (
+  SELECT c.oid
+  FROM below
+  JOIN pg_constraint f ON f.oid = below.fk
+  JOIN pg_constraint c ON c.conrelid = below.rel AND c.contype = 'f' AND c.conparentid = 0
+  WHERE c.confrelid = f.confrelid AND c.confkey = f.confkey AND c.conpfeqop = f.conpfeqop
+    AND c.condeferrable = f.condeferrable AND c.condeferred = f.condeferred
+    AND c.confupdtype = f.confupdtype AND c.confdeltype = f.confdeltype AND c.confmatchtype = f.confmatchtype
+    AND ARRAY(SELECT a.attname FROM unnest(c.conkey) WITH ORDINALITY AS k (attnum, n)
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum ORDER BY k.n)
+      = ARRAY(SELECT a.attname FROM unnest(f.conkey) WITH ORDINALITY AS k (attnum, n)
+      JOIN pg_attribute a ON a.attrelid = f.conrelid AND a.attnum = k.attnum ORDER BY k.n)
 )
 SELECT c.conrelid, c.conrelid::regclass::text, c.conname, pg_get_constraintdef(c.oid), r.relkind = 'p'
 FROM pg_constraint c
 JOIN pg_class r ON r.oid = c.conrelid
-WHERE c.oid IN (SELECT oid FROM up WHERE conparentid = 0)
-ORDER BY c.conrelid, c.conname`, oids)
+WHERE c.oid IN (SELECT oid FROM up WHERE conparentid = 0 UNION SELECT oid FROM absorbable)
+ORDER BY (SELECT count(*) FROM pg_partition_ancestors(c.conrelid)), c.conrelid, c.conname`, oids)
 	if err != nil {
 		return nil, fmt.Errorf("read foreign keys: %w", err)
 	}
@@ -347,8 +420,8 @@ ORDER BY c.conrelid, c.conname`, oids)
 	return fks, nil
 }
 
-// foreignKeyLabels は、fks の外部キーと、それを子孫のパーティションが受け継いだものの、名前とコメントを返す。
-// 参照される側のパーティションのために作られるもの（持つ表が親と同じもの）は、親と一緒に作り直されるので含めない。
+// foreignKeyLabels は、fks の外部キーと、conparentid でそれにつながるもの（子孫のパーティションが受け継いだものと、
+// 参照される側のパーティションを指す複製）の、名前とコメントを返す。
 func foreignKeyLabels(ctx context.Context, tx pgx.Tx, fks []foreignKey) ([]foreignKeyLabel, error) {
 	tableOIDs := make([]uint32, 0, len(fks))
 	names := make([]string, 0, len(fks))
@@ -359,15 +432,15 @@ func foreignKeyLabels(ctx context.Context, tx pgx.Tx, fks []foreignKey) ([]forei
 	}
 
 	rows, err := tx.Query(ctx, `WITH RECURSIVE tree AS (
-  SELECT c.oid, c.conrelid, c.conrelid AS root_table, c.conname AS root_name
+  SELECT c.oid, c.conrelid AS root_table, c.conname AS root_name
   FROM pg_constraint c JOIN unnest($1::oid[], $2::text[]) AS r (tbl, name) ON c.conrelid = r.tbl AND c.conname = r.name
   WHERE c.contype = 'f'
   UNION ALL
-  SELECT c.oid, c.conrelid, tree.root_table, tree.root_name
-  FROM pg_constraint c JOIN tree ON c.conparentid = tree.oid AND c.conrelid <> tree.conrelid
+  SELECT c.oid, tree.root_table, tree.root_name
+  FROM pg_constraint c JOIN tree ON c.conparentid = tree.oid
 )
-SELECT t.root_table, t.root_name, c.conrelid, c.conrelid::regclass::text, c.oid, c.conname,
-  COALESCE(format('COMMENT ON CONSTRAINT %I ON %s IS ', c.conname, c.conrelid::regclass) ||
+SELECT t.root_table, t.root_name, c.conrelid, c.confrelid, c.conrelid::regclass::text, c.oid, c.conname,
+  c.convalidated, COALESCE(format('COMMENT ON CONSTRAINT %I ON %s IS ', c.conname, c.conrelid::regclass) ||
     quote_literal(obj_description(c.oid, 'pg_constraint')), '')
 FROM tree t
 JOIN pg_constraint c ON c.oid = t.oid`, tableOIDs, names)
@@ -378,8 +451,8 @@ JOIN pg_constraint c ON c.oid = t.oid`, tableOIDs, names)
 	labels, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignKeyLabel, error) {
 		var l foreignKeyLabel
 
-		scanErr := row.Scan(&l.key.rootTableOID, &l.key.rootName, &l.key.tableOID, &l.table, &l.oid, &l.name,
-			&l.commentStatement)
+		scanErr := row.Scan(&l.key.rootTableOID, &l.key.rootName, &l.key.tableOID, &l.key.referencedTableOID,
+			&l.table, &l.oid, &l.name, &l.validated, &l.commentStatement)
 		if scanErr != nil {
 			return foreignKeyLabel{}, fmt.Errorf("scan: %w", scanErr)
 		}

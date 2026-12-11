@@ -250,7 +250,7 @@ var lookupSettings = []string{"search_path", "role", "session_authorization"}
 var tempWords = []string{"TEMP", "TEMPORARY"}
 
 // relationKinds は、CREATE・DROP・ALTER の後ろの、pg_class に入るものの種類の語。
-var relationKinds = []string{wordTable, "VIEW", "INDEX", "SEQUENCE", "TYPE"}
+var relationKinds = []string{wordTable, "VIEW", wordIndex, "SEQUENCE", "TYPE"}
 
 // allNamesKinds は、CREATE・DROP・ALTER の後ろの、どのテーブルを作るか消すかが名前から分からないものの種類の語。
 var allNamesKinds = []string{wordSchema, "EXTENSION", "OWNED"}
@@ -368,6 +368,7 @@ const (
 	wordSet       = "SET"
 	wordAlter     = "ALTER"
 	wordTable     = "TABLE"
+	wordIndex     = "INDEX"
 	wordSavepoint = "SAVEPOINT"
 	wordLocal     = "LOCAL"
 	wordSchema    = "SCHEMA"
@@ -1244,7 +1245,7 @@ func relationChange(sql string, toks []sqlToken) PostgresNameChange {
 	}
 
 	// CREATE INDEX ON <テーブル> は、名前を書かない。PostgreSQL が付ける名前は、テーブルの名前と違う。
-	if verb == wordCreate && kind == "INDEX" && i < len(toks) && toks[i].word == "ON" {
+	if verb == wordCreate && kind == wordIndex && i < len(toks) && toks[i].word == "ON" {
 		return PostgresNameChange{}
 	}
 

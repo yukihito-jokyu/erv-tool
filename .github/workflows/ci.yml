@@ -42,14 +42,17 @@ jobs:
       - name: Install Nix
         uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       # テストの中の pull は時間を測るテストに混ざるので、先に pull する。版を 2 か所に書かないよう、tag は domain の既定の版から読む
-      - name: Download PostgreSQL image
+      - name: Download database images
         run: |
-          tag="$(sed -n 's/^const DefaultPostgresVersion = "\(.*\)"$/\1/p' internal/domain/database.go)"
-          if [ -z "$tag" ]; then
-            echo "::error file=internal/domain/database.go::cannot read DefaultPostgresVersion; fix the sed above"
-            exit 1
-          fi
-          docker pull "postgres:$tag"
+          for image in postgres:DefaultPostgresVersion mysql:DefaultMySQLVersion; do
+            constant="${image#*:}"
+            tag="$(sed -n "s/^const $constant = \"\(.*\)\"\$/\1/p" internal/domain/database.go)"
+            if [ -z "$tag" ]; then
+              echo "::error file=internal/domain/database.go::cannot read $constant; fix the sed above"
+              exit 1
+            fi
+            docker pull "${image%%:*}:$tag"
+          done
       - name: Run Docker integration tests
         run: nix develop .#ci -c task test:docker
   test-action:

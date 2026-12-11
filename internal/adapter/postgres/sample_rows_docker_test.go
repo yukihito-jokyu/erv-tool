@@ -122,9 +122,12 @@ func TestSampleRowsWriterRefuses(t *testing.T) {
 	}
 }
 
+// shapeCase は、TestSampleRowsWriterShapes の 1 行。setup は superuser で流す。writer（利用者:パスワード）があれば、
+// 行はその利用者でつないで入れる。
 type shapeCase struct {
 	name    string
 	setup   string
+	writer  string
 	tables  []domain.SampleTableParams
 	wantErr error
 	check   string
@@ -162,6 +165,53 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 	const definitionCheck = "SELECT conrelid::regclass, conname, pg_get_constraintdef(oid)," +
 		" obj_description(oid, 'pg_constraint') FROM pg_constraint WHERE contype = 'f'" +
 		" ORDER BY conrelid::regclass::text, conname"
+
+	// rp は 2 段のパーティションにした表。rp を指す外部キーには、rp_1・rp_1_a・rp_2 を指す複製が、持つ表を同じにしてできる。
+	const referencedPartitionSetup = "CREATE TABLE rp (id int PRIMARY KEY) PARTITION BY RANGE (id);" +
+		"CREATE TABLE rp_1 PARTITION OF rp FOR VALUES FROM (0) TO (100) PARTITION BY RANGE (id);" +
+		"CREATE TABLE rp_1_a PARTITION OF rp_1 FOR VALUES FROM (0) TO (50);" +
+		"CREATE TABLE rp_2 PARTITION OF rp FOR VALUES FROM (100) TO (200);"
+
+	// labelReferencedClones は、参照される側のための複製の名前を、版で変わらない fk_to_<指す表> に変え、コメントを付ける。
+	const labelReferencedClones = "DO $$DECLARE r record; BEGIN" +
+		" FOR r IN SELECT c.conrelid::regclass AS tbl, c.conname, c.confrelid::regclass::text AS ref" +
+		" FROM pg_constraint c JOIN pg_constraint p ON p.oid = c.conparentid AND p.conrelid = c.conrelid" +
+		" WHERE c.contype = 'f' LOOP" +
+		" EXECUTE format('ALTER TABLE %s RENAME CONSTRAINT %I TO %I', r.tbl, r.conname, 'fk_to_' || r.ref);" +
+		" EXECUTE format('COMMENT ON CONSTRAINT %I ON %s IS %L', 'fk_to_' || r.ref, r.tbl, r.ref || 'の複製');" +
+		" END LOOP; END$$"
+
+	const cloneCheck = "SELECT c.conrelid::regclass, c.conname, c.convalidated, p.conname," +
+		" obj_description(c.oid, 'pg_constraint')" +
+		" FROM pg_constraint c LEFT JOIN pg_constraint p ON p.oid = c.conparentid" +
+		` WHERE c.contype = 'f' ORDER BY c.conrelid::regclass::text, c.conname COLLATE "C"`
+
+	// PostgreSQL 18 から、パーティションにした表に NOT VALID の外部キーを付けられる。
+	const notValidParentSetup = "CREATE TABLE par (id int PRIMARY KEY);" +
+		"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)) PARTITION BY LIST (k);" +
+		"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+		"CREATE TABLE pt_2 PARTITION OF pt FOR VALUES IN (2);" +
+		"ALTER TABLE pt ADD CONSTRAINT fk_nv FOREIGN KEY (p) REFERENCES par (id) NOT VALID;" +
+		"ALTER TABLE pt_1 VALIDATE CONSTRAINT fk_nv;" +
+		"CREATE TABLE pt_3 (id int NOT NULL, k int NOT NULL, p int, PRIMARY KEY (id, k)," +
+		" CONSTRAINT fk_own FOREIGN KEY (p) REFERENCES par (id));" +
+		"ALTER TABLE pt ATTACH PARTITION pt_3 FOR VALUES IN (3)"
+
+	// 兄弟の pt_2 だけが、親の fk_pt と定義の違う（別の列で別の表を指す）自分の外部キー fk_o を持つ。
+	const siblingOwnForeignKeySetup = "CREATE TABLE par (id int PRIMARY KEY);" +
+		"CREATE TABLE other (id int PRIMARY KEY);" +
+		"CREATE TABLE pt (id int NOT NULL, k int NOT NULL, p int, q int, PRIMARY KEY (id, k)," +
+		" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES par (id)) PARTITION BY LIST (k);" +
+		"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+		"CREATE TABLE pt_2 PARTITION OF pt FOR VALUES IN (2);" +
+		"ALTER TABLE pt_2 ADD CONSTRAINT fk_o FOREIGN KEY (q) REFERENCES other (id);"
+
+	siblingOwnForeignKeyTables := []domain.SampleTableParams{
+		{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+		{Name: "pt_1", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "1")}},
+	}
+
+	rp := domain.SampleTableParams{Name: "rp", Rows: [][]domain.SampleCellParams{cells("id", "1")}}
 
 	pt := domain.SampleTableParams{
 		Name: "pt",
@@ -401,6 +451,182 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 				" ORDER BY conrelid::regclass::text, conname",
 			want: []string{"(pt,fk_pt,t)", "(pt_1,fk_pt,f)", "(pt_1_a,fk_dup,t)", "(pt_1_a,fk_pt,f)"},
 		},
+		{
+			name: "参照される側がパーティションにした表のときにできる複製の、名前とコメントも元に戻す",
+			setup: referencedPartitionSetup +
+				"CREATE TABLE torp (id int PRIMARY KEY, p int," +
+				" CONSTRAINT fk_torp FOREIGN KEY (p) REFERENCES rp (id));" +
+				"COMMENT ON CONSTRAINT fk_torp ON torp IS '親のコメント';" + labelReferencedClones,
+			tables: []domain.SampleTableParams{
+				rp,
+				{Name: "torp", Rows: [][]domain.SampleCellParams{cells("id", "1", "p", "1")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(torp,fk_to_rp_1,t,fk_torp,rp_1の複製)",
+				"(torp,fk_to_rp_1_a,t,fk_to_rp_1,rp_1_aの複製)",
+				"(torp,fk_to_rp_2,t,fk_torp,rp_2の複製)",
+				"(torp,fk_torp,t,,親のコメント)",
+			},
+		},
+		{
+			name: "両側がパーティションにした表でも、参照される側のための複製と、子が受け継いだものを元に戻す",
+			setup: referencedPartitionSetup +
+				"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES rp (id)) PARTITION BY LIST (k);" +
+				"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+				"COMMENT ON CONSTRAINT fk_pt ON pt_1 IS '子のコメント';" + labelReferencedClones,
+			tables: []domain.SampleTableParams{
+				rp,
+				{Name: "pt", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "1")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt,fk_to_rp_1,t,fk_pt,rp_1の複製)",
+				"(pt,fk_to_rp_1_a,t,fk_to_rp_1,rp_1_aの複製)",
+				"(pt,fk_to_rp_2,t,fk_pt,rp_2の複製)",
+				"(pt_1,fk_pt,t,fk_pt,子のコメント)",
+			},
+		},
+		{
+			name: "親より先に作って ATTACH した子が、親と同じ定義の自分の外部キーも持つとき、子の外部キーと複製を残す",
+			setup: referencedPartitionSetup +
+				"CREATE TABLE pt_1 (id int NOT NULL, k int NOT NULL, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_extra FOREIGN KEY (p) REFERENCES rp (id)," +
+				" CONSTRAINT fk_own FOREIGN KEY (p) REFERENCES rp (id));" +
+				"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES rp (id)) PARTITION BY LIST (k);" +
+				"ALTER TABLE pt ATTACH PARTITION pt_1 FOR VALUES IN (1);" + labelReferencedClones + ";" +
+				"COMMENT ON CONSTRAINT fk_own ON pt_1 IS '子の外部キー'",
+			tables: []domain.SampleTableParams{
+				rp,
+				{Name: "pt", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "1")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt,fk_to_rp_1,t,fk_pt,rp_1の複製)",
+				"(pt,fk_to_rp_1_a,t,fk_to_rp_1,rp_1_aの複製)",
+				"(pt,fk_to_rp_2,t,fk_pt,rp_2の複製)",
+				"(pt_1,fk_extra,t,fk_pt,)",
+				"(pt_1,fk_own,t,,子の外部キー)",
+				"(pt_1,fk_to_rp_1,t,fk_own,rp_1の複製)",
+				"(pt_1,fk_to_rp_1_a,t,fk_to_rp_1,rp_1_aの複製)",
+				"(pt_1,fk_to_rp_2,t,fk_own,rp_2の複製)",
+			},
+		},
+		{
+			name: "書かない兄弟のパーティションが、親と同じ定義の自分の外部キーも持つとき、その外部キーを残す",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE pt_2 (id int NOT NULL, k int NOT NULL, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_extra FOREIGN KEY (p) REFERENCES par (id)," +
+				" CONSTRAINT fk_own FOREIGN KEY (p) REFERENCES par (id));" +
+				"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES par (id)) PARTITION BY LIST (k);" +
+				"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+				"ALTER TABLE pt ATTACH PARTITION pt_2 FOR VALUES IN (2);" +
+				"COMMENT ON CONSTRAINT fk_own ON pt_2 IS '子の外部キー'",
+			tables: []domain.SampleTableParams{
+				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+				{Name: "pt_1", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "1")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt_1,fk_pt,t,fk_pt,)",
+				"(pt_2,fk_extra,t,fk_pt,)",
+				"(pt_2,fk_own,t,,子の外部キー)",
+			},
+		},
+		{
+			name: "列の並びが親と違う書かない兄弟が、親と同じ定義の自分の外部キーも持つとき、その外部キーを残す",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE pt_2 (p int, k int NOT NULL, id int NOT NULL, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_extra FOREIGN KEY (p) REFERENCES par (id)," +
+				" CONSTRAINT fk_own FOREIGN KEY (p) REFERENCES par (id));" +
+				"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES par (id)) PARTITION BY LIST (k);" +
+				"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+				"ALTER TABLE pt ATTACH PARTITION pt_2 FOR VALUES IN (2);" +
+				"COMMENT ON CONSTRAINT fk_own ON pt_2 IS '子の外部キー'",
+			tables: []domain.SampleTableParams{
+				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+				{Name: "pt_1", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "1")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt_1,fk_pt,t,fk_pt,)",
+				"(pt_2,fk_extra,t,fk_pt,)",
+				"(pt_2,fk_own,t,,子の外部キー)",
+			},
+		},
+		{
+			name: "書かない兄弟が持つ、親と定義の違う自分の外部キーは外さず、もとから相手の無い行があっても検証済みのまま残す",
+			setup: siblingOwnForeignKeySetup +
+				"SET session_replication_role = replica;" +
+				"INSERT INTO pt VALUES (1, 2, NULL, 99);" +
+				"RESET session_replication_role",
+			tables: siblingOwnForeignKeyTables,
+			check:  cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt_1,fk_pt,t,fk_pt,)",
+				"(pt_2,fk_o,t,,)",
+				"(pt_2,fk_pt,t,fk_pt,)",
+			},
+		},
+		{
+			name: "書かない兄弟の持ち主が別のロールでも、親と定義の違う兄弟の外部キーには触らずに入れる",
+			setup: "CREATE ROLE erv_shape_writer LOGIN PASSWORD 'writer';" +
+				"CREATE ROLE erv_shape_sibling;" + siblingOwnForeignKeySetup +
+				"ALTER TABLE par OWNER TO erv_shape_writer;" +
+				"ALTER TABLE pt OWNER TO erv_shape_writer;" +
+				"ALTER TABLE pt_1 OWNER TO erv_shape_writer;" +
+				"ALTER TABLE pt_2 OWNER TO erv_shape_sibling;" +
+				"ALTER TABLE other OWNER TO erv_shape_sibling",
+			writer: "erv_shape_writer:writer",
+			tables: siblingOwnForeignKeyTables,
+			check:  cloneCheck,
+			want: []string{
+				"(pt,fk_pt,t,,)",
+				"(pt_1,fk_pt,t,fk_pt,)",
+				"(pt_2,fk_o,t,,)",
+				"(pt_2,fk_pt,t,fk_pt,)",
+			},
+		},
+		{
+			name:  "NOT VALID の外部キーを受け継いだ子のうち、検証済みだったものは検証済みに戻す",
+			setup: notValidParentSetup,
+			tables: []domain.SampleTableParams{
+				{Name: "par", Rows: [][]domain.SampleCellParams{cells("id", "1")}},
+				{Name: "pt", Rows: [][]domain.SampleCellParams{
+					cells("id", "1", "k", "1", "p", "1"), cells("id", "1", "k", "3", "p", "1"),
+				}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_nv,f,,)",
+				"(pt_1,fk_nv,t,fk_nv,)",
+				"(pt_2,fk_nv,f,fk_nv,)",
+				"(pt_3,fk_own,t,fk_nv,)",
+			},
+		},
+		{
+			name:  "検証済みだった子に相手の無い行を入れたときは、その子を NOT VALID のままにする",
+			setup: notValidParentSetup,
+			tables: []domain.SampleTableParams{
+				{Name: "pt", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "9")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_nv,f,,)",
+				"(pt_1,fk_nv,f,fk_nv,)",
+				"(pt_2,fk_nv,f,fk_nv,)",
+				"(pt_3,fk_own,t,fk_nv,)",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -623,7 +849,19 @@ func testShape(t *testing.T, server domain.DatabaseURL, tt shapeCase) {
 	conn := connectT(t, db)
 	execSQL(t, conn, tt.setup)
 
-	err := NewSampleRowsWriter().Write(t.Context(), db, sampleRows(t, tt.tables...))
+	writeTo := db
+	if tt.writer != "" {
+		u, parseErr := url.Parse(db.Reveal())
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+
+		user, password, _ := strings.Cut(tt.writer, ":")
+		u.User = url.UserPassword(user, password)
+		writeTo = mustURL(t, u.String())
+	}
+
+	err := NewSampleRowsWriter().Write(t.Context(), writeTo, sampleRows(t, tt.tables...))
 	t.Logf("err: %v", err)
 
 	if !errors.Is(err, tt.wantErr) {

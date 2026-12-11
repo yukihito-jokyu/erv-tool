@@ -93,6 +93,7 @@ func (s SQLPlannedStage) Clause() string {
 }
 
 // Queries は、段階の行を取るために流す SQL を返す。読む段階は項目ごとに 1 つ、ほかは 1 つ、分けないものは 0。
+// ただし、ORDER BY と LIMIT・OFFSET のある並べて絞る段階は、LIMIT・OFFSET の前までの SQL を先に置いた 2 つ。
 func (s SQLPlannedStage) Queries() []SQLStageSQL {
 	return slices.Clone(s.queries)
 }
@@ -758,7 +759,14 @@ func shapeStages(s selectSQL) []SQLPlannedStage {
 
 	if first < len(s.toks) {
 		last := len(s.toks) - 1
-		stages = append(stages, stage(SQLStageOrder, s.sql[:s.toks[last].end], s.text(first, last)))
+		order := stage(SQLStageOrder, s.sql[:s.toks[last].end], s.text(first, last))
+
+		// DISTINCT ON は、ORDER BY で残す行が変わる。LIMIT・OFFSET の前の行を取り、前の段階の行と同じかを確かめる。
+		if s.has(clauseOrder) && (s.has(clauseLimit) || s.has(clauseOffset)) {
+			order.queries = slices.Insert(order.queries, 0, SQLStageSQL{sql: s.upTo(clauseOrder)})
+		}
+
+		stages = append(stages, order)
 	}
 
 	return stages

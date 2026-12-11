@@ -342,12 +342,13 @@ func TestBuildSettingAccessors(t *testing.T) {
 			},
 		},
 		{
-			name:   "mysql の既定の版はまだ無い（#13）",
+			name:   "mysql の既定の版",
 			modify: func(p *domain.BuildSettingParams) { p.Dialect = "mysql" },
 			want: view{
 				MigrationsPath: "/repo/db/migration",
 				Format:         domain.MigrationFormatFlyway,
 				Dialect:        domain.DialectMySQL,
+				Version:        domain.DefaultMySQLVersion,
 				UsesDocker:     true,
 				OutputPath:     "/repo/erv-site",
 			},

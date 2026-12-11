@@ -510,3 +510,61 @@ func TestFlywayReaderReadMissingDir(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", fe.Error(), want)
 	}
 }
+
+func TestFlywayReaderReadMySQLDelimiter(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		sql       string
+		want      []string
+		wantLines []int
+	}{
+		{
+			name:      "DELIMITER が無ければ、ファイルの全体を 1 つで流す",
+			sql:       "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n",
+			want:      []string{"CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n"},
+			wantLines: []int{1},
+		},
+		{
+			name: "DELIMITER の間は区切りで分ける",
+			sql: "CREATE TABLE a (id int);\nDELIMITER //\nCREATE PROCEDURE p() BEGIN SELECT 1; END //\n" +
+				"DELIMITER ;\nCALL p();\n",
+			want: []string{
+				"CREATE TABLE a (id int);\n",
+				"CREATE PROCEDURE p() BEGIN SELECT 1; END ",
+				"CALL p();\n",
+			},
+			wantLines: []int{1, 3, 5},
+		},
+		{
+			name:      "DELIMITER の行だけなら、流す文が無い",
+			sql:       "DELIMITER //\n\nDELIMITER ;\n",
+			want:      nil,
+			wantLines: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeFiles(t, map[string]string{"V1__a.sql": tt.sql})
+
+			ms, err := NewFlywayReader().Read(t.Context(), source(dir, domain.DialectMySQL))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+
+			m := ms.All()[0]
+			if !slices.Equal(m.Statements(), tt.want) || !slices.Equal(m.StatementLines(), tt.wantLines) {
+				t.Errorf(
+					"statements = %q at %v, want %q at %v",
+					m.Statements(),
+					m.StatementLines(),
+					tt.want,
+					tt.wantLines,
+				)
+			}
+		})
+	}
+}

@@ -225,9 +225,9 @@ func TestNewSchemaRejects(t *testing.T) {
 			want:   domain.ErrSchemaNameRequired,
 		},
 		{
-			name:   "スキーマの名前が空",
-			modify: func(p *domain.SchemaParams) { p.Tables[0].Namespace = "" },
-			want:   domain.ErrSchemaNameRequired,
+			name:   "スキーマの名前が 65 文字",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Namespace = strings.Repeat("あ", 65) },
+			want:   domain.ErrSchemaNameTooLong,
 		},
 		{
 			name:   "名前が 65 文字",
@@ -468,11 +468,6 @@ func TestNewSchemaRejects(t *testing.T) {
 			name:   "外部キーの指す先のテーブルの名前が無い",
 			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[1].ReferencedTable = "" },
 			want:   domain.ErrSchemaNameRequired,
-		},
-		{
-			name:   "外部キーの指す先のテーブルが無い",
-			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[1].ReferencedTable = "clients" },
-			want:   domain.ErrSchemaReferencedTableNotFound,
 		},
 		{
 			name:   "外部キーの指す先の列が無い",
@@ -768,6 +763,10 @@ func TestNewSchemaAccepts(t *testing.T) {
 				setParents(&p.Tables[0], domain.ParentKindPartition, "customers")
 				setParents(&p.Tables[2], domain.ParentKindPartition, "orders")
 			},
+		},
+		{
+			name:   "外部キーの指す先のテーブルが無い（MySQL の FOREIGN_KEY_CHECKS = 0 の下で作ったもの）",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[1].ReferencedTable = "clients" },
 		},
 		{
 			name: "外部キーの側の列が重なる（FOREIGN KEY (a, a)）",

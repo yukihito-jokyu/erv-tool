@@ -260,7 +260,8 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 // CollectSQLStages は、plan の段階の SQL を流した結果 results（段階ごと、SQL ごと）から、段階ごとの行と外れた行を集める。
 // original は元の SQL の結果。plan が分けなかったものなら、original を 1 段階にする。
 // 最後の段階が original と違うか、条件・HAVING・LIMIT の段階の行が前の段階の行に含まれないか、
-// LIMIT・OFFSET の無い並べ替えの段階の行が前の段階の行と同じでなければ、分け方を誤ったとみなして ErrSQLStageMismatch を返す。
+// 並べ替えの段階の LIMIT・OFFSET の前の行が前の段階の行と同じでないか、結合の結果の同じ値の行が読む段階の行の組の数より
+// 多ければ、分け方を誤ったとみなして ErrSQLStageMismatch を返す。
 func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQLQueryResult) (SQLStages, error) {
 	if !plan.Split() {
 		return WholeSQLStages(plan.sql, original, plan.Unsplit()), nil
@@ -317,6 +318,16 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 
 	if ps.kind == SQLStageRead {
 		c.indexReadRows(stage)
+	}
+
+	if ps.kind == SQLStageOrder {
+		unlimited := len(stage.sets) > 1 || !c.plan.limited
+		if unlimited && !sameRows(stage.sets[0], c.stages[i-1].sets[0]) {
+			return fmt.Errorf("stage %d: %w: the order stage changes the rows of the previous stage",
+				i+1, ErrSQLStageMismatch)
+		}
+
+		stage.sets = stage.sets[len(stage.sets)-1:]
 	}
 
 	dropped, err := c.drops(i, ps, stage)
@@ -385,7 +396,13 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 
 		key := valuesKey(row.values)
 		set.rows = append(set.rows, row)
-		set.rows[r].sourceRows = c.sourceRows(set, r, seen[key])
+
+		refs, err := c.sourceRows(set, q.sources, r, seen[key])
+		if err != nil {
+			return SQLRowSet{}, err
+		}
+
+		set.rows[r].sourceRows = refs
 		seen[key]++
 	}
 
@@ -395,25 +412,34 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 // sourceRows は、行 r の、FROM の項目ごとの読む段階の行の番号を返す。nth は、この集まりで r より前に出た、
 // 全く同じ値の行の数。読む段階に同じ値の行が 2 つ以上あれば、nth を項目ごとの候補の数で桁に分け、
 // 同じ値の行ごとに別の組を指す（候補が 2 つずつなら、4 つの行が 4 つの組を指す）。
-func (c *collector) sourceRows(set SQLRowSet, r, nth int) []int {
+func (c *collector) sourceRows(set SQLRowSet, sources []int, r, nth int) ([]int, error) {
 	out := make([]int, len(c.plan.sources))
+	unknown := false
 
 	for src := range out {
 		part := set.part(r, src)
 		rows := c.readRows[src][valuesKey(part)]
 
 		switch {
+		case !slices.Contains(sources, src):
+			out[src] = -1
 		case set.source == src:
 			out[src] = r
+			nth = 0
 		case allNull(part) || len(rows) == 0:
 			out[src] = -1
+			unknown = true
 		default:
 			out[src] = rows[nth%len(rows)]
 			nth /= len(rows)
 		}
 	}
 
-	return out
+	if nth > 0 && !unknown {
+		return nil, fmt.Errorf("%w: more identical rows than combinations of the rows read", ErrSQLStageMismatch)
+	}
+
+	return out, nil
 }
 
 func (c *collector) drops(i int, ps SQLPlannedStage, stage SQLStage) ([]SQLDroppedRow, error) {
@@ -425,13 +451,7 @@ func (c *collector) drops(i int, ps SQLPlannedStage, stage SQLStage) ([]SQLDropp
 	case SQLStageHaving:
 		return c.subsetDrops(i, stage.sets[0], SQLDropHaving, ps.clause)
 	case SQLStageOrder:
-		dropped, err := c.subsetDrops(i, stage.sets[0], SQLDropOutsideLimit, ps.clause)
-		if err == nil && !c.plan.limited && len(dropped) > 0 {
-			return nil, fmt.Errorf("%w: rows that the order stage does not have", ErrSQLStageMismatch)
-		}
-
-		return dropped, err
-
+		return c.subsetDrops(i, stage.sets[0], SQLDropOutsideLimit, ps.clause)
 	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole:
 		return nil, nil
 	}
@@ -470,7 +490,8 @@ func (c *collector) joinDrops(i int, ps SQLPlannedStage, joined SQLRowSet) []SQL
 }
 
 // unmatched は、drop が指す集まり（stage の drop.set）の行のうち、FROM の項目 before-1 までの値が kept に無いものを、
-// drop の理由で返す。値が全部 NULL のもの（外部結合で相手が無い側）は外さない。drop.set が -1 なら何も返さない。
+// drop の理由で返す。値が全部 NULL で、読む段階の行を指さないもの（外部結合で相手が無い側と見分けられないもの）は外さない。
+// drop.set が -1 なら何も返さない。
 // 全く同じ値の行は、結合でそろって残るかそろって外れるので、値で比べる。
 func unmatched(stage SQLStage, drop SQLDroppedRow, before int, kept map[string]bool) []SQLDroppedRow {
 	if drop.set < 0 {
@@ -482,7 +503,7 @@ func unmatched(stage SQLStage, drop SQLDroppedRow, before int, kept map[string]b
 	rows := stage.sets[drop.set]
 	for r := range rows.rows {
 		part := rows.partsBefore(r, before)
-		if kept[valuesKey(part)] || allNull(part) {
+		if kept[valuesKey(part)] || allNull(part) && !pointsToRead(rows.rows[r], before) {
 			continue
 		}
 
@@ -492,6 +513,10 @@ func unmatched(stage SQLStage, drop SQLDroppedRow, before int, kept map[string]b
 	}
 
 	return out
+}
+
+func pointsToRead(row SQLStageRow, before int) bool {
+	return slices.ContainsFunc(row.sourceRows[:min(before, len(row.sourceRows))], func(r int) bool { return r >= 0 })
 }
 
 // readSetOf は、読む段階 read の、FROM の項目 source を読んだ集まりの番号を返す。無ければ -1。
@@ -574,6 +599,21 @@ func shapedSet(res SQLQueryResult) SQLRowSet {
 	}
 
 	return set
+}
+
+func sameRows(a, b SQLRowSet) bool {
+	keys := func(s SQLRowSet) []string {
+		out := make([]string, 0, len(s.rows))
+		for _, r := range s.rows {
+			out = append(out, valuesKey(r.values))
+		}
+
+		slices.Sort(out)
+
+		return out
+	}
+
+	return slices.Equal(keys(a), keys(b))
 }
 
 // sameResult は、最後の段階の行が、元の SQL の結果と同じかを確かめる。ORDER BY があれば順番も比べる。
