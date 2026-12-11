@@ -145,6 +145,13 @@ var (
 	ErrSchemaColumnNumberDuplicate = errors.New("schema: column number is duplicated")
 	// ErrSchemaColumnTypeRequired は、列の型が無いことを表す。
 	ErrSchemaColumnTypeRequired = errors.New("schema: column type is required")
+	// ErrSchemaColumnGeneratedWithDefault は、生成列に既定値があることを表す。
+	ErrSchemaColumnGeneratedWithDefault = errors.New("schema: a generated column has no default")
+	// ErrSchemaPartitionsInvalid は、パーティションの分け方とパーティションの有無が合わないか（分け方があればパーティションが
+	// 1 つ以上、無ければ無し）、テーブルでないものにパーティションがあることを表す。
+	ErrSchemaPartitionsInvalid = errors.New(
+		"schema: only a table with a partitioning method has partitions, and it has at least one",
+	)
 	// ErrSchemaColumnNotFound は、制約や索引が、テーブルに無い列を指していることを表す。
 	ErrSchemaColumnNotFound = errors.New("schema: column is not found")
 	// ErrSchemaConstraintKindInvalid は、制約の種類が primary_key・unique・foreign_key・check のどれでもないことを表す。

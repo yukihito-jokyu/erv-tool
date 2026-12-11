@@ -146,6 +146,180 @@ func TestCatalogReaderReadsEnumValuesInColumnType(t *testing.T) {
 	}
 }
 
+// TestCatalogReaderReadsAttributes は、照合順序・生成列・列のほかの属性（EXTRA）・索引の INVISIBLE・パーティションを、
+// 版を重ねて読む。ビューの列は元のテーブルの照合順序を写すだけなので読まない。
+func TestCatalogReaderReadsAttributes(t *testing.T) {
+	t.Parallel()
+
+	url := workDatabase(t)
+
+	steps := []struct {
+		name string
+		sql  []string
+		want []string
+	}{
+		{
+			name: "作る",
+			sql: []string{
+				"CREATE TABLE t (id bigint PRIMARY KEY AUTO_INCREMENT, a int, b varchar(10) COLLATE utf8mb4_bin," +
+					" g int AS (a + 1) VIRTUAL, s varchar(30) AS (concat(b, '|it''s\\\\')) STORED NOT NULL," +
+					" u timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP," +
+					" u3 datetime(3) ON UPDATE CURRENT_TIMESTAMP(3), inv int INVISIBLE, j json," +
+					" KEY ix_a (a) INVISIBLE, UNIQUE KEY uq_b (b) INVISIBLE) COLLATE utf8mb4_0900_as_cs",
+				"CREATE VIEW v AS SELECT b FROM t",
+				"CREATE TABLE pr (id int, d date) PARTITION BY RANGE (year(d))" +
+					" (PARTITION p0 VALUES LESS THAN (2000), PARTITION p1 VALUES LESS THAN MAXVALUE)",
+				"CREATE TABLE pl (id int, c varchar(3)) PARTITION BY LIST COLUMNS (c, id)" +
+					" (PARTITION a VALUES IN (('a', 1), ('b', 2)))",
+				"CREATE TABLE ps (id int) PARTITION BY RANGE (id) SUBPARTITION BY HASH (id) SUBPARTITIONS 2" +
+					" (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)",
+				"CREATE TABLE pk (id int PRIMARY KEY) PARTITION BY LINEAR KEY () PARTITIONS 2",
+			},
+			want: []string{
+				"table pk collation=utf8mb4_0900_ai_ci partition by=LINEAR KEY ()",
+				"  column id",
+				"  constraint PRIMARY: PRIMARY KEY (`id`)",
+				"  partition p0 ",
+				"  partition p1 ",
+				"table pl collation=utf8mb4_0900_ai_ci partition by=LIST COLUMNS (`c`,`id`)",
+				"  column id",
+				"  column c collation=utf8mb4_0900_ai_ci",
+				"  partition a VALUES IN (('a',1),('b',2))",
+				"table pr collation=utf8mb4_0900_ai_ci partition by=RANGE (year(`d`))",
+				"  column id",
+				"  column d",
+				"  partition p0 VALUES LESS THAN (2000)",
+				"  partition p1 VALUES LESS THAN MAXVALUE",
+				"table ps collation=utf8mb4_0900_ai_ci partition by=RANGE (`id`) SUBPARTITION BY HASH (`id`)",
+				"  column id",
+				"  partition p0 VALUES LESS THAN (10) (SUBPARTITION p0sp0, SUBPARTITION p0sp1)",
+				"  partition p1 VALUES LESS THAN MAXVALUE (SUBPARTITION p1sp0, SUBPARTITION p1sp1)",
+				"table t collation=utf8mb4_0900_as_cs",
+				"  column id extra=AUTO_INCREMENT",
+				"  column a",
+				"  column b collation=utf8mb4_bin",
+				"  column g generation=GENERATED ALWAYS AS ((`a` + 1)) VIRTUAL",
+				"  column s collation=utf8mb4_0900_as_cs" +
+					" generation=GENERATED ALWAYS AS (concat(`b`,_utf8mb4'|it\\'s\\\\')) STORED",
+				"  column u extra=ON UPDATE CURRENT_TIMESTAMP",
+				"  column u3 extra=ON UPDATE CURRENT_TIMESTAMP(3)",
+				"  column inv extra=INVISIBLE",
+				"  column j",
+				"  constraint PRIMARY: PRIMARY KEY (`id`)",
+				"  constraint uq_b: UNIQUE (`b`) INVISIBLE",
+				"  index ix_a CREATE INDEX `ix_a` ON `t` (`a`) INVISIBLE",
+				"table v",
+				"  column b",
+			},
+		},
+		{
+			name: "変える",
+			sql: []string{
+				"ALTER TABLE t MODIFY id bigint NOT NULL, MODIFY g int AS (a + 2) VIRTUAL," +
+					" MODIFY b varchar(10) COLLATE utf8mb4_0900_ai_ci, MODIFY inv int VISIBLE," +
+					" MODIFY u3 datetime(3), ALTER INDEX ix_a VISIBLE, ALTER INDEX uq_b VISIBLE," +
+					" COLLATE utf8mb4_bin",
+				"ALTER TABLE pr REORGANIZE PARTITION p1 INTO" +
+					" (PARTITION p1 VALUES LESS THAN (2010), PARTITION p2 VALUES LESS THAN MAXVALUE)",
+				"ALTER TABLE pr DROP PARTITION p0",
+				"ALTER TABLE pl ADD PARTITION (PARTITION z VALUES IN (('z', 9)))",
+				"ALTER TABLE ps REMOVE PARTITIONING",
+				"ALTER TABLE pk COALESCE PARTITION 1",
+			},
+			want: []string{
+				"table pk collation=utf8mb4_0900_ai_ci partition by=LINEAR KEY ()",
+				"  column id",
+				"  constraint PRIMARY: PRIMARY KEY (`id`)",
+				"  partition p0 ",
+				"table pl collation=utf8mb4_0900_ai_ci partition by=LIST COLUMNS (`c`,`id`)",
+				"  column id",
+				"  column c collation=utf8mb4_0900_ai_ci",
+				"  partition a VALUES IN (('a',1),('b',2))",
+				"  partition z VALUES IN (('z',9))",
+				"table pr collation=utf8mb4_0900_ai_ci partition by=RANGE (year(`d`))",
+				"  column id",
+				"  column d",
+				"  partition p1 VALUES LESS THAN (2010)",
+				"  partition p2 VALUES LESS THAN MAXVALUE",
+				"table ps collation=utf8mb4_0900_ai_ci",
+				"  column id",
+				"table t collation=utf8mb4_bin",
+				"  column id",
+				"  column a",
+				"  column b collation=utf8mb4_0900_ai_ci",
+				"  column g generation=GENERATED ALWAYS AS ((`a` + 2)) VIRTUAL",
+				"  column s collation=utf8mb4_0900_as_cs" +
+					" generation=GENERATED ALWAYS AS (concat(`b`,_utf8mb4'|it\\'s\\\\')) STORED",
+				"  column u extra=ON UPDATE CURRENT_TIMESTAMP",
+				"  column u3",
+				"  column inv",
+				"  column j",
+				"  constraint PRIMARY: PRIMARY KEY (`id`)",
+				"  constraint uq_b: UNIQUE (`b`)",
+				"  index ix_a CREATE INDEX `ix_a` ON `t` (`a`)",
+				"table v",
+				"  column b",
+			},
+		},
+	}
+
+	for _, s := range steps {
+		execAll(t, url, s.sql...)
+
+		schema, err := NewCatalogReader().Read(t.Context(), url)
+		if err != nil {
+			t.Fatalf("%s: Read: %v", s.name, err)
+		}
+
+		var got []string
+		for _, table := range schema.Tables() {
+			got = append(got, describeAttributes(table)...)
+		}
+
+		if !slices.Equal(got, s.want) {
+			t.Errorf("%s: schema =\n%s\nwant\n%s", s.name, strings.Join(got, "\n"), strings.Join(s.want, "\n"))
+		}
+	}
+}
+
+func describeAttributes(t domain.Table) []string {
+	attrs := func(pairs ...[2]string) string {
+		var b strings.Builder
+
+		for _, p := range pairs {
+			if p[1] != "" {
+				b.WriteString(" " + p[0] + "=" + p[1])
+			}
+		}
+
+		return b.String()
+	}
+
+	out := []string{"table " + t.Name().String() +
+		attrs([2]string{"collation", t.Collation()}, [2]string{"partition by", t.PartitionBy()})}
+
+	for _, c := range t.Columns() {
+		out = append(out, "  column "+c.Name()+attrs(
+			[2]string{"collation", c.Collation()}, [2]string{"generation", c.Generation()},
+			[2]string{"extra", c.Extra()},
+		))
+	}
+
+	for _, c := range t.Constraints() {
+		out = append(out, "  constraint "+c.Name()+": "+c.Definition())
+	}
+
+	for _, i := range t.Indexes() {
+		out = append(out, "  index "+i.Name()+" "+i.Definition())
+	}
+
+	for _, p := range t.Partitions() {
+		out = append(out, "  partition "+p.Name()+" "+p.Definition())
+	}
+
+	return out
+}
+
 func describeTable(t domain.Table) []string {
 	out := []string{fmt.Sprintf("table %s %s %s", t.Name(), t.Kind(), t.Comment()+t.Definition())}
 

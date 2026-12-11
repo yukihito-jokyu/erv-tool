@@ -89,7 +89,14 @@ type TableParams struct {
 	// Parents は、親のテーブル。パーティションなら 1 つ、継承なら INHERITS に書いた順。親が無ければ空。
 	Parents []TableNameParams
 	// ParentKind は、親とのつながりの種類。親が無ければ空。
-	ParentKind  ParentKind
+	ParentKind ParentKind
+	// Collation は、テーブルの既定の照合順序（MySQL の TABLE_COLLATION）。読まない DB（PostgreSQL）とビューでは空。
+	Collation string
+	// PartitionBy は、MySQL のパーティションの分け方（RANGE (year(`d`)) など。サブパーティションがあれば
+	// SUBPARTITION BY … まで）。パーティションの無いテーブルと、PostgreSQL（子のテーブルを Parents で持つ）では空。
+	PartitionBy string
+	// Partitions は、MySQL のパーティション。PartitionBy があるときだけ、1 つ以上ある。
+	Partitions  []PartitionParams
 	Columns     []ColumnParams
 	Constraints []ConstraintParams
 	Indexes     []IndexParams
@@ -115,6 +122,22 @@ type ColumnParams struct {
 	Comment string
 	// Inherited は、親（パーティション・継承）から写したものか。親の表を読まないときは偽にする。
 	Inherited bool
+	// Collation は、文字列の列の照合順序（MySQL の COLLATION_NAME）。文字列でない列と、読まない DB（PostgreSQL）では空。
+	Collation string
+	// Generation は、生成列の式と保存の仕方（GENERATED ALWAYS AS (…) STORED など）。生成列でなければ空。
+	// 生成列は既定値を持たない。
+	Generation string
+	// Extra は、型・NULL・既定値・生成のほかの列の属性（MySQL の AUTO_INCREMENT・ON UPDATE …・INVISIBLE）を、
+	// 空白でつないだもの。無ければ空。
+	Extra string
+}
+
+// PartitionParams は、MySQL のパーティション 1 つの値。
+type PartitionParams struct {
+	Name string
+	// Definition は、パーティションの範囲（VALUES LESS THAN (2000)・VALUES IN (1,2) など）と、サブパーティションの
+	// 名前。HASH・KEY のパーティションでサブパーティションが無ければ空。
+	Definition string
 }
 
 // ConstraintParams は、制約 1 つの値。
@@ -229,6 +252,9 @@ type Table struct {
 	definition  string
 	parents     []TableName
 	parentKind  ParentKind
+	collation   string
+	partitionBy string
+	partitions  []Partition
 	columns     []Column
 	constraints []Constraint
 	indexes     []Index
@@ -244,6 +270,15 @@ type Column struct {
 	defaultValue string
 	comment      string
 	inherited    bool
+	collation    string
+	generation   string
+	extra        string
+}
+
+// Partition は MySQL のパーティション 1 つ。
+type Partition struct {
+	name       string
+	definition string
 }
 
 // Constraint は制約 1 つ。
@@ -430,6 +465,21 @@ func (t Table) ParentKind() ParentKind {
 	return t.parentKind
 }
 
+// Collation は、テーブルの既定の照合順序を返す。読まない DB とビューでは空。
+func (t Table) Collation() string {
+	return t.collation
+}
+
+// PartitionBy は、MySQL のパーティションの分け方を返す。パーティションの無いテーブルでは空。
+func (t Table) PartitionBy() string {
+	return t.partitionBy
+}
+
+// Partitions は、MySQL のパーティションを、テーブルの中の順に返す。
+func (t Table) Partitions() []Partition {
+	return slices.Clone(t.partitions)
+}
+
 // Columns は列を内部の番号の順に返す。
 func (t Table) Columns() []Column {
 	return slices.Clone(t.columns)
@@ -484,6 +534,31 @@ func (c Column) Comment() string {
 // Inherited は、親（パーティション・継承）から写したものかを返す。親の表を読まないときは偽。
 func (c Column) Inherited() bool {
 	return c.inherited
+}
+
+// Collation は、文字列の列の照合順序を返す。文字列でない列と、読まない DB では空。
+func (c Column) Collation() string {
+	return c.collation
+}
+
+// Generation は、生成列の式と保存の仕方を返す。生成列でなければ空。
+func (c Column) Generation() string {
+	return c.generation
+}
+
+// Extra は、型・NULL・既定値・生成のほかの列の属性（AUTO_INCREMENT など）を返す。無ければ空。
+func (c Column) Extra() string {
+	return c.extra
+}
+
+// Name は名前を返す。
+func (p Partition) Name() string {
+	return p.name
+}
+
+// Definition は、パーティションの範囲とサブパーティションの名前を返す。
+func (p Partition) Definition() string {
+	return p.definition
 }
 
 // Name は名前を返す。
@@ -703,10 +778,20 @@ func newTable(p TableParams) (Table, error) {
 }
 
 func buildTable(name TableName, p TableParams) (Table, error) {
-	t := Table{id: p.ID, name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition}
+	t := Table{
+		id: p.ID, name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition,
+		collation: p.Collation, partitionBy: p.PartitionBy,
+	}
 
-	err := validateUTF8(textField{"comment", p.Comment}, textField{definitionField, p.Definition})
+	err := validateUTF8(
+		textField{"comment", p.Comment}, textField{definitionField, p.Definition},
+		textField{collationField, p.Collation}, textField{"partition by", p.PartitionBy},
+	)
 	if err != nil {
+		return Table{}, err
+	}
+
+	if t.partitions, err = t.newPartitions(p.Partitions); err != nil {
 		return Table{}, err
 	}
 
@@ -746,6 +831,31 @@ func buildTable(name TableName, p TableParams) (Table, error) {
 	}
 
 	return t, nil
+}
+
+func (t Table) newPartitions(ps []PartitionParams) ([]Partition, error) {
+	if (t.partitionBy == "") != (len(ps) == 0) || (len(ps) > 0 && t.kind != TableKindTable) {
+		return nil, fmt.Errorf("%w: %q with %d partitions", ErrSchemaPartitionsInvalid, t.partitionBy, len(ps))
+	}
+
+	partitions := make([]Partition, 0, len(ps))
+	for _, p := range ps {
+		if err := validateIdentifier(p.Name); err != nil {
+			return nil, fmt.Errorf("partition %q: %w", p.Name, err)
+		}
+
+		if err := validateUTF8(textField{definitionField, p.Definition}); err != nil {
+			return nil, fmt.Errorf("partition %q: %w", p.Name, err)
+		}
+
+		partitions = append(partitions, Partition{name: p.Name, definition: p.Definition})
+	}
+
+	if err := noDuplicate(partitions, Partition.Name); err != nil {
+		return nil, fmt.Errorf("partition %w", err)
+	}
+
+	return partitions, nil
 }
 
 // validateInherited は、親の無いテーブルに、親から写した列・制約・索引が無いかを確かめる。
@@ -830,27 +940,12 @@ func (t Table) newParents(ps []TableNameParams, kind ParentKind) ([]TableName, P
 func newColumns(ps []ColumnParams) ([]Column, error) {
 	columns := make([]Column, 0, len(ps))
 	for _, p := range ps {
-		if err := validateIdentifier(p.Name); err != nil {
-			return nil, fmt.Errorf("column %q: %w", p.Name, err)
-		}
-
-		if p.Number < 1 || p.Number > maxColumnNumber {
-			return nil, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnNumberOutOfRange)
-		}
-
-		if p.Type == "" {
-			return nil, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnTypeRequired)
-		}
-
-		err := validateUTF8(textField{"type", p.Type}, textField{"default", p.Default}, textField{"comment", p.Comment})
+		c, err := newColumn(p)
 		if err != nil {
-			return nil, fmt.Errorf("column %s: %w", p.Name, err)
+			return nil, err
 		}
 
-		columns = append(columns, Column{
-			number: p.Number, name: p.Name, dataType: p.Type, notNull: p.NotNull,
-			defaultValue: p.Default, comment: p.Comment, inherited: p.Inherited,
-		})
+		columns = append(columns, c)
 	}
 
 	slices.SortFunc(columns, func(a, b Column) int { return cmp.Compare(a.number, b.number) })
@@ -866,6 +961,38 @@ func newColumns(ps []ColumnParams) ([]Column, error) {
 	}
 
 	return columns, nil
+}
+
+func newColumn(p ColumnParams) (Column, error) {
+	if err := validateIdentifier(p.Name); err != nil {
+		return Column{}, fmt.Errorf("column %q: %w", p.Name, err)
+	}
+
+	if p.Number < 1 || p.Number > maxColumnNumber {
+		return Column{}, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnNumberOutOfRange)
+	}
+
+	if p.Type == "" {
+		return Column{}, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnTypeRequired)
+	}
+
+	err := validateUTF8(
+		textField{"type", p.Type}, textField{"default", p.Default}, textField{"comment", p.Comment},
+		textField{collationField, p.Collation}, textField{"generation", p.Generation}, textField{"extra", p.Extra},
+	)
+	if err != nil {
+		return Column{}, fmt.Errorf("column %s: %w", p.Name, err)
+	}
+
+	if p.Generation != "" && p.Default != "" {
+		return Column{}, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnGeneratedWithDefault)
+	}
+
+	return Column{
+		number: p.Number, name: p.Name, dataType: p.Type, notNull: p.NotNull,
+		defaultValue: p.Default, comment: p.Comment, inherited: p.Inherited,
+		collation: p.Collation, generation: p.Generation, extra: p.Extra,
+	}, nil
 }
 
 // newSortedByName は、ps のそれぞれを build で作り、名前の順に並べて、同じ名前が無いかを確かめる。
@@ -1367,8 +1494,10 @@ func validateIdentifier(name string) error {
 	return nil
 }
 
-// definitionField は、定義の文字列の誤りに付ける名前。
-const definitionField = "definition"
+const (
+	definitionField = "definition"
+	collationField  = "collation"
+)
 
 // textField は、UTF-8 かを確かめる文字列と、誤りに付ける、それが何かの名前。
 type textField struct {
