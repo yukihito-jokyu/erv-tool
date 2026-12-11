@@ -20,8 +20,8 @@ type PostgresStatement struct {
 }
 
 // OnServerEncoding は、文を、文字コードが encoding（接続の server_encoding）のサーバーで流すものにして返す。
-// 文字コードが UTF8 でなければ、PostgreSQL は、63 バイトより長い名前を、erv が SQL から決められないところで切る。
-// そうした名前（先頭の 63 バイトに ASCII の外の文字があるもの）を、分からない名前にする。encoding が空なら UTF8 でないとみなす。
+// 文字コードが UTF8 でなければ、PostgreSQL がどの名前にするかを erv が SQL から決められない名前（unknownName）を、
+// 分からない名前にする。encoding が空なら UTF8 でないとみなす。
 func (s PostgresStatement) OnServerEncoding(encoding string) PostgresStatement {
 	s.nonUTF8 = encoding != "UTF8"
 
@@ -413,7 +413,7 @@ var targetLeads = map[string][][]string{
 }
 
 // Target は、行を変える文の対象のテーブルを、文に書いたまま（引用符・スキーマを含めて）返す。読めないか、
-// PostgreSQL がどこで切るか決められない名前（OnServerEncoding）を含めば空。PostgreSQL が文字の途中で切った名前は、
+// PostgreSQL がどの名前にするか決められない名前（OnServerEncoding）を含めば空。PostgreSQL が文字の途中で切った名前は、
 // UTF-8 として読めない。読むのは次の形だけで、WITH で始まる文などは読まない。
 //
 //	INSERT INTO <テーブル>
@@ -440,7 +440,7 @@ func (s PostgresStatement) Target() string {
 
 	next := qualifiedName(toks, i)
 	if next == i || !targetEnds(s.sql, toks, next) ||
-		slices.ContainsFunc(toks[i:next], func(t sqlToken) bool { return s.cutUnknown(s.sql, t) }) {
+		slices.ContainsFunc(toks[i:next], func(t sqlToken) bool { return s.unknownName(s.sql, t) }) {
 		return ""
 	}
 
@@ -1267,35 +1267,42 @@ func relationName(sql string, tok sqlToken) (string, bool) {
 }
 
 func (s PostgresStatement) nameOf(sql string, tok sqlToken) (string, bool) {
-	if s.cutUnknown(sql, tok) {
+	if s.unknownName(sql, tok) {
 		return "", false
 	}
 
 	return relationName(sql, tok)
 }
 
-// cutUnknown は、サーバーの文字コードが UTF8 でなく、文 sql の名前の字句 tok を、PostgreSQL がどこで切るかを
-// 決められないかを返す。名前が maxNameBytes より長く、先頭の maxNameBytes バイトに ASCII の外の文字があれば
-// 決められない。PostgreSQL は、サーバーの文字コードの文字の境目で切る。client_encoding が同じなら、UTF-8 のバイトを
-// LATIN1 などの 1 バイト 1 文字と読み、UTF-8 の文字の途中で切る。先頭の maxNameBytes バイトが ASCII なら、
-// どの文字コードでもそこで切る。
-func (s PostgresStatement) cutUnknown(sql string, tok sqlToken) bool {
+// unknownName は、サーバーの文字コードが UTF8 でなく、文 sql の名前の字句 tok が、PostgreSQL でどの名前になるかを
+// 決められないかを返す。次の 2 つは決められない。
+//
+//   - maxNameBytes より長く、先頭の maxNameBytes バイトに ASCII の外の文字がある名前。PostgreSQL は、サーバーの文字コードの
+//     文字の境目で切る。client_encoding が同じなら、UTF-8 のバイトを LATIN1 などの 1 バイト 1 文字と読み、UTF-8 の文字の
+//     途中で切る。先頭の maxNameBytes バイトが ASCII なら、どの文字コードでもそこで切る。
+//   - ASCII の外の文字を含む U&"…" の名前。PostgreSQL は、U& の文字をサーバーの文字コードに直す。そのため、EUC_JP では
+//     é が 3 バイトになり、LATIN1 では U&"\00e9" と、UTF-8 のバイトのまま読む "é" が別の名前になる。
+func (s PostgresStatement) unknownName(sql string, tok sqlToken) bool {
 	if !s.nonUTF8 {
 		return false
 	}
 
 	name, _ := fullName(sql, tok)
-	if len(name) <= maxNameBytes {
-		return false
+	if tok.kind == sqlTokenUnicodeQuoted && !isASCII(name) {
+		return true
 	}
 
-	for i := range maxNameBytes {
-		if name[i] >= utf8.RuneSelf {
-			return true
+	return len(name) > maxNameBytes && !isASCII(name[:maxNameBytes])
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
 		}
 	}
 
-	return false
+	return true
 }
 
 func fullName(sql string, tok sqlToken) (string, bool) {
