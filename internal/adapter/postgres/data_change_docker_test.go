@@ -208,6 +208,15 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1"},
 		},
 		{
+			name: "SELECT … INTO は、「.」と AS の後ろの into を名前と読み、後ろの INTO まで見る",
+			statements: []string{
+				`CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE m ("into" int);`,
+				"SET search_path TO s1, public; INSERT INTO items VALUES (1), (2);" +
+					" WITH y AS (SELECT m.into AS id FROM public.m) SELECT id AS into INTO items FROM y;",
+			},
+			want: []string{"insert ? 2"},
+		},
+		{
 			name: "U&\"…\" の名前を解き、名前の変化とセーブポイントに使う",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE SCHEMA s2; CREATE TABLE s1.other (id int); CREATE TABLE s2.u (id int);",
@@ -298,6 +307,40 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 					" INSERT INTO t VALUES (3, 1); ROLLBACK TO sq; COMMIT;",
 			},
 			want: []string{"insert public.t 1"},
+		},
+		{
+			name: "制約で作った同じ名前の索引を、行を変えたテーブルとして引かない",
+			statements: []string{
+				"CREATE SCHEMA s2; CREATE TABLE items (id int); CREATE TABLE s2.x (id int);",
+				"SET search_path TO s2, public; INSERT INTO items VALUES (1), (2);" +
+					" ALTER TABLE s2.x ADD CONSTRAINT items PRIMARY KEY (id);",
+			},
+			want: []string{"insert ? 2"},
+		},
+		{
+			name: "INTO の後ろの TEMP を名前とする SELECT … INTO、括弧の中の INTO、63 バイトで切った名前を、名前の変化と見る",
+			statements: []string{
+				"CREATE SCHEMA a; CREATE SCHEMA s2; CREATE TABLE temp (id int); CREATE TABLE t1 (id int);" +
+					" CREATE TABLE " + strings.Repeat("n", 63) + " (id int);",
+				"SET search_path TO s2, public; INSERT INTO temp VALUES (1); SELECT 1 AS id INTO temp FROM t1;",
+				"SET search_path TO a, public;" +
+					" INSERT INTO t1 VALUES (1), (2); WITH x AS (SELECT 1 AS id) (SELECT * INTO a.t1 FROM x);",
+				"SET search_path TO public;",
+				"INSERT INTO " + strings.Repeat("n", 63) + " VALUES (1), (2), (3);" +
+					" CREATE TEMP TABLE " + strings.Repeat("n", 70) + " (id int);",
+			},
+			want: []string{"insert ? 1", "insert ? 2", "insert ? 3"},
+		},
+		{
+			name: "63 バイトで切ると同じになるセーブポイントと、savepoint という名前のセーブポイントまで戻した文を数えない",
+			statements: []string{
+				table,
+				"BEGIN; INSERT INTO t VALUES (1, 1); SAVEPOINT " + strings.Repeat("s", 64) + ";" +
+					" INSERT INTO t VALUES (2, 1), (3, 1); ROLLBACK TO " + strings.Repeat("s", 63) + "; COMMIT;",
+				"BEGIN; SAVEPOINT a; INSERT INTO t VALUES (4, 1); SAVEPOINT savepoint;" +
+					" INSERT INTO t VALUES (5, 1), (6, 1); ROLLBACK TO savepoint; RELEASE savepoint; COMMIT;",
+			},
+			want: []string{"insert public.t 1", "insert public.t 1"},
 		},
 		{
 			name:       "引用符で囲んだ ANALYZE の EXPLAIN で行を変える文は unknown にする",

@@ -3,6 +3,7 @@ package domain
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // PostgresStatement は、SQL を PostgreSQL の文に分けた 1 つ。
@@ -209,7 +210,8 @@ func (s PostgresStatement) TransactionStep() (PostgresTransactionStep, string) {
 	case wordSavepoint:
 		return PostgresTxSavepoint, savepointName(s.sql, rest)
 	case "RELEASE":
-		if word(0) == wordSavepoint {
+		// 後ろに名前が続かない SAVEPOINT は、セーブポイントの名前。
+		if word(0) == wordSavepoint && startsName(rest, 1) {
 			rest = rest[1:]
 		}
 
@@ -261,7 +263,7 @@ var objectModifiers = []string{
 	"REPLACE",
 	"TEMP",
 	"TEMPORARY",
-	"UNLOGGED",
+	wordUnlogged,
 	"GLOBAL",
 	wordLocal,
 	"RECURSIVE",
@@ -363,6 +365,7 @@ const maxTargetTokens = 3300
 
 const (
 	wordInto      = "INTO"
+	wordUnlogged  = "UNLOGGED"
 	wordCopy      = "COPY"
 	wordWith      = "WITH"
 	wordSet       = "SET"
@@ -846,19 +849,23 @@ func analyzeOption(sql string, name, value sqlToken, analyze bool) bool {
 	return on
 }
 
-// optionValue は、オプションの値の字句 tok を、'…' の文字列と引用符で囲んだ名前なら引用符を解いて返す。
+// optionValue は、オプションの値の字句 tok を、文字列と引用符で囲んだ名前なら、引用符を解いて返す。
 // ほかの字句は、書いたまま返す。
 func optionValue(sql string, tok sqlToken) string {
 	text := sql[tok.start:tok.end]
 
-	switch {
-	case tok.kind == sqlTokenQuoted:
+	if tok.kind == sqlTokenQuoted {
 		name, _ := relationName(sql, tok)
 
 		return name
+	}
 
-	case tok.kind == sqlTokenString && len(text) >= len("''") && text[0] == '\'' && strings.HasSuffix(text, "'"):
-		return strings.ReplaceAll(text[1:len(text)-1], "''", "'")
+	if tok.kind != sqlTokenString {
+		return text
+	}
+
+	if v, ok := stringValue(text); ok {
+		return v
 	}
 
 	return text
@@ -914,21 +921,19 @@ func setsLookup(sql string, toks []sqlToken) bool {
 	return !ok || slices.Contains(lookupSettings, strings.ToLower(name))
 }
 
-// selectInto は、SELECT・WITH で始まる toks が、括弧の外の INTO で作るテーブル（SELECT … INTO）の名前を返す。
-// INSERT INTO・MERGE INTO の INTO は見ない。INTO の後ろの名前が読めなければ All を真にする。
-// INTO と名前の間には、PostgreSQL の文法のとおり、[LOCAL | GLOBAL] {TEMP | TEMPORARY} [TABLE]・UNLOGGED [TABLE]・
-// TABLE を書ける。LOCAL・GLOBAL は、後ろが TEMP・TEMPORARY のときだけ修飾の語で、ほかは名前。
+// selectInto は、SELECT・WITH で始まる toks が、INTO で作るテーブル（SELECT … INTO）の名前を返す。
+// WITH の後ろの括弧で囲んだ SELECT … INTO もテーブルを作る。PostgreSQL は、副問い合わせと WITH の中の SELECT … INTO を
+// 誤りにするので、括弧の中の INTO も見る。INSERT INTO・MERGE INTO の INTO は見ない。
 func selectInto(sql string, toks []sqlToken) PostgresNameChange {
-	depth := 0
+	var change PostgresNameChange
 
+	label := make([]bool, len(toks))
 	for i, t := range toks {
+		label[i] = labelAt(toks, label, i)
+
 		switch {
-		case t.kind == sqlTokenOpen:
-			depth++
-		case t.kind == sqlTokenClose:
-			depth--
-		case depth != 0 || t.word != wordInto || i == 0:
-		case toks[i-1].word == wordInsert || toks[i-1].word == wordMerge:
+		case t.word != wordInto || i == 0 || label[i]:
+		case (toks[i-1].word == wordInsert || toks[i-1].word == wordMerge) && !label[i-1]:
 		default:
 			j, temp := intoName(toks, i+1)
 
@@ -937,14 +942,30 @@ func selectInto(sql string, toks []sqlToken) PostgresNameChange {
 				return PostgresNameChange{All: true}
 			}
 
-			return PostgresNameChange{Names: names}
+			change.Names = append(change.Names, names...)
 		}
 	}
 
-	return PostgresNameChange{}
+	return change
+}
+
+// labelAt は、toks[i] が、予約語も名前として書ける位置にあるかを返す。
+// そうした位置は、列や項目を選ぶ「.」の後ろ（「1.」のような数の「.」は除く）と、別名を付けるキーワードの AS の後ろ。
+func labelAt(toks []sqlToken, label []bool, i int) bool {
+	switch {
+	case i == 0:
+		return false
+	case toks[i-1].kind == sqlTokenDot:
+		return i < 2 || toks[i-2].kind != sqlTokenWord || !isDigitByte(toks[i-2].word[0])
+	}
+
+	return toks[i-1].word == "AS" && !label[i-1]
 }
 
 // intoName は、SELECT … INTO の INTO の後ろ toks[i] から修飾の語を飛ばし、名前の位置と、一時表を作るかを返す。
+// 修飾の語は、PostgreSQL の文法のとおり、[LOCAL | GLOBAL] {TEMP | TEMPORARY} [TABLE]・UNLOGGED [TABLE]・TABLE。
+// LOCAL・GLOBAL は、後ろが TEMP・TEMPORARY のときだけ修飾の語で、ほかは名前。TEMP・TEMPORARY・UNLOGGED も、後ろに
+// 名前も TABLE も続かなければ（INTO temp FROM … など）、PostgreSQL はその語を名前と読む。
 func intoName(toks []sqlToken, i int) (int, bool) {
 	word := func(j int) string {
 		if j < len(toks) {
@@ -962,10 +983,12 @@ func intoName(toks []sqlToken, i int) (int, bool) {
 
 		fallthrough
 
-	case slices.Contains(tempWords, word(i)):
-		i, temp = i+1, true
-	case word(i) == "UNLOGGED":
-		i++
+	case slices.Contains(tempWords, word(i)) || word(i) == wordUnlogged:
+		if !startsName(toks, i+1) && word(i+1) != wordTable {
+			return i, false
+		}
+
+		i, temp = i+1, word(i) != wordUnlogged
 	}
 
 	if word(i) == wordTable {
@@ -973,6 +996,29 @@ func intoName(toks []sqlToken, i int) (int, bool) {
 	}
 
 	return i, temp
+}
+
+// intoFollowers は、SELECT … INTO の名前の後ろに続けて書ける、名前にできない語。
+var intoFollowers = []string{
+	clauseFrom,
+	"WHERE",
+	"GROUP",
+	"HAVING",
+	"WINDOW",
+	"UNION",
+	"INTERSECT",
+	"EXCEPT",
+	"ORDER",
+	"LIMIT",
+	"OFFSET",
+	"FETCH",
+	"FOR",
+}
+
+// startsName は、toks[i] が、ものの名前の始まりになりうるかを返す。
+func startsName(toks []sqlToken, i int) bool {
+	return i < len(toks) && (isNameToken(toks[i]) || toks[i].kind == sqlTokenUnicodeQuoted) &&
+		!slices.Contains(intoFollowers, toks[i].word)
 }
 
 // dropsOnCommit は、toks が、括弧の外に ON COMMIT DROP を持つ（トランザクションが終わると消える一時表を作る）かを返す。
@@ -1200,16 +1246,20 @@ func renamedTo(sql string, toks []sqlToken) ([]PostgresRelation, bool) {
 
 // relationName は、名前の字句 tok を、PostgreSQL が引くときの形にする。引用符で囲んだものは引用符を解き（「""」は「"」）、
 // U&"…" はエスケープも解き（unicodeName）、引用符の無いものは ASCII の英字を小文字にする（PostgreSQL は、UTF-8 では
-// ASCII の外の文字を小文字にしない）。U&"…" を解けなければ ok は偽。
+// ASCII の外の文字を小文字にしない）。PostgreSQL と同じく、maxNameBytes より長い名前は切る。
+// U&"…" を解けなければ ok は偽。
 func relationName(sql string, tok sqlToken) (string, bool) {
 	text := sql[tok.start:tok.end]
 
 	switch {
 	case tok.kind == sqlTokenUnicodeQuoted:
-		return unicodeName(text)
+		name, ok := unicodeName(text)
+
+		return truncateName(name), ok
+
 	// 閉じていない「"」の名前は、閉じた形でないので、書いたまま返す。
 	case tok.kind == sqlTokenQuoted && len(text) >= len(`""`) && strings.HasSuffix(text, `"`):
-		return strings.ReplaceAll(text[1:len(text)-1], `""`, `"`), true
+		return truncateName(strings.ReplaceAll(text[1:len(text)-1], `""`, `"`)), true
 	}
 
 	b := []byte(text)
@@ -1219,7 +1269,24 @@ func relationName(sql string, tok sqlToken) (string, bool) {
 		}
 	}
 
-	return string(b), true
+	return truncateName(string(b)), true
+}
+
+// maxNameBytes は、PostgreSQL の名前のバイト数の上限（NAMEDATALEN - 1）。
+const maxNameBytes = 63
+
+// truncateName は、name が maxNameBytes より長ければ、PostgreSQL と同じく、文字を割らずに maxNameBytes 以下に切る。
+func truncateName(name string) string {
+	if len(name) <= maxNameBytes {
+		return name
+	}
+
+	n := maxNameBytes
+	for n > 0 && !utf8.RuneStart(name[n]) {
+		n--
+	}
+
+	return name[:n]
 }
 
 // relationChange は、CREATE・DROP・ALTER で始まる toks が、名前の引き方をどう変えうるかを返す（NameChange）。
@@ -1285,7 +1352,7 @@ func rollbackStep(sql string, rest []sqlToken) (PostgresTransactionStep, string)
 	}
 
 	rest = rest[1:]
-	if len(rest) > 0 && rest[0].word == wordSavepoint {
+	if len(rest) > 0 && rest[0].word == wordSavepoint && startsName(rest, 1) {
 		rest = rest[1:]
 	}
 
