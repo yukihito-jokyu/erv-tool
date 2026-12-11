@@ -143,7 +143,7 @@ func (s PostgresStatement) AnalyzesRowChange() bool {
 		return false
 	}
 
-	return slices.Contains(rowChangeVerbs, toks[i].word) || toks[i].word == "EXECUTE" || s.NestsRowChange()
+	return slices.Contains(rowChangeVerbs, toks[i].word) || toks[i].word == wordExecute || s.NestsRowChange()
 }
 
 // PostgresTransactionStep は、文がトランザクションをどう進めるか。
@@ -239,8 +239,8 @@ type PostgresRelation struct {
 	Name string
 }
 
-// allNamesVerbs は、どの名前の引き方も変えうる文の最初の語。DO・CALL は、中で何をするかが分からない。
-var allNamesVerbs = []string{"DISCARD", "IMPORT", "DO", "CALL"}
+// allNamesVerbs は、どの名前の引き方も変えうる文の最初の語。DO・CALL・EXECUTE は、中で何をするかが分からない。
+var allNamesVerbs = []string{"DISCARD", "IMPORT", "DO", "CALL", wordExecute}
 
 // lookupSettings は、テーブルの名前の引き方を変える設定。role と session_authorization は、search_path の $user と、
 // search_path のうち使えるスキーマを変える。
@@ -314,7 +314,7 @@ func (s PostgresStatement) TargetName() string {
 
 // NameChangeAtTransactionEnd は、文を流したトランザクションが終わるときに、テーブルの名前の引き方がどう変わりうるかを返す。
 // lookupSettings の設定を変える SET LOCAL と set_config は、トランザクションが終わると設定が戻るので All を真にする。
-// 中で何をするかが分からない DO・CALL も All を真にする。
+// 中で何をするかが分からない DO・CALL・EXECUTE も All を真にする。
 // CREATE … TEMP TABLE … ON COMMIT DROP は、トランザクションが終わるとテーブルが消えるので、Names にその名前を入れる。
 // 前に流した文のテーブルを、トランザクションが終わった後に引くと、流したときのものと違うかもしれない。
 func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
@@ -323,7 +323,7 @@ func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 	switch {
 	case len(toks) == 0:
 		return PostgresNameChange{}
-	case toks[0].word == "DO", toks[0].word == "CALL", callsSetConfig(s.sql, toks):
+	case toks[0].word == "DO", toks[0].word == "CALL", toks[0].word == wordExecute, callsSetConfig(s.sql, toks):
 		return PostgresNameChange{All: true}
 	case len(toks) > 1 && toks[0].word == wordSet && toks[1].word == wordLocal:
 		return PostgresNameChange{All: setsLookup(s.sql, toks)}
@@ -380,6 +380,7 @@ const (
 	wordUpdate           = "UPDATE"
 	wordDelete           = "DELETE"
 	wordMerge            = "MERGE"
+	wordExecute          = "EXECUTE"
 	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
 	wordOnly = "ONLY"
 	// tempSchema は、一時表のスキーマの名前。接続ごとのスキーマは、後ろに _<番号> が付く。
@@ -983,14 +984,29 @@ func callsSetConfig(sql string, toks []sqlToken) bool {
 	return slices.ContainsFunc(toks, func(t sqlToken) bool { return namesAs(sql, t, "set_config") })
 }
 
-// writesSettings は、toks が、pg_settings の名前（引用符で囲んだものも含む）と UPDATE の語を持つ（設定を書き換えうる）かを返す。
-// pg_settings の UPDATE は、set_config と同じく設定を変える。
+// writesSettings は、toks が、pg_settings（スキーマを書いたもの、引用符で囲んだものも含む）を対象にする UPDATE
+// （WITH の中のものも含む）を持つ（設定を書き換えうる）かを返す。pg_settings の UPDATE は、set_config と同じく設定を変える。
 func writesSettings(sql string, toks []sqlToken) bool {
-	return slices.ContainsFunc(toks, func(t sqlToken) bool { return t.word == wordUpdate }) &&
-		slices.ContainsFunc(toks, func(t sqlToken) bool { return namesAs(sql, t, "pg_settings") })
+	for i, t := range toks {
+		if t.word != wordUpdate {
+			continue
+		}
+
+		j := i + 1
+		if j < len(toks) && toks[j].word == wordOnly {
+			j++
+		}
+
+		if k := skipTableName(toks, j); k > j && namesAs(sql, toks[k-1], "pg_settings") {
+			return true
+		}
+	}
+
+	return false
 }
 
-// namesAs は、名前の字句 tok を PostgreSQL が引くときの形にすると name になるかを返す。name は小文字で書く。
+// namesAs は、名前の字句 tok を PostgreSQL が引くときの形にすると name になりうるかを返す。name は小文字で書く。
+// 解けない名前（読めない UESCAPE の U&"…" など）は、name かもしれないので真。
 func namesAs(sql string, tok sqlToken, name string) bool {
 	if !isNameToken(tok) && tok.kind != sqlTokenUnicodeQuoted {
 		return false
@@ -998,7 +1014,7 @@ func namesAs(sql string, tok sqlToken, name string) bool {
 
 	got, ok := relationName(sql, tok)
 
-	return ok && got == name
+	return !ok || got == name
 }
 
 // startsRowChange は、toks[i] から、行を変える文の始まり（INSERT INTO・DELETE FROM・MERGE INTO・
