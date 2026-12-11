@@ -962,6 +962,75 @@ func TestPostgresStatementTransactionStep(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementOnServerEncoding(t *testing.T) {
+	t.Parallel()
+
+	e31, e32 := `"`+strings.Repeat("é", 31)+`"`, `"`+strings.Repeat("é", 32)+`"`
+
+	tests := []struct {
+		name, encoding, sql  string
+		wantName, wantTarget string
+		wantAll              bool
+	}{
+		{
+			name: "LATIN1 では、64 バイトの ASCII の外の名前のセーブポイントは分からない", encoding: "LATIN1",
+			sql: "SAVEPOINT " + e32,
+		},
+		{
+			name: "LATIN1 でも、62 バイトの名前は分かる", encoding: "LATIN1",
+			sql: "ROLLBACK TO " + e31, wantName: strings.Repeat("é", 31),
+		},
+		{
+			name: "LATIN1 でも、ASCII だけの名前は 63 バイトで切る", encoding: "LATIN1",
+			sql: "RELEASE " + strings.Repeat("s", 64), wantName: strings.Repeat("s", 63),
+		},
+		{
+			name: "LATIN1 でも、先頭の 63 バイトが ASCII の名前は 63 バイトで切る", encoding: "LATIN1",
+			sql: `SAVEPOINT "` + strings.Repeat("s", 63) + `é"`, wantName: strings.Repeat("s", 63),
+		},
+		{
+			name: "UTF8 では、文字を割らずに切る", encoding: "UTF8",
+			sql: "SAVEPOINT " + e32, wantName: strings.Repeat("é", 31),
+		},
+		{name: "SQL_ASCII でも分からない", encoding: "SQL_ASCII", sql: "SAVEPOINT " + e32},
+		{name: "文字コードが分からなければ分からない", sql: "SAVEPOINT " + e32},
+		{
+			name: "LATIN1 では、分からない名前の対象は読まない", encoding: "LATIN1",
+			sql: "INSERT INTO public." + e32 + " VALUES (1)",
+		},
+		{
+			name: "LATIN1 では、分からない名前のスキーマの対象も読まない", encoding: "LATIN1",
+			sql: "DELETE FROM " + e32 + ".t",
+		},
+		{
+			name: "LATIN1 でも、分かる名前の対象は読む", encoding: "LATIN1",
+			sql: "INSERT INTO public." + e31 + " VALUES (1)", wantTarget: "public." + e31,
+		},
+		{
+			name: "LATIN1 では、分からない名前を作る文は、どの名前の引き方も変えうる", encoding: "LATIN1",
+			sql: "CREATE TABLE " + e32 + " (id int)", wantAll: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			st := domain.SplitPostgresSQL(tt.sql)[0].OnServerEncoding(tt.encoding)
+			if _, name := st.TransactionStep(); name != tt.wantName {
+				t.Errorf("TransactionStep(%q) name = %q, want %q", tt.sql, name, tt.wantName)
+			}
+
+			if got := st.Target(); got != tt.wantTarget {
+				t.Errorf("Target(%q) = %q, want %q", tt.sql, got, tt.wantTarget)
+			}
+
+			if got := st.NameChange().All; got != tt.wantAll {
+				t.Errorf("NameChange(%q).All = %v, want %v", tt.sql, got, tt.wantAll)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementTarget(t *testing.T) {
 	t.Parallel()
 

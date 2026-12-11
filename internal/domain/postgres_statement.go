@@ -15,7 +15,17 @@ type PostgresStatement struct {
 	// controlsTx は、文がトランザクションを開け閉めすること。
 	controlsTx bool
 	// empty は、文に「;」のほかの字句が無いこと。
-	empty bool
+	empty   bool
+	nonUTF8 bool
+}
+
+// OnServerEncoding は、文を、文字コードが encoding（接続の server_encoding）のサーバーで流すものにして返す。
+// 文字コードが UTF8 でなければ、PostgreSQL は、63 バイトより長い名前を、erv が SQL から決められないところで切る。
+// そうした名前（先頭の 63 バイトに ASCII の外の文字があるもの）を、分からない名前にする。encoding が空なら UTF8 でないとみなす。
+func (s PostgresStatement) OnServerEncoding(encoding string) PostgresStatement {
+	s.nonUTF8 = encoding != "UTF8"
+
+	return s
 }
 
 // SQL は文を返す。分ける前の SQL の一部を、そのまま切り出したもの。
@@ -208,17 +218,17 @@ func (s PostgresStatement) TransactionStep() (PostgresTransactionStep, string) {
 		}
 
 	case wordSavepoint:
-		return PostgresTxSavepoint, savepointName(s.sql, rest)
+		return PostgresTxSavepoint, s.savepointName(rest)
 	case "RELEASE":
 		// 後ろに名前が続かない SAVEPOINT は、セーブポイントの名前。
 		if word(0) == wordSavepoint && startsName(rest, 1) {
 			rest = rest[1:]
 		}
 
-		return PostgresTxRelease, savepointName(s.sql, rest)
+		return PostgresTxRelease, s.savepointName(rest)
 
 	case "ROLLBACK":
-		return rollbackStep(s.sql, rest)
+		return s.rollbackStep(rest)
 	}
 
 	return PostgresTxNone, ""
@@ -298,9 +308,9 @@ func (s PostgresStatement) NameChange() PostgresNameChange {
 	case verb == wordSet || verb == "RESET":
 		return PostgresNameChange{All: setsLookup(s.sql, toks)}
 	case verb == wordSelect || verb == wordWith:
-		return selectInto(s.sql, toks)
+		return s.selectInto(toks)
 	case verb == wordCreate || verb == wordDrop || verb == wordAlter:
-		return relationChange(s.sql, toks)
+		return s.relationChange(toks)
 	}
 
 	return PostgresNameChange{}
@@ -330,7 +340,7 @@ func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 	case len(toks) > 1 && toks[0].word == wordSet && toks[1].word == wordLocal:
 		return PostgresNameChange{All: setsLookup(s.sql, toks)}
 	case toks[0].word == wordCreate && dropsOnCommit(toks):
-		return relationChange(s.sql, toks)
+		return s.relationChange(toks)
 	}
 
 	return PostgresNameChange{}
@@ -402,8 +412,9 @@ var targetLeads = map[string][][]string{
 	wordCopy:   {},
 }
 
-// Target は、行を変える文の対象のテーブルを、文に書いたまま（引用符・スキーマを含めて）返す。読めなければ空。
-// 読むのは次の形だけで、WITH で始まる文などは読まない。
+// Target は、行を変える文の対象のテーブルを、文に書いたまま（引用符・スキーマを含めて）返す。読めないか、
+// PostgreSQL がどこで切るか決められない名前（OnServerEncoding）を含めば空。PostgreSQL が文字の途中で切った名前は、
+// UTF-8 として読めない。読むのは次の形だけで、WITH で始まる文などは読まない。
 //
 //	INSERT INTO <テーブル>
 //	UPDATE [ONLY] <テーブル>
@@ -428,7 +439,8 @@ func (s PostgresStatement) Target() string {
 	}
 
 	next := qualifiedName(toks, i)
-	if next == i || !targetEnds(s.sql, toks, next) {
+	if next == i || !targetEnds(s.sql, toks, next) ||
+		slices.ContainsFunc(toks[i:next], func(t sqlToken) bool { return s.cutUnknown(s.sql, t) }) {
 		return ""
 	}
 
@@ -924,7 +936,7 @@ func setsLookup(sql string, toks []sqlToken) bool {
 // selectInto は、SELECT・WITH で始まる toks が、INTO で作るテーブル（SELECT … INTO）の名前を返す。
 // WITH の後ろの括弧で囲んだ SELECT … INTO もテーブルを作る。PostgreSQL は、副問い合わせと WITH の中の SELECT … INTO を
 // 誤りにするので、括弧の中の INTO も見る。INSERT INTO・MERGE INTO の INTO は見ない。
-func selectInto(sql string, toks []sqlToken) PostgresNameChange {
+func (s PostgresStatement) selectInto(toks []sqlToken) PostgresNameChange {
 	var change PostgresNameChange
 
 	label := make([]bool, len(toks))
@@ -937,7 +949,7 @@ func selectInto(sql string, toks []sqlToken) PostgresNameChange {
 		default:
 			j, temp := intoName(toks, i+1)
 
-			names, ok := relationNames(sql, toks, j, false, temp)
+			names, ok := s.relationNames(toks, j, false, temp)
 			if !ok {
 				return PostgresNameChange{All: true}
 			}
@@ -1191,7 +1203,7 @@ func movesName(toks []sqlToken) bool {
 
 // relationNames は、toks[i] から、ものの名前を読んで返す。list なら「,」で区切った名前の並びを読む。
 // temp なら、スキーマを書いていない名前のスキーマを pg_temp にする。名前が読めなければ ok は偽。
-func relationNames(sql string, toks []sqlToken, i int, list, temp bool) ([]PostgresRelation, bool) {
+func (s PostgresStatement) relationNames(toks []sqlToken, i int, list, temp bool) ([]PostgresRelation, bool) {
 	var names []PostgresRelation
 
 	for {
@@ -1200,7 +1212,7 @@ func relationNames(sql string, toks []sqlToken, i int, list, temp bool) ([]Postg
 			return nil, false
 		}
 
-		r, ok := qualifiedRelation(sql, toks[i:next])
+		r, ok := s.qualifiedRelation(toks[i:next])
 		if !ok {
 			return nil, false
 		}
@@ -1220,24 +1232,24 @@ func relationNames(sql string, toks []sqlToken, i int, list, temp bool) ([]Postg
 }
 
 // qualifiedRelation は、「.」で区切った名前の字句 toks を、スキーマと名前にする。読めなければ ok は偽。
-func qualifiedRelation(sql string, toks []sqlToken) (PostgresRelation, bool) {
+func (s PostgresStatement) qualifiedRelation(toks []sqlToken) (PostgresRelation, bool) {
 	n := len(toks)
 
-	name, ok := relationName(sql, toks[n-1])
+	name, ok := s.nameOf(s.sql, toks[n-1])
 	if !ok || n == 1 {
 		return PostgresRelation{Name: name}, ok
 	}
 
-	schema, ok := relationName(sql, toks[n-3])
+	schema, ok := s.nameOf(s.sql, toks[n-3])
 
 	return PostgresRelation{Schema: schema, Name: name}, ok
 }
 
 // renamedTo は、ALTER で始まる toks の RENAME TO の後ろの名前を返す。無ければ空。後ろの名前が読めなければ ok は偽。
-func renamedTo(sql string, toks []sqlToken) ([]PostgresRelation, bool) {
+func (s PostgresStatement) renamedTo(toks []sqlToken) ([]PostgresRelation, bool) {
 	for i := 2; i < len(toks); i++ {
 		if toks[i-1].word == "TO" && toks[i-2].word == "RENAME" {
-			return relationNames(sql, toks, i, false, false)
+			return s.relationNames(toks, i, false, false)
 		}
 	}
 
@@ -1249,17 +1261,52 @@ func renamedTo(sql string, toks []sqlToken) ([]PostgresRelation, bool) {
 // ASCII の外の文字を小文字にしない）。PostgreSQL と同じく、maxNameBytes より長い名前は切る。
 // U&"…" を解けなければ ok は偽。
 func relationName(sql string, tok sqlToken) (string, bool) {
+	name, ok := fullName(sql, tok)
+
+	return truncateName(name), ok
+}
+
+func (s PostgresStatement) nameOf(sql string, tok sqlToken) (string, bool) {
+	if s.cutUnknown(sql, tok) {
+		return "", false
+	}
+
+	return relationName(sql, tok)
+}
+
+// cutUnknown は、サーバーの文字コードが UTF8 でなく、文 sql の名前の字句 tok を、PostgreSQL がどこで切るかを
+// 決められないかを返す。名前が maxNameBytes より長く、先頭の maxNameBytes バイトに ASCII の外の文字があれば
+// 決められない。PostgreSQL は、サーバーの文字コードの文字の境目で切る。client_encoding が同じなら、UTF-8 のバイトを
+// LATIN1 などの 1 バイト 1 文字と読み、UTF-8 の文字の途中で切る。先頭の maxNameBytes バイトが ASCII なら、
+// どの文字コードでもそこで切る。
+func (s PostgresStatement) cutUnknown(sql string, tok sqlToken) bool {
+	if !s.nonUTF8 {
+		return false
+	}
+
+	name, _ := fullName(sql, tok)
+	if len(name) <= maxNameBytes {
+		return false
+	}
+
+	for i := range maxNameBytes {
+		if name[i] >= utf8.RuneSelf {
+			return true
+		}
+	}
+
+	return false
+}
+
+func fullName(sql string, tok sqlToken) (string, bool) {
 	text := sql[tok.start:tok.end]
 
 	switch {
 	case tok.kind == sqlTokenUnicodeQuoted:
-		name, ok := unicodeName(text)
-
-		return truncateName(name), ok
-
+		return unicodeName(text)
 	// 閉じていない「"」の名前は、閉じた形でないので、書いたまま返す。
 	case tok.kind == sqlTokenQuoted && len(text) >= len(`""`) && strings.HasSuffix(text, `"`):
-		return truncateName(strings.ReplaceAll(text[1:len(text)-1], `""`, `"`)), true
+		return strings.ReplaceAll(text[1:len(text)-1], `""`, `"`), true
 	}
 
 	b := []byte(text)
@@ -1269,7 +1316,7 @@ func relationName(sql string, tok sqlToken) (string, bool) {
 		}
 	}
 
-	return truncateName(string(b)), true
+	return string(b), true
 }
 
 // maxNameBytes は、PostgreSQL の名前のバイト数の上限（NAMEDATALEN - 1）。
@@ -1290,7 +1337,7 @@ func truncateName(name string) string {
 }
 
 // relationChange は、CREATE・DROP・ALTER で始まる toks が、名前の引き方をどう変えうるかを返す（NameChange）。
-func relationChange(sql string, toks []sqlToken) PostgresNameChange {
+func (s PostgresStatement) relationChange(toks []sqlToken) PostgresNameChange {
 	verb := toks[0].word
 	i, temp := skipObjectModifiers(toks)
 
@@ -1316,7 +1363,7 @@ func relationChange(sql string, toks []sqlToken) PostgresNameChange {
 		return PostgresNameChange{}
 	}
 
-	names, ok := relationNames(sql, toks, i, verb == wordDrop, temp)
+	names, ok := s.relationNames(toks, i, verb == wordDrop, temp)
 	if !ok {
 		return PostgresNameChange{All: true}
 	}
@@ -1327,7 +1374,7 @@ func relationChange(sql string, toks []sqlToken) PostgresNameChange {
 			names[0].Schema = ""
 		}
 
-		renamed, ok := renamedTo(sql, toks)
+		renamed, ok := s.renamedTo(toks)
 		if !ok {
 			return PostgresNameChange{All: true}
 		}
@@ -1339,7 +1386,7 @@ func relationChange(sql string, toks []sqlToken) PostgresNameChange {
 }
 
 // rollbackStep は、ROLLBACK の後ろの字句 rest から、ROLLBACK か ROLLBACK TO <名前> かを返す。
-func rollbackStep(sql string, rest []sqlToken) (PostgresTransactionStep, string) {
+func (s PostgresStatement) rollbackStep(rest []sqlToken) (PostgresTransactionStep, string) {
 	if len(rest) > 0 && (rest[0].word == "WORK" || rest[0].word == "TRANSACTION") {
 		rest = rest[1:]
 	}
@@ -1356,16 +1403,19 @@ func rollbackStep(sql string, rest []sqlToken) (PostgresTransactionStep, string)
 		rest = rest[1:]
 	}
 
-	return PostgresTxRollbackTo, savepointName(sql, rest)
+	return PostgresTxRollbackTo, s.savepointName(rest)
 }
 
 // savepointName は、rest の最初の字句を、セーブポイントの名前として返す。名前として読めなければ空を返す。
-func savepointName(sql string, rest []sqlToken) string {
+func (s PostgresStatement) savepointName(rest []sqlToken) string {
 	if len(rest) == 0 || (!isNameToken(rest[0]) && rest[0].kind != sqlTokenUnicodeQuoted) {
 		return ""
 	}
 
-	name, _ := relationName(sql, rest[0])
+	name, ok := s.nameOf(s.sql, rest[0])
+	if !ok {
+		return ""
+	}
 
 	return name
 }

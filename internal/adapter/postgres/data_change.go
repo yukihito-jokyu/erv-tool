@@ -376,12 +376,12 @@ var rowTagVerbs = []string{"INSERT", "UPDATE", "DELETE", "MERGE", "COPY"}
 // 空の文（「;;」の後ろ）には、PostgreSQL は結果を返さない。
 // 数が合わないか、行を変えたタグ（rowTagVerbs）の語が、組んだ文の最初の語とも WITH・EXECUTE とも違えば、
 // 組めないとして nil を返す。
-func pairStatements(sql string, tags []pgconn.CommandTag) []domain.PostgresStatement {
+func pairStatements(sql string, tags []pgconn.CommandTag, serverEncoding string) []domain.PostgresStatement {
 	var stmts []domain.PostgresStatement
 
 	for _, st := range domain.SplitPostgresSQL(sql) {
 		if !st.Empty() {
-			stmts = append(stmts, st)
+			stmts = append(stmts, st.OnServerEncoding(serverEncoding))
 		}
 	}
 
