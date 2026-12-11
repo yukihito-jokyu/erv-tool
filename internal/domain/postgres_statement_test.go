@@ -565,6 +565,8 @@ func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
 		},
 		{sql: `EXPLAIN ("analyze" false) INSERT INTO t VALUES (1)`, want: false},
 		{sql: "EXPLAIN (U&\"an!0061lyze\" UESCAPE '!'\n'', timing off) INSERT INTO log VALUES (1)", want: true},
+		{sql: "EXPLAIN (ANALYZE, U&\"c!006Fsts\" UESCAPE '!'\n'' off) INSERT INTO t VALUES (1)", want: true},
+		{sql: "EXPLAIN (U&\"c!006Fsts\" UESCAPE '!'\n'' off, ANALYZE off) INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN ANALYZE SELECT * FROM t", want: false},
 		{sql: "INSERT INTO t VALUES (1)", want: false},
 	}
@@ -636,6 +638,7 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: `UPDATE pg_catalog."pg_settings" SET setting = 's1' WHERE name = 'search_path'`, want: all},
 		{sql: "SELECT U&\"set!005Fconfig\" UESCAPE '!'\n''('search_path', 's1', false)", want: all, wantAtEnd: all},
 		{sql: "UPDATE ONLY pg_catalog.pg_settings SET setting = 's1' WHERE name = 'search_path'", want: all},
+		{sql: "UPDATE ONLY (pg_settings) SET setting = 's1' WHERE name = 'search_path'", want: all},
 		{sql: "UPDATE U&\"pg!005Fsettings\" UESCAPE '!'\n'' SET setting = 's1' WHERE name = 'search_path'", want: all},
 		{
 			sql:  "WITH x AS (UPDATE pg_settings SET setting = 's1' WHERE name = 'search_path' RETURNING 1) SELECT 1",

@@ -825,11 +825,24 @@ func explainOptions(sql string, toks []sqlToken) (bool, int) {
 			continue
 		}
 
-		value := strings.ToUpper(optionValue(sql, toks[i+1]))
-		analyze = value != "FALSE" && value != "OFF" && value != "0"
+		analyze = analyzeOption(sql, toks[i], toks[i+1], analyze)
 	}
 
 	return analyze, end
+}
+
+// analyzeOption は、EXPLAIN の括弧の中の、ANALYZE かもしれないオプションの名前 name と値 value を読んだ後に、ANALYZE を
+// 付けたかを返す。analyze は、前のオプションまでで ANALYZE を付けたか。解けない名前は ANALYZE かもしれないだけなので、
+// analyze を偽にしない。
+func analyzeOption(sql string, name, value sqlToken, analyze bool) bool {
+	v := strings.ToUpper(optionValue(sql, value))
+	on := v != "FALSE" && v != "OFF" && v != "0"
+
+	if _, ok := relationName(sql, name); !ok {
+		return analyze || on
+	}
+
+	return on
 }
 
 // optionValue は、オプションの値の字句 tok を、'…' の文字列と引用符で囲んだ名前なら引用符を解いて返す。
@@ -998,9 +1011,13 @@ func writesSettings(sql string, toks []sqlToken) bool {
 			continue
 		}
 
+		// UPDATE ONLY ( <テーブル> ) とも書ける。
 		j := i + 1
 		if j < len(toks) && toks[j].word == wordOnly {
 			j++
+			if j < len(toks) && toks[j].kind == sqlTokenOpen {
+				j++
+			}
 		}
 
 		if k := skipTableName(toks, j); k > j && namesAs(sql, toks[k-1], "pg_settings") {
