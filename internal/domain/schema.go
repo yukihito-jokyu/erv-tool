@@ -77,6 +77,9 @@ type SchemaParams struct {
 
 // TableParams は、テーブル 1 つの値。
 type TableParams struct {
+	// ID は、テーブルの内部の番号（PostgreSQL の oid）。名前を変えても変わらず、消して作り直すと変わる。
+	// 持たない DB（MySQL）では 0。
+	ID        uint32
 	Namespace string
 	Name      string
 	Kind      TableKind
@@ -219,6 +222,7 @@ type TableName struct {
 
 // Table は、テーブルかビュー 1 つ。
 type Table struct {
+	id          uint32
 	name        TableName
 	kind        TableKind
 	comment     string
@@ -699,7 +703,7 @@ func newTable(p TableParams) (Table, error) {
 }
 
 func buildTable(name TableName, p TableParams) (Table, error) {
-	t := Table{name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition}
+	t := Table{id: p.ID, name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition}
 
 	err := validateUTF8(textField{"comment", p.Comment}, textField{definitionField, p.Definition})
 	if err != nil {

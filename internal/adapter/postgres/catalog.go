@@ -328,7 +328,12 @@ func readTables(ctx context.Context, tx pgx.Tx) (map[uint32]*domain.TableParams,
 		func() error {
 			t.Kind = tableKind(kind)
 			tables[oid] = &domain.TableParams{
-				Namespace: t.Namespace, Name: t.Name, Kind: t.Kind, Comment: t.Comment, Definition: t.Definition,
+				ID:         oid,
+				Namespace:  t.Namespace,
+				Name:       t.Name,
+				Kind:       t.Kind,
+				Comment:    t.Comment,
+				Definition: t.Definition,
 			}
 			oids = append(oids, oid)
 
