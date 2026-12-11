@@ -101,11 +101,11 @@ func eventBody(stmt []sqlToken) ([]sqlToken, bool) {
 	return nil, true
 }
 
-// mysqlStatements は、複合文（BEGIN・CASE・IF・LOOP・WHILE・REPEAT）の中の、; で区切った字句 toks を、文の始まりの位置
+// mysqlStatements は、複合文（BEGIN・CASE・IF・LOOP・WHILE・REPEAT）の中の、; で区切った sql の字句 toks を、文の始まりの位置
 // from から読む。toks の中の文の始まりの位置と、depth 個の閉じていない複合文の中で読んだ後の、閉じていない数を返す。
 // 複合文の始まりと END は、文の始まりの位置（と、REPEAT の UNTIL の条件の後ろ）にあるものだけを数える。
 // 文の中の関数の IF(…)、式の CASE … END、begin や end という名前の列は数えない。
-func mysqlStatements(toks []sqlToken, from, depth int) ([]int, int) {
+func mysqlStatements(sql string, toks []sqlToken, from, depth int) ([]int, int) {
 	// ラベル（l: BEGIN など）は名前と : の 2 つ。DECLARE CONTINUE HANDLER FOR の HANDLER は 3 つ目、FOR は 4 つ目。
 	const (
 		label      = 2
@@ -116,7 +116,7 @@ func mysqlStatements(toks []sqlToken, from, depth int) ([]int, int) {
 	var starts []int
 
 	for i := from; i < len(toks); {
-		if i+1 < len(toks) && toks[i].kind == sqlTokenWord && toks[i+1].kind == sqlTokenOther &&
+		if i+1 < len(toks) && toks[i].kind == sqlTokenWord && sql[toks[i+1].start:toks[i+1].end] == ":" &&
 			slices.ContainsFunc([]string{"BEGIN", "LOOP", "WHILE", "REPEAT"}, func(w string) bool {
 				return wordAt(toks, i+label, w)
 			}) {
@@ -259,20 +259,20 @@ func (c *renameChain) read(sql string, server MySQLVersion) {
 
 	for _, stmt := range splitTokens(lexMySQL(sql, server), sqlTokenSemicolon) {
 		if event > 0 {
-			_, event = mysqlStatements(stmt, 0, event)
+			_, event = mysqlStatements(sql, stmt, 0, event)
 
 			continue
 		}
 
 		if body, ok := eventBody(stmt); ok {
-			_, event = mysqlStatements(body, 0, 0)
+			_, event = mysqlStatements(sql, body, 0, 0)
 
 			continue
 		}
 
 		from := max(procedureBody(stmt), 0)
 
-		starts, _ := mysqlStatements(stmt, from, 0)
+		starts, _ := mysqlStatements(sql, stmt, from, 0)
 		for _, i := range starts {
 			c.alterTable(sql, stmt[i:])
 		}
