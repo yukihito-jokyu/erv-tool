@@ -411,13 +411,14 @@ func TestMySQLColumnRenames(t *testing.T) {
 				"CREATE PROCEDURE p() BEGIN\n  DECLARE do, end DATE DEFAULT '2020-01-01';\n" +
 					"  WHILE { d do } > '2000-01-01' DO ALTER TABLE t RENAME COLUMN h TO h2; SET do = '1999-01-01'; " +
 					"END WHILE;\n" +
+					"  WHILE q. do < 1 DO ALTER TABLE t RENAME COLUMN j TO j2; END WHILE;\n" +
 					"  IF CASE WHEN 1 THEN { d end } END > '2000-01-01' THEN\n" +
 					"    ALTER TABLE t RENAME COLUMN i TO i2;\n  END IF;\n" +
 					"END",
 			},
 			want: []string{
 				"t.a -> a2", "t.b -> b2", "t.c -> c2", "t.d -> d2", "t.e -> e2", "t.f -> f2", "t.g -> g2", "t.h -> h2",
-				"t.i -> i2",
+				"t.j -> j2", "t.i -> i2",
 			},
 		},
 		{
