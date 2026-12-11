@@ -173,7 +173,6 @@ func uescapeChar(rest string) (byte, bool) {
 		return '\\', true
 	}
 
-	// uescapeEnd が読んだので、rest は UESCAPE と文字列の 2 つの字句。
 	toks := lexPostgres(rest)
 	str := toks[len(toks)-1]
 
@@ -235,7 +234,6 @@ func unescapeString(body string) (string, bool) {
 	for i := 0; i < len(body); i++ {
 		switch c := body[i]; {
 		case c == '\'':
-			// 2 つ重ねた ' の後ろのほうを飛ばす。
 			b.WriteByte(c)
 
 			i++
@@ -314,7 +312,6 @@ func unescapeRune(body string, start, n int, b *strings.Builder) (int, bool) {
 	return end, true
 }
 
-// scanDigits は、body[start] から、isDigit の文字を maxLen 文字まで読み、読んだ後ろの位置を返す。
 func scanDigits(body string, start, maxLen int, isDigit func(byte) bool) int {
 	end := start
 	for end < len(body) && end-start < maxLen && isDigit(body[end]) {
@@ -324,7 +321,6 @@ func scanDigits(body string, start, maxLen int, isDigit func(byte) bool) int {
 	return end
 }
 
-// escapedControls は、E'…' の中の \ の後ろの語と、それが表す制御文字。
 var escapedControls = map[byte]byte{'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
 
 const (

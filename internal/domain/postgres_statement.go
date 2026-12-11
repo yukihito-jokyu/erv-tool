@@ -1063,7 +1063,6 @@ func skipObjectModifiers(toks []sqlToken) (int, bool) {
 	return i, temp
 }
 
-// cascades は、toks が括弧の外に CASCADE を持つかを返す。
 func cascades(toks []sqlToken) bool {
 	depth := 0
 
@@ -1081,7 +1080,6 @@ func cascades(toks []sqlToken) bool {
 	return false
 }
 
-// setsSchema は、ALTER で始まる toks が SET SCHEMA を持つかを返す。
 func setsSchema(toks []sqlToken) bool {
 	for i := 1; i < len(toks); i++ {
 		if toks[i].word == wordSchema && toks[i-1].word == wordSet {

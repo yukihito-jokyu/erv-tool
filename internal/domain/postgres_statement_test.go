@@ -976,7 +976,6 @@ func TestSQLLineAt(t *testing.T) {
 	}
 }
 
-// sameRelations は、名前の並び a と b が同じかを返す。nil と空は同じとみなす。
 func sameRelations(a, b []domain.PostgresRelation) bool {
 	return len(a) == len(b) && (len(a) == 0 || slices.Equal(a, b))
 }

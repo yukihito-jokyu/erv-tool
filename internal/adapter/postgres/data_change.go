@@ -91,7 +91,6 @@ func (l *rowLog) apply(step domain.PostgresTransactionStep, name string) error {
 	return nil
 }
 
-// forgetNames は、i から後ろのセーブポイントの名前を分からないものにする。
 func (l *rowLog) forgetNames(i int) {
 	for j := i; j < len(l.savepoints); j++ {
 		l.savepoints[j].name = ""
@@ -117,7 +116,6 @@ func (l *rowLog) rollbackToUnsure(i int) error {
 	return l.addUnknown()
 }
 
-// addUnknown は、DataChangeUnknown を足す。
 func (l *rowLog) addUnknown() error {
 	c, err := domain.NewDataChange(domain.DataChangeParams{Kind: domain.DataChangeUnknown})
 	if err != nil {
