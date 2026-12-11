@@ -37,9 +37,8 @@ type SQLSource struct {
 	relation string
 	alias    string
 	ref      string
-	// refName は、ref を PostgreSQL が引くときの名前にしたもの。名前が点でつないだもの（public.dso）なら最後の部分。
-	refName string
-	lateral bool
+	refName  string
+	lateral  bool
 }
 
 // Relation は書いたもの（customers・(SELECT ...)・generate_series(1, 3) など）を返す。
@@ -494,8 +493,7 @@ func isFunction(src SQLSource) bool {
 	return !strings.HasPrefix(src.relation, "(") && strings.HasSuffix(src.relation, ")")
 }
 
-// usesEarlierSource は、FROM の関数の引数が、前の項目の列を「別名.」で使うかを返す。FROM の関数は、LATERAL と書かなくても
-// 前の項目の列を使えるので（generate_series(1, d.id)）、使うなら単独では読めない。
+// FROM の関数は、LATERAL と書かなくても前の項目の列を使えるので（generate_series(1, d.id)）、単独では読めない。
 func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
 	open := e.first + slices.IndexFunc(
 		s.toks[e.first:e.last+1],
@@ -517,7 +515,6 @@ func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
 	return false
 }
 
-// qualifiesColumn は、toks[i] が「名前.」の始まりで、関数の名前の前置き（pg_catalog.abs(…)）でないかを返す。
 func qualifiesColumn(toks []sqlToken, i int) bool {
 	if !isName(toks[i]) || toks[i+1].kind != sqlTokenDot || toks[i-1].kind == sqlTokenDot {
 		return false
@@ -531,8 +528,6 @@ func qualifiesColumn(toks []sqlToken, i int) bool {
 	return j+1 >= len(toks) || toks[j+1].kind != sqlTokenOpen
 }
 
-// definedInside は、toks[open] から toks[i] までに開いた副問い合わせのどれかが、FROM で name を定めるかを返す。
-// 副問い合わせを読めなければ、定めないとみなす（前の項目の列として、読む段階に出さない側に倒す）。
 func definedInside(s selectSQL, open, i int, name string) bool {
 	for p := open + 1; p < i; p++ {
 		if s.toks[p].kind != sqlTokenOpen || s.toks[p+1].word != wordSelect {
@@ -553,7 +548,6 @@ func definedInside(s selectSQL, open, i int, name string) bool {
 	return false
 }
 
-// fromSources は、副問い合わせ s の FROM の項目を返す。読めなければ空。
 func fromSources(s selectSQL) []SQLSource {
 	clauses, err := findClauses(s.toks)
 	if err != nil {
@@ -669,7 +663,6 @@ func scanPrimary(toks []sqlToken, i, last int) (int, int, error) {
 }
 
 // scanAlias は、toks[i] から [*] [[AS] 別名 [(列, ...)]] を読み、読んだ後ろの字句の番号と別名の字句の番号を返す。
-// 別名が無ければ、別名の字句の番号は -1。
 func scanAlias(s selectSQL, i, last int) (int, int) {
 	toks := s.toks
 	if i <= last && s.text(i, i) == "*" {
@@ -694,8 +687,6 @@ func scanAlias(s selectSQL, i, last int) (int, int) {
 	return i, alias
 }
 
-// sourceName は、名前の字句（引用符の無いものか "…"）を、PostgreSQL が引くときの名前にする。
-// この字句は U&"…" でないので、relationName は必ず解ける。
 func sourceName(sql string, tok sqlToken) string {
 	name, _ := relationName(sql, tok)
 
