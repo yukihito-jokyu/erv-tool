@@ -275,6 +275,21 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1", "insert ? 2", "insert ? 3", "insert ? 1", "insert ? 2"},
 		},
 		{
+			name: "COMMIT・ROLLBACK TO の後ろで、名前の引き方を変える PREPARE した文を EXECUTE する前の文は、テーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE s1.items (id int);",
+				"PREPARE p AS SELECT set_config('search_path', 's1', false); COMMIT;" +
+					" INSERT INTO items VALUES (1), (2); EXECUTE p;",
+				"SET search_path TO public; DEALLOCATE p;",
+				"BEGIN; SAVEPOINT a; PREPARE p AS SELECT set_config('search_path', 's1', false); ROLLBACK TO a;" +
+					" INSERT INTO items VALUES (1), (2), (3); EXECUTE p; COMMIT;",
+				"SET search_path TO public; DEALLOCATE p;",
+				"PREPARE p AS UPDATE pg_settings SET setting = 's1' WHERE name = 'search_path';" +
+					" INSERT INTO items VALUES (1), (2), (3), (4); EXECUTE p;",
+			},
+			want: []string{"insert ? 2", "insert ? 3", "insert ? 4"},
+		},
+		{
 			name: "UESCAPE の文字をドル引用符や E'…' で書いたセーブポイントまで戻した文も数えない",
 			statements: []string{
 				table,
