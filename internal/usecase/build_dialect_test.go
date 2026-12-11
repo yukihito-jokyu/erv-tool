@@ -32,6 +32,7 @@ func TestBuildUsecaseBuildDialects(t *testing.T) {
 	tests := []struct {
 		name    string
 		dialect string
+		server  string
 		v2      string
 		want    []usecase.ChangeOutput
 	}{
@@ -42,6 +43,19 @@ func TestBuildUsecaseBuildDialects(t *testing.T) {
 		{
 			name: "MySQL は SQL に名前の変更が無ければ、同じ位置の列も削除と追加にする", dialect: "mysql",
 			v2: "ALTER TABLE t DROP COLUMN a, ADD COLUMN b int",
+			want: []usecase.ChangeOutput{
+				{Kind: "column_dropped", Table: "t", Name: "a"},
+				{Kind: "column_added", Table: "t", Name: "b"},
+			},
+		},
+		{
+			name: "MySQL はサーバーが読む版の実行コメントの中の名前の変更を読む", dialect: "mysql", server: "9.7.4",
+			v2:   "/*!90704 ALTER TABLE t RENAME COLUMN a TO b */",
+			want: []usecase.ChangeOutput{{Kind: "column_renamed", Table: "t", Name: "b", Before: "a", After: "b"}},
+		},
+		{
+			name: "MySQL はサーバーより新しい版の実行コメントの中の名前の変更を読まない", dialect: "mysql", server: "9.7.4",
+			v2: "ALTER TABLE t DROP COLUMN a, ADD COLUMN b int; /*!90705 ALTER TABLE t RENAME COLUMN a TO b */",
 			want: []usecase.ChangeOutput{
 				{Kind: "column_dropped", Table: "t", Name: "a"},
 				{Kind: "column_added", Table: "t", Name: "b"},
@@ -68,6 +82,8 @@ func TestBuildUsecaseBuildDialects(t *testing.T) {
 			}
 
 			db := newFakeDB()
+			db.mysqlVersion = mysqlServer(t, tt.server)
+
 			schemas := &fakeSchemas{schemas: [][]string{{"id", "a"}, {"id", "b"}}}
 			unused := usecase.DialectDatabases{
 				Server: &fakeProvider{provideErr: errProvide}, Runner: &fakeDB{connectErr: errConnect}, Schemas: db,
@@ -137,4 +153,19 @@ func dialects(server usecase.DatabaseProvider, db *fakeDB) map[domain.Dialect]us
 	d := usecase.DialectDatabases{Server: server, Runner: db, Schemas: db}
 
 	return map[domain.Dialect]usecase.DialectDatabases{domain.DialectPostgres: d, domain.DialectMySQL: d}
+}
+
+func mysqlServer(t *testing.T, version string) domain.MySQLVersion {
+	t.Helper()
+
+	if version == "" {
+		return domain.MySQLVersion{}
+	}
+
+	v, err := domain.ParseMySQLVersion(version)
+	if err != nil {
+		t.Fatalf("ParseMySQLVersion(%q): %v", version, err)
+	}
+
+	return v
 }

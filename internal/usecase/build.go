@@ -207,7 +207,8 @@ type versionRun struct {
 	// elapsed は、SQL を流すのにかかった時間。
 	elapsed time.Duration
 	// data は、SQL の文が変えた行。
-	data domain.DataChanges
+	data         domain.DataChanges
+	mysqlVersion domain.MySQLVersion
 }
 
 // snapshot は、版の順にマイグレーションを流し、1 つ流すごとにスキーマを読む。
@@ -291,7 +292,7 @@ func (u *BuildUsecase) apply(
 
 	var renames []domain.ColumnRename
 	if kind == domain.DialectMySQL {
-		renames = domain.MySQLColumnRenames(m.Statements())
+		renames = domain.MySQLColumnRenames(m.Statements(), r.mysqlVersion)
 	}
 
 	snapshot, err := domain.NewSnapshotWithColumnRenames(m.Version(), schema, renames)
@@ -341,7 +342,7 @@ func (u *BuildUsecase) run(
 		return versionRun{}, fmt.Errorf("data changes: %w", err)
 	}
 
-	return versionRun{elapsed: elapsed, data: data}, nil
+	return versionRun{elapsed: elapsed, data: data, mysqlVersion: session.MySQLVersion}, nil
 }
 
 // execAll は statements を順に流す。lines は文ごとの、ファイルの中で文が始まる行。

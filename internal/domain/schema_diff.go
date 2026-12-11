@@ -195,7 +195,7 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 	}
 
 	if dialect == DialectMySQL {
-		rules.lex = lexMySQL
+		rules.lex = func(sql string) []sqlToken { return lexMySQL(sql, MySQLVersion{}) }
 	}
 
 	diffs := make([]SchemaDiff, 0, len(s.items))

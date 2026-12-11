@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -13,6 +14,7 @@ func TestMySQLColumnRenames(t *testing.T) {
 
 	tests := []struct {
 		name       string
+		server     string
 		statements []string
 		want       []string
 	}{
@@ -127,13 +129,122 @@ func TestMySQLColumnRenames(t *testing.T) {
 			statements: []string{"ALTER TABLE t ADD CONSTRAINT ck CHECK (a IN (1, 2)), CHANGE a b enum('x','y')"},
 			want:       []string{"t.a -> b"},
 		},
+		{
+			name:   "版の番号がサーバーより新しい実行コメントの中は読まない（5 桁と 6 桁）",
+			server: "9.7.4",
+			statements: []string{
+				"ALTER TABLE t ADD COLUMN k2 int;\n/*!99999 ALTER TABLE t RENAME COLUMN k TO k2 */;\n" +
+					"/*!100000 ALTER TABLE t RENAME COLUMN m TO m2 */;\n" +
+					"/*!90705 ALTER TABLE t RENAME COLUMN n TO n2 */;\n" +
+					"/*!090704 ALTER TABLE t RENAME COLUMN a TO a2 */;\n/*!90704 ALTER TABLE t CHANGE b b2 int */;\n" +
+					"/*! ALTER TABLE t RENAME COLUMN c TO c2 */;",
+			},
+			want: []string{"t.a -> a2", "t.b -> b2", "t.c -> c2"},
+		},
+		{
+			name:   "読まない実行コメントは、中のコメントを 1 段だけ数え、文字列を見ずに閉じる",
+			server: "9.7.4",
+			statements: []string{
+				"/*!99999 /* x */ ALTER TABLE t RENAME COLUMN a TO a2 */ ALTER TABLE t RENAME COLUMN b TO b2;\n" +
+					"/*!99999 'x */ ALTER TABLE t RENAME COLUMN c TO c2; -- '\n" +
+					"/*!99999 /* /* */ SELECT 1 */\nALTER TABLE t RENAME COLUMN d TO d2;\n" +
+					"/*!99999 /* */ */ ALTER TABLE t RENAME COLUMN e TO e2;",
+			},
+			want: []string{"t.b -> b2", "t.c -> c2", "t.d -> d2", "t.e -> e2"},
+		},
+		{
+			name: "イベントの定義の本体は読まない",
+			statements: []string{
+				"CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO ALTER TABLE t RENAME COLUMN a TO a2;",
+				"CREATE DEFINER = `root`@`%` EVENT IF NOT EXISTS e ON SCHEDULE EVERY 1 DAY DO BEGIN\n" +
+					"  IF 1 THEN ALTER TABLE t RENAME COLUMN b TO b2; END IF;\n  SELECT CASE WHEN 1 THEN 2 END;\n" +
+					"  l: LOOP ALTER TABLE t RENAME COLUMN c TO c2; LEAVE l; END LOOP;\n" +
+					"  ALTER TABLE t RENAME COLUMN d TO d2;\nEND;\nALTER TABLE t RENAME COLUMN e TO e2;",
+				"ALTER DEFINER = CURRENT_USER() EVENT e DO ALTER TABLE t RENAME COLUMN f TO f2",
+			},
+			want: []string{"t.e -> e2"},
+		},
+		{
+			name: "BEGIN の無い手続きの本体も読む",
+			statements: []string{
+				"CREATE DEFINER = CURRENT_USER PROCEDURE p(IN x int) COMMENT 'c' NOT DETERMINISTIC " +
+					"MODIFIES SQL DATA SQL SECURITY INVOKER ALTER TABLE t RENAME COLUMN a TO a2;",
+				"CREATE PROCEDURE IF NOT EXISTS `db`.q() ALTER TABLE t CHANGE b b2 int",
+			},
+			want: []string{"t.a -> a2", "t.b -> b2"},
+		},
+		{
+			name: "イベントの本体の中の関数の IF や列の begin で、本体を閉じ損ねない",
+			statements: []string{
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO " +
+					"UPDATE t SET c = CASE WHEN d > 0 THEN IF(e > 0, 1, 2) ELSE 3 END;\n" +
+					"ALTER TABLE t RENAME COLUMN a TO a2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO " +
+					"UPDATE t SET c = CASE WHEN d > 0 THEN 1 ELSE IF(e > 0, 1, 2) END;\n" +
+					"ALTER TABLE t RENAME COLUMN b TO b2;",
+				"ALTER EVENT e DO UPDATE t SET c = CASE WHEN d > 0 THEN IF(e > 0, 1, 2) ELSE 3 END;\n" +
+					"ALTER TABLE t RENAME COLUMN c TO c2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO " +
+					"DO IF(1, 0, 0);\nALTER TABLE t RENAME COLUMN d TO d2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO UPDATE t SET begin = 1;\n" +
+					"ALTER TABLE t RENAME COLUMN e TO e2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO BEGIN\n  UPDATE t SET begin = 1;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN f TO f2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO SET @begin = 1;\nALTER TABLE t RENAME COLUMN g TO g2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO BEGIN\n  SET @loop = 1;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN h TO h2;",
+			},
+			want: []string{
+				"t.a -> a2", "t.b -> b2", "t.c -> c2", "t.d -> d2", "t.e -> e2", "t.f -> f2", "t.g -> g2", "t.h -> h2",
+			},
+		},
+		{
+			name: "イベントの本体の中の列の end や、ハンドラーの IF で、本体を早く閉じない",
+			statements: []string{
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO BEGIN\n  UPDATE t SET end = 1;\n" +
+					"  ALTER TABLE t RENAME COLUMN a TO a2;\nEND;\nALTER TABLE t RENAME COLUMN b TO b2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  DECLARE CONTINUE HANDLER FOR SQLEXCEPTION IF 1 THEN SET @x = 1; END IF;\n" +
+					"  ALTER TABLE t RENAME COLUMN c TO c2;\nEND;\nALTER TABLE t RENAME COLUMN d TO d2;",
+			},
+			want: []string{"t.b -> b2", "t.d -> d2"},
+		},
+		{
+			name: "イベントの本体の複合文（括弧の条件の IF・REPEAT・ハンドラー・ラベル・CASE）を数える",
+			statements: []string{
+				"CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO BEGIN\n" +
+					"  DECLARE EXIT HANDLER FOR SQLSTATE VALUE '42000', NOT FOUND BEGIN SELECT 1; END;\n" +
+					"  IF 1 THEN IF (@x = 1) THEN SET @y = 1; END IF; END IF;\n" +
+					"  WHILE @x < 1 DO IF (@x = 0) THEN SET @x = 1; END IF; END WHILE;\n" +
+					"  REPEAT SET @x = @x + 1; UNTIL @x > 3 END REPEAT;\n" +
+					"  l: BEGIN m: LOOP LEAVE m; END LOOP m; END l;\n" +
+					"  IF (CASE WHEN @x THEN 1 END) = 1 THEN SELECT 1;\n" +
+					"  ELSEIF @x THEN SELECT 2; ELSE SELECT 3; END IF;\n" +
+					"  CASE @x WHEN 1 THEN SELECT CASE WHEN 1 THEN 2 END; ELSE BEGIN END; END CASE;\n" +
+					"  ALTER TABLE t RENAME COLUMN a TO a2;\nEND;\nALTER TABLE t RENAME COLUMN b TO b2;",
+			},
+			want: []string{"t.b -> b2"},
+		},
+		{
+			name: "DEFINER のホストが点で区切った名前や IP でも、定義するものの種類を読む",
+			statements: []string{
+				"CREATE DEFINER=root@db.example.com EVENT e1 ON SCHEDULE AT '2099-01-01' DO " +
+					"ALTER TABLE t RENAME COLUMN a TO a2;",
+				"CREATE DEFINER = root@127.0.0.1 EVENT e2 ON SCHEDULE AT '2099-01-01' DO " +
+					"ALTER TABLE t RENAME COLUMN b TO b2;",
+				"CREATE DEFINER=root@db.example.com PROCEDURE p() SQL SECURITY INVOKER " +
+					"ALTER TABLE t RENAME COLUMN c TO c2;",
+				"CREATE DEFINER = root@127.0.0.1 PROCEDURE q() ALTER TABLE t RENAME COLUMN d TO d2;",
+			},
+			want: []string{"t.c -> c2", "t.d -> d2"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			var got []string
-			for _, r := range domain.MySQLColumnRenames(tt.statements) {
+			for _, r := range domain.MySQLColumnRenames(tt.statements, mysqlServer(t, tt.server)) {
 				got = append(got, r.Table()+"."+r.From()+" -> "+r.To())
 			}
 
@@ -174,6 +285,16 @@ func TestSplitMySQLDelimiters(t *testing.T) {
 			},
 		},
 		{name: "行の途中の DELIMITER は命令でない", sql: "SELECT 1 DELIMITER;", want: []string{"1:SELECT 1 DELIMITER;"}},
+		{
+			name: "実行コメントの中は SQL として読み、文字列の中の */ で閉じない",
+			sql: "DELIMITER ;;\n/*!50003 TRIGGER x BEGIN INSERT INTO l VALUES ('a */ c;;'); END */;;\n" +
+				"/*!50003 BEGIN /* it's */ SELECT 1; END */;;\nDELIMITER ;\nSELECT 1;\n",
+			want: []string{
+				"2:/*!50003 TRIGGER x BEGIN INSERT INTO l VALUES ('a */ c;;'); END */",
+				"3:/*!50003 BEGIN /* it's */ SELECT 1; END */",
+				"5:SELECT 1;\n",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -189,4 +310,93 @@ func TestSplitMySQLDelimiters(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMySQLWithoutEmptyStatements(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		server string
+		sql    string
+		want   string
+	}{
+		{name: "空の文が無ければそのまま", sql: "SELECT 1; SELECT 2;", want: "SELECT 1; SELECT 2;"},
+		{
+			name: "空白とコメントだけの文の ; を空白にする",
+			sql:  ";SELECT ';;' ;; /* n */ ;\n# c\n-- d\n;SELECT 2;",
+			want: " SELECT ';;' ;  /* n */  \n# c\n-- d\n SELECT 2;",
+		},
+		{
+			name:   "サーバーが読まない実行コメントだけの文も空",
+			server: "9.7.4",
+			sql:    "/*!99999 SET @x = 1 */;\n/*!90704 SET @y = 1 */;\n/*! SET @z = 1 */;\n/*M!100616 SET @w = 1 */;",
+			want:   "/*!99999 SET @x = 1 */ \n/*!90704 SET @y = 1 */;\n/*! SET @z = 1 */;\n/*M!100616 SET @w = 1 */ ",
+		},
+		{
+			name:   "読まない実行コメントの中のコメントは 1 段で、最初の */ で閉じる",
+			server: "9.7.4",
+			sql:    "/*!99999 /* /* */ SET @x = 1 */;\nCREATE TABLE u (id int);",
+			want:   "/*!99999 /* /* */ SET @x = 1 */ \nCREATE TABLE u (id int);",
+		},
+		{
+			name: "サーバーの版が分からなければ、実行コメントは空にしない",
+			sql:  "/*!99999 SET @x = 1 */;\nSELECT 1;",
+			want: "/*!99999 SET @x = 1 */;\nSELECT 1;",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.MySQLWithoutEmptyStatements(tt.sql, mysqlServer(t, tt.server)); got != tt.want {
+				t.Errorf("MySQLWithoutEmptyStatements =\n%q\nwant\n%q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseMySQLVersion(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		version string
+		wantErr bool
+	}{
+		{name: "主版・副版・修正版", version: "9.7.4"},
+		{name: "後ろの印は読まない", version: "10.11.6-MariaDB-log"},
+		{name: "空", version: "", wantErr: true},
+		{name: "修正版が無い", version: "9.7", wantErr: true},
+		{name: "数でない", version: "a.b.c", wantErr: true},
+		{name: "主版が 0", version: "0.1.2", wantErr: true},
+		{name: "主版が 100 以上", version: "100.0.0", wantErr: true},
+		{name: "副版が 100 以上", version: "9.100.0", wantErr: true},
+		{name: "修正版が 100 以上", version: "9.0.100", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := domain.ParseMySQLVersion(tt.version)
+			if tt.wantErr != errors.Is(err, domain.ErrMySQLVersion) || (!tt.wantErr && err != nil) {
+				t.Errorf("ParseMySQLVersion(%q) err = %v, wantErr %v", tt.version, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func mysqlServer(t *testing.T, version string) domain.MySQLVersion {
+	t.Helper()
+
+	if version == "" {
+		return domain.MySQLVersion{}
+	}
+
+	v, err := domain.ParseMySQLVersion(version)
+	if err != nil {
+		t.Fatalf("ParseMySQLVersion(%q): %v", version, err)
+	}
+
+	return v
 }

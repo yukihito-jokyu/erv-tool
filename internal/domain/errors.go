@@ -3,6 +3,8 @@ package domain
 import "errors"
 
 var (
+	// ErrMySQLVersion は、MySQL のサーバーの版（SELECT VERSION()）を、主版.副版.修正版 の形で読めないことを表す。
+	ErrMySQLVersion = errors.New("mysql version: must start with major.minor.patch, each below 100")
 	// ErrSettingValueRequired は、必須の項目の値が無いことを表す。
 	ErrSettingValueRequired = errors.New("build setting: value is required")
 	// ErrSettingPathNotRelative は、フォルダの値が相対パスでないことを表す。

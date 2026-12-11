@@ -125,7 +125,7 @@ func mysqlSnapshots(t *testing.T, versions []mysqlVersion) domain.Snapshots {
 		}
 
 		s, err := domain.NewSnapshotWithColumnRenames(mustVersion(t, fmt.Sprintf("1.0.%d", i+1)), schema,
-			domain.MySQLColumnRenames([]string{v.sql}))
+			domain.MySQLColumnRenames([]string{v.sql}, domain.MySQLVersion{}))
 		if err != nil {
 			t.Fatalf("NewSnapshotWithColumnRenames: %v", err)
 		}
