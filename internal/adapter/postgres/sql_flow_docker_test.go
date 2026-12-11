@@ -124,9 +124,8 @@ func TestSQLFlowShapes(t *testing.T) {
 		dropped    string
 		whole      bool
 		sourceRows string
-		// setup は、shapeFlowSetup の後に流す SQL。values は、見たい段階の行の値（describeValues の形）。
-		setup  string
-		values string
+		setup      string
+		values     string
 	}{
 		{
 			name:    "LEFT JOIN は相手の無い右の行だけを外す",
@@ -383,7 +382,6 @@ func sortedSourceRows(set usecase.SQLRowSetOutput) string {
 	return strings.Join(rows, " ")
 }
 
-// describeValues は、まとめる・並べて絞る段階の行の値を「種類:行 行」にして「/」でつなぐ。行は値を「|」でつなぎ、並べる。
 func describeValues(out usecase.SQLFlowOutput) string {
 	var stages []string
 

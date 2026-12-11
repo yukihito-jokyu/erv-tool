@@ -348,10 +348,6 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 	return nil
 }
 
-// onlyValuesReordered は、LIMIT・OFFSET の無い並べ替えの段階 i の行が、前の段階の行と値は違っても、行の数が同じで、
-// 違いが ORDER BY で変わった計画による集約の値だけとみなせるかを返す。GROUP BY があり HAVING と DISTINCT ON が無ければ、
-// ORDER BY はまとまりの組を変えず、行の順で決まる集約（string_agg・sum(float8) など）の値だけを変えうる。
-// 行の値が前の段階と同じなら、これまでどおり比べるので false を返す。
 func (c *collector) onlyValuesReordered(i int, stage SQLStage) bool {
 	prev := c.stages[i-1].sets[0]
 	cur := stage.sets[0]

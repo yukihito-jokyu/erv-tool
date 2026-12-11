@@ -106,7 +106,7 @@ type SQLStagePlan struct {
 	// ordered は ORDER BY があるか。limited は LIMIT か OFFSET があるか。
 	ordered bool
 	limited bool
-	// groupsKept は、ORDER BY を付けても、列を選ぶ前の行の組が変わらないか（GROUP BY があり、HAVING と DISTINCT ON が無い）。
+	// groupsKept は、ORDER BY を付けても、列を選ぶ前の行の組が変わらないか。
 	// 変わるのは、行の順で決まる集約（string_agg・sum(float8) など）の値だけ。HAVING があると、その値で残るまとまりが変わりうる。
 	groupsKept bool
 	// unsplit は、段階に分けなかった理由。分けたら nil。
@@ -183,7 +183,7 @@ func (s selectSQL) has(name string) bool {
 }
 
 // lexSelect は、SELECT を字句に分け、最後の「;」を落とす。名前の「.」の直後の語（c.left・x.limit）は列などの名前で、
-// 結合や句の語ではないので、語として読まない。数の「.」（1. AND）の後の語は、これまでどおり読む。
+// 結合や句の語ではないので、語として読まない。
 func lexSelect(sql string) []sqlToken {
 	toks := lexPostgres(sql)
 	for len(toks) > 0 && toks[len(toks)-1].kind == sqlTokenSemicolon {
@@ -199,7 +199,6 @@ func lexSelect(sql string) []sqlToken {
 	return toks
 }
 
-// qualifies は、字句 t の後の「.」が、名前を区切るもの（c.left・"C".left・(x).left）かを返す。数の「.」なら false。
 func qualifies(sql string, t sqlToken) bool {
 	switch t.kind {
 	case sqlTokenQuoted, sqlTokenClose:
@@ -488,12 +487,10 @@ func parseSources(s selectSQL, entries []fromEntry) ([]SQLSource, error) {
 	return sources, nil
 }
 
-// isFunction は、FROM の項目が関数（generate_series(…)）かを返す。副問い合わせと表は関数でない。
 func isFunction(src SQLSource) bool {
 	return !strings.HasPrefix(src.relation, "(") && strings.HasSuffix(src.relation, ")")
 }
 
-// usesEarlierSource は、FROM の項目 e が、前の項目 earlier の列を「別名.」で使うかを返す。
 // FROM の関数は、LATERAL と書かなくても前の項目の列を使えるので（generate_series(1, d.id)）、単独では読めない。
 func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
 	for i := e.first; i < e.last; i++ {

@@ -285,8 +285,6 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 	}
 }
 
-// TestCollectSQLStagesOrderedGroups は、GROUP BY のある SQL で、ORDER BY を付けると計画が変わり、行の順で値が変わる
-// 集約（string_agg など）の値が、まとめる段階と並べ替えの段階で違うときの扱いを確かめる。
 func TestCollectSQLStagesOrderedGroups(t *testing.T) {
 	t.Parallel()
 
