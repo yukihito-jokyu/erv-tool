@@ -849,8 +849,8 @@ func analyzeOption(sql string, name, value sqlToken, analyze bool) bool {
 	return on
 }
 
-// optionValue は、オプションの値の字句 tok を、文字列（stringValue で読めるもの）と引用符で囲んだ名前なら、引用符を解いて
-// 返す。ほかの字句は、書いたまま返す。
+// optionValue は、オプションの値の字句 tok を、文字列と引用符で囲んだ名前なら、引用符を解いて返す。
+// ほかの字句は、書いたまま返す。
 func optionValue(sql string, tok sqlToken) string {
 	text := sql[tok.start:tok.end]
 
@@ -924,7 +924,7 @@ func setsLookup(sql string, toks []sqlToken) bool {
 // selectInto は、SELECT・WITH で始まる toks が、INTO で作るテーブル（SELECT … INTO）の名前を返す。
 // WITH の後ろの括弧で囲んだ SELECT … INTO もテーブルを作る。PostgreSQL は、副問い合わせと WITH の中の SELECT … INTO を
 // 誤りにするので、括弧の中の INTO も見る。INSERT INTO・MERGE INTO の INTO は見ない。INTO の後ろの名前が読めなければ
-// All を真にする。INTO と名前の間に書ける語は intoName が飛ばす。
+// All を真にする。
 func selectInto(sql string, toks []sqlToken) PostgresNameChange {
 	for i, t := range toks {
 		switch {
@@ -998,7 +998,7 @@ var intoFollowers = []string{
 	"FOR",
 }
 
-// startsName は、toks[i] が、ものの名前の始まりになりうるかを返す。intoFollowers の語は、名前の始まりにしない。
+// startsName は、toks[i] が、ものの名前の始まりになりうるかを返す。
 func startsName(toks []sqlToken, i int) bool {
 	return i < len(toks) && (isNameToken(toks[i]) || toks[i].kind == sqlTokenUnicodeQuoted) &&
 		!slices.Contains(intoFollowers, toks[i].word)
@@ -1229,7 +1229,7 @@ func renamedTo(sql string, toks []sqlToken) ([]PostgresRelation, bool) {
 
 // relationName は、名前の字句 tok を、PostgreSQL が引くときの形にする。引用符で囲んだものは引用符を解き（「""」は「"」）、
 // U&"…" はエスケープも解き（unicodeName）、引用符の無いものは ASCII の英字を小文字にする（PostgreSQL は、UTF-8 では
-// ASCII の外の文字を小文字にしない）。PostgreSQL と同じく、maxNameBytes より長い名前は切る（truncateName）。
+// ASCII の外の文字を小文字にしない）。PostgreSQL と同じく、maxNameBytes より長い名前は切る。
 // U&"…" を解けなければ ok は偽。
 func relationName(sql string, tok sqlToken) (string, bool) {
 	text := sql[tok.start:tok.end]
