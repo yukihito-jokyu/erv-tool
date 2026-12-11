@@ -25,7 +25,7 @@ SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCH
 
 	userColumns = `
 SELECT TABLE_NAME, ORDINAL_POSITION, COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA,
-       COLUMN_COMMENT, GENERATION_EXPRESSION, COLLATION_NAME
+       COLUMN_COMMENT, COLLATION_NAME
 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()`
 
 	// userIndexes は、索引のキーを、索引の中の順に読む。主キーと UNIQUE の制約も、MySQL では索引として入る。
@@ -77,6 +77,9 @@ ORDER BY SPECIFIC_NAME, ROUTINE_TYPE, ORDINAL_POSITION`
 // ErrNoDefinition は、関数か手続きの定義を読めないことを表す。定義を見る権限が無いと、MySQL は定義を空で返す。
 var ErrNoDefinition = errors.New("mysql: cannot read the definition (the user may lack the privilege to see it)")
 
+// ErrGenerationNotFound は、information_schema が生成列とする列の定義が、SHOW CREATE TABLE に見つからないことを表す。
+var ErrGenerationNotFound = errors.New("mysql: generated column is not found in SHOW CREATE TABLE")
+
 // definer は、SHOW CREATE の DEFINER 句。つないだ利用者で変わるので、定義から除く。
 var definer = regexp.MustCompile("DEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*` ")
 
@@ -111,7 +114,10 @@ func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.
 
 	defer func() { _ = conn.Close() }()
 
-	c := catalog{conn: conn, database: url.DatabaseName(), tables: map[string]*domain.TableParams{}}
+	c := catalog{
+		conn: conn, database: url.DatabaseName(), tables: map[string]*domain.TableParams{},
+		generated: map[string][]string{}, partitionings: map[string]*partitioning{},
+	}
 
 	params, err := c.read(ctx)
 	if err != nil {
@@ -131,12 +137,16 @@ type catalog struct {
 	database string
 	tables   map[string]*domain.TableParams
 	names    []string
+	// generated は、テーブルごとの生成列の名前。生成列の定義は readCreateTables が SHOW CREATE TABLE から読む。
+	generated map[string][]string
+	// partitionings は、テーブルごとのパーティション。readCreateTables が KEY の ALGORITHM を足して、テーブルに移す。
+	partitionings map[string]*partitioning
 }
 
 func (c *catalog) read(ctx context.Context) (domain.SchemaParams, error) {
 	for _, read := range []func(context.Context) error{
 		c.readTables, c.readViews, c.readColumns, c.readIndexes, c.readForeignKeys, c.readChecks, c.readPartitions,
-		c.readTriggers,
+		c.readCreateTables, c.readTriggers,
 	} {
 		if err := read(ctx); err != nil {
 			return domain.SchemaParams{}, err
@@ -198,14 +208,12 @@ func (c *catalog) readViews(ctx context.Context) error {
 // ビューの列の既定値・照合順序・生成・ほかの属性は、元のテーブルのものなので読まない。
 func (c *catalog) readColumns(ctx context.Context) error {
 	var (
-		table, name, columnType, dataType, nullable, extra, comment, generation string
-		number                                                                  int
-		value, collation                                                        sql.NullString
+		table, name, columnType, dataType, nullable, extra, comment string
+		number                                                      int
+		value, collation                                            sql.NullString
 	)
 
-	scans := []any{
-		&table, &number, &name, &columnType, &dataType, &nullable, &value, &extra, &comment, &generation, &collation,
-	}
+	scans := []any{&table, &number, &name, &columnType, &dataType, &nullable, &value, &extra, &comment, &collation}
 
 	return c.each(ctx, "columns", userColumns, scans, func() error {
 		t := c.tables[table]
@@ -227,8 +235,11 @@ func (c *catalog) readColumns(ctx context.Context) error {
 			}
 
 			col.Collation = collation.String
-			col.Generation = columnGeneration(extra, generation)
 			col.Extra = columnExtra(extra)
+
+			if strings.Contains(extra, "VIRTUAL GENERATED") || strings.Contains(extra, "STORED GENERATED") {
+				c.generated[table] = append(c.generated[table], name)
+			}
 		}
 
 		t.Columns = append(t.Columns, col)
@@ -255,18 +266,6 @@ func columnDefault(value, dataType, extra string) string {
 	}
 }
 
-// columnGeneration は、生成列の定義を、SHOW CREATE TABLE と同じ形（GENERATED ALWAYS AS (…) STORED）にする。
-// 生成列でなければ空。
-func columnGeneration(extra, expression string) string {
-	for _, storage := range []string{"VIRTUAL", "STORED"} {
-		if strings.Contains(extra, storage+" GENERATED") {
-			return "GENERATED ALWAYS AS (" + unescape(expression) + ") " + storage
-		}
-	}
-
-	return ""
-}
-
 // columnExtra は、EXTRA から、既定値と生成列で表すもの（DEFAULT_GENERATED・VIRTUAL GENERATED・STORED GENERATED）を
 // 除き、残り（AUTO_INCREMENT・ON UPDATE …・INVISIBLE）を SHOW CREATE TABLE と同じ大文字にする。
 func columnExtra(extra string) string {
@@ -276,22 +275,6 @@ func columnExtra(extra string) string {
 	).Replace(extra)
 
 	return strings.Join(strings.Fields(extra), " ")
-}
-
-// unescape は、information_schema の GENERATION_EXPRESSION の、\ で逃がした文字を戻す。MySQL は、SHOW CREATE TABLE に
-// 出す式の ' と \ の前に \ を足して返す（8.4・9.7 で確かめた）。
-func unescape(s string) string {
-	var b strings.Builder
-
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			i++
-		}
-
-		b.WriteByte(s[i])
-	}
-
-	return b.String()
 }
 
 type indexKey struct {
@@ -510,34 +493,83 @@ func (c *catalog) readChecks(ctx context.Context) error {
 	})
 }
 
-// readPartitions は、パーティションを読む。分け方は「<方式> (<式>)」の形にし、サブパーティションがあれば
-// 「SUBPARTITION BY <方式> (<式>)」を続ける。KEY の式（列の並び）が空なら、主キーで分ける。
-// パーティションの定義は範囲（VALUES LESS THAN・VALUES IN）で、サブパーティションがあれば、その名前を後ろに並べる。
+// partitioning は、テーブルのパーティションを、information_schema.PARTITIONS から読んだままの形で持つ。
+type partitioning struct {
+	method, expression, subMethod, subExpression string
+	partitions                                   []partition
+}
+
+type partition struct {
+	name, values  string
+	subpartitions []string
+}
+
+// params は、分け方とパーティションを、SHOW CREATE TABLE と同じ形にする。分け方は「<方式> (<式>)」で、サブパーティションが
+// あれば「SUBPARTITION BY <方式> (<式>)」を続ける。KEY の ALGORITHM = 1 は方式の後ろに書き、既定の 2 は書かない。
+// KEY の式（列の並び）が空なら、主キーで分ける。パーティションの定義は範囲（VALUES LESS THAN・VALUES IN）で、
+// サブパーティションがあれば、その名前を後ろに並べる。
+func (p *partitioning) params(ct createTable) (string, []domain.PartitionParams) {
+	by := p.method + keyAlgorithmClause(ct.keyAlgorithm1) + " (" + p.expression + ")"
+	if p.subMethod != "" {
+		by += " SUBPARTITION BY " + p.subMethod + keyAlgorithmClause(ct.subKeyAlgorithm1) + " (" + p.subExpression + ")"
+	}
+
+	partitions := make([]domain.PartitionParams, 0, len(p.partitions))
+
+	for _, part := range p.partitions {
+		definition := part.values
+
+		if len(part.subpartitions) > 0 {
+			subs := make([]string, 0, len(part.subpartitions))
+			for _, sub := range part.subpartitions {
+				subs = append(subs, "SUBPARTITION "+sub)
+			}
+
+			definition = strings.TrimSpace(definition + " (" + strings.Join(subs, ", ") + ")")
+		}
+
+		partitions = append(partitions, domain.PartitionParams{Name: part.name, Definition: definition})
+	}
+
+	return by, partitions
+}
+
+func (p *partitioning) usesKey() bool {
+	return strings.HasSuffix(p.method, "KEY") || strings.HasSuffix(p.subMethod, "KEY")
+}
+
+func keyAlgorithmClause(algorithm1 bool) string {
+	if algorithm1 {
+		return " ALGORITHM = 1"
+	}
+
+	return ""
+}
+
+// readPartitions は、パーティションを、テーブルの中の順に読む。サブパーティションがあれば、その数だけ行がある。
 func (c *catalog) readPartitions(ctx context.Context) error {
 	var table, name, sub, method, expr, subMethod, subExpr, description string
 
 	scans := []any{&table, &name, &sub, &method, &expr, &subMethod, &subExpr, &description}
 
 	return c.each(ctx, "partitions", userPartitions, scans, func() error {
-		t := c.tables[table]
-		if t == nil {
+		if c.tables[table] == nil {
 			return nil
 		}
 
-		if n := len(t.Partitions); n == 0 || t.Partitions[n-1].Name != name {
-			t.PartitionBy = method + " (" + expr + ")"
-			if subMethod != "" {
-				t.PartitionBy += " SUBPARTITION BY " + subMethod + " (" + subExpr + ")"
-			}
+		p := c.partitionings[table]
+		if p == nil {
+			p = &partitioning{method: method, expression: expr, subMethod: subMethod, subExpression: subExpr}
+			c.partitionings[table] = p
+		}
 
-			t.Partitions = append(t.Partitions, domain.PartitionParams{
-				Name: name, Definition: partitionValues(method, description),
-			})
+		if n := len(p.partitions); n == 0 || p.partitions[n-1].name != name {
+			p.partitions = append(p.partitions, partition{name: name, values: partitionValues(method, description)})
 		}
 
 		if sub != "" {
-			p := &t.Partitions[len(t.Partitions)-1]
-			p.Definition = addSubpartition(p.Definition, sub)
+			last := &p.partitions[len(p.partitions)-1]
+			last.subpartitions = append(last.subpartitions, sub)
 		}
 
 		return nil
@@ -545,9 +577,10 @@ func (c *catalog) readPartitions(ctx context.Context) error {
 }
 
 // partitionValues は、パーティションの範囲を、SHOW CREATE TABLE と同じ形にする。HASH と KEY のパーティションには範囲が無い。
+// MAXVALUE を括弧で囲まないのは RANGE だけで、RANGE COLUMNS は列の並びと同じく囲む。
 func partitionValues(method, description string) string {
 	switch {
-	case strings.HasPrefix(method, "RANGE") && description == "MAXVALUE":
+	case method == "RANGE" && description == "MAXVALUE":
 		return "VALUES LESS THAN MAXVALUE"
 	case strings.HasPrefix(method, "RANGE"):
 		return "VALUES LESS THAN (" + description + ")"
@@ -558,12 +591,41 @@ func partitionValues(method, description string) string {
 	}
 }
 
-func addSubpartition(definition, name string) string {
-	if list, ok := strings.CutSuffix(definition, ")"); ok && strings.Contains(definition, "(SUBPARTITION ") {
-		return list + ", SUBPARTITION " + name + ")"
+// readCreateTables は、information_schema が SHOW CREATE TABLE と違う形で返すものを、SHOW CREATE TABLE から読む。
+// 生成列の式（information_schema の GENERATION_EXPRESSION は、日本語を化けさせ、文字コードを合わせる convert を除く）と、
+// KEY の ALGORITHM（information_schema には無い）。SHOW CREATE TABLE を引くのは、生成列か KEY のパーティションのある
+// テーブルだけ。
+func (c *catalog) readCreateTables(ctx context.Context) error {
+	for _, name := range c.names {
+		t, p := c.tables[name], c.partitionings[name]
+
+		var ct createTable
+
+		if len(c.generated[name]) > 0 || p != nil && p.usesKey() {
+			ddl, err := c.showCreate(ctx, "TABLE", name)
+			if err != nil {
+				return err
+			}
+
+			ct = parseCreateTable(ddl)
+		}
+
+		for _, column := range c.generated[name] {
+			generation, ok := ct.generations[column]
+			if !ok {
+				return fmt.Errorf("table %s: column %s: %w", name, column, ErrGenerationNotFound)
+			}
+
+			i := slices.IndexFunc(t.Columns, func(col domain.ColumnParams) bool { return col.Name == column })
+			t.Columns[i].Generation = generation
+		}
+
+		if p != nil {
+			t.PartitionBy, t.Partitions = p.params(ct)
+		}
 	}
 
-	return strings.TrimSpace(definition + " (SUBPARTITION " + name + ")")
+	return nil
 }
 
 func (c *catalog) readTriggers(ctx context.Context) error {
@@ -632,14 +694,14 @@ func (c *catalog) readRoutines(ctx context.Context) ([]domain.FunctionParams, er
 		}
 
 		functions = append(functions, domain.FunctionParams{
-			Name: r.name, Arguments: strings.Join(args[r], ", "), Definition: definition,
+			Name: r.name, Arguments: strings.Join(args[r], ", "), Definition: definer.ReplaceAllString(definition, ""),
 		})
 	}
 
 	return functions, nil
 }
 
-// showCreate は、SHOW CREATE FUNCTION・PROCEDURE の定義を、DEFINER 句を除いて返す。
+// showCreate は、SHOW CREATE TABLE・FUNCTION・PROCEDURE の定義を返す。
 // 結果の列の数は種類で違うので、列の名前で選ぶ。
 func (c *catalog) showCreate(ctx context.Context, kind, name string) (string, error) {
 	rows, err := c.conn.QueryContext(ctx, "SHOW CREATE "+kind+" "+quoteIdentifier(name))
@@ -674,7 +736,7 @@ func (c *catalog) showCreate(ctx context.Context, kind, name string) (string, er
 		return "", fmt.Errorf("show create %s %s: %w", kind, name, ErrNoDefinition)
 	}
 
-	return definer.ReplaceAllString(values[i].String, ""), nil
+	return values[i].String, nil
 }
 
 func (c *catalog) each(ctx context.Context, what, query string, scans []any, fn func() error) error {

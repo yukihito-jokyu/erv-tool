@@ -146,7 +146,7 @@ var (
 	// ErrSchemaColumnTypeRequired は、列の型が無いことを表す。
 	ErrSchemaColumnTypeRequired = errors.New("schema: column type is required")
 	// ErrSchemaColumnGeneratedWithDefault は、生成列に既定値があることを表す。
-	ErrSchemaColumnGeneratedWithDefault = errors.New("schema: a generated column has no default")
+	ErrSchemaColumnGeneratedWithDefault = errors.New("schema: generated column has a default")
 	// ErrSchemaPartitionsInvalid は、パーティションの分け方とパーティションの有無が合わないか（分け方があればパーティションが
 	// 1 つ以上、無ければ無し）、テーブルでないものにパーティションがあることを表す。
 	ErrSchemaPartitionsInvalid = errors.New(
