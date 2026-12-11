@@ -833,8 +833,6 @@ func buildTable(name TableName, p TableParams) (Table, error) {
 	return t, nil
 }
 
-// newPartitions は、MySQL のパーティションを、テーブルの中の順のまま作る。分け方があるテーブルだけが、パーティションを
-// 1 つ以上持つ。
 func (t Table) newPartitions(ps []PartitionParams) ([]Partition, error) {
 	if (t.partitionBy == "") != (len(ps) == 0) || (len(ps) > 0 && t.kind != TableKindTable) {
 		return nil, fmt.Errorf("%w: %q with %d partitions", ErrSchemaPartitionsInvalid, t.partitionBy, len(ps))
@@ -1497,10 +1495,8 @@ func validateIdentifier(name string) error {
 }
 
 const (
-	// definitionField は、定義の文字列の誤りに付ける名前。
 	definitionField = "definition"
-	// collationField は、照合順序の文字列の誤りに付ける名前。
-	collationField = "collation"
+	collationField  = "collation"
 )
 
 // textField は、UTF-8 かを確かめる文字列と、誤りに付ける、それが何かの名前。

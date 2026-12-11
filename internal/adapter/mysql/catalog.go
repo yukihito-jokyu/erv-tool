@@ -360,7 +360,6 @@ func (c *catalog) readIndexes(ctx context.Context) error {
 	return nil
 }
 
-// index は、STATISTICS から読んだ索引 1 つ。
 type index struct {
 	table, name, kind string
 	unique, invisible bool
@@ -559,7 +558,6 @@ func partitionValues(method, description string) string {
 	}
 }
 
-// addSubpartition は、パーティションの定義 definition の後ろの、サブパーティションの名前の並びに name を足す。
 func addSubpartition(definition, name string) string {
 	if list, ok := strings.CutSuffix(definition, ")"); ok && strings.Contains(definition, "(SUBPARTITION ") {
 		return list + ", SUBPARTITION " + name + ")"

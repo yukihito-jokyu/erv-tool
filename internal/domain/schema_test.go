@@ -129,8 +129,6 @@ func TestNewSchemaKeepsEnumsSequencesAndTriggerStates(t *testing.T) {
 	}
 }
 
-// TestNewSchemaKeepsMySQLAttributes は、照合順序・生成列・列のほかの属性と、パーティションをテーブルの中の順のまま持つことを
-// 確かめる。
 func TestNewSchemaKeepsMySQLAttributes(t *testing.T) {
 	t.Parallel()
 

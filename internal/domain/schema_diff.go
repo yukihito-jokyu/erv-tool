@@ -522,8 +522,6 @@ func diffTriggers(table TableName, before, after []Trigger) []Change {
 	return tr.diff(before, after)
 }
 
-// diffPartitions は、MySQL のパーティションの分け方の変更と、パーティションの追加・削除・範囲の変更を返す。パーティションは
-// 名前で合わせる。分け方を変えても、同じ名前で範囲の同じパーティションは変更にしない。
 func diffPartitions(before, after Table) []Change {
 	var changes []Change
 
@@ -922,7 +920,6 @@ func diffColumn(table TableName, before, after Column) []Change {
 	var changes []Change
 
 	for _, p := range pairs {
-		// 照合順序の有無は、文字列の型かどうかで決まり、型の変更として出る。
 		if p.kind == ChangeColumnCollationChanged && (p.before == "" || p.after == "") {
 			continue
 		}
