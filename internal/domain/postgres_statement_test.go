@@ -1010,6 +1010,26 @@ func TestPostgresStatementOnServerEncoding(t *testing.T) {
 			name: "LATIN1 では、分からない名前を作る文は、どの名前の引き方も変えうる", encoding: "LATIN1",
 			sql: "CREATE TABLE " + e32 + " (id int)", wantAll: true,
 		},
+		{
+			name: "LATIN1 では、ASCII の外の文字の U& のセーブポイントは、短くても分からない", encoding: "LATIN1",
+			sql: `SAVEPOINT U&"\00e9"`,
+		},
+		{
+			name: "EUC_JP では、ASCII の外の文字の U& の名前に変える文は、どの名前の引き方も変えうる", encoding: "EUC_JP",
+			sql: `ALTER TABLE t RENAME TO U&"\00e9"`, wantAll: true,
+		},
+		{
+			name: "LATIN1 では、ASCII の外の文字の U& の名前を作る文は、どの名前の引き方も変えうる", encoding: "LATIN1",
+			sql: `CREATE TABLE U&"a\00e9" (id int)`, wantAll: true,
+		},
+		{
+			name: "LATIN1 でも、ASCII だけの U& の名前は分かる", encoding: "LATIN1",
+			sql: `ROLLBACK TO U&"s\0061"`, wantName: "sa",
+		},
+		{
+			name: "UTF8 では、ASCII の外の文字の U& の名前は分かる", encoding: "UTF8",
+			sql: `SAVEPOINT U&"\00e9"`, wantName: "é",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -372,6 +372,17 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want:     []string{"insert ? 2", "insert ? 1", "insert public." + strings.Repeat("a", 63) + " 1"},
 		},
 		{
+			name: "LATIN1 の DB では、カタログから引いた名前が UTF-8 でなければ、テーブルを分からないものにする",
+			statements: []string{
+				`CREATE SCHEMA "` + strings.Repeat("é", 32) + `";` +
+					` CREATE TABLE "` + strings.Repeat("é", 32) + `".t (id int);`,
+				`SET search_path TO "` + strings.Repeat("é", 32) + `";`,
+				`INSERT INTO t VALUES (1), (2);`,
+			},
+			encoding: "LATIN1",
+			want:     []string{"insert ? 2"},
+		},
+		{
 			name:       "引用符で囲んだ ANALYZE の EXPLAIN で行を変える文は unknown にする",
 			statements: []string{table, `EXPLAIN ("analyze") INSERT INTO t VALUES (1, 1);`},
 			want:       []string{"unknown ? ?"},
