@@ -218,8 +218,6 @@ func TestCLIRunEscapesPaths(t *testing.T) {
 	}
 }
 
-// データの行の表の名前に改行があっても、行が折れて偽の erv build の行（wrote など）ができないよう、パスと同じく逃がして
-// 1 行に収める。
 func TestCLIRunEscapesDataTables(t *testing.T) {
 	t.Parallel()
 

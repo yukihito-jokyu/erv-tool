@@ -185,9 +185,7 @@ func changeLine(ch usecase.ChangeOutput) string {
 	return line
 }
 
-// oneLineText は、パスとファイル名、データの行の表の名前を書く形にする。改行などの制御文字や行区切りがあれば、Go の
-// 文字列の形に逃がして 1 行に収める。名前で行が折れると、後ろの行を erv build の行（wrote など）と取り違えるため。
-// ほかの文字列は、erv-build の Action が wrote の行からそのまま読むので、手を加えない。
+// 制御文字や行区切りの無い文字列は、erv-build の Action が wrote の行からそのまま読むので、手を加えない。
 func oneLineText(s string) string {
 	breaks := func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }
 	if strings.ContainsFunc(s, breaks) {
