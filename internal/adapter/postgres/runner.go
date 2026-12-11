@@ -64,9 +64,8 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 }
 
 type migrationSession struct {
-	conn *pgx.Conn
-	// local は、開いているトランザクションの中で SET LOCAL（か set_config）を流したかもしれないこと。
-	local bool
+	conn  *pgx.Conn
+	atEnd domain.PostgresNameChange
 	rows  rowLog
 }
 
@@ -91,9 +90,13 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 
 	stmts := pairStatements(sql, tags)
 
+	if !inTx {
+		s.atEnd = domain.PostgresNameChange{}
+	}
+
 	var lookupSafe []bool
 
-	lookupSafe, s.local = lookupSafety(stmts, s.local && inTx, s.conn.PgConn().TxStatus() == txStatusIdle)
+	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, s.conn.PgConn().TxStatus() == txStatusIdle)
 
 	s.rows.startQuery(inTx)
 
@@ -163,14 +166,14 @@ func (s *migrationSession) transaction(ctx context.Context, run func() error) er
 			return fmt.Errorf("postgres: commit: %w", err)
 		}
 
-		s.rows.apply(domain.PostgresTxCommit, "")
-
-		return nil
+		return s.rows.apply(domain.PostgresTxCommit, "")
 	}
 
 	// run の中の文がトランザクションを閉じていれば（COMMIT を流した後に失敗した）、ROLLBACK は何も取り消さない。
 	if s.conn.PgConn().TxStatus() != txStatusIdle {
-		s.rows.apply(domain.PostgresTxRollback, "")
+		if err := s.rows.apply(domain.PostgresTxRollback, ""); err != nil {
+			return errors.Join(runErr, err)
+		}
 	}
 
 	if _, err := s.conn.Exec(ctx, "ROLLBACK"); err != nil {

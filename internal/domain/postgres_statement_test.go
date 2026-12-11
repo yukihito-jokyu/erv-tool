@@ -553,6 +553,20 @@ func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
 		{sql: "EXPLAIN INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN (ANALYZE false) INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN (ANALYZE off, COSTS OFF) DELETE FROM t", want: false},
+		{sql: "EXPLAIN (ANALYZE 'false') INSERT INTO t VALUES (1)", want: false},
+		{sql: "EXPLAIN (ANALYZE 'Off') INSERT INTO t VALUES (1)", want: false},
+		{sql: `EXPLAIN (ANALYZE "false") INSERT INTO t VALUES (1)`, want: false},
+		{sql: "EXPLAIN (ANALYZE 'true') INSERT INTO t VALUES (1)", want: true},
+		{sql: "EXPLAIN (ANALYZE 'on') INSERT INTO t VALUES (1)", want: true},
+		{sql: `EXPLAIN ("analyze") INSERT INTO t VALUES (1)`, want: true},
+		{
+			sql:  `EXPLAIN (U&"analyse") INSERT INTO t VALUES (1)`, //nolint:misspell // PostgreSQL は英国式の綴りも受け付ける
+			want: true,
+		},
+		{sql: `EXPLAIN ("analyze" false) INSERT INTO t VALUES (1)`, want: false},
+		{sql: "EXPLAIN (U&\"an!0061lyze\" UESCAPE '!'\n'', timing off) INSERT INTO log VALUES (1)", want: true},
+		{sql: "EXPLAIN (ANALYZE, U&\"c!006Fsts\" UESCAPE '!'\n'' off) INSERT INTO t VALUES (1)", want: true},
+		{sql: "EXPLAIN (U&\"c!006Fsts\" UESCAPE '!'\n'' off, ANALYZE off) INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN ANALYZE SELECT * FROM t", want: false},
 		{sql: "INSERT INTO t VALUES (1)", want: false},
 	}
@@ -571,34 +585,110 @@ func TestPostgresStatementNameChange(t *testing.T) {
 	t.Parallel()
 
 	all := domain.PostgresNameChange{All: true}
-	names := func(n ...string) domain.PostgresNameChange { return domain.PostgresNameChange{Names: n} }
+	// names の「<スキーマ>.<名前>」は、スキーマの分かる名前。
+	names := func(n ...string) domain.PostgresNameChange {
+		c := domain.PostgresNameChange{Names: []domain.PostgresRelation{}}
+
+		for _, s := range n {
+			schema, name, ok := strings.Cut(s, ".")
+			if !ok {
+				schema, name = "", s
+			}
+
+			c.Names = append(c.Names, domain.PostgresRelation{Schema: schema, Name: name})
+		}
+
+		return c
+	}
 
 	tests := []struct {
-		sql  string
-		want domain.PostgresNameChange
-		// wantLocal は SetsLocal。
-		wantLocal bool
+		sql       string
+		want      domain.PostgresNameChange
+		wantAtEnd domain.PostgresNameChange
 	}{
 		{sql: "SET search_path TO s1", want: all},
-		{sql: "set local search_path = s1", want: all, wantLocal: true},
+		{sql: "set local search_path = s1", want: all, wantAtEnd: all},
+		{sql: `SET "search_path" TO s1`, want: all},
+		{sql: "SET SESSION SCHEMA 's1'", want: all},
+		{sql: "SET LOCAL ROLE r", want: all, wantAtEnd: all},
+		{sql: "SET SESSION AUTHORIZATION r", want: all},
+		{sql: "SET LOCAL SESSION AUTHORIZATION r", want: all, wantAtEnd: all},
+		{sql: "SET statement_timeout = 0", want: names()},
+		{sql: "SET LOCAL lock_timeout = '5s'", want: names(), wantAtEnd: names()},
+		{sql: "SET SESSION statement_timeout TO 0", want: names()},
+		{sql: "SET TIME ZONE 'UTC'", want: names()},
+		{sql: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", want: names()},
+		{sql: "SET CONSTRAINTS ALL DEFERRED", want: names()},
+		{sql: "SET myapp.search_path = 1", want: names()},
+		{sql: "SET", want: all},
 		{sql: "RESET search_path", want: all},
+		{sql: "RESET ALL", want: all},
+		{sql: "RESET ROLE", want: all},
+		{sql: "RESET SESSION AUTHORIZATION", want: all},
+		{sql: "RESET statement_timeout", want: names()},
 		{sql: "DISCARD ALL", want: all},
 		{sql: "IMPORT FOREIGN SCHEMA s FROM SERVER f INTO public", want: all},
-		{sql: "DO $$ BEGIN SET search_path TO s1; END $$", want: all},
-		{sql: "CALL p()", want: all},
-		{sql: "SELECT pg_catalog.set_config('search_path', 's1', true)", want: all, wantLocal: true},
+		{sql: "DO $$ BEGIN SET search_path TO s1; END $$", want: all, wantAtEnd: all},
+		{sql: "CALL p()", want: all, wantAtEnd: all},
+		{sql: "SELECT pg_catalog.set_config('search_path', 's1', true)", want: all, wantAtEnd: all},
+		{sql: `SELECT "set_config"('search_path', 's1', false)`, want: all, wantAtEnd: all},
+		{sql: `SELECT pg_catalog."set_config"('search_path', 's1', true)`, want: all, wantAtEnd: all},
+		{sql: `SELECT U&"set\005Fconfig"('search_path', 's1', true)`, want: all, wantAtEnd: all},
+		{sql: "UPDATE pg_settings SET setting = 's1' WHERE name = 'search_path'", want: all},
+		{sql: `UPDATE pg_catalog."pg_settings" SET setting = 's1' WHERE name = 'search_path'`, want: all},
+		{sql: "SELECT U&\"set!005Fconfig\" UESCAPE '!'\n''('search_path', 's1', false)", want: all, wantAtEnd: all},
+		{sql: "UPDATE ONLY pg_catalog.pg_settings SET setting = 's1' WHERE name = 'search_path'", want: all},
+		{sql: "UPDATE ONLY (pg_settings) SET setting = 's1' WHERE name = 'search_path'", want: all},
+		{sql: "UPDATE U&\"pg!005Fsettings\" UESCAPE '!'\n'' SET setting = 's1' WHERE name = 'search_path'", want: all},
+		{
+			sql:  "WITH x AS (UPDATE pg_settings SET setting = 's1' WHERE name = 'search_path' RETURNING 1) SELECT 1",
+			want: all,
+		},
+		{sql: "SELECT setting FROM pg_settings WHERE name = 'search_path'", want: names()},
+		{sql: "SAVEPOINT U&\"s!0070\" UESCAPE '!'\n''", want: names()},
+		{sql: "SELECT set_config FROM log", want: names()},
+		{
+			sql:  "UPDATE log SET v = (SELECT setting FROM pg_settings WHERE name = 'server_version') WHERE id = -1",
+			want: names(),
+		},
+		{sql: "UPDATE log SET v = 'pg_settings' WHERE id = -1", want: names()},
+		{sql: "EXECUTE p", want: all, wantAtEnd: all},
+		{sql: "execute p(1, 'x')", want: all, wantAtEnd: all},
+		{sql: "EXPLAIN ANALYZE EXECUTE p", want: all, wantAtEnd: all},
+		{sql: "CREATE TRIGGER tr AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()", want: names()},
 		{sql: "CREATE SCHEMA s1", want: all},
 		{sql: "DROP SCHEMA s1 CASCADE", want: all},
 		{sql: "CREATE EXTENSION IF NOT EXISTS citext", want: all},
 		{sql: "DROP OWNED BY r", want: all},
-		{sql: `CREATE TABLE s."Items" (id int)`, want: names("Items")},
-		{sql: "CREATE OR REPLACE TEMP VIEW Items_V AS SELECT 1", want: names("items_v")},
+		{sql: `CREATE TABLE s."Items" (id int)`, want: names("s.Items")},
+		{sql: "CREATE OR REPLACE TEMP VIEW Items_V AS SELECT 1", want: names("pg_temp.items_v")},
 		{sql: "create unique index concurrently if not exists ix on t (a)", want: names("ix")},
 		{sql: "CREATE INDEX ON t (a)", want: names()},
-		{sql: "DROP TABLE IF EXISTS public.items, s.other CASCADE", want: names("items", "other")},
+		{
+			sql:       "CREATE TEMP TABLE items (id int) ON COMMIT DROP",
+			want:      names("pg_temp.items"),
+			wantAtEnd: names("pg_temp.items"),
+		},
+		{
+			sql:       "CREATE GLOBAL TEMPORARY TABLE IF NOT EXISTS Items ON COMMIT DROP AS SELECT 1",
+			want:      names("pg_temp.items"),
+			wantAtEnd: names("pg_temp.items"),
+		},
+		{
+			sql:       "CREATE TABLE pg_temp.items (id int) ON COMMIT DROP",
+			want:      names("pg_temp.items"),
+			wantAtEnd: names("pg_temp.items"),
+		},
+		{sql: "CREATE TEMP TABLE items (id int) ON COMMIT DELETE ROWS", want: names("pg_temp.items")},
+		{sql: "DROP TABLE IF EXISTS public.items, s.other CASCADE", want: all},
+		{sql: "DROP TABLE s1.parent", want: all},
+		{sql: "DROP VIEW v CASCADE", want: all},
+		{sql: "DROP VIEW IF EXISTS public.v, w", want: names("public.v", "w")},
+		{sql: "DROP INDEX ix", want: names("ix")},
 		{sql: "DROP MATERIALIZED VIEW mv", want: names("mv")},
 		{sql: "ALTER TABLE items RENAME TO items_old", want: names("items", "items_old")},
 		{sql: "ALTER TABLE IF EXISTS ONLY items SET SCHEMA s1", want: names("items")},
+		{sql: "ALTER TABLE s1.items SET SCHEMA s2", want: names("items")},
 		{sql: "ALTER VIEW v RENAME TO w", want: names("v", "w")},
 		{sql: "ALTER TABLE log RENAME COLUMN v TO val", want: names()},
 		{sql: "ALTER TABLE log RENAME v TO val", want: names()},
@@ -606,7 +696,30 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: "ALTER VIEW v RENAME COLUMN a TO b", want: names()},
 		{sql: "ALTER TYPE mood RENAME VALUE 'sad' TO 'blue'", want: names()},
 		{sql: "ALTER TYPE pair RENAME ATTRIBUTE a TO b", want: names()},
-		{sql: `CREATE TABLE U&"t" (id int)`, want: all},
+		{sql: `CREATE TABLE U&"T" (id int)`, want: names("T")},
+		{sql: `ALTER TABLE s1.other RENAME TO U&"t"`, want: names("s1.other", "t")},
+		{sql: `ALTER TABLE s1.other RENAME TO U&"!0074" UESCAPE '!'`, want: names("s1.other", "t")},
+		{sql: `DROP VIEW U&"\0074", U&"a""b"`, want: names("t", `a"b`)},
+		{sql: `ALTER TABLE other RENAME TO U&"\zz"`, want: all},
+		{sql: "SELECT * INTO TEMP items FROM t", want: names("pg_temp.items")},
+		{sql: "select 1 into temporary table Items", want: names("pg_temp.items")},
+		{sql: "SELECT 1 INTO s.Items", want: names("s.items")},
+		{sql: "SELECT * INTO TEMP local FROM local", want: names("pg_temp.local")},
+		{sql: "SELECT * INTO local FROM t", want: names("local")},
+		{sql: "SELECT * INTO global FROM t", want: names("global")},
+		{sql: "SELECT * INTO LOCAL TEMP x FROM t", want: names("pg_temp.x")},
+		{sql: "SELECT * INTO GLOBAL TEMPORARY TABLE x FROM t", want: names("pg_temp.x")},
+		{sql: "SELECT * INTO TABLE x FROM t", want: names("x")},
+		{sql: "(SELECT 1 AS x INTO a.t1)", want: names("a.t1")},
+		{sql: "((SELECT * INTO TEMP items FROM t))", want: names("pg_temp.items")},
+		{sql: "WITH x AS (SELECT 1) SELECT * INTO UNLOGGED y FROM x", want: names("y")},
+		{sql: "SELECT * INTO", want: all},
+		{sql: "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", want: names()},
+		{sql: "WITH x AS (SELECT 1) MERGE INTO t USING x ON true WHEN MATCHED THEN DELETE", want: names()},
+		{sql: "SELECT (SELECT 1) FROM t", want: names()},
+		{sql: "EXPLAIN ANALYZE CREATE TABLE c AS SELECT 1", want: names("c")},
+		{sql: "EXPLAIN (ANALYZE) SELECT 1 INTO c", want: names("c")},
+		{sql: "EXPLAIN CREATE TABLE c AS SELECT 1", want: names()},
 		{sql: "ALTER TABLE items ADD COLUMN v int", want: names()},
 		{sql: "ALTER TABLE items SET (fillfactor = 50)", want: names()},
 		{sql: "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'", want: names()},
@@ -620,12 +733,94 @@ func TestPostgresStatementNameChange(t *testing.T) {
 			t.Parallel()
 
 			st := domain.SplitPostgresSQL(tt.sql)[0]
-			if got := st.NameChange(); got.All != tt.want.All || !slices.Equal(got.Names, tt.want.Names) {
+			if got := st.NameChange(); got.All != tt.want.All || !sameRelations(got.Names, tt.want.Names) {
 				t.Errorf("NameChange(%q) = %+v, want %+v", tt.sql, got, tt.want)
 			}
 
-			if got := st.SetsLocal(); got != tt.wantLocal {
-				t.Errorf("SetsLocal(%q) = %v, want %v", tt.sql, got, tt.wantLocal)
+			got := st.NameChangeAtTransactionEnd()
+			if got.All != tt.wantAtEnd.All || !sameRelations(got.Names, tt.wantAtEnd.Names) {
+				t.Errorf("NameChangeAtTransactionEnd(%q) = %+v, want %+v", tt.sql, got, tt.wantAtEnd)
+			}
+		})
+	}
+}
+
+func TestPostgresNameChangeCovers(t *testing.T) {
+	t.Parallel()
+
+	tempItems := domain.PostgresNameChange{Names: []domain.PostgresRelation{{Schema: "pg_temp", Name: "items"}}}
+	s1Items := domain.PostgresNameChange{Names: []domain.PostgresRelation{{Schema: "s1", Name: "items"}}}
+
+	tests := []struct {
+		name   string
+		change domain.PostgresNameChange
+		sql    string
+		want   bool
+	}{
+		{name: "変えないものは覆わない", sql: "INSERT INTO items VALUES (1)", want: false},
+		{
+			name:   "All はどの対象も覆う",
+			change: domain.PostgresNameChange{All: true},
+			sql:    "INSERT INTO s.x VALUES (1)",
+			want:   true,
+		},
+		{
+			name: "スキーマの分からない名前は、どのスキーマの同じ名前も覆う",
+			change: domain.PostgresNameChange{
+				Names: []domain.PostgresRelation{{Name: "items"}},
+			},
+			sql:  "INSERT INTO s.Items VALUES (1)",
+			want: true,
+		},
+		{
+			name: "違う名前は覆わない",
+			change: domain.PostgresNameChange{
+				Names: []domain.PostgresRelation{{Name: "items"}},
+			},
+			sql:  "INSERT INTO log VALUES (1)",
+			want: false,
+		},
+		{
+			name:   "一時表は、スキーマを書かない対象と pg_temp の対象を覆う",
+			change: tempItems, sql: "INSERT INTO items VALUES (1)", want: true,
+		},
+		{name: "一時表は、pg_temp の対象を覆う", change: tempItems, sql: "INSERT INTO pg_temp.items VALUES (1)", want: true},
+		{
+			name:   "一時表は、pg_temp_<番号> の対象も覆う",
+			change: tempItems,
+			sql:    "INSERT INTO pg_temp_3.items VALUES (1)",
+			want:   true,
+		},
+		{name: "一時表は、ほかのスキーマの対象を覆わない", change: tempItems, sql: "INSERT INTO public.items VALUES (1)", want: false},
+		{name: "スキーマの分かる名前は、同じスキーマの対象を覆う", change: s1Items, sql: `INSERT INTO "s1".items VALUES (1)`, want: true},
+		{name: "スキーマの分かる名前は、ほかのスキーマの対象を覆わない", change: s1Items, sql: "UPDATE public.items SET id = 1", want: false},
+		{
+			name: "足したものも覆う",
+			change: domain.PostgresNameChange{
+				Names: []domain.PostgresRelation{{Name: "a"}},
+			}.With(
+				domain.PostgresNameChange{Names: []domain.PostgresRelation{{Name: "log"}}},
+			),
+			sql:  "INSERT INTO log VALUES (1)",
+			want: true,
+		},
+		{
+			name: "All を足せば All",
+			change: domain.PostgresNameChange{
+				Names: []domain.PostgresRelation{{Name: "a"}},
+			}.With(
+				domain.PostgresNameChange{All: true},
+			),
+			sql:  "INSERT INTO log VALUES (1)",
+			want: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.change.Covers(domain.SplitPostgresSQL(tt.sql)[0]); got != tt.want {
+				t.Errorf("%+v.Covers(%q) = %v, want %v", tt.change, tt.sql, got, tt.want)
 			}
 		})
 	}
@@ -679,6 +874,23 @@ func TestPostgresStatementTransactionStep(t *testing.T) {
 		{sql: "ROLLBACK TO sp1", want: domain.PostgresTxRollbackTo, wantName: "sp1"},
 		{sql: "ROLLBACK WORK TO SAVEPOINT sp1", want: domain.PostgresTxRollbackTo, wantName: "sp1"},
 		{sql: `ROLLBACK TRANSACTION TO "A"`, want: domain.PostgresTxRollbackTo, wantName: "A"},
+		{sql: `SAVEPOINT U&"usp"`, want: domain.PostgresTxSavepoint, wantName: "usp"},
+		{sql: `SAVEPOINT U&"!0055sp" UESCAPE '!'`, want: domain.PostgresTxSavepoint, wantName: "Usp"},
+		{sql: `SAVEPOINT U&"a""b\\"`, want: domain.PostgresTxSavepoint, wantName: `a"b\`},
+		{
+			sql:      `ROLLBACK WORK TO SAVEPOINT U&"\D83D\DE00" UESCAPE '\'`,
+			want:     domain.PostgresTxRollbackTo,
+			wantName: "\U0001F600",
+		},
+		{sql: `RELEASE U&"\+01F600"`, want: domain.PostgresTxRelease, wantName: "\U0001F600"},
+		{sql: `SAVEPOINT U&"!0073p" UESCAPE $$!$$`, want: domain.PostgresTxSavepoint, wantName: "sp"},
+		{sql: `SAVEPOINT U&"!0073p" UESCAPE $q$!$q$`, want: domain.PostgresTxSavepoint, wantName: "sp"},
+		{sql: `SAVEPOINT U&"\0073p" UESCAPE E'\\'`, want: domain.PostgresTxSavepoint, wantName: "sp"},
+		{sql: `ROLLBACK TO U&"!0073p" UESCAPE e'\041'`, want: domain.PostgresTxRollbackTo, wantName: "sp"},
+		{sql: `RELEASE U&"x0073p" UESCAPE E'\x78'`, want: domain.PostgresTxRelease, wantName: "sp"},
+		{sql: `SAVEPOINT U&"!0073p" UESCAPE E'!'`, want: domain.PostgresTxSavepoint, wantName: "sp"},
+		{sql: `SAVEPOINT U&"\zz"`, want: domain.PostgresTxSavepoint, wantName: ""},
+		{sql: `ROLLBACK TO U&"!0073p" UESCAPE E'!!'`, want: domain.PostgresTxRollbackTo, wantName: ""},
 		{sql: "COMMIT PREPARED 'x'", want: domain.PostgresTxNone},
 		{sql: "ROLLBACK PREPARED 'x'", want: domain.PostgresTxNone},
 		{sql: "PREPARE q AS SELECT 1", want: domain.PostgresTxNone},
@@ -784,4 +996,8 @@ func TestSQLLineAt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func sameRelations(a, b []domain.PostgresRelation) bool {
+	return len(a) == len(b) && (len(a) == 0 || slices.Equal(a, b))
 }

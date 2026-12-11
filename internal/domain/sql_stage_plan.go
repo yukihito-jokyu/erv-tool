@@ -265,8 +265,6 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 	}, nil
 }
 
-const wordSelect = "SELECT"
-
 const (
 	clauseFrom   = "FROM"
 	clauseWhere  = "WHERE"
@@ -509,7 +507,7 @@ func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
 			continue
 		}
 
-		name := relationName(s.sql, s.toks[i])
+		name := sourceName(s.sql, s.toks[i])
 		if slices.ContainsFunc(earlier, func(src SQLSource) bool { return src.refName == name }) &&
 			!definedInside(s, open, i, name) {
 			return true
@@ -617,16 +615,16 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 	case alias >= 0:
 		src.alias = s.text(alias, alias)
 		src.ref = src.alias
-		src.refName = relationName(s.sql, toks[alias])
+		src.refName = sourceName(s.sql, toks[alias])
 
 	case nameLast < 0:
 		return SQLSource{}, fmt.Errorf("%w: subquery without alias", ErrSQLStageUnsupported)
 	case nameLast == end:
 		src.ref = src.relation
-		src.refName = relationName(s.sql, toks[nameLast])
+		src.refName = sourceName(s.sql, toks[nameLast])
 	default:
 		src.ref = s.text(nameLast, nameLast)
-		src.refName = relationName(s.sql, toks[nameLast])
+		src.refName = sourceName(s.sql, toks[nameLast])
 	}
 
 	return src, nil
@@ -694,6 +692,14 @@ func scanAlias(s selectSQL, i, last int) (int, int) {
 	}
 
 	return i, alias
+}
+
+// sourceName は、名前の字句（引用符の無いものか "…"）を、PostgreSQL が引くときの名前にする。
+// この字句は U&"…" でないので、relationName は必ず解ける。
+func sourceName(sql string, tok sqlToken) string {
+	name, _ := relationName(sql, tok)
+
+	return name
 }
 
 func isName(t sqlToken) bool {

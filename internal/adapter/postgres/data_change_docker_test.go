@@ -169,10 +169,140 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		{
 			name: "EXPLAIN ANALYZE で行を変える文は unknown にする。ANALYZE の無い EXPLAIN は数えない",
 			statements: []string{
-				table, "EXPLAIN ANALYZE INSERT INTO t VALUES (1, 1);", "EXPLAIN (ANALYZE, COSTS OFF) DELETE FROM t;",
-				"EXPLAIN INSERT INTO t VALUES (2, 1);", "EXPLAIN (ANALYZE false) INSERT INTO t VALUES (3, 1);",
+				table,
+				"EXPLAIN ANALYZE INSERT INTO t VALUES (1, 1);",
+				"EXPLAIN (ANALYZE, COSTS OFF) DELETE FROM t;",
+				"EXPLAIN INSERT INTO t VALUES (2, 1);",
+				"EXPLAIN (ANALYZE false) INSERT INTO t VALUES (3, 1);",
+				"EXPLAIN (ANALYZE 'false') INSERT INTO t VALUES (4, 1);",
+				"EXPLAIN (ANALYZE 'Off') INSERT INTO t VALUES (5, 1);",
 			},
 			want: []string{"unknown ? ?", "unknown ? ?"},
+		},
+		{
+			name: "ON COMMIT DROP の一時表に足した行は、問い合わせの後に引けないのでテーブルを分からないものにする",
+			statements: []string{
+				"CREATE TABLE items (id int);",
+				"CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO items VALUES (1), (2);",
+				"BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO items VALUES (3); COMMIT;",
+			},
+			want: []string{"insert ? 2", "insert ? 1"},
+		},
+		{
+			name: "一時表は、流すたびに変わる番号を付けずに pg_temp と書く",
+			statements: []string{
+				"CREATE TABLE items (id int);",
+				"CREATE TEMP TABLE items (id int) ON COMMIT DROP;",
+				"INSERT INTO items VALUES (1), (2);",
+				"CREATE TEMP TABLE tt (id int); INSERT INTO tt VALUES (3), (4), (5);",
+			},
+			inTransaction: true,
+			want:          []string{"insert pg_temp.items 2", "insert pg_temp.tt 3"},
+		},
+		{
+			name: "後ろの SELECT … INTO が同じ名前のテーブルを作ったら、前の文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE TABLE items (id int);",
+				"INSERT INTO items VALUES (1); SELECT * INTO TEMP items FROM items;",
+			},
+			want: []string{"insert ? 1"},
+		},
+		{
+			name: "U&\"…\" の名前を解き、名前の変化とセーブポイントに使う",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE SCHEMA s2; CREATE TABLE s1.other (id int); CREATE TABLE s2.u (id int);",
+				`SET search_path TO s1, s2; INSERT INTO u VALUES (1); ALTER TABLE s1.other RENAME TO U&"u";`,
+				`BEGIN; INSERT INTO s2.u VALUES (2); SAVEPOINT U&"!0075sp" UESCAPE '!'; INSERT INTO s2.u VALUES (3);` +
+					" ROLLBACK TO usp; COMMIT;",
+			},
+			want: []string{"insert ? 1", "insert s2.u 1"},
+		},
+		{
+			name: "後ろの SET は、名前の引き方を変える設定のときだけ、前の文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE TABLE items (id int);",
+				"BEGIN; SET LOCAL lock_timeout = '5s'; INSERT INTO items VALUES (1); COMMIT;",
+				"INSERT INTO items VALUES (2), (3); SET statement_timeout = 0;",
+				"INSERT INTO items VALUES (4); RESET ROLE;",
+				"INSERT INTO items VALUES (5); DO $$ BEGIN NULL; END $$;",
+			},
+			want: []string{
+				"insert public.items 1", "insert public.items 2", "insert ? 1", "insert ? 1", "unknown ? ?",
+			},
+		},
+		{
+			name: "トランザクションが終わった後と取り消した後の文、スキーマを書いた文は、ON COMMIT DROP の一時表を見ずに引く",
+			statements: []string{
+				"CREATE TABLE items (id int);",
+				"BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; COMMIT; INSERT INTO items VALUES (1);",
+				"BEGIN; CREATE TEMP TABLE items (id int) ON COMMIT DROP; ROLLBACK; INSERT INTO items VALUES (2), (3);",
+				"BEGIN; SAVEPOINT a; CREATE TEMP TABLE items (id int) ON COMMIT DROP; ROLLBACK TO a;" +
+					" INSERT INTO items VALUES (4); COMMIT;",
+				"CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO public.items VALUES (5), (6);",
+			},
+			want: []string{
+				"insert public.items 1", "insert public.items 2", "insert public.items 1", "insert public.items 2",
+			},
+		},
+		{
+			name: "DO・CALL の中の SET LOCAL と ON COMMIT DROP の一時表の後ろの文は、テーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE s1.items (id int);",
+				"CREATE PROCEDURE mk() LANGUAGE plpgsql AS" +
+					" $$ BEGIN CREATE TEMP TABLE items (id int) ON COMMIT DROP; END $$;",
+				"DO $$ BEGIN SET LOCAL search_path TO s1; END $$; INSERT INTO items VALUES (1);",
+				"CALL mk(); INSERT INTO items VALUES (2), (3);",
+			},
+			want: []string{"unknown ? ?", "insert ? 1", "unknown ? ?", "insert ? 2"},
+		},
+		{
+			name: "括弧の SELECT … INTO、INTO TEMP local、引用符の set_config、pg_settings の UPDATE、親の DROP は名前の変化と見る",
+			statements: []string{
+				"CREATE SCHEMA a; CREATE SCHEMA s1; CREATE TABLE t1 (id int); CREATE TABLE local (id int);" +
+					" CREATE TABLE items (id int); CREATE TABLE s1.items (id int);" +
+					" CREATE TABLE s1.parent (id int) PARTITION BY RANGE (id);" +
+					" CREATE TABLE s1.p1 PARTITION OF s1.parent FOR VALUES FROM (0) TO (10); CREATE TABLE p1 (id int);",
+				"SET search_path TO a, public;",
+				"INSERT INTO t1 VALUES (1); (SELECT 1 AS x INTO a.t1);",
+				"SET search_path TO s1, public;",
+				"INSERT INTO p1 VALUES (1), (2); DROP TABLE s1.parent;",
+				"SET search_path TO public;",
+				"INSERT INTO local VALUES (1), (2), (3); SELECT * INTO TEMP local FROM local;",
+				`INSERT INTO items VALUES (1); SELECT "set_config"('search_path', 's1', false);`,
+				"SET search_path TO public;",
+				"INSERT INTO items VALUES (2), (3); UPDATE pg_settings SET setting = 's1' WHERE name = 'search_path';",
+			},
+			want: []string{"insert ? 1", "insert ? 2", "insert ? 3", "insert ? 1", "insert ? 2"},
+		},
+		{
+			name: "COMMIT・ROLLBACK TO の後ろで、名前の引き方を変える PREPARE した文を EXECUTE する前の文は、テーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE s1.items (id int);",
+				"PREPARE p AS SELECT set_config('search_path', 's1', false); COMMIT;" +
+					" INSERT INTO items VALUES (1), (2); EXECUTE p;",
+				"SET search_path TO public; DEALLOCATE p;",
+				"BEGIN; SAVEPOINT a; PREPARE p AS SELECT set_config('search_path', 's1', false); ROLLBACK TO a;" +
+					" INSERT INTO items VALUES (1), (2), (3); EXECUTE p; COMMIT;",
+				"SET search_path TO public; DEALLOCATE p;",
+				"PREPARE p AS UPDATE pg_settings SET setting = 's1' WHERE name = 'search_path';" +
+					" INSERT INTO items VALUES (1), (2), (3), (4); EXECUTE p;",
+			},
+			want: []string{"insert ? 2", "insert ? 3", "insert ? 4"},
+		},
+		{
+			name: "UESCAPE の文字をドル引用符や E'…' で書いたセーブポイントまで戻した文も数えない",
+			statements: []string{
+				table,
+				"BEGIN; INSERT INTO t VALUES (1, 1); SAVEPOINT U&\"!0073p\" UESCAPE $$!$$;" +
+					" INSERT INTO t VALUES (2, 1); ROLLBACK TO sp; SAVEPOINT U&\"\\0073q\" UESCAPE E'\\\\';" +
+					" INSERT INTO t VALUES (3, 1); ROLLBACK TO sq; COMMIT;",
+			},
+			want: []string{"insert public.t 1"},
+		},
+		{
+			name:       "引用符で囲んだ ANALYZE の EXPLAIN で行を変える文は unknown にする",
+			statements: []string{table, `EXPLAIN ("analyze") INSERT INTO t VALUES (1, 1);`},
+			want:       []string{"unknown ? ?"},
 		},
 		{
 			name:          "囲んだために断られて流し直した版は、取り消した分を数えない",
