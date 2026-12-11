@@ -77,6 +77,9 @@ type SchemaParams struct {
 
 // TableParams は、テーブル 1 つの値。
 type TableParams struct {
+	// ID は、テーブルの内部の番号（PostgreSQL の oid）。名前を変えても変わらず、消して作り直すと変わる。
+	// 持たない DB（MySQL）では 0。
+	ID        uint32
 	Namespace string
 	Name      string
 	Kind      TableKind
