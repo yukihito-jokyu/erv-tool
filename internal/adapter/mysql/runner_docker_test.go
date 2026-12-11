@@ -52,7 +52,9 @@ func TestMigrationRunner(t *testing.T) {
 		{
 			name: "途中の空の文（コメントだけ・サーバーより新しい版の実行コメントだけ）を、mysql の命令と同じく飛ばす",
 			sql: "/* note */;\nCREATE TABLE a (id int);;\n/*!99999 CREATE TABLE never (id int) */;\n" +
-				"/*M!100616 SET @x = 1 */;\n/*!50000 CREATE TABLE b (id int) */;\nCREATE TABLE c (id int);\n",
+				"/*!100000 CREATE TABLE never2 (id int) */;\n/*M!100616 SET @x = 1 */;\n" +
+				"/*!50000 CREATE TABLE b (id int) */;\n" +
+				"CREATE TABLE c (id int);\n",
 			wantTables: []string{"a", "b", "c"},
 		},
 		{
@@ -98,6 +100,7 @@ func TestConnectionCollation(t *testing.T) {
 			query: "?charset=utf8mb4&collation=utf8mb4_bin",
 			want:  func(*testing.T) string { return "utf8mb4_bin" },
 		},
+		{name: "charset を複数書ける", query: "?charset=utf8mb4,utf8", want: defaultCollation},
 		{name: "空の collation は指定が無いのと同じ", query: "?collation=", want: defaultCollation},
 		{name: "空の charset は指定が無いのと同じ", query: "?charset=", want: defaultCollation},
 		{

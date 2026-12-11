@@ -54,16 +54,17 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 	}, nil
 }
 
-// serverVersion は、つないだサーバーの版を返す。
+// serverVersion は、つないだサーバーの版を返す。版を読めない形なら、ゼロ値（版が分からない）を返す。
 func serverVersion(ctx context.Context, conn *sql.Conn) (domain.MySQLVersion, error) {
 	var version string
 	if err := conn.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
 		return domain.MySQLVersion{}, fmt.Errorf("read server version: %w", err)
 	}
 
+	// 読めない形の版のサーバーにもつなぐ。ゼロ値（版が分からない）は、実行コメントを読む側に倒す。
 	v, err := domain.ParseMySQLVersion(version)
 	if err != nil {
-		return domain.MySQLVersion{}, fmt.Errorf("read server version: %w", err)
+		return domain.MySQLVersion{}, nil //nolint:nilerr // 版が読めなくても流せるので、つなぐのを止めない
 	}
 
 	return v, nil

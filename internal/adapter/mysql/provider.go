@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -149,14 +150,14 @@ func config(u domain.DatabaseURL) (*driver.Config, error) {
 	}
 
 	// charset と collation の空の値は、書かなかったものとする（ドライバーは空の charset で SET NAMES を送り、1064 で止まる）。
-	query := parsed.Query()
-	for _, key := range []string{"charset", "collation"} {
-		if query.Has(key) && query.Get(key) == "" {
-			query.Del(key)
-		}
-	}
+	// ドライバーは charset の値の % を戻さない（utf8mb4,utf8 の , を %2C にすると読めない）ので、ほかの項目は書いたまま渡す。
+	params := slices.DeleteFunc(strings.Split(parsed.RawQuery, "&"), func(p string) bool {
+		return p == "charset=" || p == "collation="
+	})
+	rawQuery := strings.Join(params, "&")
+	query := (&url.URL{RawQuery: rawQuery}).Query()
 
-	cfg, err := driver.ParseDSN("/?" + query.Encode())
+	cfg, err := driver.ParseDSN("/?" + rawQuery)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrDatabaseURL, u)
 	}
