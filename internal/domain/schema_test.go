@@ -78,6 +78,51 @@ func TestNewSchemaSortsAndKeepsValues(t *testing.T) {
 	}
 }
 
+// TestNewSchemaKeepsEnumsSequencesAndTriggerStates は、列挙型とシーケンスをスキーマと名前の順に並べ、列挙型の値は
+// 渡した順（型の中の順）のまま持ち、トリガーの状態を持つことを確かめる。値の無い列挙型と空の値も PostgreSQL で作れる。
+func TestNewSchemaKeepsEnumsSequencesAndTriggerStates(t *testing.T) {
+	t.Parallel()
+
+	tables := validTables()
+	tables[0].Triggers[0].State = domain.TriggerStateDisabled
+
+	s, err := domain.NewSchema(domain.SchemaParams{
+		Tables: tables,
+		Enums: []domain.EnumParams{
+			{Namespace: "public", Name: "mood", Values: []string{"sad", "", "a, b", "it's"}},
+			{Namespace: "public", Name: "empty"},
+			{Namespace: "app", Name: "status", Values: []string{"open"}},
+		},
+		Sequences: []domain.SequenceParams{
+			{Namespace: "public", Name: "s2", Definition: "AS bigint START WITH 1"},
+			{Namespace: "app", Name: "s1", Definition: "AS integer START WITH 5"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	enums := names(s.Enums(), func(e domain.Enum) string {
+		return e.Namespace() + "." + e.Name() + "=" + strings.Join(e.Values(), "|")
+	})
+	if want := []string{"app.status=open", "public.empty=", "public.mood=sad||a, b|it's"}; !slices.Equal(enums, want) {
+		t.Errorf("enums = %q, want %q", enums, want)
+	}
+
+	sequences := names(s.Sequences(), func(q domain.Sequence) string {
+		return q.Namespace() + "." + q.Name() + " " + q.Definition()
+	})
+
+	want := []string{"app.s1 AS integer START WITH 5", "public.s2 AS bigint START WITH 1"}
+	if !slices.Equal(sequences, want) {
+		t.Errorf("sequences = %q, want %q", sequences, want)
+	}
+
+	if got := s.Tables()[1].Triggers()[0].State(); got != domain.TriggerStateDisabled {
+		t.Errorf("trigger state = %q, want %q", got, domain.TriggerStateDisabled)
+	}
+}
+
 func TestNewSchemaKeepsIndexes(t *testing.T) {
 	t.Parallel()
 
@@ -526,6 +571,55 @@ func TestNewSchemaRejects(t *testing.T) {
 			want: domain.ErrSchemaNameDuplicate,
 		},
 		{
+			name:   "トリガーの状態が決めたもののどれでもない",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Triggers[0].State = "paused" },
+			want:   domain.ErrSchemaTriggerStateInvalid,
+		},
+		{
+			name: "列挙型の名前が空",
+			modify: func(p *domain.SchemaParams) {
+				p.Enums = []domain.EnumParams{{Namespace: "public", Values: []string{"a"}}}
+			},
+			want: domain.ErrSchemaNameRequired,
+		},
+		{
+			name: "同じ名前の列挙型",
+			modify: func(p *domain.SchemaParams) {
+				e := domain.EnumParams{Namespace: "public", Name: "mood", Values: []string{"a"}}
+				p.Enums = []domain.EnumParams{e, e}
+			},
+			want: domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name: "列挙型に同じ値が 2 つ",
+			modify: func(p *domain.SchemaParams) {
+				p.Enums = []domain.EnumParams{{Namespace: "public", Name: "mood", Values: []string{"a", "b", "a"}}}
+			},
+			want: domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name: "シーケンスの名前が空",
+			modify: func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{{Namespace: "public", Definition: "AS bigint"}}
+			},
+			want: domain.ErrSchemaNameRequired,
+		},
+		{
+			name: "シーケンスの定義が無い",
+			modify: func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{{Namespace: "public", Name: "s"}}
+			},
+			want: domain.ErrSchemaDefinitionRequired,
+		},
+		{
+			name: "同じ名前のシーケンス",
+			modify: func(p *domain.SchemaParams) {
+				q := domain.SequenceParams{Namespace: "public", Name: "s", Definition: "AS bigint"}
+				p.Sequences = []domain.SequenceParams{q, q}
+			},
+			want: domain.ErrSchemaNameDuplicate,
+		},
+		{
 			name: "関数の定義が無い",
 			modify: func(p *domain.SchemaParams) {
 				p.Functions = []domain.FunctionParams{{Namespace: "public", Name: "f"}}
@@ -667,6 +761,20 @@ func TestNewSchemaRejectsNonUTF8(t *testing.T) {
 			name:   "トリガーの定義",
 			modify: func(p *domain.SchemaParams) { p.Tables[0].Triggers[0].Definition = latin1 },
 			where:  "table public.orders: trigger trg_orders: definition",
+		},
+		{
+			name: "列挙型の値",
+			modify: func(p *domain.SchemaParams) {
+				p.Enums = []domain.EnumParams{{Namespace: "public", Name: "mood", Values: []string{"ok", latin1}}}
+			},
+			where: "enum public.mood: value",
+		},
+		{
+			name: "シーケンスの定義",
+			modify: func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{{Namespace: "public", Name: "s", Definition: latin1}}
+			},
+			where: "sequence public.s: definition",
 		},
 		{
 			name: "関数の引数",

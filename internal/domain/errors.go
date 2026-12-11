@@ -161,6 +161,8 @@ var (
 	ErrSchemaIndexKeyInvalid = errors.New("schema: index key must be either a column or an expression")
 	// ErrSchemaDefinitionRequired は、制約・索引・トリガー・関数の定義が無いことを表す。
 	ErrSchemaDefinitionRequired = errors.New("schema: definition is required")
+	// ErrSchemaTriggerStateInvalid は、トリガーの状態が、空（ENABLE）・disabled・replica・always のどれでもないことを表す。
+	ErrSchemaTriggerStateInvalid = errors.New("schema: trigger state must be enabled, disabled, replica or always")
 	// ErrSchemaExtensionVersionRequired は、拡張の版が無いことを表す。
 	ErrSchemaExtensionVersionRequired = errors.New("schema: extension version is required")
 )

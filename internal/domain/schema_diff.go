@@ -61,6 +61,24 @@ const (
 	ChangeTriggerDropped ChangeKind = "trigger_dropped"
 	// ChangeTriggerChanged は、トリガーの定義の変更。前後は定義。
 	ChangeTriggerChanged ChangeKind = "trigger_changed"
+	// ChangeTriggerStateChanged は、トリガーが動くかどうかの変更（ENABLE・DISABLE TRIGGER）。
+	// 前後は ENABLE・DISABLE・ENABLE REPLICA・ENABLE ALWAYS のどれか。
+	ChangeTriggerStateChanged ChangeKind = "trigger_state_changed"
+
+	// ChangeEnumAdded は、列挙型の追加。
+	ChangeEnumAdded ChangeKind = "enum_added"
+	// ChangeEnumDropped は、列挙型の削除。
+	ChangeEnumDropped ChangeKind = "enum_dropped"
+	// ChangeEnumValuesChanged は、列挙型の値の変更（ADD VALUE・RENAME VALUE）。前後は、値を引用符で囲んで型の中の順に
+	// カンマでつないだもの（'a', 'b'）。
+	ChangeEnumValuesChanged ChangeKind = "enum_values_changed"
+
+	// ChangeSequenceAdded は、シーケンスの追加。
+	ChangeSequenceAdded ChangeKind = "sequence_added"
+	// ChangeSequenceDropped は、シーケンスの削除。
+	ChangeSequenceDropped ChangeKind = "sequence_dropped"
+	// ChangeSequenceChanged は、シーケンスの定義の変更（ALTER SEQUENCE）。前後は定義。今の値の変更は含めない。
+	ChangeSequenceChanged ChangeKind = "sequence_changed"
 
 	// ChangeFunctionAdded は、関数の追加。
 	ChangeFunctionAdded ChangeKind = "function_added"
@@ -87,9 +105,10 @@ const (
 // Change は、隣り合う版のスキーマの変更 1 つ。
 type Change struct {
 	kind ChangeKind
-	// table は、変わったもののテーブル。関数と拡張ではゼロ値。
+	// table は、変わったもののテーブル。列挙型・シーケンス・関数・拡張ではゼロ値。
 	table TableName
-	// name は、変わったものの名前。列・制約・索引・トリガーと拡張はその名前、関数は「<スキーマ>.<名前>(<引数の型>)」。
+	// name は、変わったものの名前。列・制約・索引・トリガーと拡張はその名前、列挙型とシーケンスは「<スキーマ>.<名前>」、
+	// 関数は「<スキーマ>.<名前>(<引数の型>)」。
 	// テーブルそのものの変更では空。列の名前の変更などでは、後の名前。
 	name   string
 	before string
@@ -101,7 +120,7 @@ func (c Change) Kind() ChangeKind {
 	return c.kind
 }
 
-// Table は、変わったもののテーブルを返す。関数と拡張ではゼロ値。
+// Table は、変わったもののテーブルを返す。列挙型・シーケンス・関数・拡張ではゼロ値。
 func (c Change) Table() TableName {
 	return c.table
 }
@@ -134,7 +153,7 @@ func (d SchemaDiff) Version() MigrationVersion {
 
 // Changes は変更を返す。テーブルの名前の順、同じテーブルの中では、テーブルそのもの・親とのつながり・列・制約・索引・
 // トリガーの順。パーティションと継承の子が親から受け継いだ列・制約・索引の変更は、親にだけ出し、子には出さない。
-// テーブルの後に、関数、拡張の順に並ぶ。
+// テーブルの後に、列挙型、シーケンス、関数、拡張の順に並ぶ。
 func (d SchemaDiff) Changes() []Change {
 	return slices.Clone(d.changes)
 }
@@ -237,6 +256,8 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 		}
 	}
 
+	changes = append(changes, diffEnums(before.enums, after.enums)...)
+	changes = append(changes, diffSequences(before.sequences, after.sequences)...)
 	changes = append(changes, diffFunctions(before.functions, after.functions)...)
 
 	return append(changes, diffExtensions(before.extensions, after.extensions)...)
@@ -371,9 +392,29 @@ func (r diffRules) diffTable(before, after Table, renames columnRenames) []Chang
 	indexes.inherited = Index.Inherited
 	changes = append(changes, indexes.diff(before.indexes, after.indexes)...)
 
-	return append(changes, named(name, Trigger.Name, Trigger.Definition, changeKinds{
+	return append(changes, diffTriggers(name, before.triggers, after.triggers)...)
+}
+
+// diffTriggers は、トリガーの追加・削除と、定義と状態の変更を返す。定義と状態が両方変われば、変更を 2 つにする。
+// 追加したトリガーの状態は、変更にしない。
+func diffTriggers(table TableName, before, after []Trigger) []Change {
+	tr := named(table, Trigger.Name, Trigger.Definition, changeKinds{
 		added: ChangeTriggerAdded, dropped: ChangeTriggerDropped, changed: ChangeTriggerChanged,
-	}, nil).diff(before.triggers, after.triggers)...)
+	}, nil)
+	definitionChanged := tr.changed
+	tr.changed = func(b, a Trigger) []Change {
+		changes := definitionChanged(b, a)
+		if b.state != a.state {
+			changes = append(changes, Change{
+				kind: ChangeTriggerStateChanged, table: table, name: a.name,
+				before: triggerStateSQL[b.state], after: triggerStateSQL[a.state],
+			})
+		}
+
+		return changes
+	}
+
+	return tr.diff(before, after)
 }
 
 // parentLink は、テーブルと親 1 つのつながり。
@@ -663,6 +704,55 @@ func named[T any](
 			}
 		},
 	}
+}
+
+// diffEnums は、列挙型の追加・削除と、値の変更を返す。列挙型はスキーマと名前の組で追う。
+func diffEnums(before, after []Enum) []Change {
+	return tracker[Enum, [2]string]{
+		key:     func(e Enum) [2]string { return [2]string{e.namespace, e.name} },
+		dropped: func(b Enum) Change { return Change{kind: ChangeEnumDropped, name: qualify(b.namespace, b.name)} },
+		added:   func(a Enum) Change { return Change{kind: ChangeEnumAdded, name: qualify(a.namespace, a.name)} },
+		changed: func(b, a Enum) []Change {
+			if slices.Equal(b.values, a.values) {
+				return nil
+			}
+
+			return []Change{{
+				kind: ChangeEnumValuesChanged, name: qualify(a.namespace, a.name),
+				before: enumValuesText(b.values), after: enumValuesText(a.values),
+			}}
+		},
+	}.diff(before, after)
+}
+
+// enumValuesText は、値を SQL の文字列の形（'it”s'）にして、カンマでつなぐ。カンマや引用符を含む値でも読み分けられる。
+func enumValuesText(values []string) string {
+	quoted := make([]string, 0, len(values))
+	for _, v := range values {
+		quoted = append(quoted, "'"+strings.ReplaceAll(v, "'", "''")+"'")
+	}
+
+	return strings.Join(quoted, ", ")
+}
+
+// diffSequences は、シーケンスの追加・削除と定義の変更を返す。シーケンスはスキーマと名前の組で追う。
+func diffSequences(before, after []Sequence) []Change {
+	return tracker[Sequence, [2]string]{
+		key: func(q Sequence) [2]string { return [2]string{q.namespace, q.name} },
+		dropped: func(b Sequence) Change {
+			return Change{kind: ChangeSequenceDropped, name: qualify(b.namespace, b.name)}
+		},
+		added: func(a Sequence) Change { return Change{kind: ChangeSequenceAdded, name: qualify(a.namespace, a.name)} },
+		changed: func(b, a Sequence) []Change {
+			if b.definition == a.definition {
+				return nil
+			}
+
+			name := qualify(a.namespace, a.name)
+
+			return []Change{{kind: ChangeSequenceChanged, name: name, before: b.definition, after: a.definition}}
+		},
+	}.diff(before, after)
 }
 
 // diffFunctions は、関数の追加・削除と定義の変更を返す。関数はスキーマ・名前・引数の型の組で追う。

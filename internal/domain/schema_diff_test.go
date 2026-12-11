@@ -350,6 +350,111 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
+			name:   "列挙型：追加・削除と、値の追加（途中に入れたもの）・名前の変更。値は引用符で囲んで並べる",
+			format: domain.MigrationFormatFlyway,
+			schemas: func() []domain.SchemaParams {
+				schema := func(enums ...domain.EnumParams) domain.SchemaParams {
+					return domain.SchemaParams{Enums: enums}
+				}
+				mood := func(values ...string) domain.EnumParams {
+					return domain.EnumParams{Namespace: "public", Name: "mood", Values: values}
+				}
+				old := domain.EnumParams{Namespace: "app", Name: "old", Values: []string{"x"}}
+				empty := domain.EnumParams{Namespace: "public", Name: "empty"}
+
+				return []domain.SchemaParams{
+					schema(old, mood("sad", "ok")),
+					schema(mood("sad", "ok"), empty),
+					schema(mood("sad", "a, b", "ok", "it's"), empty),
+					schema(mood("sad", "a, b", "fine", "it's"), empty),
+				}
+			}(),
+			want: [][]string{nil, {
+				`enum_dropped app.old`,
+				`enum_added public.empty`,
+			}, {
+				`enum_values_changed public.mood "'sad', 'ok'" -> "'sad', 'a, b', 'ok', 'it''s'"`,
+			}, {
+				`enum_values_changed public.mood "'sad', 'a, b', 'ok', 'it''s'" -> "'sad', 'a, b', 'fine', 'it''s'"`,
+			}},
+		},
+		{
+			name:   "シーケンス：追加・削除と定義の変更",
+			format: domain.MigrationFormatFlyway,
+			schemas: []domain.SchemaParams{
+				{Sequences: []domain.SequenceParams{
+					{Namespace: "public", Name: "s_old", Definition: "AS bigint START WITH 1 INCREMENT BY 1"},
+					{Namespace: "public", Name: "s_pos", Definition: "AS bigint START WITH 1 INCREMENT BY 1"},
+				}},
+				{Sequences: []domain.SequenceParams{
+					{Namespace: "public", Name: "s_new", Definition: "AS integer START WITH 1 INCREMENT BY 1"},
+					{Namespace: "public", Name: "s_pos", Definition: "AS bigint START WITH 1 INCREMENT BY 10"},
+				}},
+			},
+			want: [][]string{nil, {
+				`sequence_dropped public.s_old`,
+				`sequence_added public.s_new`,
+				`sequence_changed public.s_pos "AS bigint START WITH 1 INCREMENT BY 1" -> ` +
+					`"AS bigint START WITH 1 INCREMENT BY 10"`,
+			}},
+		},
+		{
+			name:   "トリガーの状態の変更。定義も変われば 2 つ、状態の違うトリガーの追加は追加だけ",
+			format: domain.MigrationFormatFlyway,
+			schemas: func() []domain.SchemaParams {
+				schema := func(triggers ...domain.TriggerParams) domain.SchemaParams {
+					c := diffTable("contacts", col(1, "id", "bigint"))
+					c.Triggers = triggers
+
+					return domain.SchemaParams{Tables: []domain.TableParams{c}}
+				}
+				tg := func(name, definition string, state domain.TriggerState) domain.TriggerParams {
+					return domain.TriggerParams{Name: name, Definition: definition, State: state}
+				}
+
+				return []domain.SchemaParams{
+					schema(tg("tg_a", "BEFORE UPDATE", domain.TriggerStateEnabled)),
+					schema(tg("tg_a", "BEFORE UPDATE", domain.TriggerStateDisabled),
+						tg("tg_b", "AFTER INSERT", domain.TriggerStateDisabled)),
+					schema(tg("tg_a", "AFTER UPDATE", domain.TriggerStateReplica),
+						tg("tg_b", "AFTER INSERT", domain.TriggerStateAlways)),
+					schema(tg("tg_a", "AFTER UPDATE", domain.TriggerStateEnabled),
+						tg("tg_b", "AFTER INSERT", domain.TriggerStateAlways)),
+				}
+			}(),
+			want: [][]string{nil, {
+				`trigger_state_changed public.contacts.tg_a "ENABLE" -> "DISABLE"`,
+				`trigger_added public.contacts.tg_b`,
+			}, {
+				`trigger_changed public.contacts.tg_a "BEFORE UPDATE" -> "AFTER UPDATE"`,
+				`trigger_state_changed public.contacts.tg_a "DISABLE" -> "ENABLE REPLICA"`,
+				`trigger_state_changed public.contacts.tg_b "DISABLE" -> "ENABLE ALWAYS"`,
+			}, {
+				`trigger_state_changed public.contacts.tg_a "ENABLE REPLICA" -> "ENABLE"`,
+			}},
+		},
+		{
+			name:   "変更は、テーブル・列挙型・シーケンス・関数・拡張の順",
+			format: domain.MigrationFormatFlyway,
+			schemas: []domain.SchemaParams{
+				{},
+				{
+					Tables:     []domain.TableParams{diffTable("t", col(1, "id", "bigint"))},
+					Enums:      []domain.EnumParams{{Namespace: "public", Name: "e", Values: []string{"a"}}},
+					Sequences:  []domain.SequenceParams{{Namespace: "public", Name: "s", Definition: "AS bigint"}},
+					Functions:  []domain.FunctionParams{{Namespace: "public", Name: "f", Definition: "RETURN 1"}},
+					Extensions: []domain.ExtensionParams{{Name: "citext", Version: "1.6", Namespace: "public"}},
+				},
+			},
+			want: [][]string{nil, {
+				`table_added public.t`,
+				`enum_added public.e`,
+				`sequence_added public.s`,
+				`function_added public.f()`,
+				`extension_added citext`,
+			}},
+		},
+		{
 			name:   "変更の無い版は空",
 			format: domain.MigrationFormatFlyway,
 			schemas: []domain.SchemaParams{

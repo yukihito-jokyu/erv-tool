@@ -52,9 +52,25 @@ const (
 	ConstraintKindCheck ConstraintKind = "check"
 )
 
+// TriggerState は、トリガーが動くかどうか（ALTER TABLE … ENABLE・DISABLE TRIGGER）。ゼロ値はふつうに動く（ENABLE）。
+type TriggerState string
+
+const (
+	// TriggerStateEnabled は、ふつうに動くトリガー（ENABLE）。
+	TriggerStateEnabled TriggerState = ""
+	// TriggerStateDisabled は、動かないトリガー（DISABLE）。
+	TriggerStateDisabled TriggerState = "disabled"
+	// TriggerStateReplica は、レプリカとして動く接続でだけ動くトリガー（ENABLE REPLICA）。
+	TriggerStateReplica TriggerState = "replica"
+	// TriggerStateAlways は、いつも動くトリガー（ENABLE ALWAYS）。
+	TriggerStateAlways TriggerState = "always"
+)
+
 // SchemaParams は NewSchema に渡す値。並び順は問わない。
 type SchemaParams struct {
 	Tables     []TableParams
+	Enums      []EnumParams
+	Sequences  []SequenceParams
 	Functions  []FunctionParams
 	Extensions []ExtensionParams
 }
@@ -139,6 +155,8 @@ type IndexKeyParams struct {
 type TriggerParams struct {
 	Name       string
 	Definition string
+	// State は、トリガーが動くかどうか。定義（CREATE TRIGGER 文）には出ないので、別に持つ。
+	State TriggerState
 }
 
 // FunctionParams は、関数（とプロシージャ）1 つの値。
@@ -147,6 +165,23 @@ type FunctionParams struct {
 	Name      string
 	// Arguments は、引数の型の並び（integer, text など）。同じ名前の関数を見分ける。
 	Arguments  string
+	Definition string
+}
+
+// EnumParams は、列挙型（CREATE TYPE … AS ENUM）1 つの値。
+type EnumParams struct {
+	Namespace string
+	Name      string
+	// Values は、値（ラベル）を、型の中の順（ADD VALUE … BEFORE で途中に入れたものも、その位置）に並べたもの。
+	Values []string
+}
+
+// SequenceParams は、シーケンス 1 つの値。
+type SequenceParams struct {
+	Namespace string
+	Name      string
+	// Definition は、型・開始・増分・最小・最大・キャッシュ・循環の定義（AS bigint START WITH 1 … など）。
+	// 今の値（nextval・setval で進むもの）は含めない。
 	Definition string
 }
 
@@ -161,6 +196,8 @@ type ExtensionParams struct {
 // 並びは決まった順（名前のバイト順、列は内部の番号の順）にそろえてあり、同じスキーマからは同じ値になる。
 type Schema struct {
 	tables     []Table
+	enums      []Enum
+	sequences  []Sequence
 	functions  []Function
 	extensions []Extension
 }
@@ -228,6 +265,21 @@ type IndexKey struct {
 type Trigger struct {
 	name       string
 	definition string
+	state      TriggerState
+}
+
+// Enum は列挙型 1 つ。
+type Enum struct {
+	namespace string
+	name      string
+	values    []string
+}
+
+// Sequence はシーケンス 1 つ。
+type Sequence struct {
+	namespace  string
+	name       string
+	definition string
 }
 
 // Function は関数 1 つ。
@@ -263,6 +315,16 @@ func NewSchema(p SchemaParams) (Schema, error) {
 		return Schema{}, err
 	}
 
+	enums, err := newEnums(p.Enums)
+	if err != nil {
+		return Schema{}, err
+	}
+
+	sequences, err := newSequences(p.Sequences)
+	if err != nil {
+		return Schema{}, err
+	}
+
 	functions, err := newFunctions(p.Functions)
 	if err != nil {
 		return Schema{}, err
@@ -273,12 +335,22 @@ func NewSchema(p SchemaParams) (Schema, error) {
 		return Schema{}, err
 	}
 
-	return Schema{tables: tables, functions: functions, extensions: extensions}, nil
+	return Schema{tables: tables, enums: enums, sequences: sequences, functions: functions, extensions: extensions}, nil
 }
 
 // Tables は、テーブルとビューを名前の順に返す。
 func (s Schema) Tables() []Table {
 	return slices.Clone(s.tables)
+}
+
+// Enums は、列挙型をスキーマと名前の順に返す。
+func (s Schema) Enums() []Enum {
+	return slices.Clone(s.enums)
+}
+
+// Sequences は、シーケンスをスキーマと名前の順に返す。
+func (s Schema) Sequences() []Sequence {
+	return slices.Clone(s.sequences)
 }
 
 // Functions は、関数を名前と引数の順に返す。
@@ -483,6 +555,41 @@ func (t Trigger) Name() string {
 // Definition は定義（CREATE TRIGGER 文）を返す。
 func (t Trigger) Definition() string {
 	return t.definition
+}
+
+// State は、トリガーが動くかどうかを返す。
+func (t Trigger) State() TriggerState {
+	return t.state
+}
+
+// Namespace はスキーマ（名前空間）の名前を返す。
+func (e Enum) Namespace() string {
+	return e.namespace
+}
+
+// Name は名前を返す。
+func (e Enum) Name() string {
+	return e.name
+}
+
+// Values は値（ラベル）を型の中の順に返す。
+func (e Enum) Values() []string {
+	return slices.Clone(e.values)
+}
+
+// Namespace はスキーマ（名前空間）の名前を返す。
+func (q Sequence) Namespace() string {
+	return q.namespace
+}
+
+// Name は名前を返す。
+func (q Sequence) Name() string {
+	return q.name
+}
+
+// Definition は定義（型・開始・増分・最小・最大・キャッシュ・循環）を返す。
+func (q Sequence) Definition() string {
+	return q.definition
 }
 
 // Namespace はスキーマ（名前空間）の名前を返す。
@@ -895,7 +1002,11 @@ func newTriggers(ps []TriggerParams) ([]Trigger, error) {
 			return nil, fmt.Errorf("trigger %s: %w", p.Name, err)
 		}
 
-		triggers = append(triggers, Trigger{name: p.Name, definition: p.Definition})
+		if _, ok := triggerStateSQL[p.State]; !ok {
+			return nil, fmt.Errorf("trigger %s: %w: %q", p.Name, ErrSchemaTriggerStateInvalid, p.State)
+		}
+
+		triggers = append(triggers, Trigger{name: p.Name, definition: p.Definition, state: p.State})
 	}
 
 	slices.SortFunc(triggers, func(a, b Trigger) int { return cmp.Compare(a.name, b.name) })
@@ -1027,6 +1138,88 @@ func validateReference(byName map[TableName]Table, c Constraint) error {
 	}
 
 	return nil
+}
+
+// triggerStateSQL は、トリガーの状態ごとの、ALTER TABLE … <状態> TRIGGER の書き方。ここに無い状態は誤りにする。
+var triggerStateSQL = map[TriggerState]string{
+	TriggerStateEnabled:  "ENABLE",
+	TriggerStateDisabled: "DISABLE",
+	TriggerStateReplica:  "ENABLE REPLICA",
+	TriggerStateAlways:   "ENABLE ALWAYS",
+}
+
+// newEnums は列挙型を作る。値の無い列挙型と、空の値も PostgreSQL で作れるので、断らない。値の順はそのまま持つ。
+func newEnums(ps []EnumParams) ([]Enum, error) {
+	enums := make([]Enum, 0, len(ps))
+	for _, p := range ps {
+		if err := validateQualifiedName(p.Namespace, p.Name); err != nil {
+			return nil, fmt.Errorf("enum %q: %w", p.Name, err)
+		}
+
+		name := qualify(p.Namespace, p.Name)
+
+		for _, v := range p.Values {
+			if err := validateUTF8(textField{"value", v}); err != nil {
+				return nil, fmt.Errorf("enum %s: %w", name, err)
+			}
+		}
+
+		if err := noDuplicate(p.Values, func(v string) string { return v }); err != nil {
+			return nil, fmt.Errorf("enum %s: value %w", name, err)
+		}
+
+		enums = append(enums, Enum{namespace: p.Namespace, name: p.Name, values: slices.Clone(p.Values)})
+	}
+
+	return sortedByQualifiedName("enum", enums, func(e Enum) [2]string { return [2]string{e.namespace, e.name} })
+}
+
+func newSequences(ps []SequenceParams) ([]Sequence, error) {
+	sequences := make([]Sequence, 0, len(ps))
+	for _, p := range ps {
+		if err := validateQualifiedName(p.Namespace, p.Name); err != nil {
+			return nil, fmt.Errorf("sequence %q: %w", p.Name, err)
+		}
+
+		name := qualify(p.Namespace, p.Name)
+
+		if p.Definition == "" {
+			return nil, fmt.Errorf("sequence %s: %w", name, ErrSchemaDefinitionRequired)
+		}
+
+		if err := validateUTF8(textField{definitionField, p.Definition}); err != nil {
+			return nil, fmt.Errorf("sequence %s: %w", name, err)
+		}
+
+		sequences = append(sequences, Sequence{namespace: p.Namespace, name: p.Name, definition: p.Definition})
+	}
+
+	return sortedByQualifiedName("sequence", sequences, func(q Sequence) [2]string {
+		return [2]string{q.namespace, q.name}
+	})
+}
+
+// sortedByQualifiedName は、items をスキーマと名前の組 key の順に並べ、同じ組が無いかを確かめる。
+func sortedByQualifiedName[T any](kind string, items []T, key func(T) [2]string) ([]T, error) {
+	slices.SortFunc(items, func(a, b T) int {
+		ka, kb := key(a), key(b)
+
+		return cmp.Or(cmp.Compare(ka[0], kb[0]), cmp.Compare(ka[1], kb[1]))
+	})
+
+	if err := noDuplicate(items, key); err != nil {
+		return nil, fmt.Errorf("%s %w", kind, err)
+	}
+
+	return items, nil
+}
+
+func validateQualifiedName(namespace, name string) error {
+	if err := validateNamespace(namespace); err != nil {
+		return fmt.Errorf("namespace %q: %w", namespace, err)
+	}
+
+	return validateIdentifier(name)
 }
 
 func newFunctions(ps []FunctionParams) ([]Function, error) {
