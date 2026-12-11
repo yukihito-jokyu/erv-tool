@@ -151,13 +151,7 @@ func TestCatalogReaderReadsEnumValuesInColumnType(t *testing.T) {
 func TestCatalogReaderReadsAttributes(t *testing.T) {
 	t.Parallel()
 
-	url := workDatabase(t)
-
-	steps := []struct {
-		name string
-		sql  []string
-		want []string
-	}{
+	steps := []attributeStep{
 		{
 			name: "作る",
 			sql: []string{
@@ -262,6 +256,123 @@ func TestCatalogReaderReadsAttributes(t *testing.T) {
 			},
 		},
 	}
+
+	checkAttributeSteps(t, steps)
+}
+
+// TestCatalogReaderReadsShowCreateTableForms は、information_schema が SHOW CREATE TABLE と違う形で返すものを、
+// SHOW CREATE TABLE と同じ形で読む。生成列の式（日本語・文字コードの混ざった式・N'…'）、RANGE COLUMNS の MAXVALUE、
+// サブパーティションのある LIST の値、KEY の ALGORITHM。
+func TestCatalogReaderReadsShowCreateTableForms(t *testing.T) {
+	t.Parallel()
+
+	steps := []attributeStep{
+		{
+			name: "作る",
+			sql: []string{
+				"CREATE TABLE g (id int PRIMARY KEY, `名前` varchar(20), c varchar(5) CHARACTER SET latin1," +
+					" g1 varchar(40) AS (concat(`名前`, '殿')) VIRTUAL," +
+					" g2 varchar(40) AS (concat(c, '|', `名前`)) STORED NOT NULL" +
+					" COMMENT 'GENERATED ALWAYS AS (x) STORED'," +
+					" g3 varchar(9) AS (N'a''b') VIRTUAL INVISIBLE)",
+				"CREATE TABLE rc (a int, b int) PARTITION BY RANGE COLUMNS (a, b)" +
+					" (PARTITION p0 VALUES LESS THAN (1, 2), PARTITION p1 VALUES LESS THAN (MAXVALUE, MAXVALUE))",
+				"CREATE TABLE r1 (a int) PARTITION BY RANGE COLUMNS (a)" +
+					" (PARTITION p0 VALUES LESS THAN (1), PARTITION p1 VALUES LESS THAN (MAXVALUE))",
+				"CREATE TABLE ls (id int, c varchar(20)) PARTITION BY LIST COLUMNS (c)" +
+					" SUBPARTITION BY HASH (id) SUBPARTITIONS 2" +
+					" (PARTITION p0 VALUES IN ('(SUBPARTITION x)', 'b'), PARTITION p1 VALUES IN ('z'))",
+				"CREATE TABLE k1 (id int PRIMARY KEY) COMMENT 'PARTITION BY KEY */ /*!50611 ALGORITHM = 1 */'" +
+					" PARTITION BY KEY ALGORITHM=1 (id) PARTITIONS 2",
+				"CREATE TABLE k2 (id int, d int, PRIMARY KEY (id, d)) PARTITION BY RANGE (d)" +
+					" SUBPARTITION BY LINEAR KEY ALGORITHM=1 (id) SUBPARTITIONS 2" +
+					" (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)",
+				"CREATE TABLE k3 (id int PRIMARY KEY) COMMENT 'PARTITION BY KEY */ /*!50611 ALGORITHM = 1 */'" +
+					" PARTITION BY KEY (id) PARTITIONS 2",
+			},
+			want: []string{
+				"table g collation=utf8mb4_0900_ai_ci",
+				"  column id",
+				"  column 名前 collation=utf8mb4_0900_ai_ci",
+				"  column c collation=latin1_swedish_ci",
+				"  column g1 collation=utf8mb4_0900_ai_ci" +
+					" generation=GENERATED ALWAYS AS (concat(`名前`,_utf8mb4'殿')) VIRTUAL",
+				"  column g2 collation=utf8mb4_0900_ai_ci" +
+					" generation=GENERATED ALWAYS AS (concat(`c`,_utf8mb4'|',`名前`)) STORED",
+				"  column g3 collation=utf8mb4_0900_ai_ci generation=GENERATED ALWAYS AS (_utf8mb3'a\\'b') VIRTUAL" +
+					" extra=INVISIBLE",
+				"  constraint PRIMARY: PRIMARY KEY (`id`)",
+				"table k1 collation=utf8mb4_0900_ai_ci partition by=KEY ALGORITHM = 1 (`id`)",
+				"  column id",
+				"  constraint PRIMARY: PRIMARY KEY (`id`)",
+				"  partition p0 ",
+				"  partition p1 ",
+				"table k2 collation=utf8mb4_0900_ai_ci" +
+					" partition by=RANGE (`d`) SUBPARTITION BY LINEAR KEY ALGORITHM = 1 (`id`)",
+				"  column id",
+				"  column d",
+				"  constraint PRIMARY: PRIMARY KEY (`id`, `d`)",
+				"  partition p0 VALUES LESS THAN (10) (SUBPARTITION p0sp0, SUBPARTITION p0sp1)",
+				"  partition p1 VALUES LESS THAN MAXVALUE (SUBPARTITION p1sp0, SUBPARTITION p1sp1)",
+				"table k3 collation=utf8mb4_0900_ai_ci partition by=KEY (`id`)",
+				"  column id",
+				"  constraint PRIMARY: PRIMARY KEY (`id`)",
+				"  partition p0 ",
+				"  partition p1 ",
+				"table ls collation=utf8mb4_0900_ai_ci partition by=LIST COLUMNS (`c`) SUBPARTITION BY HASH (`id`)",
+				"  column id",
+				"  column c collation=utf8mb4_0900_ai_ci",
+				"  partition p0 VALUES IN ('(SUBPARTITION x)','b') (SUBPARTITION p0sp0, SUBPARTITION p0sp1)",
+				"  partition p1 VALUES IN ('z') (SUBPARTITION p1sp0, SUBPARTITION p1sp1)",
+				"table r1 collation=utf8mb4_0900_ai_ci partition by=RANGE COLUMNS (`a`)",
+				"  column a",
+				"  partition p0 VALUES LESS THAN (1)",
+				"  partition p1 VALUES LESS THAN (MAXVALUE)",
+				"table rc collation=utf8mb4_0900_ai_ci partition by=RANGE COLUMNS (`a`,`b`)",
+				"  column a",
+				"  column b",
+				"  partition p0 VALUES LESS THAN (1,2)",
+				"  partition p1 VALUES LESS THAN (MAXVALUE,MAXVALUE)",
+			},
+		},
+		{
+			name: "KEY の ALGORITHM を既定に戻す",
+			sql: []string{
+				"ALTER TABLE k1 PARTITION BY KEY ALGORITHM=2 (id) PARTITIONS 2",
+				"ALTER TABLE k2 PARTITION BY RANGE (d) SUBPARTITION BY LINEAR KEY (id) SUBPARTITIONS 2" +
+					" (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)",
+				"DROP TABLE g, k3, ls, r1, rc",
+			},
+			want: []string{
+				"table k1 collation=utf8mb4_0900_ai_ci partition by=KEY (`id`)",
+				"  column id",
+				"  constraint PRIMARY: PRIMARY KEY (`id`)",
+				"  partition p0 ",
+				"  partition p1 ",
+				"table k2 collation=utf8mb4_0900_ai_ci partition by=RANGE (`d`) SUBPARTITION BY LINEAR KEY (`id`)",
+				"  column id",
+				"  column d",
+				"  constraint PRIMARY: PRIMARY KEY (`id`, `d`)",
+				"  partition p0 VALUES LESS THAN (10) (SUBPARTITION p0sp0, SUBPARTITION p0sp1)",
+				"  partition p1 VALUES LESS THAN MAXVALUE (SUBPARTITION p1sp0, SUBPARTITION p1sp1)",
+			},
+		},
+	}
+
+	checkAttributeSteps(t, steps)
+}
+
+type attributeStep struct {
+	name string
+	sql  []string
+	want []string
+}
+
+// checkAttributeSteps は、作業用の DB に版の SQL を順に流し、版ごとに読んだスキーマを want と比べる。
+func checkAttributeSteps(t *testing.T, steps []attributeStep) {
+	t.Helper()
+
+	url := workDatabase(t)
 
 	for _, s := range steps {
 		execAll(t, url, s.sql...)

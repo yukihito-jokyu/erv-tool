@@ -303,9 +303,10 @@ func TestNewSchemaRejects(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name   string
-		modify func(p *domain.SchemaParams)
-		want   error
+		name    string
+		modify  func(p *domain.SchemaParams)
+		want    error
+		message string
 	}{
 		{
 			name:   "テーブルの名前が空",
@@ -728,7 +729,8 @@ func TestNewSchemaRejects(t *testing.T) {
 			modify: func(p *domain.SchemaParams) {
 				p.Tables[1].Columns[1].Generation = "GENERATED ALWAYS AS (1) STORED"
 			},
-			want: domain.ErrSchemaColumnGeneratedWithDefault,
+			want:    domain.ErrSchemaColumnGeneratedWithDefault,
+			message: "generated column has a default",
 		},
 		{
 			name:   "パーティションの分け方があるのにパーティションが無い",
@@ -782,6 +784,10 @@ func TestNewSchemaRejects(t *testing.T) {
 			_, err := domain.NewSchema(p)
 			if !errors.Is(err, tt.want) {
 				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+
+			if err != nil && !strings.Contains(err.Error(), tt.message) {
+				t.Errorf("err = %q, want it to contain %q", err.Error(), tt.message)
 			}
 		})
 	}
