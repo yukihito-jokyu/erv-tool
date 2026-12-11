@@ -225,11 +225,20 @@ func afterMySQLCondition(sql string, toks []sqlToken, i int, word string) int {
 }
 
 // qualifiedMySQLName は、toks[i] が @ の後ろの変数の名前か、名前（引用符付きを含む）と . の後ろの名前なら true を返す。
-// 数の後ろの .（1. や 0.）は小数点なので、その後ろは名前としない。
+// 数の後ろの .（1. や 0.）は小数点なので、その後ろは名前としない。@ の後ろは数字でも名前（@1.do という変数）。
 func qualifiedMySQLName(sql string, toks []sqlToken, i int) bool {
-	return i > 0 && ((toks[i-1].kind == sqlTokenDot && i > 1 && !mysqlNumber(toks[i-2]) &&
-		(toks[i-2].kind == sqlTokenWord || toks[i-2].kind == sqlTokenQuoted)) ||
-		(toks[i-1].kind == sqlTokenOther && sql[toks[i-1].start:toks[i-1].end] == "@"))
+	if i > 0 && toks[i-1].kind == sqlTokenOther && sql[toks[i-1].start:toks[i-1].end] == "@" {
+		return true
+	}
+
+	if i < 1 || toks[i-1].kind != sqlTokenDot {
+		return false
+	}
+
+	prev := i - 1 - 1
+
+	return prev >= 0 && (toks[prev].kind == sqlTokenQuoted || (toks[prev].kind == sqlTokenWord &&
+		(!mysqlNumber(toks[prev]) || qualifiedMySQLName(sql, toks, prev))))
 }
 
 // mysqlNumber は、t が数字だけの字句（1. の 1）なら true を返す。1_0 や 1a は、MySQL では名前になる。
@@ -242,7 +251,7 @@ func endsMySQLOperand(sql string, toks []sqlToken, i int) bool {
 	case sqlTokenQuoted, sqlTokenString, sqlTokenClose:
 		return true
 	case sqlTokenDot:
-		return i > 0 && mysqlNumber(toks[i-1])
+		return i > 0 && mysqlNumber(toks[i-1]) && !qualifiedMySQLName(sql, toks, i-1)
 	case sqlTokenOther:
 		return sql[t.start:t.end] == "}"
 	case sqlTokenWord:
