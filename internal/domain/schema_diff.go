@@ -180,6 +180,8 @@ type diffRules struct {
 	// lex は、制約・索引の定義を字句に分ける。DB の種類ごとに、文字列や名前の引用符の読み方が違う。
 	lex   func(sql string) []sqlToken
 	quote byte
+	// keyword は、引用符の無い名前が、DB が名前なら引用符で囲むキーワード（列の名前でない語）かを返す。
+	keyword func(name string) bool
 }
 
 // Diffs は、版ごとに、1 つ前の版のスキーマとの違いを返す。版の順に並ぶ。
@@ -188,7 +190,7 @@ type diffRules struct {
 // 内部の番号で追い、MySQL では版の SQL に書いた名前の変更（NewSnapshotWithColumnRenames）を当てて名前で追う。
 // 版ごとに新しい DB に流した形式と、ビューでは、内部の番号は列の位置でしかないので、列を名前で追う。
 func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
-	rules := diffRules{tracking: trackByName, lex: lexPostgres, quote: '"'}
+	rules := diffRules{tracking: trackByName, lex: lexPostgres, quote: '"', keyword: postgresQuotedKeyword}
 
 	switch {
 	case !format.Cumulative():
@@ -200,6 +202,7 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 
 	if dialect == DialectMySQL {
 		rules.lex, rules.quote = lexMySQL, '`'
+		rules.keyword = func(string) bool { return false }
 	}
 
 	diffs := make([]SchemaDiff, 0, len(s.items))
@@ -544,6 +547,7 @@ type renamedDefinition struct {
 	toks    []sqlToken
 	renamed map[int]string
 	quote   byte
+	keyword func(name string) bool
 }
 
 // renamedDefinition は、定義 def の列の名前に当たる字句に、own・referenced の名前の変更を当てる。
@@ -551,11 +555,14 @@ type renamedDefinition struct {
 // REFERENCES の後の括弧の中は指す先の列なので、referenced を当てる。
 //   - 引用符の無い名前で、大文字を含むもの。PostgreSQL は定義のキーワードを大文字で書き、引用符の要らない名前は小文字
 //     だけなので、キーワード（DESC など）にあたる
+//   - 引用符の無い名前で、名前なら引用符で囲むキーワード（小文字で書くリテラルの true・false など）
 //   - 引用符の無い名前で、後ろが括弧のもの。関数の名前（lower(v) など）か、索引の方式（btree など）
-//   - :: の後ろの名前（型の名前）と、COLLATE の後ろの名前（照合順序）
-//   - 引用符の無い名前で、前が名前か閉じ括弧のもの。何語かの型の名前の続き（character varying など）か、演算子クラス
+//   - :: の後ろの名前（型の名前）、COLLATE の後ろの名前（照合順序）、AS・RETURNING の後ろの名前（型の名前）と、
+//     後ろが => の名前（名前付きの引数）
+//   - 引用符の無い名前で、前が名前か閉じ括弧（OPERATOR(…) の閉じ括弧を除く）のもの。何語かの型の名前の続き
+//     （character varying など）か、演算子クラス
 func (r diffRules) renamedDefinition(def string, own, referenced map[string]string) renamedDefinition {
-	d := renamedDefinition{def: def, toks: r.lex(def), renamed: map[int]string{}, quote: r.quote}
+	d := renamedDefinition{def: def, toks: r.lex(def), renamed: map[int]string{}, quote: r.quote, keyword: r.keyword}
 	scope := renameScope{own: own, referenced: referenced, refDepth: -1}
 
 	for i, t := range d.toks {
@@ -576,7 +583,8 @@ func (r diffRules) renamedDefinition(def string, own, referenced map[string]stri
 	return d
 }
 
-// String は、名前の変更を当てた定義を返す。当てた名前は、元の字句が引用符付きか、引用符の要る名前なら、引用符で囲む。
+// String は、名前の変更を当てた定義を返す。当てた名前は、元の字句が引用符付きか、引用符の要る名前（キーワードを含む）なら、
+// 引用符で囲む。
 func (d renamedDefinition) String() string {
 	var b strings.Builder
 
@@ -593,7 +601,7 @@ func (d renamedDefinition) String() string {
 			quote = d.def[t.start]
 		}
 
-		if t.kind == sqlTokenQuoted || !plainName(n) {
+		if t.kind == sqlTokenQuoted || !plainName(n) || d.keyword(n) {
 			q := string(quote)
 			n = q + strings.ReplaceAll(n, q, q+q) + q
 		}
@@ -613,8 +621,9 @@ func (d renamedDefinition) String() string {
 func (d renamedDefinition) columnAt(i int) bool {
 	t := d.toks[i]
 
-	switch {
-	case qualifiedAt(d.toks, i), d.textAt(i-1) == "COLLATE", strings.HasSuffix(d.def[:t.start], "::"):
+	switch prev := d.textAt(i - 1); {
+	case qualifiedAt(d.toks, i), prev == "COLLATE", prev == "AS", prev == "RETURNING",
+		strings.HasSuffix(d.def[:t.start], "::"), strings.HasPrefix(strings.TrimLeft(d.def[t.end:], " "), "=>"):
 		return false
 	case t.kind == sqlTokenQuoted:
 		return true
@@ -624,11 +633,21 @@ func (d renamedDefinition) columnAt(i int) bool {
 
 	if i > 0 {
 		prev := d.toks[i-1].kind
-		afterName = prev == sqlTokenQuoted || prev == sqlTokenClose ||
+		afterName = prev == sqlTokenQuoted || (prev == sqlTokenClose && !d.operatorEndsAt(i-1)) ||
 			(prev == sqlTokenWord && !hasUpper(d.textAt(i-1)))
 	}
 
-	return !hasUpper(d.textAt(i)) && d.textAt(i+1) != "(" && !afterName
+	return !hasUpper(d.textAt(i)) && !d.keyword(d.textAt(i)) && d.textAt(i+1) != "(" && !afterName
+}
+
+// operatorEndsAt は、閉じ括弧 toks[i] が、OPERATOR(public.<>) のような演算子の閉じ括弧かを返す。その後ろは、式の続き。
+func (d renamedDefinition) operatorEndsAt(i int) bool {
+	open := i - 1
+	for open >= 0 && d.toks[open].kind != sqlTokenOpen && d.toks[open].kind != sqlTokenClose {
+		open--
+	}
+
+	return open >= 0 && d.toks[open].kind == sqlTokenOpen && d.textAt(open-1) == "OPERATOR"
 }
 
 func (d renamedDefinition) textAt(i int) string {
