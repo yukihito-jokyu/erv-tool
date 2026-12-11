@@ -291,7 +291,7 @@ func (u *BuildUsecase) apply(
 
 	var renames []domain.ColumnRename
 	if kind == domain.DialectMySQL {
-		renames = domain.MySQLColumnRenames(m.Statements())
+		renames = domain.MySQLColumnRenames(m.Statements(), domain.MySQLVersion{})
 	}
 
 	snapshot, err := domain.NewSnapshotWithColumnRenames(m.Version(), schema, renames)

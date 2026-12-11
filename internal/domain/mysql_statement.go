@@ -38,7 +38,7 @@ func (r ColumnRename) To() string {
 // 列の名前は大文字と小文字を区別しない（MySQL と同じ）。テーブルの名前は書いたまま比べ、DB 名で修飾した名前は DB 名を除く。
 // 名前が前と後で同じもの（変えて戻したもの）は返さない。返す順は、版の中で最初に名前を変えた順。
 // 手続きの本体（BEGIN … END）の中の ALTER TABLE も、版を流したときに走ったものとして読む。
-func MySQLColumnRenames(statements []string) []ColumnRename {
+func MySQLColumnRenames(statements []string, _ MySQLVersion) []ColumnRename {
 	var c renameChain
 
 	for _, sql := range statements {
