@@ -399,6 +399,37 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
+			name:   "列が持つシーケンスの追加と削除は、列とテーブルの追加と削除に含め、定義の変更だけを出す",
+			format: domain.MigrationFormatFlyway,
+			schemas: func() []domain.SchemaParams {
+				owned := func(name, definition string) domain.SequenceParams {
+					return domain.SequenceParams{
+						Namespace: "public", Name: name, Definition: definition, OwnedByColumn: true,
+					}
+				}
+				withTable := func(q domain.SequenceParams) domain.SchemaParams {
+					return domain.SchemaParams{
+						Tables:    []domain.TableParams{diffTable("t", col(1, "id", "integer"))},
+						Sequences: []domain.SequenceParams{q},
+					}
+				}
+
+				return []domain.SchemaParams{
+					{},
+					withTable(owned("t_id_seq", "INCREMENT BY 1")),
+					withTable(owned("t_id_seq", "INCREMENT BY 5")),
+					{},
+				}
+			}(),
+			want: [][]string{nil, {
+				`table_added public.t`,
+			}, {
+				`sequence_changed public.t_id_seq "INCREMENT BY 1" -> "INCREMENT BY 5"`,
+			}, {
+				`table_dropped public.t`,
+			}},
+		},
+		{
 			name:   "トリガーの状態の変更。定義も変われば 2 つ、状態の違うトリガーの追加は追加だけ",
 			format: domain.MigrationFormatFlyway,
 			schemas: func() []domain.SchemaParams {

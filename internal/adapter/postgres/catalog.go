@@ -146,14 +146,18 @@ WHERE t.typtype = 'e'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d
                   WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')`
 
-// userSequences はシーケンスを読む。serial と IDENTITY の列のものも、DB にあるシーケンスなので読む。
+// userSequences はシーケンスを読む。serial と IDENTITY の列のものも、定義を変えられるので読み、列が持つものとして印を
+// 付ける（pg_depend で列に、serial と OWNED BY は deptype a、IDENTITY は i でつながる）。
 // 定義は ALTER SEQUENCE で変えられるもの（型・開始・増分・最小・最大・キャッシュ・循環）だけにし、今の値（last_value）は
 // INSERT や setval で動くデータなので読まない。拡張が入れたものは除く。
 const userSequences = `
 SELECT n.nspname, c.relname,
        'AS ' || format_type(s.seqtypid, NULL) || ' START WITH ' || s.seqstart || ' INCREMENT BY ' || s.seqincrement
        || ' MINVALUE ' || s.seqmin || ' MAXVALUE ' || s.seqmax || ' CACHE ' || s.seqcache
-       || CASE WHEN s.seqcycle THEN ' CYCLE' ELSE ' NO CYCLE' END
+       || CASE WHEN s.seqcycle THEN ' CYCLE' ELSE ' NO CYCLE' END,
+       EXISTS (SELECT 1 FROM pg_depend d
+               WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass
+                 AND d.refobjsubid > 0 AND d.deptype IN ('a', 'i'))
 FROM pg_sequence s
 JOIN pg_class c ON c.oid = s.seqrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -467,7 +471,7 @@ func readEnums(ctx context.Context, tx pgx.Tx) ([]domain.EnumParams, error) {
 
 func readSequences(ctx context.Context, tx pgx.Tx) ([]domain.SequenceParams, error) {
 	return readList(ctx, tx, "sequences", userSequences, func(q *domain.SequenceParams) []any {
-		return []any{&q.Namespace, &q.Name, &q.Definition}
+		return []any{&q.Namespace, &q.Name, &q.Definition, &q.OwnedByColumn}
 	})
 }
 

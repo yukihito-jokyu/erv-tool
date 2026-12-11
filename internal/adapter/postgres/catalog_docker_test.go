@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -92,6 +93,8 @@ CREATE TYPE ext_mood AS ENUM ('x');
 ALTER EXTENSION citext ADD TYPE ext_mood;
 CREATE SEQUENCE sales.s_pos AS integer START 5 INCREMENT 2 MAXVALUE 100 CYCLE;
 SELECT setval('sales.s_pos', 50);
+CREATE SEQUENCE sales.s_owned;
+ALTER SEQUENCE sales.s_owned OWNED BY sales.shops.id;
 CREATE SEQUENCE ext_seq;
 ALTER EXTENSION citext ADD SEQUENCE ext_seq;
 CREATE TABLE tickets (id serial, gid bigint GENERATED ALWAYS AS IDENTITY, mood sales.mood);
@@ -188,7 +191,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "ビューを定義とコメント付きで読む", check: checkFixtureView},
 		{name: "マテリアライズドビューを索引付きで読む", check: checkFixtureMaterializedView},
 		{name: "列挙型を値の順に読み、拡張が入れたものを含めない", check: checkFixtureEnums},
-		{name: "シーケンスを定義（今の値を除く）で読み、拡張が入れたものを含めない", check: checkFixtureSequences},
+		{name: "シーケンスを定義（今の値を除く）と列が持つかで読み、拡張が入れたものを含めない", check: checkFixtureSequences},
 		{name: "トリガーの状態を読み、パーティションの子だけの DISABLE は親に出さない", check: checkFixtureTriggerStates},
 	}
 	for _, tt := range tests {
@@ -672,14 +675,17 @@ func checkFixtureSequences(t *testing.T, s domain.Schema) {
 
 	got := make([]string, 0, len(s.Sequences()))
 	for _, q := range s.Sequences() {
-		got = append(got, q.Namespace()+"."+q.Name()+" "+q.Definition())
+		got = append(got, fmt.Sprintf("%s.%s owned=%v %s", q.Namespace(), q.Name(), q.OwnedByColumn(), q.Definition()))
 	}
 
+	const bigint = "AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE"
+
 	want := []string{
-		"public.tickets_gid_seq AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 " +
-			"CACHE 1 NO CYCLE",
-		"public.tickets_id_seq AS integer START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 CACHE 1 NO CYCLE",
-		"sales.s_pos AS integer START WITH 5 INCREMENT BY 2 MINVALUE 1 MAXVALUE 100 CACHE 1 CYCLE",
+		"public.tickets_gid_seq owned=true " + bigint,
+		"public.tickets_id_seq owned=true " +
+			"AS integer START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 CACHE 1 NO CYCLE",
+		"sales.s_owned owned=true " + bigint,
+		"sales.s_pos owned=false AS integer START WITH 5 INCREMENT BY 2 MINVALUE 1 MAXVALUE 100 CACHE 1 CYCLE",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("sequences =\n%q\nwant\n%q", got, want)

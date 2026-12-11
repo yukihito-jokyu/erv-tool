@@ -736,13 +736,24 @@ func enumValuesText(values []string) string {
 }
 
 // diffSequences は、シーケンスの追加・削除と定義の変更を返す。シーケンスはスキーマと名前の組で追う。
+// 列が持つシーケンスは、列（serial・IDENTITY）やテーブルと一緒に作られて消えるので、追加と削除は列とテーブルの変更に
+// 含め、定義の変更だけを出す。
 func diffSequences(before, after []Sequence) []Change {
-	return tracker[Sequence, [2]string]{
-		key: func(q Sequence) [2]string { return [2]string{q.namespace, q.name} },
-		dropped: func(b Sequence) Change {
-			return Change{kind: ChangeSequenceDropped, name: qualify(b.namespace, b.name)}
-		},
-		added: func(a Sequence) Change { return Change{kind: ChangeSequenceAdded, name: qualify(a.namespace, a.name)} },
+	// unlessOwned は、列が持つシーケンスでは、空の変更（後で除く）を返す。
+	unlessOwned := func(kind ChangeKind) func(Sequence) Change {
+		return func(q Sequence) Change {
+			if q.ownedByColumn {
+				return Change{}
+			}
+
+			return Change{kind: kind, name: qualify(q.namespace, q.name)}
+		}
+	}
+
+	changes := tracker[Sequence, [2]string]{
+		key:     func(q Sequence) [2]string { return [2]string{q.namespace, q.name} },
+		dropped: unlessOwned(ChangeSequenceDropped),
+		added:   unlessOwned(ChangeSequenceAdded),
 		changed: func(b, a Sequence) []Change {
 			if b.definition == a.definition {
 				return nil
@@ -753,6 +764,8 @@ func diffSequences(before, after []Sequence) []Change {
 			return []Change{{kind: ChangeSequenceChanged, name: name, before: b.definition, after: a.definition}}
 		},
 	}.diff(before, after)
+
+	return slices.DeleteFunc(changes, func(c Change) bool { return c.kind == "" })
 }
 
 // diffFunctions は、関数の追加・削除と定義の変更を返す。関数はスキーマ・名前・引数の型の組で追う。

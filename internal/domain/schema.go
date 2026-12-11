@@ -183,6 +183,8 @@ type SequenceParams struct {
 	// Definition は、型・開始・増分・最小・最大・キャッシュ・循環の定義（AS bigint START WITH 1 … など）。
 	// 今の値（nextval・setval で進むもの）は含めない。
 	Definition string
+	// OwnedByColumn は、列が持つシーケンス（serial・IDENTITY の列や、OWNED BY で列に付けたもの）か。
+	OwnedByColumn bool
 }
 
 // ExtensionParams は、拡張 1 つの値。
@@ -277,9 +279,10 @@ type Enum struct {
 
 // Sequence はシーケンス 1 つ。
 type Sequence struct {
-	namespace  string
-	name       string
-	definition string
+	namespace     string
+	name          string
+	definition    string
+	ownedByColumn bool
 }
 
 // Function は関数 1 つ。
@@ -590,6 +593,11 @@ func (q Sequence) Name() string {
 // Definition は定義（型・開始・増分・最小・最大・キャッシュ・循環）を返す。
 func (q Sequence) Definition() string {
 	return q.definition
+}
+
+// OwnedByColumn は、列が持つシーケンス（serial・IDENTITY の列や、OWNED BY で列に付けたもの）かを返す。
+func (q Sequence) OwnedByColumn() bool {
+	return q.ownedByColumn
 }
 
 // Namespace はスキーマ（名前空間）の名前を返す。
@@ -1191,7 +1199,9 @@ func newSequences(ps []SequenceParams) ([]Sequence, error) {
 			return nil, fmt.Errorf("sequence %s: %w", name, err)
 		}
 
-		sequences = append(sequences, Sequence{namespace: p.Namespace, name: p.Name, definition: p.Definition})
+		sequences = append(sequences, Sequence{
+			namespace: p.Namespace, name: p.Name, definition: p.Definition, ownedByColumn: p.OwnedByColumn,
+		})
 	}
 
 	return sortedByQualifiedName("sequence", sequences, func(q Sequence) [2]string {
