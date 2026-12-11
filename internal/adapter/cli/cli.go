@@ -112,14 +112,14 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 	}
 
 	c.printfIgnoringWriteError(
-		c.stdout, "erv build: read %d versions from %s\n", len(out.Versions), pathText(out.MigrationsPath),
+		c.stdout, "erv build: read %d versions from %s\n", len(out.Versions), oneLineText(out.MigrationsPath),
 	)
 
 	for _, v := range out.Versions {
 		c.printfIgnoringWriteError(c.stdout,
 			"erv build: applied %s (%s) in %v: tables %d, columns %d, constraints %d, indexes %d, triggers %d, "+
 				"functions %d, extensions %d\n",
-			v.Version, pathText(v.File), v.Elapsed.Round(time.Microsecond),
+			v.Version, oneLineText(v.File), v.Elapsed.Round(time.Microsecond),
 			v.Tables, v.Columns, v.Constraints, v.Indexes, v.Triggers, v.Functions, v.Extensions)
 
 		for _, ch := range v.Changes {
@@ -129,7 +129,7 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 		c.printDataChanges(v)
 	}
 
-	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", pathText(out.OutputPath))
+	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", oneLineText(out.OutputPath))
 
 	return ExitOK
 }
@@ -144,7 +144,7 @@ func (c *CLI) printDataChanges(v usecase.VersionOutput) {
 	c.printfIgnoringWriteError(c.stdout, "erv build:   data summary: %s\n", v.DataSummary)
 
 	for _, d := range v.DataChanges {
-		table := d.Table
+		table := oneLineText(d.Table)
 		if table == "" {
 			table = "(table unknown)"
 		}
@@ -185,16 +185,16 @@ func changeLine(ch usecase.ChangeOutput) string {
 	return line
 }
 
-// pathText は、パスとファイル名を書く形にする。改行などの制御文字や行区切りがあれば、Go の文字列の形に逃がして 1 行に
-// 収める。ファイル名で行が折れると、後ろの行を erv build の行（wrote など）と取り違えるため。ほかのパスは、erv-build の
-// Action が wrote の行からそのまま読むので、手を加えない。
-func pathText(path string) string {
+// oneLineText は、パスとファイル名、データの行の表の名前を書く形にする。改行などの制御文字や行区切りがあれば、Go の
+// 文字列の形に逃がして 1 行に収める。名前で行が折れると、後ろの行を erv build の行（wrote など）と取り違えるため。
+// ほかの文字列は、erv-build の Action が wrote の行からそのまま読むので、手を加えない。
+func oneLineText(s string) string {
 	breaks := func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }
-	if strings.ContainsFunc(path, breaks) {
-		return strconv.Quote(path)
+	if strings.ContainsFunc(s, breaks) {
+		return strconv.Quote(s)
 	}
 
-	return path
+	return s
 }
 
 func (c *CLI) printError(err error) {
