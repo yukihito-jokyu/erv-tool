@@ -149,10 +149,11 @@ func config(u domain.DatabaseURL) (*driver.Config, error) {
 		return nil, fmt.Errorf("%w: %s", ErrDatabaseURL, u)
 	}
 
-	// charset と collation の空の値は、書かなかったものとする（ドライバーは空の charset で SET NAMES を送り、1064 で止まる）。
-	// ドライバーは charset の値の % を戻さない（utf8mb4,utf8 の , を %2C にすると読めない）ので、ほかの項目は書いたまま渡す。
+	// charset と collation の空の値と、= の無いものは、書かなかったものとする（ドライバーは空の charset で SET NAMES を送り、
+	// 1064 で止まる）。ドライバーは charset の値の % を戻さない（utf8mb4,utf8 の , を %2C にすると読めない）ので、
+	// ほかの項目は書いたまま渡す。
 	params := slices.DeleteFunc(strings.Split(parsed.RawQuery, "&"), func(p string) bool {
-		return p == "charset=" || p == "collation="
+		return slices.Contains([]string{"charset", "charset=", "collation", "collation="}, p)
 	})
 	rawQuery := strings.Join(params, "&")
 	query := (&url.URL{RawQuery: rawQuery}).Query()
