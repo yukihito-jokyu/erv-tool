@@ -86,8 +86,8 @@ func definedKind(stmt []sqlToken) int {
 }
 
 // eventBody は、stmt がイベントの定義（CREATE EVENT・ALTER EVENT）なら、DO の後ろの字句（本体の始まり）を返す。
-// DO は、イベントの名前と RENAME TO の後ろの名前（do という名前もある）を除いて探す。
-func eventBody(stmt []sqlToken) ([]sqlToken, bool) {
+// DO は、イベントの名前と RENAME TO の後ろの名前（do という名前もある）と、ON SCHEDULE の中の @do・x.do・括弧の中を除いて探す。
+func eventBody(sql string, stmt []sqlToken) ([]sqlToken, bool) {
 	const (
 		ifNotExists = 3
 		renameTo    = 2
@@ -103,8 +103,15 @@ func eventBody(stmt []sqlToken) ([]sqlToken, bool) {
 		i += ifNotExists
 	}
 
+	parens := 0
+
 	for i = afterMySQLObjectName(stmt, i); i < len(stmt); i++ {
 		switch {
+		case stmt[i].kind == sqlTokenOpen:
+			parens++
+		case stmt[i].kind == sqlTokenClose:
+			parens = max(parens-1, 0)
+		case parens > 0 || qualifiedMySQLName(sql, stmt, i):
 		case wordAt(stmt, i, "RENAME") && wordAt(stmt, i+1, "TO"):
 			i = afterMySQLObjectName(stmt, i+renameTo) - 1
 		case wordAt(stmt, i, "DO"):
@@ -182,10 +189,11 @@ func mysqlStatements(sql string, toks []sqlToken, from, depth int) ([]int, int) 
 }
 
 // afterMySQLCondition は、toks[i:] の条件の後ろの word（THEN・DO・END）の次の位置を返す。word と数えるのは、括弧の外で、
-// 式の値（名前・数・文字列・閉じ括弧）の後ろにあるものだけ。@do・u.then という変数や列、式の値の位置の do や end という
-// 名前、括弧の中、条件の中の式の CASE … END の中は見ない。word が無ければ len(toks)+1。
+// 式の値（名前・数・文字列・閉じ括弧・ODBC の {d …} の閉じ）の後ろにあるものだけ。@do・u.then という変数や列、式の値の位置の
+// do や end という名前、括弧の中、条件の中の式の CASE … END の中は見ない。ESCAPE は、値の後ろ（LIKE の右辺の後ろ）にあるときだけ
+// 演算子と読み、その後ろの do や end を名前とする。word が無ければ len(toks)+1。
 func afterMySQLCondition(sql string, toks []sqlToken, i int, word string) int {
-	cases, parens := 0, 0
+	cases, parens, operand := 0, 0, false
 
 	for j := i; j < len(toks); j++ {
 		switch {
@@ -193,29 +201,50 @@ func afterMySQLCondition(sql string, toks []sqlToken, i int, word string) int {
 			parens++
 		case toks[j].kind == sqlTokenClose:
 			parens = max(parens-1, 0)
-		case parens > 0 || qualifiedMySQLName(sql, toks, j):
+			operand = true
+		case parens > 0:
+		case qualifiedMySQLName(sql, toks, j):
+			operand = true
 		case wordAt(toks, j, "CASE"):
 			cases++
-		case j == i || !endsMySQLOperand(sql, toks, j-1):
+			operand = false
+		case !operand:
+			operand = endsMySQLOperand(sql, toks, j)
 		case cases == 0 && wordAt(toks, j, word):
 			return j + 1
 		case cases > 0 && wordAt(toks, j, "END"):
 			cases--
+		case wordAt(toks, j, "ESCAPE"):
+			operand = false
+		default:
+			operand = endsMySQLOperand(sql, toks, j)
 		}
 	}
 
 	return len(toks) + 1
 }
 
+// qualifiedMySQLName は、toks[i] が @ の後ろの変数の名前か、名前（引用符付きを含む）と . の後ろの名前なら true を返す。
+// 数の後ろの .（1. や 0.）は小数点なので、その後ろは名前としない。
 func qualifiedMySQLName(sql string, toks []sqlToken, i int) bool {
-	return i > 0 && (toks[i-1].kind == sqlTokenDot ||
+	return i > 0 && ((toks[i-1].kind == sqlTokenDot && i > 1 && !mysqlNumber(toks[i-2]) &&
+		(toks[i-2].kind == sqlTokenWord || toks[i-2].kind == sqlTokenQuoted)) ||
 		(toks[i-1].kind == sqlTokenOther && sql[toks[i-1].start:toks[i-1].end] == "@"))
+}
+
+// mysqlNumber は、t が数字だけの字句（1. の 1）なら true を返す。1_0 や 1a は、MySQL では名前になる。
+func mysqlNumber(t sqlToken) bool {
+	return t.kind == sqlTokenWord && strings.Trim(t.word, "0123456789") == ""
 }
 
 func endsMySQLOperand(sql string, toks []sqlToken, i int) bool {
 	switch t := toks[i]; t.kind {
 	case sqlTokenQuoted, sqlTokenString, sqlTokenClose:
 		return true
+	case sqlTokenDot:
+		return i > 0 && mysqlNumber(toks[i-1])
+	case sqlTokenOther:
+		return sql[t.start:t.end] == "}"
 	case sqlTokenWord:
 		return qualifiedMySQLName(sql, toks, i) || !slices.Contains([]string{
 			"AND", "OR", "XOR", wordNot, "IS", "LIKE", "BETWEEN", "DIV", "MOD", "REGEXP", "RLIKE", "INTERVAL",
@@ -314,7 +343,7 @@ func (c *renameChain) read(sql string, server MySQLVersion) {
 			continue
 		}
 
-		if body, ok := eventBody(stmt); ok {
+		if body, ok := eventBody(sql, stmt); ok {
 			_, event = mysqlStatements(sql, body, 0, 0)
 
 			continue
