@@ -1,6 +1,9 @@
 package domain
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // ColumnRename は、版の SQL に書いた、列の名前の変更 1 つ。MySQL には名前を変えても変わらない列の番号が無いので、
 // 前の版の列と後の版の列を、これを手がかりに合わせる。
@@ -37,41 +40,243 @@ func (r ColumnRename) To() string {
 // DROP [COLUMN] した名前は、版の前の列をもう指さないので、後で同じ名前で足した列は版の前の列と対応させない。
 // 列の名前は大文字と小文字を区別しない（MySQL と同じ）。テーブルの名前は書いたまま比べ、DB 名で修飾した名前は DB 名を除く。
 // 名前が前と後で同じもの（変えて戻したもの）は返さない。返す順は、版の中で最初に名前を変えた順。
-// 手続きの本体（BEGIN … END）の中の ALTER TABLE も、版を流したときに走ったものとして読む。
-func MySQLColumnRenames(statements []string) []ColumnRename {
+// 手続きの本体（BEGIN … END と、BEGIN の無い 1 文）の中の ALTER TABLE も、版を流したときに走ったものとして読む。
+// 走らない枝（IF の通らない側など）も読む。イベントの本体（CREATE EVENT・ALTER EVENT の DO の後ろ）は、定義するだけで
+// 版を流すときには走らないものとして読まない。トリガーと関数の本体には ALTER TABLE を書けない（MySQL が 1422 で断る）。
+// 実行コメント /*!NNNNN … */ は、版の番号がサーバー server の版より大きければ、MySQL と同じく中を読まない。
+func MySQLColumnRenames(statements []string, server MySQLVersion) []ColumnRename {
 	var c renameChain
 
 	for _, sql := range statements {
-		toks := lexMySQL(sql)
-		for _, stmt := range splitTokens(toks, sqlTokenSemicolon) {
-			for i := range stmt {
-				if startsMySQLStatement(stmt, i) {
-					c.alterTable(sql, stmt[i:])
-				}
-			}
-		}
+		c.read(sql, server)
 	}
 
 	return c.renames()
 }
 
-func startsMySQLStatement(stmt []sqlToken, i int) bool {
-	if i == 0 {
-		return true
+// definedKind は、stmt が CREATE か ALTER で始まるとき、DEFINER の句の後ろの、定義するものの種類（EVENT・PROCEDURE など）の
+// 位置を返す。CREATE でも ALTER でもなければ -1。
+func definedKind(stmt []sqlToken) int {
+	if !wordAt(stmt, 0, "CREATE") && !wordAt(stmt, 0, "ALTER") {
+		return -1
 	}
 
-	for _, word := range []string{"BEGIN", "THEN", "ELSE", "DO", "LOOP", "REPEAT"} {
-		if wordAt(stmt, i-1, word) {
-			return true
+	if !wordAt(stmt, 1, "DEFINER") {
+		return 1
+	}
+
+	// 利用者は DEFINER = の後ろの、名前 1 つか、名前@ホスト（3 つ）か、CURRENT_USER と () の 3 つ。
+	// 引用符の無いホストは、点で区切った名前や IP（db.example.com・127.0.0.1）でもよい。
+	const (
+		user     = 3
+		userLong = 3
+	)
+
+	if user+1 >= len(stmt) || (stmt[user+1].kind != sqlTokenOther &&
+		(!wordAt(stmt, user, "CURRENT_USER") || stmt[user+1].kind != sqlTokenOpen)) {
+		return user + 1
+	}
+
+	i := user + userLong
+	for i+1 < len(stmt) && stmt[i].kind == sqlTokenDot && stmt[i+1].kind == sqlTokenWord {
+		i += 2
+	}
+
+	return i
+}
+
+// eventBody は、stmt がイベントの定義（CREATE EVENT・ALTER EVENT）なら、DO の後ろの字句（本体の始まり）を返す。
+func eventBody(stmt []sqlToken) ([]sqlToken, bool) {
+	kind := definedKind(stmt)
+	if kind < 0 || !wordAt(stmt, kind, "EVENT") {
+		return nil, false
+	}
+
+	for i := kind + 1; i < len(stmt); i++ {
+		if wordAt(stmt, i, "DO") {
+			return stmt[i+1:], true
 		}
 	}
 
-	return false
+	return nil, true
+}
+
+// mysqlStatements は、複合文（BEGIN・CASE・IF・LOOP・WHILE・REPEAT）の中の、; で区切った sql の字句 toks を、文の始まりの位置
+// from から読む。toks の中の文の始まりの位置と、depth 個の閉じていない複合文の中で読んだ後の、閉じていない数を返す。
+// 複合文の始まりと END は、文の始まりの位置（と、REPEAT の UNTIL の条件の後ろ）にあるものだけを数える。
+// 文の中の関数の IF(…)、式の CASE … END、begin や end という名前の列は数えない。
+func mysqlStatements(sql string, toks []sqlToken, from, depth int) ([]int, int) {
+	// ラベル（l: BEGIN など）は名前と : の 2 つ。DECLARE CONTINUE HANDLER FOR の HANDLER は 3 つ目、FOR は 4 つ目。
+	const (
+		label      = 2
+		handler    = 2
+		handlerFor = 3
+	)
+
+	var starts []int
+
+	for i := from; i < len(toks); {
+		if i+1 < len(toks) && toks[i].kind == sqlTokenWord && sql[toks[i+1].start:toks[i+1].end] == ":" &&
+			slices.ContainsFunc([]string{"BEGIN", "LOOP", "WHILE", "REPEAT"}, func(w string) bool {
+				return wordAt(toks, i+label, w)
+			}) {
+			i += label
+		}
+
+		starts = append(starts, i)
+
+		switch {
+		case wordAt(toks, i, "BEGIN"), wordAt(toks, i, "LOOP"), wordAt(toks, i, "REPEAT"):
+			depth++
+			i++
+		case wordAt(toks, i, "ELSE"):
+			i++
+		case wordAt(toks, i, "IF"), wordAt(toks, i, "CASE"):
+			depth++
+			i = afterMySQLCondition(toks, i+1, "THEN")
+		case wordAt(toks, i, "WHILE"):
+			depth++
+			i = afterMySQLCondition(toks, i+1, "DO")
+		case wordAt(toks, i, "ELSEIF"), wordAt(toks, i, "WHEN"):
+			i = afterMySQLCondition(toks, i+1, "THEN")
+		case wordAt(toks, i, "UNTIL"):
+			if afterMySQLCondition(toks, i+1, "END") <= len(toks) {
+				depth--
+			}
+
+			return starts, depth
+
+		case wordAt(toks, i, "END"):
+			return starts, depth - 1
+		case wordAt(toks, i, "DECLARE") && wordAt(toks, i+handler, "HANDLER") && wordAt(toks, i+handlerFor, "FOR"):
+			i = afterHandlerConditions(toks, i+handlerFor+1)
+		default:
+			return starts, depth
+		}
+	}
+
+	return starts, depth
+}
+
+// afterMySQLCondition は、toks[i:] の条件の後ろの word（THEN・DO・END）の次の位置を返す。条件の中の式の CASE … END の
+// 中は見ない。word が無ければ len(toks)+1。
+func afterMySQLCondition(toks []sqlToken, i int, word string) int {
+	cases := 0
+
+	for ; i < len(toks); i++ {
+		switch {
+		case cases == 0 && wordAt(toks, i, word):
+			return i + 1
+		case wordAt(toks, i, "CASE"):
+			cases++
+		case cases > 0 && wordAt(toks, i, "END"):
+			cases--
+		}
+	}
+
+	return len(toks) + 1
+}
+
+// afterHandlerConditions は、DECLARE … HANDLER FOR の後ろの toks[i:] の条件（SQLEXCEPTION・NOT FOUND・
+// SQLSTATE [VALUE] '…'・番号・名前を , で並べたもの）の後ろの、ハンドラーの文が始まる位置を返す。
+func afterHandlerConditions(toks []sqlToken, i int) int {
+	for i < len(toks) {
+		switch {
+		case wordAt(toks, i, "SQLSTATE"):
+			i++
+			if wordAt(toks, i, "VALUE") {
+				i++
+			}
+
+		case wordAt(toks, i, wordNot):
+			i++
+		}
+
+		i++
+
+		if i >= len(toks) || toks[i].kind != sqlTokenComma {
+			return i
+		}
+
+		i++
+	}
+
+	return i
+}
+
+// procedureBody は、stmt が手続きの定義（CREATE PROCEDURE）なら、本体が始まる位置（引数の括弧と、COMMENT・SQL SECURITY
+// などの特性の後ろ）を返す。手続きの定義でなければ -1。
+func procedureBody(stmt []sqlToken) int {
+	i := definedKind(stmt)
+	if i < 0 || !wordAt(stmt, 0, "CREATE") || !wordAt(stmt, i, "PROCEDURE") {
+		return -1
+	}
+
+	for i < len(stmt) && stmt[i].kind != sqlTokenOpen {
+		i++
+	}
+
+	for depth := 0; i < len(stmt); {
+		if stmt[i].kind == sqlTokenOpen {
+			depth++
+		}
+
+		if stmt[i].kind == sqlTokenClose {
+			depth--
+		}
+
+		i++
+
+		if depth == 0 {
+			break
+		}
+	}
+
+	for i < len(stmt) && (stmt[i].kind == sqlTokenString || procedureCharacteristic(stmt[i])) {
+		i++
+	}
+
+	return i
+}
+
+const wordNot = "NOT"
+
+func procedureCharacteristic(t sqlToken) bool {
+	return t.kind == sqlTokenWord && (t.word == wordNot || slices.Contains([]string{
+		"COMMENT", "LANGUAGE", "SQL", "DETERMINISTIC", "CONTAINS", "NO", "READS", "MODIFIES", "DATA", "SECURITY",
+		"DEFINER", "INVOKER",
+	}, t.word))
 }
 
 type renameChain struct {
 	items []ColumnRename
 	gone  []ColumnRename
+}
+
+// read は、1 つの問い合わせ sql の ALTER TABLE を読む。event は、読んでいるイベントの本体の、閉じていない複合文の数。
+func (c *renameChain) read(sql string, server MySQLVersion) {
+	event := 0
+
+	for _, stmt := range splitTokens(lexMySQL(sql, server), sqlTokenSemicolon) {
+		if event > 0 {
+			_, event = mysqlStatements(sql, stmt, 0, event)
+
+			continue
+		}
+
+		if body, ok := eventBody(stmt); ok {
+			_, event = mysqlStatements(sql, body, 0, 0)
+
+			continue
+		}
+
+		from := max(procedureBody(stmt), 0)
+
+		starts, _ := mysqlStatements(sql, stmt, from, 0)
+		for _, i := range starts {
+			c.alterTable(sql, stmt[i:])
+		}
+	}
 }
 
 type columnChange struct {
@@ -280,15 +485,15 @@ func splitTokens(toks []sqlToken, sep sqlTokenKind) [][]sqlToken {
 
 // lexMySQL は、MySQL の SQL を字句に分ける。文字列（'…' と "…"。\ の次の文字も中の文字）、` で囲んだ名前、
 // コメント（#、後ろが空白か終わりの --、/* */）の読み方は、パラメータを数える countMySQLPlaceholders と同じ。
-// 実行コメント（/*! */ と、版の番号の付いた /*!80000 */）の中は、コメントとせず SQL として読む。
-func lexMySQL(sql string) []sqlToken {
+// 実行コメント（/*! */ と、版の番号の付いた /*!80000 */）の中は、サーバー server が読むものなら、コメントとせず SQL として読む。
+func lexMySQL(sql string, server MySQLVersion) []sqlToken {
 	var toks []sqlToken
 
 	inExecutable := false
 
 	i := 0
 	for i < len(sql) {
-		if next, executable := skipMySQLComment(sql, i, inExecutable); next != i {
+		if next, executable := skipMySQLComment(sql, i, inExecutable, server); next != i {
 			i, inExecutable = next, executable
 
 			continue
@@ -321,19 +526,19 @@ func lexMySQL(sql string) []sqlToken {
 	return toks
 }
 
-// 実行コメントは、開き（/*! と版の番号）と閉じ（*/）だけを飛ばし、中は SQL として読ませる。番号がサーバーの版より大きいと
-// MySQL は中を読まないが、erv はサーバーの版を知らないので読む側に倒す（countMySQLPlaceholders と同じ）。
-func skipMySQLComment(sql string, i int, inExecutable bool) (int, bool) {
+// 実行コメントは、開き（/*! と版の番号）と閉じ（*/）だけを飛ばし、中は SQL として読ませる。版の番号がサーバー server の版より
+// 大きければ、MySQL と同じく中を読まずに全体を飛ばす。server がゼロ値（版が分からない）なら読む側に倒す。
+func skipMySQLComment(sql string, i int, inExecutable bool, server MySQLVersion) (int, bool) {
 	switch {
 	case sql[i] == '#', strings.HasPrefix(sql[i:], "--") && startsMySQLDashComment(sql[i+2:]):
 		return skipLine(sql, i, "\n"), inExecutable
 	case !inExecutable && strings.HasPrefix(sql[i:], "/*!"):
-		i += len("/*!")
-		for i < len(sql) && isDigitByte(sql[i]) {
-			i++
+		id, digits := mysqlCommentVersion(sql, i+len("/*!"))
+		if digits > 0 && !server.runs(id) {
+			return skipUnrunMySQLComment(sql, i), false
 		}
 
-		return i, true
+		return i + len("/*!") + digits, true
 
 	case inExecutable && strings.HasPrefix(sql[i:], "*/"):
 		return i + len("*/"), false

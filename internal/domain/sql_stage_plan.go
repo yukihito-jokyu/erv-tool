@@ -37,6 +37,7 @@ type SQLSource struct {
 	relation string
 	alias    string
 	ref      string
+	refName  string
 	lateral  bool
 }
 
@@ -106,6 +107,10 @@ type SQLStagePlan struct {
 	// ordered は ORDER BY があるか。limited は LIMIT か OFFSET があるか。
 	ordered bool
 	limited bool
+	// groupsKept は、ORDER BY を付けても、列を選ぶ前の行の組が変わらないか。
+	// 変わるのは、行の順で決まる集約（string_agg・sum(float8) など）の値だけ。HAVING・DISTINCT があると、
+	// その値で残るまとまりや、まとまりと行の対応が変わりうる。
+	groupsKept bool
 	// unsplit は、段階に分けなかった理由。分けたら nil。
 	unsplit error
 }
@@ -179,13 +184,37 @@ func (s selectSQL) has(name string) bool {
 	return ok
 }
 
-func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
+// lexSelect は、SELECT を字句に分け、最後の「;」を落とす。名前の「.」の直後の語（c.left・x.limit）は列などの名前で、
+// 結合や句の語ではないので、語として読まない。
+func lexSelect(sql string) []sqlToken {
 	toks := lexPostgres(sql)
 	for len(toks) > 0 && toks[len(toks)-1].kind == sqlTokenSemicolon {
 		toks = toks[:len(toks)-1]
 	}
 
-	if len(toks) == 0 || toks[0].word != "SELECT" {
+	for i := 2; i < len(toks); i++ {
+		if toks[i-1].kind == sqlTokenDot && qualifies(sql, toks[i-2]) {
+			toks[i].word = ""
+		}
+	}
+
+	return toks
+}
+
+func qualifies(sql string, t sqlToken) bool {
+	switch t.kind {
+	case sqlTokenQuoted, sqlTokenUnicodeQuoted, sqlTokenClose:
+		return true
+	case sqlTokenWord:
+		return !isDigitByte(sql[t.start])
+	default:
+		return false
+	}
+}
+
+func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
+	toks := lexSelect(sql)
+	if len(toks) == 0 || toks[0].word != wordSelect {
 		return SQLStagePlan{}, fmt.Errorf("%w: not a plain SELECT", ErrSQLStageUnsupported)
 	}
 
@@ -223,12 +252,15 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 		}
 	}
 
+	distinct := len(toks) > 1 && toks[1].word == "DISTINCT"
+
 	return SQLStagePlan{
-		sql:     sql,
-		sources: sources,
-		stages:  stages,
-		ordered: s.has(clauseOrder),
-		limited: s.has(clauseLimit) || s.has(clauseOffset),
+		sql:        sql,
+		sources:    sources,
+		stages:     stages,
+		ordered:    s.has(clauseOrder),
+		limited:    s.has(clauseLimit) || s.has(clauseOffset),
+		groupsKept: s.has(clauseGroup) && !s.has(clauseHaving) && !distinct,
 	}, nil
 }
 
@@ -450,10 +482,94 @@ func parseSources(s selectSQL, entries []fromEntry) ([]SQLSource, error) {
 			return nil, err
 		}
 
+		src.lateral = src.lateral || isFunction(src) && usesEarlierSource(s, e, sources)
 		sources = append(sources, src)
 	}
 
 	return sources, nil
+}
+
+func isFunction(src SQLSource) bool {
+	return !strings.HasPrefix(src.relation, "(") && strings.HasSuffix(src.relation, ")")
+}
+
+// FROM の関数は、LATERAL と書かなくても前の項目の列を使えるので（generate_series(1, d.id)）、単独では読めない。
+func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
+	open := e.first + slices.IndexFunc(
+		s.toks[e.first:e.last+1],
+		func(t sqlToken) bool { return t.kind == sqlTokenOpen },
+	)
+
+	for i := open + 1; i < matchClose(s.toks, open); i++ {
+		if !qualifiesColumn(s.toks, i) {
+			continue
+		}
+
+		name := sourceName(s.sql, s.toks[i])
+		if slices.ContainsFunc(earlier, func(src SQLSource) bool { return src.refName == name }) &&
+			!definedInside(s, open, i, name) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func qualifiesColumn(toks []sqlToken, i int) bool {
+	if !isName(toks[i]) || toks[i+1].kind != sqlTokenDot || toks[i-1].kind == sqlTokenDot {
+		return false
+	}
+
+	j := i
+	for j+2 < len(toks) && toks[j+1].kind == sqlTokenDot && isName(toks[j+2]) {
+		j += 2
+	}
+
+	return j+1 >= len(toks) || toks[j+1].kind != sqlTokenOpen
+}
+
+func definedInside(s selectSQL, open, i int, name string) bool {
+	for p := open + 1; p < i; p++ {
+		if s.toks[p].kind != sqlTokenOpen || s.toks[p+1].word != wordSelect {
+			continue
+		}
+
+		closing := matchClose(s.toks, p)
+		if closing < i {
+			continue
+		}
+
+		sources := fromSources(selectSQL{sql: s.sql, toks: s.toks[p+1 : closing]})
+		if slices.ContainsFunc(sources, func(src SQLSource) bool { return src.refName == name }) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func fromSources(s selectSQL) []SQLSource {
+	clauses, err := findClauses(s.toks)
+	if err != nil {
+		return nil
+	}
+
+	from, ok := clauses[clauseFrom]
+	if !ok {
+		return nil
+	}
+
+	entries, err := splitFrom(s.toks, from.first, from.last)
+	if err != nil {
+		return nil
+	}
+
+	sources, err := parseSources(s, entries)
+	if err != nil {
+		return nil
+	}
+
+	return sources
 }
 
 // parseSource は、FROM の項目 1 つ（toks[first] から toks[last]）を読む。
@@ -489,17 +605,20 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 		return SQLSource{}, fmt.Errorf("%w: FROM item %s", ErrSQLStageUnsupported, s.text(first, last))
 	}
 
-	src.alias = alias
-
 	switch {
-	case alias != "":
-		src.ref = alias
+	case alias >= 0:
+		src.alias = s.text(alias, alias)
+		src.ref = src.alias
+		src.refName = sourceName(s.sql, toks[alias])
+
 	case nameLast < 0:
 		return SQLSource{}, fmt.Errorf("%w: subquery without alias", ErrSQLStageUnsupported)
 	case nameLast == end:
 		src.ref = src.relation
+		src.refName = sourceName(s.sql, toks[nameLast])
 	default:
 		src.ref = s.text(nameLast, nameLast)
+		src.refName = sourceName(s.sql, toks[nameLast])
 	}
 
 	return src, nil
@@ -515,7 +634,7 @@ func scanPrimary(toks []sqlToken, i, last int) (int, int, error) {
 			return 0, 0, ErrSQLStageUnsupported
 		}
 
-		if !slices.Contains([]string{"SELECT", "VALUES", "WITH", "TABLE"}, toks[i+1].word) {
+		if !slices.Contains([]string{wordSelect, "VALUES", "WITH", "TABLE"}, toks[i+1].word) {
 			return 0, 0, fmt.Errorf("%w: parenthesized join", ErrSQLStageUnsupported)
 		}
 
@@ -543,8 +662,8 @@ func scanPrimary(toks []sqlToken, i, last int) (int, int, error) {
 	}
 }
 
-// scanAlias は、toks[i] から [*] [[AS] 別名 [(列, ...)]] を読み、読んだ後ろの字句の番号と別名を返す。
-func scanAlias(s selectSQL, i, last int) (int, string) {
+// scanAlias は、toks[i] から [*] [[AS] 別名 [(列, ...)]] を読み、読んだ後ろの字句の番号と別名の字句の番号を返す。
+func scanAlias(s selectSQL, i, last int) (int, int) {
 	toks := s.toks
 	if i <= last && s.text(i, i) == "*" {
 		i++
@@ -555,10 +674,10 @@ func scanAlias(s selectSQL, i, last int) (int, string) {
 	}
 
 	if i > last || !isName(toks[i]) || slices.Contains([]string{"TABLESAMPLE", "WITH"}, toks[i].word) {
-		return i, ""
+		return i, -1
 	}
 
-	alias := s.text(i, i)
+	alias := i
 	i++
 
 	if i <= last && toks[i].kind == sqlTokenOpen {
@@ -566,6 +685,12 @@ func scanAlias(s selectSQL, i, last int) (int, string) {
 	}
 
 	return i, alias
+}
+
+func sourceName(sql string, tok sqlToken) string {
+	name, _ := relationName(sql, tok)
+
+	return name
 }
 
 func isName(t sqlToken) bool {

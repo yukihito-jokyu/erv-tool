@@ -97,7 +97,23 @@ const shapeFlowSetup = "CREATE TABLE a (id int, k int); CREATE TABLE b (id int);
 	"CREATE TABLE allnull (id int, k int); INSERT INTO allnull VALUES (1, 1), (NULL, NULL);" +
 	"CREATE TABLE dso (k int, id int); INSERT INTO dso VALUES (1, 1), (2, 3), (2, 4);" +
 	"CREATE TABLE audit (id int);" +
+	`CREATE TABLE kw ("left" int, "join" int, "limit" int); INSERT INTO kw VALUES (1, 1, 1), (2, 3, 0);` +
 	"CREATE FUNCTION log_call(x int) RETURNS int LANGUAGE sql AS $$ INSERT INTO audit VALUES (x); SELECT x $$"
+
+// orderedAggSetup は、ORDER BY を付けると計画が変わり、string_agg と sum(float8) の値が変わる表。
+// enable_sort を切ると、ORDER BY の無い GROUP BY は表を順に読む HashAggregate、ORDER BY のあるものは
+// (k, s DESC) の索引を読む GroupAggregate になり、まとまりの中の行の順が逆になる。
+const orderedAggSetup = "CREATE TABLE ag (id int, k int, s text, v float8);" +
+	"INSERT INTO ag VALUES (1, 1, 'a', 1e16), (2, 1, 'b', -1e16), (3, 1, 'c', 1), (4, 2, 'd', 0.5);" +
+	"CREATE INDEX ag_k_s ON ag (k, s DESC);" +
+	"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET enable_sort = off', current_database()); END $$"
+
+// distinctAggSetup は、ORDER BY を付けると計画が変わり、SELECT DISTINCT の前の string_agg の値と、
+// 同じ値の重なり方が変わる表。enable_sort を切ると、ORDER BY のあるものは (k, g, s DESC) の索引を読む。
+const distinctAggSetup = "CREATE TABLE dg (k int, g int, s text);" +
+	"INSERT INTO dg VALUES (1, 1, 'a'), (1, 1, 'b'), (1, 2, 'a,b'), (1, 3, 'e'), (1, 3, 'f'), (1, 4, 'f,e');" +
+	"CREATE INDEX dg_k_g_s ON dg (k, g, s DESC);" +
+	"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET enable_sort = off', current_database()); END $$"
 
 // TestSQLFlowShapes は、デザインの例に無い形も PostgreSQL で段階に分けて流せることを確かめる。
 // stages は段階の種類と、行の集まりごとの行の数。dropped は外れた行を「最初の列の値 理由」にして並べたもの
@@ -115,6 +131,8 @@ func TestSQLFlowShapes(t *testing.T) {
 		dropped    string
 		whole      bool
 		sourceRows string
+		setup      string
+		values     string
 	}{
 		{
 			name:    "LEFT JOIN は相手の無い右の行だけを外す",
@@ -215,13 +233,81 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped:    "4 no-partner, NULL no-partner",
 			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[0 0]/select:",
 		},
+		{
+			name:   "行の順で値が変わる集約は、ORDER BY で計画が変わっても、LIMIT が無ければ分ける（#88）",
+			sql:    "SELECT ag.k, string_agg(ag.s, ','), sum(ag.v) FROM ag GROUP BY ag.k ORDER BY ag.k",
+			setup:  orderedAggSetup,
+			stages: "read:4/group:2/order:2",
+			values: "group:1|a,b,c|1 2|d|0.5/order:1|c,b,a|0 2|d|0.5",
+		},
+		{
+			name:   "行の順で値が変わる集約で、LIMIT があれば 1 段階に落とす（#88 の範囲の外）",
+			sql:    "SELECT ag.k, string_agg(ag.s, ','), sum(ag.v) FROM ag GROUP BY ag.k ORDER BY ag.k LIMIT 1",
+			setup:  orderedAggSetup,
+			stages: "whole:1",
+			whole:  true,
+		},
+		{
+			name:   "GROUP BY でも、DISTINCT ON で並べ替えの段階の行が変われば 1 段階に落とす",
+			sql:    "SELECT DISTINCT ON (d.k) d.k, d.id FROM dso d GROUP BY d.k, d.id ORDER BY d.k, d.id DESC",
+			stages: "whole:2",
+			whole:  true,
+		},
+		{
+			name:   "GROUP BY でも、SELECT DISTINCT で並べ替えの段階の行が変われば 1 段階に落とす（まとまりと行の対応が変わる）",
+			sql:    "SELECT DISTINCT dg.k, string_agg(dg.s, ',') AS x FROM dg GROUP BY dg.k, dg.g ORDER BY dg.k",
+			setup:  distinctAggSetup,
+			stages: "whole:3",
+			whole:  true,
+		},
+		{
+			name:    "「.」の直後の left・join・limit は、結合や句の語にしない（#88）",
+			sql:     "SELECT c.left FROM kw c JOIN kw x ON c.left = x.join WHERE c.limit > 0",
+			stages:  "read:2,2/join:1/filter:1/select:1",
+			dropped: "2 no-partner, 2 no-partner",
+		},
+		{
+			name:    "LATERAL と書かない関数が前の項目の列を使うなら、読む段階に出さずに分ける（#88）",
+			sql:     "SELECT d.k, g FROM dso d, generate_series(1, d.id) g",
+			setup:   "INSERT INTO dso VALUES (3, 0)",
+			stages:  "read:4/join:8/select:8",
+			dropped: "3 no-partner",
+		},
+		{
+			name: "引数の副問い合わせの中で同じ別名を定めた関数は、前の項目を使わないので読む段階に出す",
+			sql: "SELECT d.id, g FROM dso d" +
+				" JOIN generate_series(1, (SELECT max(d.id) + 1 FROM dso d)) g ON g = d.id",
+			stages:  "read:3,5/join:3/select:3",
+			dropped: "2 no-partner, 5 no-partner",
+		},
+		{
+			name: "関数の名前の前置きが前の項目の別名と同じ綴りでも、前の項目を使わないので読む段階に出す",
+			sql:  "SELECT s.id, f FROM a s JOIN s.fn(5) f ON f = s.id",
+			setup: "CREATE SCHEMA s;" +
+				" CREATE FUNCTION s.fn(n int) RETURNS SETOF int LANGUAGE sql AS $$ SELECT generate_series(1, n) $$",
+			stages:  "read:3,5/join:3/select:3",
+			dropped: "4 no-partner, 5 no-partner",
+		},
+		{
+			name:    "引用符の別名と引用符の無い「別名.」は、同じ名前として照らす",
+			sql:     `SELECT "d".k, g FROM dso "d", generate_series(1, d.id) g`,
+			stages:  "read:3/join:8/select:8",
+			dropped: "",
+		},
+		{
+			name:       "FROM の項目が 1 つなら、絞り込んだ後の全部 NULL の行も元の行を指す（#88）",
+			sql:        "SELECT n.id FROM allnull n WHERE n.id IS NULL",
+			stages:     "read:2/filter:1/select:1",
+			dropped:    "1 condition",
+			sourceRows: "read:[0] [1]/filter:[1]/select:",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			db := provide(t, server).URL
-			execSQL(t, connectT(t, db), shapeFlowSetup)
+			execSQL(t, connectT(t, db), shapeFlowSetup+";"+tt.setup)
 
 			out := collectShape(t, db, tt.sql)
 
@@ -237,6 +323,10 @@ func TestSQLFlowShapes(t *testing.T) {
 
 			if tt.sourceRows != "" && strings.Join(refs, "/") != tt.sourceRows {
 				t.Errorf("source rows = %s, want %s", strings.Join(refs, "/"), tt.sourceRows)
+			}
+
+			if got := describeValues(out); tt.values != "" && got != tt.values {
+				t.Errorf("values = %s, want %s", got, tt.values)
 			}
 		})
 	}
@@ -325,6 +415,33 @@ func sortedSourceRows(set usecase.SQLRowSetOutput) string {
 	slices.Sort(rows)
 
 	return strings.Join(rows, " ")
+}
+
+func describeValues(out usecase.SQLFlowOutput) string {
+	var stages []string
+
+	for _, s := range out.Stages {
+		if s.Kind != "group" && s.Kind != "order" {
+			continue
+		}
+
+		var rows []string
+
+		for _, r := range s.Sets[0].Rows {
+			values := make([]string, 0, len(r.Values))
+			for _, v := range r.Values {
+				values = append(values, *v)
+			}
+
+			rows = append(rows, strings.Join(values, "|"))
+		}
+
+		slices.Sort(rows)
+
+		stages = append(stages, s.Kind+":"+strings.Join(rows, " "))
+	}
+
+	return strings.Join(stages, "/")
 }
 
 func collectShape(t *testing.T, db domain.DatabaseURL, sql string) usecase.SQLFlowOutput {

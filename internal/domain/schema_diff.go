@@ -200,7 +200,8 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 	}
 
 	if dialect == DialectMySQL {
-		rules.lex, rules.quote = lexMySQL, '`'
+		rules.lex = func(sql string) []sqlToken { return lexMySQL(sql, MySQLVersion{}) }
+		rules.quote = '`'
 		rules.keyword = func(string) bool { return false }
 	}
 

@@ -101,7 +101,7 @@ func (r SQLStageRow) Values() []SQLValue {
 
 // SourceRows は、FROM の項目ごと（SQLStages.Sources の順）に、この行の元になった読む段階の行の番号を返す。
 // 番号は、読む段階のその項目の行の集まりの中の番号。外部結合で相手が無い・LATERAL で読む段階に無いものは -1。
-// 読む段階より後では、値が全部 NULL の項目も、相手が無い側と見分けられないので -1。
+// FROM の項目が 2 つ以上なら、読む段階より後では、値が全部 NULL の項目も、相手が無い側と見分けられないので -1。
 // まとめた後の行など、SELECT の列の行では nil。
 func (r SQLStageRow) SourceRows() []int {
 	return slices.Clone(r.sourceRows)
@@ -320,6 +320,13 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 		c.indexReadRows(stage)
 	}
 
+	if ps.kind == SQLStageOrder && c.onlyValuesReordered(i, stage) {
+		stage.sets = stage.sets[len(stage.sets)-1:]
+		c.stages = append(c.stages, stage)
+
+		return nil
+	}
+
 	if ps.kind == SQLStageOrder {
 		unlimited := len(stage.sets) > 1 || !c.plan.limited
 		if unlimited && !sameRows(stage.sets[0], c.stages[i-1].sets[0]) {
@@ -339,6 +346,13 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 	c.stages = append(c.stages, stage)
 
 	return nil
+}
+
+func (c *collector) onlyValuesReordered(i int, stage SQLStage) bool {
+	prev := c.stages[i-1].sets[0]
+	cur := stage.sets[0]
+
+	return c.plan.groupsKept && !c.plan.limited && len(cur.rows) == len(prev.rows) && !sameRows(cur, prev)
 }
 
 func (c *collector) indexReadRows(stage SQLStage) {
@@ -426,7 +440,7 @@ func (c *collector) sourceRows(set SQLRowSet, sources []int, r, nth int) ([]int,
 		case set.source == src:
 			out[src] = r
 			nth = 0
-		case allNull(part) || len(rows) == 0:
+		case allNull(part) && len(c.plan.sources) > 1 || len(rows) == 0:
 			out[src] = -1
 			unknown = true
 		default:

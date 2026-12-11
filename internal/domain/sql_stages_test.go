@@ -233,6 +233,24 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[0 0] [-1 -1]]", "[[] []]"},
 		},
 		{
+			name: "FROM の項目が 1 つなら、読む段階より後でも、全部の列が NULL の行は元の行を指す",
+			sql:  "SELECT t.id FROM t WHERE t.id IS NULL",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, cols, "1|NULL", "NULL|NULL", "NULL|NULL")},
+					{result(t, cols, "NULL|NULL", "NULL|NULL")},
+					{result(t, []string{"id"}, "NULL", "NULL")},
+				}
+			},
+			want: []string{
+				"[[0] [1] [2]]",
+				"[[1] [2]] × [0/0/0 1 condition t.id IS NULL]",
+				"[[] []]",
+			},
+		},
+		{
 			name: "全部の列が NULL の項目を持つ同じ値の行は、その項目の行が見分けられないので、残りの項目で同じ行を指してよい",
 			sql:  "SELECT t.id FROM t CROSS JOIN u",
 			results: func(t *testing.T) [][]domain.SQLQueryResult {
@@ -262,6 +280,52 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 			got := describeSourceRows(stages)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("source rows =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
+func TestCollectSQLStagesOrderedGroups(t *testing.T) {
+	t.Parallel()
+
+	readCols := []string{"k", "s", "erv:end"}
+	aggCols := []string{"k", "string_agg"}
+
+	tests := []struct {
+		name    string
+		sql     string
+		results func(t *testing.T) [][]domain.SQLQueryResult
+		want    []string
+	}{
+		{
+			name: "LIMIT の無い GROUP BY … ORDER BY は、行の数が同じなら分ける",
+			sql:  "SELECT g.k, string_agg(g.s, ',') FROM g GROUP BY g.k ORDER BY g.k",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, readCols, "2|a|NULL", "1|c|NULL", "2|b|NULL")},
+					{result(t, aggCols, "2|a,b", "1|c")},
+					{result(t, aggCols, "1|c", "2|b,a")},
+				}
+			},
+			want: []string{"read [2 1 2]", "group [2 1]", "order [1 2]"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			results := tt.results(t)
+
+			stages, err := domain.CollectSQLStages(
+				domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil), results[len(results)-1][0], results)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := describe(stages); !slices.Equal(got, tt.want) {
+				t.Errorf("stages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 			}
 		})
 	}
@@ -333,6 +397,92 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 					{result(t, []string{"k", "id", "erv:end"}, "1|1|NULL", "2|3|NULL", "2|4|NULL")},
 					{result(t, cols, "1|1", "2|3")},
 					{result(t, cols, "1|1", "2|4"), result(t, cols, "1|1")},
+				}
+			},
+		},
+		{
+			name: "GROUP BY でも、LIMIT の前の並べ替えた行の値が前の段階の行と違えば落とす",
+			sql:  "SELECT g.k, string_agg(g.s, ',') FROM g GROUP BY g.k ORDER BY g.k LIMIT 1",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"k", "string_agg"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, []string{"k", "s", "erv:end"}, "2|a|NULL", "1|c|NULL", "2|b|NULL")},
+					{result(t, cols, "2|a,b", "1|c")},
+					{result(t, cols, "1|c", "2|b,a"), result(t, cols, "1|c")},
+				}
+			},
+		},
+		{
+			name: "GROUP BY でも、DISTINCT ON があれば、並べ替えの段階の行が前の段階の行と違えば落とす",
+			sql:  "SELECT DISTINCT ON (g.k) g.k, count(*) FROM g GROUP BY g.k, g.s ORDER BY g.k, count(*) DESC",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"k", "count"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, []string{"k", "s", "erv:end"}, "2|a|NULL", "2|a|NULL", "2|b|NULL")},
+					{result(t, cols, "2|1")},
+					{result(t, cols, "2|2")},
+				}
+			},
+		},
+		{
+			name: "GROUP BY でも、SELECT DISTINCT があれば、並べ替えの段階の行が前の段階の行と違えば落とす（まとまりと行の対応が変わりうる）",
+			sql:  "SELECT DISTINCT g.k, string_agg(g.s, ',') FROM g GROUP BY g.k, g.n ORDER BY g.k",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"k", "string_agg"}
+
+				return [][]domain.SQLQueryResult{
+					{
+						result(
+							t,
+							[]string{"k", "s", "n", "erv:end"},
+							"1|a|1|NULL",
+							"1|b|1|NULL",
+							"1|e|2|NULL",
+							"1|f|2|NULL",
+						),
+					},
+					{result(t, cols, "1|a,b", "1|e,f")},
+					{result(t, cols, "1|b,a", "1|f,e")},
+				}
+			},
+		},
+		{
+			name: "GROUP BY でも、HAVING があれば、並べ替えの段階の行が前の段階の行と違えば落とす（残るまとまりが変わりうる）",
+			sql: "SELECT g.k, string_agg(g.s, ',') FROM g GROUP BY g.k" +
+				" HAVING string_agg(g.s, ',') LIKE 'b%' ORDER BY g.k",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"k", "string_agg"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, []string{"k", "s", "erv:end"}, "2|a|NULL", "1|c|NULL", "2|b|NULL", "1|b|NULL")},
+					{result(t, cols, "2|b,a", "1|c,b")},
+					{result(t, cols, "2|b,a")},
+					{result(t, cols, "1|b,c")},
+				}
+			},
+		},
+		{
+			name: "GROUP BY でも、並べ替えの段階の行の数が前の段階と違えば落とす",
+			sql:  "SELECT g.k, string_agg(g.s, ',') FROM g GROUP BY g.k ORDER BY g.k",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"k", "string_agg"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, []string{"k", "s", "erv:end"}, "2|a|NULL", "1|c|NULL", "2|b|NULL")},
+					{result(t, cols, "2|a,b", "1|c")},
+					{result(t, cols, "1|c", "2|b,a", "3|d")},
 				}
 			},
 		},
