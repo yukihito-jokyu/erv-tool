@@ -26,8 +26,6 @@ var postgresQuotedKeywords = []string{
 	"xmlserialize", "xmltable",
 }
 
-// postgresQuotedKeyword は、引用符の無い名前 name が、PostgreSQL が名前なら引用符で囲むキーワードかを返す。定義の中の引用符の
-// 無いこれらの語（true・false など）は、名前でない。
 func postgresQuotedKeyword(name string) bool {
 	_, ok := slices.BinarySearch(postgresQuotedKeywords, name)
 

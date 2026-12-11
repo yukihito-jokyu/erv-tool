@@ -178,9 +178,8 @@ const (
 type diffRules struct {
 	tracking columnTracking
 	// lex は、制約・索引の定義を字句に分ける。DB の種類ごとに、文字列や名前の引用符の読み方が違う。
-	lex   func(sql string) []sqlToken
-	quote byte
-	// keyword は、引用符の無い名前が、DB が名前なら引用符で囲むキーワード（列の名前でない語）かを返す。
+	lex     func(sql string) []sqlToken
+	quote   byte
 	keyword func(name string) bool
 }
 
@@ -424,8 +423,6 @@ type columnChanges map[TableName][]Change
 
 // columnChanges は、前と後の両方にある同じ種類のテーブルの、列の変更を返す。子の列の変更から親から伝わったものを除くため、
 // テーブルの変更を出す前に、先に全部のテーブルの列の変更を出しておく。
-// 列を内部の番号で追うときは、名前を変えたテーブル（前に同じ名前が無く、同じ内部の番号の表があるもの）の列の変更も、前と後の
-// 名前で引けるようにする。テーブルの変更としては出さず（削除と追加にする）、名前を変えた親から伝わった変更を子から除くのに使う。
 func (r diffRules) columnChanges(before map[TableName]Table, after []Table, renames columnRenames) columnChanges {
 	columns := columnChanges{}
 	afterNames := indexBy(after, Table.Name)
@@ -603,8 +600,7 @@ func (r diffRules) renamedDefinition(def string, own, referenced map[string]stri
 	return d
 }
 
-// String は、名前の変更を当てた定義を返す。当てた名前は、元の字句が引用符付きか、引用符の要る名前（キーワードを含む）なら、
-// 引用符で囲む。
+// String は、名前の変更を当てた定義を返す。当てた名前は、元の字句が引用符付きか、引用符の要る名前なら、引用符で囲む。
 func (d renamedDefinition) String() string {
 	var b strings.Builder
 
@@ -660,7 +656,6 @@ func (d renamedDefinition) columnAt(i int) bool {
 	return !hasUpper(d.textAt(i)) && !d.keyword(d.textAt(i)) && d.textAt(i+1) != "(" && !afterName
 }
 
-// operatorEndsAt は、閉じ括弧 toks[i] が、OPERATOR(public.<>) のような演算子の閉じ括弧かを返す。その後ろは、式の続き。
 func (d renamedDefinition) operatorEndsAt(i int) bool {
 	open := i - 1
 	for open >= 0 && d.toks[open].kind != sqlTokenOpen && d.toks[open].kind != sqlTokenClose {

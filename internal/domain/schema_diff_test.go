@@ -1224,8 +1224,6 @@ func withGrandchild(s domain.SchemaParams, column domain.ColumnParams) domain.Sc
 	return s
 }
 
-// withIDs は、family か withGrandchild のスキーマの親 p の名前を parent にし、表に前から id・id+1… の ID を付ける。
-// id が 0 なら、どの表も ID を持たない。
 func withIDs(s domain.SchemaParams, id uint32, parent string) domain.SchemaParams {
 	for i := range s.Tables {
 		if id != 0 {
@@ -1242,7 +1240,6 @@ func withIDs(s domain.SchemaParams, id uint32, parent string) domain.SchemaParam
 	return s
 }
 
-// renamedChild は、withGrandchild のスキーマの中段 p_1 の名前を name にする。
 func renamedChild(s domain.SchemaParams, name string) domain.SchemaParams {
 	s.Tables[1].Name = name
 	s.Tables[2].Parents[0].Name = name
