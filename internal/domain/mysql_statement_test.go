@@ -356,7 +356,7 @@ func TestMySQLColumnRenames(t *testing.T) {
 			want: []string{"t.a -> a2", "t.b -> b2", "t.c -> c2", "t.d -> d2"},
 		},
 		{
-			name: "ON SCHEDULE の中の @do と括弧の中の do を、イベントの本体の始まりと読まない",
+			name: "ON SCHEDULE の中の @do・@a.do と括弧の中の do を、イベントの本体の始まりと読まない",
 			statements: []string{
 				"CREATE EVENT ev ON SCHEDULE AT @do DO BEGIN\n" +
 					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN a TO a2;\nEND;\n" +
@@ -383,10 +383,17 @@ func TestMySQLColumnRenames(t *testing.T) {
 				"CREATE EVENT ev ON SCHEDULE EVERY 1. DAY DO BEGIN\n" +
 					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN h TO h2;\nEND;\n" +
 					"ALTER TABLE t RENAME COLUMN ph TO ph2;",
+				"CREATE EVENT ev ON SCHEDULE AT @a.do DO BEGIN\n" +
+					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN i TO i2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pi TO pi2;",
+				"CREATE EVENT ev ON SCHEDULE AT @1.do DO BEGIN\n" +
+					"  WHILE @1.do < 1 DO BEGIN SET @x = 1; END; END WHILE;\n" +
+					"  ALTER TABLE t RENAME COLUMN j TO j2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pj TO pj2;",
 			},
 			want: []string{
 				"t.pa -> pa2", "t.pb -> pb2", "t.pc -> pc2", "t.pd -> pd2", "t.pe -> pe2", "t.pf -> pf2", "t.pg -> pg2",
-				"t.ph -> ph2",
+				"t.ph -> ph2", "t.pi -> pi2", "t.pj -> pj2",
 			},
 		},
 		{
