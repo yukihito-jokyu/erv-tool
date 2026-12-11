@@ -318,8 +318,7 @@ func (s PostgresStatement) NameChange() PostgresNameChange {
 }
 
 // TargetName は、Target のテーブルの名前の最後の部分（スキーマを除いたもの）を、PostgreSQL が引くときの形
-// （引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）で返す。読めないか、名前が分からなければ
-// （OnServerEncoding）空。
+// （引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）で返す。読めなければ空。
 func (s PostgresStatement) TargetName() string {
 	target, _ := s.targetRelation()
 
@@ -348,9 +347,8 @@ func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 	return PostgresNameChange{}
 }
 
-// Covers は、c が、文 st の対象のテーブル（Target）の引き方を変えうるかを返す。名前が同じか、対象の名前が分からず
-// （OnServerEncoding）、どちらかのスキーマが分からないか、スキーマも同じなら覆う。一時表のスキーマ（pg_temp と
-// pg_temp_<番号>）は同じとみなす。
+// Covers は、c が、文 st の対象のテーブル（Target）の引き方を変えうるかを返す。名前が同じで、どちらかのスキーマが
+// 分からないか、スキーマも同じなら覆う。一時表のスキーマ（pg_temp と pg_temp_<番号>）は同じとみなす。
 func (c PostgresNameChange) Covers(st PostgresStatement) bool {
 	if c.All {
 		return true
@@ -359,8 +357,7 @@ func (c PostgresNameChange) Covers(st PostgresStatement) bool {
 	target, ok := st.targetRelation()
 
 	return ok && slices.ContainsFunc(c.Names, func(r PostgresRelation) bool {
-		return (target.Name == "" || r.Name == target.Name) &&
-			(r.Schema == "" || target.Schema == "" || sameSchema(r.Schema, target.Schema))
+		return r.Name == target.Name && (r.Schema == "" || target.Schema == "" || sameSchema(r.Schema, target.Schema))
 	})
 }
 
@@ -416,8 +413,9 @@ var targetLeads = map[string][][]string{
 	wordCopy:   {},
 }
 
-// Target は、行を変える文の対象のテーブルを、文に書いたまま（引用符・スキーマを含めて）返す。読めなければ空。
-// 読むのは次の形だけで、WITH で始まる文などは読まない。
+// Target は、行を変える文の対象のテーブルを、文に書いたまま（引用符・スキーマを含めて）返す。読めないか、
+// PostgreSQL がどこで切るか決められない名前（OnServerEncoding）を含めば空。PostgreSQL が文字の途中で切った名前は、
+// UTF-8 として読めない。読むのは次の形だけで、WITH で始まる文などは読まない。
 //
 //	INSERT INTO <テーブル>
 //	UPDATE [ONLY] <テーブル>
@@ -442,7 +440,8 @@ func (s PostgresStatement) Target() string {
 	}
 
 	next := qualifiedName(toks, i)
-	if next == i || !targetEnds(s.sql, toks, next) {
+	if next == i || !targetEnds(s.sql, toks, next) ||
+		slices.ContainsFunc(toks[i:next], func(t sqlToken) bool { return s.cutUnknown(s.sql, t) }) {
 		return ""
 	}
 
@@ -459,10 +458,10 @@ func (s PostgresStatement) targetRelation() (PostgresRelation, bool) {
 
 	toks := lexPostgres(target)
 	r := PostgresRelation{}
-	r.Name, _ = s.nameOf(target, toks[len(toks)-1])
+	r.Name, _ = relationName(target, toks[len(toks)-1])
 
 	if n := len(toks); n > 2 && toks[n-2].kind == sqlTokenDot {
-		r.Schema, _ = s.nameOf(target, toks[n-3])
+		r.Schema, _ = relationName(target, toks[n-3])
 	}
 
 	return r, true
@@ -1268,15 +1267,38 @@ func relationName(sql string, tok sqlToken) (string, bool) {
 	return truncateName(name), ok
 }
 
-// nameOf は、文 sql の名前の字句 tok を、relationName と同じ形にする。サーバーの文字コードが UTF8 でなく、
-// PostgreSQL がどこで切るかを決められない名前（cutUnknown）なら、空と偽を返す。
+// nameOf は、文 sql の名前の字句 tok を、relationName と同じ形にする。PostgreSQL がどこで切るかを決められない名前
+// （cutUnknown）なら、空と偽を返す。
 func (s PostgresStatement) nameOf(sql string, tok sqlToken) (string, bool) {
-	name, ok := fullName(sql, tok)
-	if s.nonUTF8 && cutUnknown(name) {
+	if s.cutUnknown(sql, tok) {
 		return "", false
 	}
 
-	return truncateName(name), ok
+	return relationName(sql, tok)
+}
+
+// cutUnknown は、サーバーの文字コードが UTF8 でなく、文 sql の名前の字句 tok を、PostgreSQL がどこで切るかを
+// 決められないかを返す。名前が maxNameBytes より長く、先頭の maxNameBytes バイトに ASCII の外の文字があれば
+// 決められない。PostgreSQL は、サーバーの文字コードの文字の境目で切る。client_encoding が同じなら、UTF-8 のバイトを
+// LATIN1 などの 1 バイト 1 文字と読み、UTF-8 の文字の途中で切る。先頭の maxNameBytes バイトが ASCII なら、
+// どの文字コードでもそこで切る。
+func (s PostgresStatement) cutUnknown(sql string, tok sqlToken) bool {
+	if !s.nonUTF8 {
+		return false
+	}
+
+	name, _ := fullName(sql, tok)
+	if len(name) <= maxNameBytes {
+		return false
+	}
+
+	for i := range maxNameBytes {
+		if name[i] >= utf8.RuneSelf {
+			return true
+		}
+	}
+
+	return false
 }
 
 // fullName は、relationName と同じく名前の字句 tok を解き、切らずに返す。
@@ -1299,24 +1321,6 @@ func fullName(sql string, tok sqlToken) (string, bool) {
 	}
 
 	return string(b), true
-}
-
-// cutUnknown は、UTF8 でない文字コードのサーバーで、PostgreSQL が name をどこで切るかを決められないかを返す。
-// maxNameBytes より長く、先頭の maxNameBytes バイトに ASCII の外の文字があれば決められない。PostgreSQL は、サーバーの
-// 文字コードの文字の境目で切る。client_encoding が同じなら、UTF-8 のバイトを LATIN1 などの 1 バイト 1 文字と読み、
-// UTF-8 の文字の途中で切る。先頭の maxNameBytes バイトが ASCII なら、どの文字コードでもそこで切る。
-func cutUnknown(name string) bool {
-	if len(name) <= maxNameBytes {
-		return false
-	}
-
-	for i := range maxNameBytes {
-		if name[i] >= utf8.RuneSelf {
-			return true
-		}
-	}
-
-	return false
 }
 
 // maxNameBytes は、PostgreSQL の名前のバイト数の上限（NAMEDATALEN - 1）。
