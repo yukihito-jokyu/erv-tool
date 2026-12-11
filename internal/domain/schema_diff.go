@@ -178,8 +178,7 @@ const (
 type diffRules struct {
 	tracking columnTracking
 	// lex は、制約・索引の定義を字句に分ける。DB の種類ごとに、文字列や名前の引用符の読み方が違う。
-	lex func(sql string) []sqlToken
-	// quote は、名前を囲む引用符。
+	lex   func(sql string) []sqlToken
 	quote byte
 }
 
@@ -418,7 +417,6 @@ func (r diffRules) diffColumns(before, after Table, own map[string]string) []Cha
 	return columnTracker(after.name, tracksNumber, own).diff(before.columns, after.columns)
 }
 
-// columnChanges は、テーブルごとの列の変更。
 type columnChanges map[TableName][]Change
 
 // columnChanges は、前と後の両方にある同じ種類のテーブルの、列の変更を返す。子の列の変更から親から伝わったものを除くため、
@@ -541,11 +539,9 @@ func (r diffRules) definitionChange(c Change, own, referenced map[string]string)
 	return []Change{c}
 }
 
-// renamedDefinition は、定義 def を字句に分け、列の名前に当たる字句に own・referenced の名前の変更を当てたもの。
 type renamedDefinition struct {
-	def  string
-	toks []sqlToken
-	// renamed は、名前の変更を当てた字句の位置から、後の名前への対応。
+	def     string
+	toks    []sqlToken
 	renamed map[int]string
 	quote   byte
 }
@@ -635,7 +631,6 @@ func (d renamedDefinition) columnAt(i int) bool {
 	return !hasUpper(d.textAt(i)) && d.textAt(i+1) != "(" && !afterName
 }
 
-// textAt は、toks[i] の文字列を返す。i が範囲の外なら空。
 func (d renamedDefinition) textAt(i int) string {
 	if i < 0 || i >= len(d.toks) {
 		return ""
@@ -644,7 +639,6 @@ func (d renamedDefinition) textAt(i int) string {
 	return d.def[d.toks[i].start:d.toks[i].end]
 }
 
-// value は、名前の字句 toks[i] の、引用符を外した名前を返す。
 func (d renamedDefinition) value(i int) string {
 	return identifierValue(d.toks[i], d.textAt(i))
 }
@@ -668,7 +662,6 @@ func (d renamedDefinition) words() []string {
 	return words
 }
 
-// plainName は、引用符の要らない名前（小文字・数字・_ だけで、数字で始まらない）かを返す。
 func plainName(name string) bool {
 	for i, c := range []byte(name) {
 		if c != '_' && (c < 'a' || c > 'z') && (i == 0 || c < '0' || c > '9') {
@@ -690,8 +683,7 @@ type renameScope struct {
 	// refDepth は、REFERENCES の後の括弧の深さ。その括弧の中では referenced を当てる。外にいれば -1。
 	refDepth        int
 	afterReferences bool
-	// predicate は、括弧の外の WHERE の後ろ（索引の条件）にいるか。
-	predicate bool
+	predicate       bool
 }
 
 // step は、名前でない字句 kind を読んで、括弧の深さを進める。
