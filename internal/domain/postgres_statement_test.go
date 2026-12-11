@@ -962,16 +962,13 @@ func TestPostgresStatementTransactionStep(t *testing.T) {
 	}
 }
 
-// TestPostgresStatementOnServerEncoding は、サーバーの文字コードが UTF8 でなければ、63 バイトより長く、先頭の 63 バイトに
-// ASCII の外の文字がある名前を、分からない名前にすることを確かめる。
 func TestPostgresStatementOnServerEncoding(t *testing.T) {
 	t.Parallel()
 
 	e31, e32 := `"`+strings.Repeat("é", 31)+`"`, `"`+strings.Repeat("é", 32)+`"`
 
 	tests := []struct {
-		name, encoding, sql string
-		// wantName は TransactionStep の名前、wantTarget は Target、wantAll は NameChange の All。
+		name, encoding, sql  string
 		wantName, wantTarget string
 		wantAll              bool
 	}{

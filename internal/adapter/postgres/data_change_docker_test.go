@@ -29,7 +29,6 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		statements []string
 		// inTransaction は、statements を Transaction で囲むこと。
 		inTransaction bool
-		// encoding は、作業用の DB の代わりに作って流す DB の文字コード。空なら作業用の DB に流す。
 		// erv と同じく、client_encoding は変えない（DB の文字コードのまま、UTF-8 のバイトを送る）。
 		encoding string
 		want     []string
@@ -548,7 +547,6 @@ func runDataChanges(t *testing.T, url domain.DatabaseURL, statements []string, i
 	return texts
 }
 
-// caseDatabase は、encoding が空なら作業用の DB を、空でなければ、文字コードが encoding の DB を server に作って返す。
 func caseDatabase(t *testing.T, server domain.DatabaseURL, encoding string) domain.DatabaseURL {
 	t.Helper()
 

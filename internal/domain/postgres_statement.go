@@ -15,8 +15,7 @@ type PostgresStatement struct {
 	// controlsTx は、文がトランザクションを開け閉めすること。
 	controlsTx bool
 	// empty は、文に「;」のほかの字句が無いこと。
-	empty bool
-	// nonUTF8 は、文を流すサーバーの文字コードが UTF8 でないこと（OnServerEncoding）。
+	empty   bool
 	nonUTF8 bool
 }
 
@@ -1267,8 +1266,6 @@ func relationName(sql string, tok sqlToken) (string, bool) {
 	return truncateName(name), ok
 }
 
-// nameOf は、文 sql の名前の字句 tok を、relationName と同じ形にする。PostgreSQL がどこで切るかを決められない名前
-// （cutUnknown）なら、空と偽を返す。
 func (s PostgresStatement) nameOf(sql string, tok sqlToken) (string, bool) {
 	if s.cutUnknown(sql, tok) {
 		return "", false
@@ -1301,7 +1298,6 @@ func (s PostgresStatement) cutUnknown(sql string, tok sqlToken) bool {
 	return false
 }
 
-// fullName は、relationName と同じく名前の字句 tok を解き、切らずに返す。
 func fullName(sql string, tok sqlToken) (string, bool) {
 	text := sql[tok.start:tok.end]
 

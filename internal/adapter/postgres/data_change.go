@@ -375,7 +375,7 @@ var rowTagVerbs = []string{"INSERT", "UPDATE", "DELETE", "MERGE", "COPY"}
 // pairStatements は、sql を分けた文のうち空でないものを、同じ順に tags（空の結果を除いたもの）と組んで返す。
 // 空の文（「;;」の後ろ）には、PostgreSQL は結果を返さない。
 // 数が合わないか、行を変えたタグ（rowTagVerbs）の語が、組んだ文の最初の語とも WITH・EXECUTE とも違えば、
-// 組めないとして nil を返す。文は、文字コードが serverEncoding（接続の server_encoding）のサーバーで流したものとする。
+// 組めないとして nil を返す。
 func pairStatements(sql string, tags []pgconn.CommandTag, serverEncoding string) []domain.PostgresStatement {
 	var stmts []domain.PostgresStatement
 
