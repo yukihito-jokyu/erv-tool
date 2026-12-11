@@ -21,13 +21,15 @@ func (s MySQLStatement) Line() int {
 // SplitMySQLDelimiters は、mysql の命令の DELIMITER（行の頭に書く、MySQL の文ではない命令）で、SQL を問い合わせに分ける。
 // 区切りが ; の間は、まとめて 1 つの問い合わせにし、文を分けるのは MySQL に任せる（BEGIN … END の中の ; で切らない）。
 // 区切りを変えた間は、その区切りで分け、区切りは除く。DELIMITER の行は送らない。前の空白は除き、空白だけのものは返さない。
-// 文字列・` で囲んだ名前・コメントの中の区切りと DELIMITER は読まない。DELIMITER が無ければ、SQL の全体を 1 つで返す。
+// 文字列・` で囲んだ名前・コメントの中の区切りと DELIMITER は読まない。実行コメント（/*! */）の中は SQL として読む。
+// DELIMITER が無ければ、SQL の全体を 1 つで返す。
 func SplitMySQLDelimiters(sql string) []MySQLStatement {
 	var (
-		out       []MySQLStatement
-		delimiter = ";"
-		start     int
-		lineHead  = true
+		out          []MySQLStatement
+		delimiter    = ";"
+		start        int
+		lineHead     = true
+		inExecutable bool
 	)
 
 	flush := func(end int) {
@@ -63,24 +65,27 @@ func SplitMySQLDelimiters(sql string) []MySQLStatement {
 
 		case c == '\'' || c == '"' || c == '`':
 			i = skipQuoted(sql, i, c, c != '`')
-		case c == '#', strings.HasPrefix(sql[i:], "--") && startsMySQLDashComment(sql[i+2:]):
-			i = skipLine(sql, i, "\n")
-			lineHead = true
-
-			continue
-
-		case strings.HasPrefix(sql[i:], "/*"):
-			i = skipMySQLBlockComment(sql, i)
 		default:
-			i++
+			i, inExecutable = skipMySQLCommentOrByte(sql, i, inExecutable)
 		}
 
-		lineHead = c == '\n' || (lineHead && (c == ' ' || c == '\t' || c == '\r'))
+		// 行のコメントは、終わりの改行まで読むので、次は行の頭。
+		lineHead = sql[i-1] == '\n' || (lineHead && (c == ' ' || c == '\t' || c == '\r'))
 	}
 
 	flush(len(sql))
 
 	return out
+}
+
+// skipMySQLCommentOrByte は、sql[i] がコメントの始まりか実行コメントの閉じならその後ろの位置を、そうでなければ i+1 を返す。
+// 実行コメントの中は、mysql の命令と同じく SQL として読む（文字列の中の */ で閉じない）。
+func skipMySQLCommentOrByte(sql string, i int, inExecutable bool) (int, bool) {
+	if next, executable := skipMySQLComment(sql, i, inExecutable, MySQLVersion{}); next != i {
+		return next, executable
+	}
+
+	return i + 1, inExecutable
 }
 
 func isDelimiterCommand(rest string) bool {

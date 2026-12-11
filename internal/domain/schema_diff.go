@@ -173,7 +173,8 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 	}
 
 	if dialect == DialectMySQL {
-		rules.lex = lexMySQL
+		// 読むのはサーバーが返した定義なので、実行コメントは読む側に倒す。
+		rules.lex = func(sql string) []sqlToken { return lexMySQL(sql, MySQLVersion{}) }
 	}
 
 	diffs := make([]SchemaDiff, 0, len(s.items))

@@ -39,23 +39,48 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 		return usecase.MigrationSession{}, fmt.Errorf("mysql: connect to %s: %w", url, err)
 	}
 
-	s := &migrationSession{db: db, conn: conn}
+	version, err := serverVersion(ctx, conn)
+	if err != nil {
+		_ = conn.Close()
+		_ = db.Close()
+
+		return usecase.MigrationSession{}, fmt.Errorf("mysql: %s: %w", url, err)
+	}
+
+	s := &migrationSession{db: db, conn: conn, version: version}
 
 	return usecase.MigrationSession{
-		Exec: s.exec, DataChanges: s.dataChanges, Transaction: s.transaction, Close: s.close,
+		Exec: s.exec, MySQLVersion: version, DataChanges: s.dataChanges, Transaction: s.transaction, Close: s.close,
 	}, nil
 }
 
+// serverVersion は、つないだサーバーの版を返す。
+func serverVersion(ctx context.Context, conn *sql.Conn) (domain.MySQLVersion, error) {
+	var version string
+	if err := conn.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
+		return domain.MySQLVersion{}, fmt.Errorf("read server version: %w", err)
+	}
+
+	v, err := domain.ParseMySQLVersion(version)
+	if err != nil {
+		return domain.MySQLVersion{}, fmt.Errorf("read server version: %w", err)
+	}
+
+	return v, nil
+}
+
 type migrationSession struct {
-	db   *sql.DB
-	conn *sql.Conn
+	db      *sql.DB
+	conn    *sql.Conn
+	version domain.MySQLVersion
 }
 
 // exec は、query を 1 つの問い合わせとして送る。文が複数あれば、MySQL が順に流し、誤りのあった文で止める。
 // コメントと空白だけの問い合わせは、流すものが無いので、MySQL の誤り（Query was empty）にしない。
+// 問い合わせの途中の空の文（コメントだけの文など）は、mysql の命令と同じく送らない（MySQLWithoutEmptyStatements）。
 // MySQL の誤りは、誤りのあった文の中の行（at line n）しか示さないので、ファイルの中の行は付けない。
 func (s *migrationSession) exec(ctx context.Context, query string, _ int) error {
-	_, err := s.conn.ExecContext(ctx, query)
+	_, err := s.conn.ExecContext(ctx, domain.MySQLWithoutEmptyStatements(query, s.version))
 
 	var myErr *driver.MySQLError
 	if errors.As(err, &myErr) && myErr.Number == errQueryEmpty {

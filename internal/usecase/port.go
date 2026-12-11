@@ -72,6 +72,9 @@ type MigrationSession struct {
 	// sql に複数の文があれば、DB が 1 つのトランザクションとして流す（PostgreSQL の simple query）。
 	// line は、sql が始まるファイルの中の行。DB が誤りの場所を返したら、誤りにファイルの中の行を「line <行>: 」の形で付ける。
 	Exec func(ctx context.Context, sql string, line int) error
+	// MySQLVersion は、MySQL のサーバーの版。版の SQL の実行コメント /*!NNNNN … */ を、サーバーが読むものだけ読むのに使う。
+	// ほかの DB ではゼロ値。
+	MySQLVersion domain.MySQLVersion
 	// DataChanges は、Exec で流した文が変えた行（文ごとに DB が返す行数と、文の対象のテーブル）のうち、取り消していない
 	// もの（ROLLBACK・ROLLBACK TO の文や、Transaction の取り消しで取り消した文の分を除いたもの）を、流した順に返す。
 	// 行を変えない文の分は無い。DB に問い合わせないので、Close の後でも呼べる。
