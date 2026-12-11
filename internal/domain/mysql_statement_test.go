@@ -226,6 +226,90 @@ func TestMySQLColumnRenames(t *testing.T) {
 			want: []string{"t.b -> b2"},
 		},
 		{
+			name: "イベントの本体の条件の中の、変数・列の then・do・end や囲んだラベルで、本体を早く閉じない",
+			statements: []string{
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO `l`: BEGIN\n  SET @x = 1;\n" +
+					"  ALTER TABLE t RENAME COLUMN a TO a2;\nEND `l`;\n" +
+					"ALTER TABLE t RENAME COLUMN pa TO pa2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  IF @then THEN BEGIN SET @x = 1; END; END IF;\n  ALTER TABLE t RENAME COLUMN b TO b2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pb TO pb2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  WHILE @do < 0 DO BEGIN SET @do = 1; END; END WHILE;\n" +
+					"  ALTER TABLE t RENAME COLUMN c TO c2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pc TO pc2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  IF CASE WHEN @end = 1 THEN 1 ELSE 0 END = 5 THEN BEGIN SET @x = 1; END; END IF;\n" +
+					"  ALTER TABLE t RENAME COLUMN d TO d2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pd TO pd2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  IF (SELECT CASE WHEN end = 1 THEN 1 ELSE 0 END FROM t LIMIT 1) = 5 THEN " +
+					"BEGIN SET @x = 1; END; END IF;\n  ALTER TABLE t RENAME COLUMN e TO e2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pe TO pe2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n  DECLARE do INT DEFAULT 0;\n" +
+					"  WHILE do < 0 DO BEGIN SET do = 1; END; END WHILE;\n" +
+					"  ALTER TABLE t RENAME COLUMN f TO f2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pf TO pf2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  CASE WHEN @then = 1 THEN BEGIN SET @x = 1; END; ELSE BEGIN END; END CASE;\n" +
+					"  IF 0 THEN SET @x = 1; ELSEIF @then THEN BEGIN SET @x = 2; END; END IF;\n" +
+					"  ALTER TABLE t RENAME COLUMN g TO g2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pg TO pg2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  WHILE (SELECT do FROM t LIMIT 1) < 0 DO BEGIN SET @x = 1; END; END WHILE;\n" +
+					"  ALTER TABLE t RENAME COLUMN h TO h2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN ph TO ph2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  WHILE (SELECT u.do FROM u LIMIT 1) > 0 DO BEGIN SET @x = 1; END; END WHILE;\n" +
+					"  ALTER TABLE t RENAME COLUMN i TO i2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pi TO pi2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  IF (SELECT u.case + u.if FROM u LIMIT 1) > 0 THEN BEGIN SET @x = 1; END; END IF;\n" +
+					"  ALTER TABLE t RENAME COLUMN j TO j2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pj TO pj2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  IF CASE WHEN end = 1 THEN 1 ELSE end END = 5 THEN BEGIN SET @x = 1; END; END IF;\n" +
+					"  REPEAT SET @x = 1; UNTIL end END REPEAT;\n  ALTER TABLE t RENAME COLUMN k TO k2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pk TO pk2;",
+			},
+			want: []string{
+				"t.pa -> pa2", "t.pb -> pb2", "t.pc -> pc2", "t.pd -> pd2", "t.pe -> pe2", "t.pf -> pf2", "t.pg -> pg2",
+				"t.ph -> ph2", "t.pi -> pi2", "t.pj -> pj2", "t.pk -> pk2",
+			},
+		},
+		{
+			name: "do という名前のイベントは、名前の後ろの DO から本体を読む",
+			statements: []string{
+				"CREATE EVENT do ON SCHEDULE AT '2099-01-01' DO BEGIN\n  SET @x = 1;\n" +
+					"  ALTER TABLE t RENAME COLUMN a TO a2;\nEND;\nALTER TABLE t RENAME COLUMN b TO b2;",
+				"CREATE EVENT IF NOT EXISTS do ON SCHEDULE AT '2099-01-01' DO BEGIN\n  SET @x = 1;\n" +
+					"  ALTER TABLE t RENAME COLUMN c TO c2;\nEND;\nALTER TABLE t RENAME COLUMN d TO d2;",
+				"CREATE EVENT db.do ON SCHEDULE AT '2099-01-01' DO BEGIN\n  SET @x = 1;\n" +
+					"  ALTER TABLE t RENAME COLUMN e TO e2;\nEND;\nALTER TABLE t RENAME COLUMN f TO f2;",
+				"ALTER EVENT ev RENAME TO do DO BEGIN\n  SET @x = 1;\n" +
+					"  ALTER TABLE t RENAME COLUMN g TO g2;\nEND;\nALTER TABLE t RENAME COLUMN h TO h2;",
+			},
+			want: []string{"t.b -> b2", "t.d -> d2", "t.f -> f2", "t.h -> h2"},
+		},
+		{
+			name: "手続きの本体の条件の中の、変数・列の then・do や囲んだラベルで、本体の文を読み落とさない",
+			statements: []string{
+				"CREATE PROCEDURE p() `l`: BEGIN\n  ALTER TABLE t RENAME COLUMN a TO a2;\nEND `l`",
+				"CREATE PROCEDURE p() BEGIN\n  SET @do = 0;\n" +
+					"  WHILE @do < 1 DO ALTER TABLE t RENAME COLUMN b TO b2; SET @do = 1; END WHILE;\nEND",
+				"CREATE PROCEDURE p() BEGIN\n  IF @then IS NULL THEN ALTER TABLE t RENAME COLUMN c TO c2; END IF;\nEND",
+				"CREATE PROCEDURE p() BEGIN\n" +
+					"  `l`: LOOP ALTER TABLE t RENAME COLUMN d TO d2; LEAVE `l`; END LOOP;\nEND",
+				"CREATE PROCEDURE p() BEGIN\n" +
+					"  IF (SELECT COUNT(*) FROM u WHERE u.then = 1) = 0 THEN ALTER TABLE t RENAME COLUMN e TO e2; " +
+					"END IF;\nEND",
+				"CREATE PROCEDURE p() BEGIN\n  SET @n = 0;\n" +
+					"  WHILE @n < 1 AND (SELECT COUNT(*) FROM u WHERE u.do = 1) = 0 DO " +
+					"ALTER TABLE t RENAME COLUMN f TO f2; SET @n = 1; END WHILE;\nEND",
+			},
+			want: []string{"t.a -> a2", "t.b -> b2", "t.c -> c2", "t.d -> d2", "t.e -> e2", "t.f -> f2"},
+		},
+		{
 			name: "DEFINER のホストが点で区切った名前や IP でも、定義するものの種類を読む",
 			statements: []string{
 				"CREATE DEFINER=root@db.example.com EVENT e1 ON SCHEDULE AT '2099-01-01' DO " +
