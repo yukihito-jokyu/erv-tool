@@ -66,17 +66,23 @@ func definedKind(stmt []sqlToken) int {
 	}
 
 	// 利用者は DEFINER = の後ろの、名前 1 つか、名前@ホスト（3 つ）か、CURRENT_USER と () の 3 つ。
+	// 引用符の無いホストは、点で区切った名前や IP（db.example.com・127.0.0.1）でもよい。
 	const (
 		user     = 3
 		userLong = 3
 	)
 
-	if user+1 < len(stmt) && (stmt[user+1].kind == sqlTokenOther ||
-		wordAt(stmt, user, "CURRENT_USER") && stmt[user+1].kind == sqlTokenOpen) {
-		return user + userLong
+	if user+1 >= len(stmt) || (stmt[user+1].kind != sqlTokenOther &&
+		(!wordAt(stmt, user, "CURRENT_USER") || stmt[user+1].kind != sqlTokenOpen)) {
+		return user + 1
 	}
 
-	return user + 1
+	i := user + userLong
+	for i+1 < len(stmt) && stmt[i].kind == sqlTokenDot && stmt[i+1].kind == sqlTokenWord {
+		i += 2
+	}
+
+	return i
 }
 
 // eventBody は、stmt がイベントの定義（CREATE EVENT・ALTER EVENT）なら、DO の後ろの字句（本体の始まり）を返す。
@@ -95,31 +101,107 @@ func eventBody(stmt []sqlToken) ([]sqlToken, bool) {
 	return nil, true
 }
 
-// compoundDepth は、depth 個の閉じていない複合文（BEGIN・CASE・IF・LOOP・WHILE・REPEAT）の中で toks を読んだ後の、
-// 閉じていない数を返す。どれも END で閉じる（END IF・END CASE などを含む）。
-// IF と REPEAT は関数の名前にもなるので、文の始まりの IF と、( の続かない REPEAT だけを数える。
-func compoundDepth(toks []sqlToken, depth int) int {
-	for i := 0; i < len(toks); i++ {
+// mysqlStatements は、複合文（BEGIN・CASE・IF・LOOP・WHILE・REPEAT）の中の、; で区切った字句 toks を、文の始まりの位置
+// from から読む。toks の中の文の始まりの位置と、depth 個の閉じていない複合文の中で読んだ後の、閉じていない数を返す。
+// 複合文の始まりと END は、文の始まりの位置（と、REPEAT の UNTIL の条件の後ろ）にあるものだけを数える。
+// 文の中の関数の IF(…)、式の CASE … END、begin や end という名前の列は数えない。
+func mysqlStatements(toks []sqlToken, from, depth int) ([]int, int) {
+	// ラベル（l: BEGIN など）は名前と : の 2 つ。DECLARE CONTINUE HANDLER FOR の HANDLER は 3 つ目、FOR は 4 つ目。
+	const (
+		label      = 2
+		handler    = 2
+		handlerFor = 3
+	)
+
+	var starts []int
+
+	for i := from; i < len(toks); {
+		if i+1 < len(toks) && toks[i].kind == sqlTokenWord && toks[i+1].kind == sqlTokenOther &&
+			slices.ContainsFunc([]string{"BEGIN", "LOOP", "WHILE", "REPEAT"}, func(w string) bool {
+				return wordAt(toks, i+label, w)
+			}) {
+			i += label
+		}
+
+		starts = append(starts, i)
+
 		switch {
-		case wordAt(toks, i, "END"):
-			depth--
-
-			for _, word := range []string{"IF", "CASE", "LOOP", "WHILE", "REPEAT"} {
-				if wordAt(toks, i+1, word) {
-					i++
-
-					break
-				}
+		case wordAt(toks, i, "BEGIN"), wordAt(toks, i, "LOOP"), wordAt(toks, i, "REPEAT"):
+			depth++
+			i++
+		case wordAt(toks, i, "ELSE"):
+			i++
+		case wordAt(toks, i, "IF"), wordAt(toks, i, "CASE"):
+			depth++
+			i = afterMySQLCondition(toks, i+1, "THEN")
+		case wordAt(toks, i, "WHILE"):
+			depth++
+			i = afterMySQLCondition(toks, i+1, "DO")
+		case wordAt(toks, i, "ELSEIF"), wordAt(toks, i, "WHEN"):
+			i = afterMySQLCondition(toks, i+1, "THEN")
+		case wordAt(toks, i, "UNTIL"):
+			if afterMySQLCondition(toks, i+1, "END") <= len(toks) {
+				depth--
 			}
 
-		case wordAt(toks, i, "BEGIN"), wordAt(toks, i, "CASE"), wordAt(toks, i, "LOOP"), wordAt(toks, i, "WHILE"),
-			wordAt(toks, i, "IF") && startsMySQLStatement(toks, i),
-			wordAt(toks, i, "REPEAT") && (i+1 >= len(toks) || toks[i+1].kind != sqlTokenOpen):
-			depth++
+			return starts, depth
+
+		case wordAt(toks, i, "END"):
+			return starts, depth - 1
+		case wordAt(toks, i, "DECLARE") && wordAt(toks, i+handler, "HANDLER") && wordAt(toks, i+handlerFor, "FOR"):
+			i = afterHandlerConditions(toks, i+handlerFor+1)
+		default:
+			return starts, depth
 		}
 	}
 
-	return depth
+	return starts, depth
+}
+
+// afterMySQLCondition は、toks[i:] の条件の後ろの word（THEN・DO・END）の次の位置を返す。条件の中の式の CASE … END の
+// 中は見ない。word が無ければ len(toks)+1。
+func afterMySQLCondition(toks []sqlToken, i int, word string) int {
+	cases := 0
+
+	for ; i < len(toks); i++ {
+		switch {
+		case cases == 0 && wordAt(toks, i, word):
+			return i + 1
+		case wordAt(toks, i, "CASE"):
+			cases++
+		case cases > 0 && wordAt(toks, i, "END"):
+			cases--
+		}
+	}
+
+	return len(toks) + 1
+}
+
+// afterHandlerConditions は、DECLARE … HANDLER FOR の後ろの toks[i:] の条件（SQLEXCEPTION・NOT FOUND・
+// SQLSTATE [VALUE] '…'・番号・名前を , で並べたもの）の後ろの、ハンドラーの文が始まる位置を返す。
+func afterHandlerConditions(toks []sqlToken, i int) int {
+	for i < len(toks) {
+		switch {
+		case wordAt(toks, i, "SQLSTATE"):
+			i++
+			if wordAt(toks, i, "VALUE") {
+				i++
+			}
+
+		case wordAt(toks, i, wordNot):
+			i++
+		}
+
+		i++
+
+		if i >= len(toks) || toks[i].kind != sqlTokenComma {
+			return i
+		}
+
+		i++
+	}
+
+	return i
 }
 
 // procedureBody は、stmt が手続きの定義（CREATE PROCEDURE）なら、本体が始まる位置（引数の括弧と、COMMENT・SQL SECURITY
@@ -166,20 +248,6 @@ func procedureCharacteristic(t sqlToken) bool {
 	}, t.word))
 }
 
-func startsMySQLStatement(stmt []sqlToken, i int) bool {
-	if i == 0 {
-		return true
-	}
-
-	for _, word := range []string{"BEGIN", "THEN", "ELSE", "DO", "LOOP", "REPEAT"} {
-		if wordAt(stmt, i-1, word) {
-			return true
-		}
-	}
-
-	return false
-}
-
 type renameChain struct {
 	items []ColumnRename
 	gone  []ColumnRename
@@ -191,22 +259,22 @@ func (c *renameChain) read(sql string, server MySQLVersion) {
 
 	for _, stmt := range splitTokens(lexMySQL(sql, server), sqlTokenSemicolon) {
 		if event > 0 {
-			event = compoundDepth(stmt, event)
+			_, event = mysqlStatements(stmt, 0, event)
 
 			continue
 		}
 
 		if body, ok := eventBody(stmt); ok {
-			event = compoundDepth(body, 0)
+			_, event = mysqlStatements(body, 0, 0)
 
 			continue
 		}
 
-		body := procedureBody(stmt)
-		for i := range stmt {
-			if i == body || startsMySQLStatement(stmt, i) {
-				c.alterTable(sql, stmt[i:])
-			}
+		from := max(procedureBody(stmt), 0)
+
+		starts, _ := mysqlStatements(stmt, from, 0)
+		for _, i := range starts {
+			c.alterTable(sql, stmt[i:])
 		}
 	}
 }

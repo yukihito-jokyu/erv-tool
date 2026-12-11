@@ -102,22 +102,24 @@ func mysqlCommentVersion(sql string, i int) (int, int) {
 }
 
 // skipUnrunMySQLComment は、サーバーが読まない実行コメント（sql[start:] が /*!）の後ろの位置を返す。
-// MySQL 9.7.4 で確かめた読み方と同じく、中の /* … */ の入れ子を数え、文字列は見ずに閉じる。
+// MySQL 9.7.4 で確かめた読み方と同じく、中の /* … */ は入れ子にしない 1 段のコメントとし（/* /* */ は最初の */ で閉じる）、
+// 文字列は見ずに閉じる。
 func skipUnrunMySQLComment(sql string, start int) int {
-	depth := 0
+	inner := false
 
-	for i := start; i < len(sql); {
+	for i := start + len("/*"); i < len(sql); {
 		switch {
-		case strings.HasPrefix(sql[i:], "/*"):
-			depth++
+		case !inner && strings.HasPrefix(sql[i:], "/*"):
+			inner = true
 			i += len("/*")
 		case strings.HasPrefix(sql[i:], "*/"):
-			depth--
 			i += len("*/")
 
-			if depth == 0 {
+			if !inner {
 				return i
 			}
+
+			inner = false
 
 		default:
 			i++
