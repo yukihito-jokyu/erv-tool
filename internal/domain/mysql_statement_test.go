@@ -313,7 +313,6 @@ func TestParseMySQLVersion(t *testing.T) {
 	}
 }
 
-// mysqlServer は、version が空ならゼロ値（版が分からない）を、空でなければ ParseMySQLVersion の結果を返す。
 func mysqlServer(t *testing.T, version string) domain.MySQLVersion {
 	t.Helper()
 

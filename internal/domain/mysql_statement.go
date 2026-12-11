@@ -160,7 +160,6 @@ func procedureBody(stmt []sqlToken) int {
 const wordNot = "NOT"
 
 func procedureCharacteristic(t sqlToken) bool {
-	// NOT DETERMINISTIC の NOT は、DETERMINISTIC と同じく特性の語として飛ばす。
 	return t.kind == sqlTokenWord && (t.word == wordNot || slices.Contains([]string{
 		"COMMENT", "LANGUAGE", "SQL", "DETERMINISTIC", "CONTAINS", "NO", "READS", "MODIFIES", "DATA", "SECURITY",
 		"DEFINER", "INVOKER",

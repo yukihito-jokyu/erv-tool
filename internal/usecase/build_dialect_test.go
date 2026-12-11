@@ -155,7 +155,6 @@ func dialects(server usecase.DatabaseProvider, db *fakeDB) map[domain.Dialect]us
 	return map[domain.Dialect]usecase.DialectDatabases{domain.DialectPostgres: d, domain.DialectMySQL: d}
 }
 
-// mysqlServer は、version が空ならゼロ値（版が分からない）を、空でなければ ParseMySQLVersion の結果を返す。
 func mysqlServer(t *testing.T, version string) domain.MySQLVersion {
 	t.Helper()
 

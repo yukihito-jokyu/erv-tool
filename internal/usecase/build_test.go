@@ -85,10 +85,9 @@ type fakeDB struct {
 	// PostgreSQL が囲んだために断った文を、囲まずに流し直すのをまねる。
 	retryOnFail bool
 	// changes は、文ごとに、その文が変えた行。
-	changes    map[string][]domain.DataChange
-	connectErr error
-	closeErr   error
-	// mysqlVersion は、接続が返す MySQL のサーバーの版。
+	changes      map[string][]domain.DataChange
+	connectErr   error
+	closeErr     error
 	mysqlVersion domain.MySQLVersion
 	readErr      error
 	// readErrAt があれば、readErr を返すのは、その回数目に読むときだけ。

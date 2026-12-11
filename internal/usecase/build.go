@@ -207,8 +207,7 @@ type versionRun struct {
 	// elapsed は、SQL を流すのにかかった時間。
 	elapsed time.Duration
 	// data は、SQL の文が変えた行。
-	data domain.DataChanges
-	// mysqlVersion は、流した MySQL のサーバーの版。ほかの DB ではゼロ値。
+	data         domain.DataChanges
 	mysqlVersion domain.MySQLVersion
 }
 

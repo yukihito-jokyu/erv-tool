@@ -69,7 +69,6 @@ func SplitMySQLDelimiters(sql string) []MySQLStatement {
 			i, inExecutable = skipMySQLCommentOrByte(sql, i, inExecutable)
 		}
 
-		// 行のコメントは、終わりの改行まで読むので、次は行の頭。
 		lineHead = sql[i-1] == '\n' || (lineHead && (c == ' ' || c == '\t' || c == '\r'))
 	}
 
