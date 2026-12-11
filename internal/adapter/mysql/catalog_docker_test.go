@@ -178,6 +178,7 @@ func TestCatalogReaderReadsAttributes(t *testing.T) {
 			want: []string{
 				"table pk collation=utf8mb4_0900_ai_ci partition by=LINEAR KEY ()",
 				"  column id",
+				"  constraint PRIMARY: PRIMARY KEY (`id`)",
 				"  partition p0 ",
 				"  partition p1 ",
 				"table pl collation=utf8mb4_0900_ai_ci partition by=LIST COLUMNS (`c`,`id`)",
@@ -228,6 +229,7 @@ func TestCatalogReaderReadsAttributes(t *testing.T) {
 			want: []string{
 				"table pk collation=utf8mb4_0900_ai_ci partition by=LINEAR KEY ()",
 				"  column id",
+				"  constraint PRIMARY: PRIMARY KEY (`id`)",
 				"  partition p0 ",
 				"table pl collation=utf8mb4_0900_ai_ci partition by=LIST COLUMNS (`c`,`id`)",
 				"  column id",

@@ -17,19 +17,20 @@ import (
 // 毎回違うので、スキーマ（名前空間）は空にし、ビューの定義からも DB 名を除く。
 const (
 	userTables = `
-SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()`
+SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT, TABLE_COLLATION
+FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()`
 
 	userViews = `
 SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = DATABASE()`
 
 	userColumns = `
 SELECT TABLE_NAME, ORDINAL_POSITION, COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA,
-       COLUMN_COMMENT
+       COLUMN_COMMENT, GENERATION_EXPRESSION, COLLATION_NAME
 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()`
 
 	// userIndexes は、索引のキーを、索引の中の順に読む。主キーと UNIQUE の制約も、MySQL では索引として入る。
 	userIndexes = `
-SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, INDEX_TYPE, COLUMN_NAME, SUB_PART, COLLATION, EXPRESSION
+SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, INDEX_TYPE, COLUMN_NAME, SUB_PART, COLLATION, EXPRESSION, IS_VISIBLE
 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
 ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX`
 
@@ -50,6 +51,14 @@ FROM information_schema.TABLE_CONSTRAINTS t
 JOIN information_schema.CHECK_CONSTRAINTS c
   ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME
 WHERE t.TABLE_SCHEMA = DATABASE() AND t.CONSTRAINT_TYPE = 'CHECK'`
+
+	// userPartitions は、パーティションを、テーブルの中の順に読む。サブパーティションがあれば、その数だけ行がある。
+	userPartitions = `
+SELECT TABLE_NAME, PARTITION_NAME, coalesce(SUBPARTITION_NAME, ''), PARTITION_METHOD,
+       coalesce(PARTITION_EXPRESSION, ''), coalesce(SUBPARTITION_METHOD, ''), coalesce(SUBPARTITION_EXPRESSION, ''),
+       coalesce(PARTITION_DESCRIPTION, '')
+FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = DATABASE() AND PARTITION_NAME IS NOT NULL
+ORDER BY TABLE_NAME, PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION`
 
 	userTriggers = `
 SELECT EVENT_OBJECT_TABLE, TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT
@@ -126,7 +135,8 @@ type catalog struct {
 
 func (c *catalog) read(ctx context.Context) (domain.SchemaParams, error) {
 	for _, read := range []func(context.Context) error{
-		c.readTables, c.readViews, c.readColumns, c.readIndexes, c.readForeignKeys, c.readChecks, c.readTriggers,
+		c.readTables, c.readViews, c.readColumns, c.readIndexes, c.readForeignKeys, c.readChecks, c.readPartitions,
+		c.readTriggers,
 	} {
 		if err := read(ctx); err != nil {
 			return domain.SchemaParams{}, err
@@ -148,11 +158,15 @@ func (c *catalog) read(ctx context.Context) (domain.SchemaParams, error) {
 	return p, nil
 }
 
+// readTables は、テーブルとビューを読む。ビューの照合順序（TABLE_COLLATION）は、いつも NULL。
 func (c *catalog) readTables(ctx context.Context) error {
-	var name, kind, comment string
+	var (
+		name, kind, comment string
+		collation           sql.NullString
+	)
 
-	return c.each(ctx, "tables", userTables, []any{&name, &kind, &comment}, func() error {
-		t := &domain.TableParams{Name: name, Kind: domain.TableKindTable, Comment: comment}
+	return c.each(ctx, "tables", userTables, []any{&name, &kind, &comment, &collation}, func() error {
+		t := &domain.TableParams{Name: name, Kind: domain.TableKindTable, Comment: comment, Collation: collation.String}
 		if kind == "VIEW" {
 			// ビューの TABLE_COMMENT は、いつも VIEW。
 			t.Kind, t.Comment = domain.TableKindView, ""
@@ -181,15 +195,17 @@ func (c *catalog) readViews(ctx context.Context) error {
 }
 
 // readColumns は列を読む。列の番号は位置（ORDINAL_POSITION）で、MySQL には名前を変えても変わらない番号が無い。
-// ビューの列の既定値は、元のテーブルのものなので読まない。
+// ビューの列の既定値・照合順序・生成・ほかの属性は、元のテーブルのものなので読まない。
 func (c *catalog) readColumns(ctx context.Context) error {
 	var (
-		table, name, columnType, dataType, nullable, extra, comment string
-		number                                                      int
-		value                                                       sql.NullString
+		table, name, columnType, dataType, nullable, extra, comment, generation string
+		number                                                                  int
+		value, collation                                                        sql.NullString
 	)
 
-	scans := []any{&table, &number, &name, &columnType, &dataType, &nullable, &value, &extra, &comment}
+	scans := []any{
+		&table, &number, &name, &columnType, &dataType, &nullable, &value, &extra, &comment, &generation, &collation,
+	}
 
 	return c.each(ctx, "columns", userColumns, scans, func() error {
 		t := c.tables[table]
@@ -204,8 +220,15 @@ func (c *catalog) readColumns(ctx context.Context) error {
 			NotNull: nullable == "NO",
 			Comment: comment,
 		}
-		if t.Kind == domain.TableKindTable && value.Valid {
-			col.Default = columnDefault(value.String, dataType, extra)
+
+		if t.Kind == domain.TableKindTable {
+			if value.Valid {
+				col.Default = columnDefault(value.String, dataType, extra)
+			}
+
+			col.Collation = collation.String
+			col.Generation = columnGeneration(extra, generation)
+			col.Extra = columnExtra(extra)
 		}
 
 		t.Columns = append(t.Columns, col)
@@ -230,6 +253,45 @@ func columnDefault(value, dataType, extra string) string {
 	default:
 		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 	}
+}
+
+// columnGeneration は、生成列の定義を、SHOW CREATE TABLE と同じ形（GENERATED ALWAYS AS (…) STORED）にする。
+// 生成列でなければ空。
+func columnGeneration(extra, expression string) string {
+	for _, storage := range []string{"VIRTUAL", "STORED"} {
+		if strings.Contains(extra, storage+" GENERATED") {
+			return "GENERATED ALWAYS AS (" + unescape(expression) + ") " + storage
+		}
+	}
+
+	return ""
+}
+
+// columnExtra は、EXTRA から、既定値と生成列で表すもの（DEFAULT_GENERATED・VIRTUAL GENERATED・STORED GENERATED）を
+// 除き、残り（AUTO_INCREMENT・ON UPDATE …・INVISIBLE）を SHOW CREATE TABLE と同じ大文字にする。
+func columnExtra(extra string) string {
+	extra = strings.NewReplacer(
+		"DEFAULT_GENERATED", "", "VIRTUAL GENERATED", "", "STORED GENERATED", "",
+		"auto_increment", "AUTO_INCREMENT", "on update", "ON UPDATE",
+	).Replace(extra)
+
+	return strings.Join(strings.Fields(extra), " ")
+}
+
+// unescape は、information_schema の GENERATION_EXPRESSION の、\ で逃がした文字を戻す。MySQL は、SHOW CREATE TABLE に
+// 出す式の ' と \ の前に \ を足して返す（8.4・9.7 で確かめた）。
+func unescape(s string) string {
+	var b strings.Builder
+
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+		}
+
+		b.WriteByte(s[i])
+	}
+
+	return b.String()
 }
 
 type indexKey struct {
@@ -261,25 +323,21 @@ func (k indexKey) String() string {
 // 制約と UNIQUE の索引は同じもので、information_schema.TABLE_CONSTRAINTS もどちらも UNIQUE の制約として示す。
 // 外部キーのために MySQL が作った索引は、DB にある索引なので索引として読む。
 func (c *catalog) readIndexes(ctx context.Context) error {
-	type index struct {
-		table, name, kind string
-		unique            bool
-		keys              []indexKey
-	}
-
 	var (
-		indexes             []*index
-		table, name, kind   string
-		nonUnique           int
-		column, order, expr sql.NullString
-		prefix              sql.NullInt64
+		indexes                    []*index
+		table, name, kind, visible string
+		nonUnique                  int
+		column, order, expr        sql.NullString
+		prefix                     sql.NullInt64
 	)
 
-	scans := []any{&table, &name, &nonUnique, &kind, &column, &prefix, &order, &expr}
+	scans := []any{&table, &name, &nonUnique, &kind, &column, &prefix, &order, &expr, &visible}
 
 	err := c.each(ctx, "indexes", userIndexes, scans, func() error {
 		if n := len(indexes); n == 0 || indexes[n-1].table != table || indexes[n-1].name != name {
-			indexes = append(indexes, &index{table: table, name: name, kind: kind, unique: nonUnique == 0})
+			indexes = append(indexes, &index{
+				table: table, name: name, kind: kind, unique: nonUnique == 0, invisible: visible == "NO",
+			})
 		}
 
 		i := indexes[len(indexes)-1]
@@ -295,14 +353,25 @@ func (c *catalog) readIndexes(ctx context.Context) error {
 
 	for _, i := range indexes {
 		if t := c.tables[i.table]; t != nil {
-			addIndex(t, i.name, i.kind, i.unique, i.keys)
+			addIndex(t, i)
 		}
 	}
 
 	return nil
 }
 
-func addIndex(t *domain.TableParams, name, kind string, unique bool, keys []indexKey) {
+// index は、STATISTICS から読んだ索引 1 つ。
+type index struct {
+	table, name, kind string
+	unique, invisible bool
+	keys              []indexKey
+}
+
+// addIndex は、索引を、主キー・UNIQUE の制約か索引にして t に足す。見えない索引（INVISIBLE）は、SHOW CREATE TABLE と同じく
+// 定義の後ろに INVISIBLE を付ける。主キーは見えなくできない。
+func addIndex(t *domain.TableParams, i *index) {
+	name, kind, unique, keys := i.name, i.kind, i.unique, i.keys
+
 	columns := make([]string, 0, len(keys))
 	parts := make([]string, 0, len(keys))
 
@@ -314,6 +383,11 @@ func addIndex(t *domain.TableParams, name, kind string, unique bool, keys []inde
 	list := "(" + strings.Join(parts, ", ") + ")"
 	onlyColumns := !slices.Contains(columns, "")
 
+	visibility := ""
+	if i.invisible {
+		visibility = " INVISIBLE"
+	}
+
 	switch {
 	case name == "PRIMARY":
 		t.Constraints = append(t.Constraints, domain.ConstraintParams{
@@ -322,7 +396,7 @@ func addIndex(t *domain.TableParams, name, kind string, unique bool, keys []inde
 
 	case unique && onlyColumns:
 		t.Constraints = append(t.Constraints, domain.ConstraintParams{
-			Name: name, Kind: domain.ConstraintKindUnique, Columns: columns, Definition: "UNIQUE " + list,
+			Name: name, Kind: domain.ConstraintKindUnique, Columns: columns, Definition: "UNIQUE " + list + visibility,
 		})
 
 	default:
@@ -345,9 +419,11 @@ func addIndex(t *domain.TableParams, name, kind string, unique bool, keys []inde
 			using = " USING HASH"
 		}
 
+		on := " ON " + quoteIdentifier(t.Name) + " "
+
 		t.Indexes = append(t.Indexes, domain.IndexParams{
 			Name: name, Unique: unique, Keys: ik,
-			Definition: head + quoteIdentifier(name) + " ON " + quoteIdentifier(t.Name) + " " + list + using,
+			Definition: head + quoteIdentifier(name) + on + list + using + visibility,
 		})
 	}
 }
@@ -433,6 +509,63 @@ func (c *catalog) readChecks(ctx context.Context) error {
 
 		return nil
 	})
+}
+
+// readPartitions は、パーティションを読む。分け方は「<方式> (<式>)」の形にし、サブパーティションがあれば
+// 「SUBPARTITION BY <方式> (<式>)」を続ける。KEY の式（列の並び）が空なら、主キーで分ける。
+// パーティションの定義は範囲（VALUES LESS THAN・VALUES IN）で、サブパーティションがあれば、その名前を後ろに並べる。
+func (c *catalog) readPartitions(ctx context.Context) error {
+	var table, name, sub, method, expr, subMethod, subExpr, description string
+
+	scans := []any{&table, &name, &sub, &method, &expr, &subMethod, &subExpr, &description}
+
+	return c.each(ctx, "partitions", userPartitions, scans, func() error {
+		t := c.tables[table]
+		if t == nil {
+			return nil
+		}
+
+		if n := len(t.Partitions); n == 0 || t.Partitions[n-1].Name != name {
+			t.PartitionBy = method + " (" + expr + ")"
+			if subMethod != "" {
+				t.PartitionBy += " SUBPARTITION BY " + subMethod + " (" + subExpr + ")"
+			}
+
+			t.Partitions = append(t.Partitions, domain.PartitionParams{
+				Name: name, Definition: partitionValues(method, description),
+			})
+		}
+
+		if sub != "" {
+			p := &t.Partitions[len(t.Partitions)-1]
+			p.Definition = addSubpartition(p.Definition, sub)
+		}
+
+		return nil
+	})
+}
+
+// partitionValues は、パーティションの範囲を、SHOW CREATE TABLE と同じ形にする。HASH と KEY のパーティションには範囲が無い。
+func partitionValues(method, description string) string {
+	switch {
+	case strings.HasPrefix(method, "RANGE") && description == "MAXVALUE":
+		return "VALUES LESS THAN MAXVALUE"
+	case strings.HasPrefix(method, "RANGE"):
+		return "VALUES LESS THAN (" + description + ")"
+	case strings.HasPrefix(method, "LIST"):
+		return "VALUES IN (" + description + ")"
+	default:
+		return ""
+	}
+}
+
+// addSubpartition は、パーティションの定義 definition の後ろの、サブパーティションの名前の並びに name を足す。
+func addSubpartition(definition, name string) string {
+	if list, ok := strings.CutSuffix(definition, ")"); ok && strings.Contains(definition, "(SUBPARTITION ") {
+		return list + ", SUBPARTITION " + name + ")"
+	}
+
+	return strings.TrimSpace(definition + " (SUBPARTITION " + name + ")")
 }
 
 func (c *catalog) readTriggers(ctx context.Context) error {
