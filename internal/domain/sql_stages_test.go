@@ -313,23 +313,6 @@ func TestCollectSQLStagesOrderedGroups(t *testing.T) {
 			},
 			want: []string{"read [2 1 2]", "group [2 1]", "order [1 2]"},
 		},
-		{
-			name: "HAVING の後の ORDER BY も同じ",
-			sql:  "SELECT g.k, string_agg(g.s, ',') FROM g GROUP BY g.k HAVING count(*) > 1 ORDER BY g.k",
-			results: func(t *testing.T) [][]domain.SQLQueryResult {
-				t.Helper()
-
-				return [][]domain.SQLQueryResult{
-					{result(t, readCols, "2|a|NULL", "1|c|NULL", "2|b|NULL")},
-					{result(t, aggCols, "2|a,b", "1|c")},
-					{result(t, aggCols, "2|a,b")},
-					{result(t, aggCols, "2|b,a")},
-				}
-			},
-			want: []string{
-				"read [2 1 2]", "group [2 1]", "having [2] × [1/0/1 1 having count(*) > 1]", "order [2]",
-			},
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -446,6 +429,23 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 					{result(t, []string{"k", "s", "erv:end"}, "2|a|NULL", "2|a|NULL", "2|b|NULL")},
 					{result(t, cols, "2|1")},
 					{result(t, cols, "2|2")},
+				}
+			},
+		},
+		{
+			name: "GROUP BY でも、HAVING があれば、並べ替えの段階の行が前の段階の行と違えば落とす（残るまとまりが変わりうる）",
+			sql: "SELECT g.k, string_agg(g.s, ',') FROM g GROUP BY g.k" +
+				" HAVING string_agg(g.s, ',') LIKE 'b%' ORDER BY g.k",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"k", "string_agg"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, []string{"k", "s", "erv:end"}, "2|a|NULL", "1|c|NULL", "2|b|NULL", "1|b|NULL")},
+					{result(t, cols, "2|b,a", "1|c,b")},
+					{result(t, cols, "2|b,a")},
+					{result(t, cols, "1|b,c")},
 				}
 			},
 		},
