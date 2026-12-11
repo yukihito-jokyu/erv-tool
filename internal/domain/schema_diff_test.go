@@ -399,14 +399,9 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
-			name:   "列が持つシーケンスの追加と削除は、列とテーブルの追加と削除に含め、定義の変更だけを出す",
+			name:   "列が持つシーケンスの追加と削除は、同じ版で持つ列かテーブルを足す・消すときだけ、その変更に含める",
 			format: domain.MigrationFormatFlyway,
 			schemas: func() []domain.SchemaParams {
-				owned := func(name, definition string) domain.SequenceParams {
-					return domain.SequenceParams{
-						Namespace: "public", Name: name, Definition: definition, OwnedByColumn: true,
-					}
-				}
 				withTable := func(q domain.SequenceParams) domain.SchemaParams {
 					return domain.SchemaParams{
 						Tables:    []domain.TableParams{diffTable("t", col(1, "id", "integer"))},
@@ -416,8 +411,8 @@ func TestSnapshotsDiffs(t *testing.T) {
 
 				return []domain.SchemaParams{
 					{},
-					withTable(owned("t_id_seq", "INCREMENT BY 1")),
-					withTable(owned("t_id_seq", "INCREMENT BY 5")),
+					withTable(ownedSeq("t_id_seq", "INCREMENT BY 1", "t", "id")),
+					withTable(ownedSeq("t_id_seq", "INCREMENT BY 5", "t", "id")),
 					{},
 				}
 			}(),
@@ -427,6 +422,72 @@ func TestSnapshotsDiffs(t *testing.T) {
 				`sequence_changed public.t_id_seq "INCREMENT BY 1" -> "INCREMENT BY 5"`,
 			}, {
 				`table_dropped public.t`,
+			}},
+		},
+		{
+			name:   "元からある列のシーケンスの追加・削除と、持ち主の付け替え・NONE・持ち主になること",
+			format: domain.MigrationFormatFlyway,
+			schemas: func() []domain.SchemaParams {
+				schema := func(
+					table string, columns []domain.ColumnParams, qs ...domain.SequenceParams,
+				) domain.SchemaParams {
+					return domain.SchemaParams{
+						Tables:    []domain.TableParams{diffTable(table, columns...)},
+						Sequences: qs,
+					}
+				}
+				ux := []domain.ColumnParams{col(1, "id", "integer"), col(2, "x", "integer")}
+				uxn := append(slices.Clone(ux), col(3, "n", "integer"))
+				uy := []domain.ColumnParams{col(1, "id", "integer"), col(2, "y", "integer")}
+				lone := domain.SequenceParams{Namespace: "public", Name: "q", Definition: "AS bigint"}
+
+				return []domain.SchemaParams{
+					schema("u", ux),
+					schema("u", ux, ownedSeq("u_id_seq", "AS integer", "u", "id")),
+					schema("u", ux),
+					schema("u", ux, ownedSeq("q", "AS bigint", "u", "x")),
+					schema("u", ux, ownedSeq("q", "AS bigint", "u", "id")),
+					schema("u", ux, lone),
+					schema("u", ux, ownedSeq("q", "AS bigint", "u", "x")),
+					schema("u", ux, ownedSeq("q2", "AS bigint", "u", "x")),
+					schema(
+						"u",
+						uxn,
+						ownedSeq("q2", "AS bigint", "u", "x"),
+						ownedSeq("u_n_seq", "AS integer", "u", "n"),
+					),
+					schema("u", ux, ownedSeq("q2", "AS bigint", "u", "x")),
+					schema("u", uy, ownedSeq("q2", "AS bigint", "u", "y")),
+					schema("w", uy, ownedSeq("q2", "AS bigint", "w", "y")),
+					{},
+				}
+			}(),
+			want: [][]string{nil, {
+				`sequence_added public.u_id_seq`,
+			}, {
+				`sequence_dropped public.u_id_seq`,
+			}, {
+				`sequence_added public.q`,
+			}, {
+				`sequence_owner_changed public.q "public.u.x" -> "public.u.id"`,
+			}, {
+				`sequence_owner_changed public.q "public.u.id" -> ""`,
+			}, {
+				`sequence_owner_changed public.q "" -> "public.u.x"`,
+			}, {
+				`sequence_dropped public.q`,
+				`sequence_added public.q2`,
+			}, {
+				`column_added public.u.n`,
+			}, {
+				`column_dropped public.u.n`,
+			}, {
+				`column_renamed public.u.y "x" -> "y"`,
+			}, {
+				`table_dropped public.u`,
+				`table_added public.w`,
+			}, {
+				`table_dropped public.w`,
 			}},
 		},
 		{
@@ -538,6 +599,15 @@ func changeString(c domain.Change) string {
 	}
 
 	return s
+}
+
+func ownedSeq(name, definition, table, column string) domain.SequenceParams {
+	return domain.SequenceParams{
+		Namespace: "public", Name: name, Definition: definition,
+		OwnedBy: domain.SequenceOwnerParams{
+			Table: domain.TableNameParams{Namespace: "public", Name: table}, Column: column,
+		},
+	}
 }
 
 func col(number int, name, typ string) domain.ColumnParams {
