@@ -146,8 +146,8 @@ WHERE t.typtype = 'e'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d
                   WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')`
 
-// userSequences はシーケンスを読む。serial と IDENTITY の列のものも、定義を変えられるので読み、列が持つものとして印を
-// 付ける（pg_depend で列に、serial と OWNED BY は deptype a、IDENTITY は i でつながる）。
+// userSequences はシーケンスを読む。serial と IDENTITY の列のものも、定義を変えられるので読み、持つ列のテーブル（スキーマ
+// 付き）と列の名前を読む（pg_depend で列に、serial と OWNED BY は deptype a、IDENTITY は i でつながる。持つ列は 1 つまで）。
 // 定義は ALTER SEQUENCE で変えられるもの（型・開始・増分・最小・最大・キャッシュ・循環）だけにし、今の値（last_value）は
 // INSERT や setval で動くデータなので読まない。拡張が入れたものは除く。
 const userSequences = `
@@ -155,12 +155,20 @@ SELECT n.nspname, c.relname,
        'AS ' || format_type(s.seqtypid, NULL) || ' START WITH ' || s.seqstart || ' INCREMENT BY ' || s.seqincrement
        || ' MINVALUE ' || s.seqmin || ' MAXVALUE ' || s.seqmax || ' CACHE ' || s.seqcache
        || CASE WHEN s.seqcycle THEN ' CYCLE' ELSE ' NO CYCLE' END,
-       EXISTS (SELECT 1 FROM pg_depend d
-               WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass
-                 AND d.refobjsubid > 0 AND d.deptype IN ('a', 'i'))
+       coalesce(o.nspname, ''), coalesce(o.relname, ''), coalesce(o.attname, '')
 FROM pg_sequence s
 JOIN pg_class c ON c.oid = s.seqrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN LATERAL (
+  SELECT rn.nspname, rc.relname, a.attname
+  FROM pg_depend d
+  JOIN pg_class rc ON rc.oid = d.refobjid
+  JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+  JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+  WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass
+    AND d.refobjsubid > 0 AND d.deptype IN ('a', 'i')
+  ORDER BY d.deptype, d.refobjid, d.refobjsubid
+  LIMIT 1) o ON true
 WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d
                   WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')`
@@ -471,7 +479,14 @@ func readEnums(ctx context.Context, tx pgx.Tx) ([]domain.EnumParams, error) {
 
 func readSequences(ctx context.Context, tx pgx.Tx) ([]domain.SequenceParams, error) {
 	return readList(ctx, tx, "sequences", userSequences, func(q *domain.SequenceParams) []any {
-		return []any{&q.Namespace, &q.Name, &q.Definition, &q.OwnedByColumn}
+		return []any{
+			&q.Namespace,
+			&q.Name,
+			&q.Definition,
+			&q.OwnedBy.Table.Namespace,
+			&q.OwnedBy.Table.Name,
+			&q.OwnedBy.Column,
+		}
 	})
 }
 

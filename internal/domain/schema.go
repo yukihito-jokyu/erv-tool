@@ -183,8 +183,14 @@ type SequenceParams struct {
 	// Definition は、型・開始・増分・最小・最大・キャッシュ・循環の定義（AS bigint START WITH 1 … など）。
 	// 今の値（nextval・setval で進むもの）は含めない。
 	Definition string
-	// OwnedByColumn は、列が持つシーケンス（serial・IDENTITY の列や、OWNED BY で列に付けたもの）か。
-	OwnedByColumn bool
+	// OwnedBy は、シーケンスを持つ列（serial・IDENTITY の列や、OWNED BY で付けた列）。持つ列が無ければゼロ値。
+	OwnedBy SequenceOwnerParams
+}
+
+// SequenceOwnerParams は、シーケンスを持つ列。テーブルはスキーマ付きの名前。
+type SequenceOwnerParams struct {
+	Table  TableNameParams
+	Column string
 }
 
 // ExtensionParams は、拡張 1 つの値。
@@ -279,10 +285,11 @@ type Enum struct {
 
 // Sequence はシーケンス 1 つ。
 type Sequence struct {
-	namespace     string
-	name          string
-	definition    string
-	ownedByColumn bool
+	namespace   string
+	name        string
+	definition  string
+	ownerTable  TableName
+	ownerColumn string
 }
 
 // Function は関数 1 つ。
@@ -595,9 +602,14 @@ func (q Sequence) Definition() string {
 	return q.definition
 }
 
-// OwnedByColumn は、列が持つシーケンス（serial・IDENTITY の列や、OWNED BY で列に付けたもの）かを返す。
-func (q Sequence) OwnedByColumn() bool {
-	return q.ownedByColumn
+// OwnerTable は、シーケンスを持つ列のテーブルを返す。持つ列が無ければゼロ値。
+func (q Sequence) OwnerTable() TableName {
+	return q.ownerTable
+}
+
+// OwnerColumn は、シーケンスを持つ列の名前を返す。持つ列が無ければ空。
+func (q Sequence) OwnerColumn() string {
+	return q.ownerColumn
 }
 
 // Namespace はスキーマ（名前空間）の名前を返す。
@@ -1198,9 +1210,21 @@ func newSequences(ps []SequenceParams) ([]Sequence, error) {
 			return nil, fmt.Errorf("sequence %s: %w", name, err)
 		}
 
-		sequences = append(sequences, Sequence{
-			namespace: p.Namespace, name: p.Name, definition: p.Definition, ownedByColumn: p.OwnedByColumn,
-		})
+		q := Sequence{namespace: p.Namespace, name: p.Name, definition: p.Definition}
+		if o := p.OwnedBy; o != (SequenceOwnerParams{}) {
+			table, err := newTableName(o.Table.Namespace, o.Table.Name)
+			if err != nil {
+				return nil, fmt.Errorf("sequence %s: owner %w", name, err)
+			}
+
+			if err := validateIdentifier(o.Column); err != nil {
+				return nil, fmt.Errorf("sequence %s: owner column %q: %w", name, o.Column, err)
+			}
+
+			q.ownerTable, q.ownerColumn = table, o.Column
+		}
+
+		sequences = append(sequences, q)
 	}
 
 	return sortedByQualifiedName("sequence", sequences, func(q Sequence) [2]string {

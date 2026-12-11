@@ -78,7 +78,7 @@ func TestNewSchemaSortsAndKeepsValues(t *testing.T) {
 	}
 }
 
-// TestNewSchemaKeepsEnumsSequencesAndTriggerStates は、列挙型とシーケンスをスキーマと名前の順に並べ、列挙型の値は
+// TestNewSchemaKeepsEnumsSequencesAndTriggerStates は、列挙型とシーケンスをスキーマと名前の順に並べ、シーケンスを持つ列を持ち、列挙型の値は
 // 渡した順（型の中の順）のまま持ち、トリガーの状態を持つことを確かめる。値の無い列挙型と空の値も PostgreSQL で作れる。
 func TestNewSchemaKeepsEnumsSequencesAndTriggerStates(t *testing.T) {
 	t.Parallel()
@@ -94,7 +94,12 @@ func TestNewSchemaKeepsEnumsSequencesAndTriggerStates(t *testing.T) {
 			{Namespace: "app", Name: "status", Values: []string{"open"}},
 		},
 		Sequences: []domain.SequenceParams{
-			{Namespace: "public", Name: "s2", Definition: "AS bigint START WITH 1"},
+			{
+				Namespace: "public", Name: "s2", Definition: "AS bigint START WITH 1",
+				OwnedBy: domain.SequenceOwnerParams{
+					Table: domain.TableNameParams{Namespace: "public", Name: "t"}, Column: "id",
+				},
+			},
 			{Namespace: "app", Name: "s1", Definition: "AS integer START WITH 5"},
 		},
 	})
@@ -110,10 +115,11 @@ func TestNewSchemaKeepsEnumsSequencesAndTriggerStates(t *testing.T) {
 	}
 
 	sequences := names(s.Sequences(), func(q domain.Sequence) string {
-		return q.Namespace() + "." + q.Name() + " " + q.Definition()
+		return q.Namespace() + "." + q.Name() + " " + q.Definition() + " owner=" +
+			strings.TrimPrefix(q.OwnerTable().String()+"."+q.OwnerColumn(), ".")
 	})
 
-	want := []string{"app.s1 AS integer START WITH 5", "public.s2 AS bigint START WITH 1"}
+	want := []string{"app.s1 AS integer START WITH 5 owner=", "public.s2 AS bigint START WITH 1 owner=public.t.id"}
 	if !slices.Equal(sequences, want) {
 		t.Errorf("sequences = %q, want %q", sequences, want)
 	}
@@ -618,6 +624,45 @@ func TestNewSchemaRejects(t *testing.T) {
 				p.Sequences = []domain.SequenceParams{q, q}
 			},
 			want: domain.ErrSchemaNameDuplicate,
+		},
+		{
+			name: "シーケンスを持つ列の名前が空",
+			modify: func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{{
+					Namespace: "public", Name: "s", Definition: "AS bigint",
+					OwnedBy: domain.SequenceOwnerParams{Table: domain.TableNameParams{Namespace: "public", Name: "t"}},
+				}}
+			},
+			want: domain.ErrSchemaNameRequired,
+		},
+		{
+			name: "シーケンスを持つ列のテーブルの名前が空",
+			modify: func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{
+					{
+						Namespace:  "public",
+						Name:       "s",
+						Definition: "AS bigint",
+						OwnedBy: domain.SequenceOwnerParams{
+							Table:  domain.TableNameParams{Namespace: "public"},
+							Column: "id",
+						},
+					},
+				}
+			},
+			want: domain.ErrSchemaNameRequired,
+		},
+		{
+			name: "シーケンスを持つ列の名前が UTF-8 でない",
+			modify: func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{{
+					Namespace: "public", Name: "s", Definition: "AS bigint",
+					OwnedBy: domain.SequenceOwnerParams{
+						Table: domain.TableNameParams{Namespace: "public", Name: "t"}, Column: "\xff",
+					},
+				}}
+			},
+			want: domain.ErrSchemaNotUTF8,
 		},
 		{
 			name: "関数の定義が無い",

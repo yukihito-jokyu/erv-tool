@@ -737,7 +737,7 @@ func enumValuesText(values []string) string {
 func diffSequences(before, after []Sequence) []Change {
 	unlessOwned := func(kind ChangeKind) func(Sequence) Change {
 		return func(q Sequence) Change {
-			if q.ownedByColumn {
+			if q.ownerColumn != "" {
 				return Change{}
 			}
 
