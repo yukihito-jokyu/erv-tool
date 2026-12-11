@@ -48,12 +48,14 @@ const (
 	// ChangeConstraintDropped は、制約の削除。
 	ChangeConstraintDropped ChangeKind = "constraint_dropped"
 	// ChangeConstraintChanged は、同じ名前の制約の定義の変更。前後は定義。列の名前の変更だけで変わった定義は含めない。
+	// 前後の定義の文字列が同じなら、前は、前の定義に列の名前の変更を当てたもの。
 	ChangeConstraintChanged ChangeKind = "constraint_changed"
 	// ChangeIndexAdded は、索引の追加。
 	ChangeIndexAdded ChangeKind = "index_added"
 	// ChangeIndexDropped は、索引の削除。
 	ChangeIndexDropped ChangeKind = "index_dropped"
 	// ChangeIndexChanged は、同じ名前の索引の定義の変更。前後は定義。列の名前の変更だけで変わった定義は含めない。
+	// 前後の定義の文字列が同じなら、前は、前の定義に列の名前の変更を当てたもの。
 	ChangeIndexChanged ChangeKind = "index_changed"
 	// ChangeTriggerAdded は、トリガーの追加。
 	ChangeTriggerAdded ChangeKind = "trigger_added"
@@ -155,7 +157,8 @@ func (d SchemaDiff) Version() MigrationVersion {
 }
 
 // Changes は変更を返す。テーブルの名前の順、同じテーブルの中では、テーブルそのもの・親とのつながり・列・制約・索引・
-// トリガーの順。パーティションと継承の子が親から受け継いだ列・制約・索引の変更は、親にだけ出し、子には出さない。
+// トリガーの順。パーティションと継承の子の列の変更は、親（前か後の親）に同じ変更があれば、親から伝わったものとして親にだけ
+// 出し、子には出さない。子が親から受け継いだ制約・索引の変更は、親にだけ出す。
 // テーブルの後に、列挙型、シーケンス、関数、拡張の順に並ぶ。
 func (d SchemaDiff) Changes() []Change {
 	return slices.Clone(d.changes)
@@ -176,6 +179,8 @@ type diffRules struct {
 	tracking columnTracking
 	// lex は、制約・索引の定義を字句に分ける。DB の種類ごとに、文字列や名前の引用符の読み方が違う。
 	lex func(sql string) []sqlToken
+	// quote は、名前を囲む引用符。
+	quote byte
 }
 
 // Diffs は、版ごとに、1 つ前の版のスキーマとの違いを返す。版の順に並ぶ。
@@ -184,7 +189,7 @@ type diffRules struct {
 // 内部の番号で追い、MySQL では版の SQL に書いた名前の変更（NewSnapshotWithColumnRenames）を当てて名前で追う。
 // 版ごとに新しい DB に流した形式と、ビューでは、内部の番号は列の位置でしかないので、列を名前で追う。
 func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
-	rules := diffRules{tracking: trackByName, lex: lexPostgres}
+	rules := diffRules{tracking: trackByName, lex: lexPostgres, quote: '"'}
 
 	switch {
 	case !format.Cumulative():
@@ -195,7 +200,7 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 	}
 
 	if dialect == DialectMySQL {
-		rules.lex = lexMySQL
+		rules.lex, rules.quote = lexMySQL, '`'
 	}
 
 	diffs := make([]SchemaDiff, 0, len(s.items))
@@ -241,13 +246,15 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 
 	slices.SortFunc(names, TableName.compare)
 
+	columns := r.columnChanges(beforeTables, after.tables, renames)
+
 	for _, name := range names {
 		b, inBefore := beforeTables[name]
 		a, inAfter := afterTables[name]
 
 		switch {
 		case inBefore && inAfter && b.kind == a.kind:
-			changes = append(changes, r.diffTable(b, a, renames)...)
+			changes = append(changes, r.diffTable(b, a, renames, columns)...)
 		default:
 			if inBefore {
 				changes = append(changes, Change{kind: ChangeTableDropped, table: name})
@@ -269,13 +276,14 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 // columnRenames は、テーブルごとの、列の前の名前から後の名前への対応。
 type columnRenames map[TableName]map[string]string
 
-// ビューは列を名前で追うので含めない。
+// ビューは列を名前で追うので含めない。消して作り直したテーブル（内部の番号が変わったもの）は、列の番号が列の位置でしか
+// ないので含めない。
 func renamesOf(before map[TableName]Table, after []Table) columnRenames {
 	renames := columnRenames{}
 
 	for _, a := range after {
 		b, ok := before[a.name]
-		if !ok || b.kind != a.kind || a.kind != TableKindTable {
+		if !ok || b.kind != a.kind || a.kind != TableKindTable || b.id != a.id {
 			continue
 		}
 
@@ -353,7 +361,7 @@ func columnFolded(columns []Column, name string) (string, bool) {
 	return columns[i].name, true
 }
 
-func (r diffRules) diffTable(before, after Table, renames columnRenames) []Change {
+func (r diffRules) diffTable(before, after Table, renames columnRenames, columns columnChanges) []Change {
 	name := after.name
 	own := renames[name]
 
@@ -372,36 +380,86 @@ func (r diffRules) diffTable(before, after Table, renames columnRenames) []Chang
 	}
 
 	changes = append(changes, diffParents(before, after)...)
-
-	// ビューとマテリアライズドビューは、列を変えるときに消して作り直すことが多く、番号が列の位置でしかなくなる。
-	// 名前で追い、作り直したビューの列を名前の変更に取り違えないようにする。
-	tracksNumber := r.tracking == trackByNumber && after.kind == TableKindTable
-	changes = append(changes, columnTracker(name, tracksNumber, own).diff(before.columns, after.columns)...)
+	changes = append(changes, columns.own(before, after)...)
 	// 制約と索引の定義は列の名前を含むので、前の定義に列の名前の変更を当ててから比べる。外部キーの指す先の列には、
 	// 指す先のテーブルの名前の変更を当てる。
 	constraints := named(name, Constraint.Name, Constraint.Definition, changeKinds{
-		added: ChangeConstraintAdded, dropped: ChangeConstraintDropped, changed: ChangeConstraintChanged,
-	}, func(b, a Constraint) bool {
-		return r.sameDefinition(b.definition, a.definition, own, renames[b.referencedTable])
+		added: ChangeConstraintAdded, dropped: ChangeConstraintDropped,
 	})
+	constraints.changed = func(b, a Constraint) []Change {
+		c := Change{kind: ChangeConstraintChanged, table: name, name: a.name, before: b.definition, after: a.definition}
+
+		return r.definitionChange(c, own, renames[b.referencedTable])
+	}
 	constraints.inherited = Constraint.Inherited
 	changes = append(changes, constraints.diff(before.constraints, after.constraints)...)
 
 	indexes := named(name, Index.Name, Index.Definition, changeKinds{
-		added: ChangeIndexAdded, dropped: ChangeIndexDropped, changed: ChangeIndexChanged,
-	}, func(b, a Index) bool {
-		return r.sameDefinition(b.definition, a.definition, own, nil)
+		added: ChangeIndexAdded, dropped: ChangeIndexDropped,
 	})
+	indexes.changed = func(b, a Index) []Change {
+		c := Change{kind: ChangeIndexChanged, table: name, name: a.name, before: b.definition, after: a.definition}
+
+		return r.definitionChange(c, own, nil)
+	}
 	indexes.inherited = Index.Inherited
 	changes = append(changes, indexes.diff(before.indexes, after.indexes)...)
 
 	return append(changes, diffTriggers(name, before.triggers, after.triggers)...)
 }
 
+// diffColumns は、テーブルの列の変更を返す。own は、テーブルの列の名前の変更。
+// ビューとマテリアライズドビューは、列を変えるときに消して作り直すことが多く、番号が列の位置でしかなくなる。
+// 名前で追い、作り直したビューの列を名前の変更に取り違えないようにする。消して作り直したテーブル（内部の番号が変わった
+// もの）も、同じ理由で名前で追う。
+func (r diffRules) diffColumns(before, after Table, own map[string]string) []Change {
+	tracksNumber := r.tracking == trackByNumber && after.kind == TableKindTable && before.id == after.id
+
+	return columnTracker(after.name, tracksNumber, own).diff(before.columns, after.columns)
+}
+
+// columnChanges は、テーブルごとの列の変更。
+type columnChanges map[TableName][]Change
+
+// columnChanges は、前と後の両方にある同じ種類のテーブルの、列の変更を返す。子の列の変更から親から伝わったものを除くため、
+// テーブルの変更を出す前に、先に全部のテーブルの列の変更を出しておく。
+func (r diffRules) columnChanges(before map[TableName]Table, after []Table, renames columnRenames) columnChanges {
+	columns := columnChanges{}
+
+	for _, a := range after {
+		if b, ok := before[a.name]; ok && b.kind == a.kind {
+			columns[a.name] = r.diffColumns(b, a, renames[a.name])
+		}
+	}
+
+	return columns
+}
+
+// own は、テーブルの列の変更のうち、親（前か後の親）に同じ変更（種類・列の名前・前後が同じ）が無いものを返す。親に同じ変更が
+// あるものは、親で変えて子に伝わったもの。受け継いだ列の印ではなく変更で見分けるのは、子だけで変えたもの（受け継いだ列の
+// NOT NULL など）と、DETACH・NO INHERIT・ATTACH と同じ版で子の列を変えたものを出し、子が自分でも定義した列に親から
+// 伝わったものを出さないため。
+func (cs columnChanges) own(before, after Table) []Change {
+	fromParents := changeSet{}
+
+	for _, p := range slices.Concat(before.parents, after.parents) {
+		for _, c := range cs[p] {
+			c.table = TableName{}
+			fromParents[c] = true
+		}
+	}
+
+	return slices.DeleteFunc(slices.Clone(cs[after.name]), func(c Change) bool {
+		c.table = TableName{}
+
+		return fromParents[c]
+	})
+}
+
 func diffTriggers(table TableName, before, after []Trigger) []Change {
 	tr := named(table, Trigger.Name, Trigger.Definition, changeKinds{
 		added: ChangeTriggerAdded, dropped: ChangeTriggerDropped, changed: ChangeTriggerChanged,
-	}, nil)
+	})
 	definitionChanged := tr.changed
 	tr.changed = func(b, a Trigger) []Change {
 		changes := definitionChanged(b, a)
@@ -457,47 +515,172 @@ func diffParents(before, after Table) []Change {
 	}.diff(links(before), links(after))
 }
 
-// sameDefinition は、前の定義 before に列の名前の変更を当てると、後の定義 after と同じになるかを返す。
-// own はそのテーブルの、referenced は外部キーの指す先のテーブルの、前の名前から後の名前への対応。
-// 名前の変更は、括弧の中の、修飾していない名前にだけ当てる。括弧の外は索引とテーブルの名前で、修飾した名前は
-// テーブルや関数の名前のため。REFERENCES の後の括弧の中は指す先の列なので、referenced を当てる。
-// 名前は引用符を外して比べる。名前を変えると、引用符の要る名前（"user" など）と要らない名前が入れ替わるため。
-func (r diffRules) sameDefinition(before, after string, own, referenced map[string]string) bool {
+// definitionChange は、同じ名前の制約か索引の、前の定義（c の前）から後の定義（c の後）への変更 c を返す。前の定義に列の名前の変更を
+// 当てて後の定義と同じなら、変わっていないので空。own はそのテーブルの、referenced は外部キーの指す先のテーブルの、
+// 前の名前から後の名前への対応。名前は引用符を外して比べる。名前を変えると、引用符の要る名前（"user" など）と要らない
+// 名前が入れ替わるため。前後の文字列が同じまま変わったもの（名前を変えた列から、前の名前の新しい列に付け替えたもの）は、
+// 前に名前の変更を当てた定義を前にして、違いを読めるようにする。
+func (r diffRules) definitionChange(c Change, own, referenced map[string]string) []Change {
 	if len(own) == 0 && len(referenced) == 0 {
-		return before == after
+		if c.before == c.after {
+			return nil
+		}
+
+		return []Change{c}
 	}
 
-	return slices.Equal(definitionWords(r.lex, before, own, referenced), definitionWords(r.lex, after, nil, nil))
+	b := r.renamedDefinition(c.before, own, referenced)
+	if slices.Equal(b.words(), r.renamedDefinition(c.after, nil, nil).words()) {
+		return nil
+	}
+
+	if c.before == c.after {
+		c.before = b.String()
+	}
+
+	return []Change{c}
 }
 
-// definitionWords は、定義を字句に分け、名前は引用符を外して own・referenced の名前の変更を当てたものを返す。
-// 名前には、ほかの字句と見分けるため、先頭に NUL を付ける。
-func definitionWords(lex func(string) []sqlToken, def string, own, referenced map[string]string) []string {
-	toks := lex(def)
-	words := make([]string, 0, len(toks))
+// renamedDefinition は、定義 def を字句に分け、列の名前に当たる字句に own・referenced の名前の変更を当てたもの。
+type renamedDefinition struct {
+	def  string
+	toks []sqlToken
+	// renamed は、名前の変更を当てた字句の位置から、後の名前への対応。
+	renamed map[int]string
+	quote   byte
+}
+
+// renamedDefinition は、定義 def の列の名前に当たる字句に、own・referenced の名前の変更を当てる。
+// 列の名前に当たるのは、括弧の中か索引の条件（括弧の外の WHERE の後ろ）の、修飾していない名前のうち、次のどれでもないもの。
+// REFERENCES の後の括弧の中は指す先の列なので、referenced を当てる。
+//   - 引用符の無い名前で、大文字を含むもの。PostgreSQL は定義のキーワードを大文字で書き、引用符の要らない名前は小文字
+//     だけなので、キーワード（DESC など）にあたる
+//   - 引用符の無い名前で、後ろが括弧のもの。関数の名前（lower(v) など）か、索引の方式（btree など）
+//   - :: の後ろの名前（型の名前）と、COLLATE の後ろの名前（照合順序）
+//   - 引用符の無い名前で、前が名前か閉じ括弧のもの。何語かの型の名前の続き（character varying など）か、演算子クラス
+func (r diffRules) renamedDefinition(def string, own, referenced map[string]string) renamedDefinition {
+	d := renamedDefinition{def: def, toks: r.lex(def), renamed: map[int]string{}, quote: r.quote}
 	scope := renameScope{own: own, referenced: referenced, refDepth: -1}
 
-	for i, t := range toks {
-		text := def[t.start:t.end]
+	for i, t := range d.toks {
 		if t.kind != sqlTokenWord && t.kind != sqlTokenQuoted {
 			scope.step(t.kind)
-
-			words = append(words, text)
 
 			continue
 		}
 
 		scope.afterReferences = scope.afterReferences || t.word == "REFERENCES"
+		scope.predicate = scope.predicate || (scope.depth == 0 && t.word == "WHERE")
 
-		name := identifierValue(t, text)
-		if n, ok := scope.renames()[name]; ok && scope.depth > 0 && !qualifiedAt(toks, i) {
-			name = n
+		if n, ok := scope.renames()[d.value(i)]; ok && scope.inColumns() && d.columnAt(i) {
+			d.renamed[i] = n
+		}
+	}
+
+	return d
+}
+
+// String は、名前の変更を当てた定義を返す。当てた名前は、元の字句が引用符付きか、引用符の要る名前なら、引用符で囲む。
+func (d renamedDefinition) String() string {
+	var b strings.Builder
+
+	last := 0
+
+	for i, t := range d.toks {
+		n, ok := d.renamed[i]
+		if !ok {
+			continue
 		}
 
-		words = append(words, "\x00"+name)
+		quote := d.quote
+		if t.kind == sqlTokenQuoted {
+			quote = d.def[t.start]
+		}
+
+		if t.kind == sqlTokenQuoted || !plainName(n) {
+			q := string(quote)
+			n = q + strings.ReplaceAll(n, q, q+q) + q
+		}
+
+		b.WriteString(d.def[last:t.start])
+		b.WriteString(n)
+
+		last = t.end
+	}
+
+	b.WriteString(d.def[last:])
+
+	return b.String()
+}
+
+// columnAt は、名前の字句 toks[i] が、列の名前に当たりうるかを返す（renamedDefinition の決まり）。
+func (d renamedDefinition) columnAt(i int) bool {
+	t := d.toks[i]
+
+	switch {
+	case qualifiedAt(d.toks, i), d.textAt(i-1) == "COLLATE", strings.HasSuffix(d.def[:t.start], "::"):
+		return false
+	case t.kind == sqlTokenQuoted:
+		return true
+	}
+
+	afterName := false
+
+	if i > 0 {
+		prev := d.toks[i-1].kind
+		afterName = prev == sqlTokenQuoted || prev == sqlTokenClose ||
+			(prev == sqlTokenWord && !hasUpper(d.textAt(i-1)))
+	}
+
+	return !hasUpper(d.textAt(i)) && d.textAt(i+1) != "(" && !afterName
+}
+
+// textAt は、toks[i] の文字列を返す。i が範囲の外なら空。
+func (d renamedDefinition) textAt(i int) string {
+	if i < 0 || i >= len(d.toks) {
+		return ""
+	}
+
+	return d.def[d.toks[i].start:d.toks[i].end]
+}
+
+// value は、名前の字句 toks[i] の、引用符を外した名前を返す。
+func (d renamedDefinition) value(i int) string {
+	return identifierValue(d.toks[i], d.textAt(i))
+}
+
+// words は、字句を、名前は引用符を外して名前の変更を当てたものにして返す。名前には、ほかの字句と見分けるため、先頭に NUL を
+// 付ける。
+func (d renamedDefinition) words() []string {
+	words := make([]string, 0, len(d.toks))
+
+	for i, t := range d.toks {
+		switch {
+		case d.renamed[i] != "":
+			words = append(words, "\x00"+d.renamed[i])
+		case t.kind == sqlTokenWord || t.kind == sqlTokenQuoted:
+			words = append(words, "\x00"+d.value(i))
+		default:
+			words = append(words, d.textAt(i))
+		}
 	}
 
 	return words
+}
+
+// plainName は、引用符の要らない名前（小文字・数字・_ だけで、数字で始まらない）かを返す。
+func plainName(name string) bool {
+	for i, c := range []byte(name) {
+		if c != '_' && (c < 'a' || c > 'z') && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+
+	return name != ""
+}
+
+func hasUpper(s string) bool {
+	return strings.ContainsFunc(s, func(c rune) bool { return c >= 'A' && c <= 'Z' })
 }
 
 // renameScope は、定義を前から読むときの、括弧の深さと、どのテーブルの名前の変更を当てるか。
@@ -507,6 +690,8 @@ type renameScope struct {
 	// refDepth は、REFERENCES の後の括弧の深さ。その括弧の中では referenced を当てる。外にいれば -1。
 	refDepth        int
 	afterReferences bool
+	// predicate は、括弧の外の WHERE の後ろ（索引の条件）にいるか。
+	predicate bool
 }
 
 // step は、名前でない字句 kind を読んで、括弧の深さを進める。
@@ -528,6 +713,12 @@ func (s *renameScope) step(kind sqlTokenKind) {
 
 	default:
 	}
+}
+
+// inColumns は、列の名前が書かれうるところ（括弧の中か、索引の条件）にいるかを返す。括弧の外のほかの名前は、索引と
+// テーブルの名前。
+func (s *renameScope) inColumns() bool {
+	return s.depth > 0 || s.predicate
 }
 
 func (s *renameScope) renames() map[string]string {
@@ -638,7 +829,6 @@ func columnTracker(table TableName, byNumber bool, own map[string]string) tracke
 		dropped:   func(b Column) Change { return Change{kind: ChangeColumnDropped, table: table, name: b.name} },
 		added:     func(a Column) Change { return Change{kind: ChangeColumnAdded, table: table, name: a.name} },
 		changed:   func(b, a Column) []Change { return diffColumn(table, b, a) },
-		inherited: Column.Inherited,
 	}
 }
 
@@ -683,20 +873,14 @@ type changeKinds struct {
 }
 
 // named は、名前で追うもの（制約・索引・トリガー・拡張）を追うやり方を返す。table はそのテーブル（拡張ではゼロ値）。
-// 同じ名前で、same が同じと見ないものを kinds.changed にする。前後は definition。same が nil なら definition を比べる。
-func named[T any](
-	table TableName, name, definition func(T) string, kinds changeKinds, same func(before, after T) bool,
-) tracker[T, string] {
-	if same == nil {
-		same = func(b, a T) bool { return definition(b) == definition(a) }
-	}
-
+// 同じ名前で definition の違うものを kinds.changed にする。前後は definition。
+func named[T any](table TableName, name, definition func(T) string, kinds changeKinds) tracker[T, string] {
 	return tracker[T, string]{
 		key:     name,
 		dropped: func(b T) Change { return Change{kind: kinds.dropped, table: table, name: name(b)} },
 		added:   func(a T) Change { return Change{kind: kinds.added, table: table, name: name(a)} },
 		changed: func(b, a T) []Change {
-			if same(b, a) {
+			if definition(b) == definition(a) {
 				return nil
 			}
 
@@ -829,7 +1013,7 @@ func diffFunctions(before, after []Function) []Change {
 func diffExtensions(before, after []Extension) []Change {
 	tr := named(TableName{}, Extension.Name, Extension.Version, changeKinds{
 		added: ChangeExtensionAdded, dropped: ChangeExtensionDropped, changed: ChangeExtensionChanged,
-	}, nil)
+	})
 	versionChanged := tr.changed
 	tr.changed = func(b, a Extension) []Change {
 		changes := versionChanged(b, a)

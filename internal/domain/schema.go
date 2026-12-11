@@ -222,6 +222,7 @@ type TableName struct {
 
 // Table は、テーブルかビュー 1 つ。
 type Table struct {
+	id          uint32
 	name        TableName
 	kind        TableKind
 	comment     string
@@ -702,7 +703,7 @@ func newTable(p TableParams) (Table, error) {
 }
 
 func buildTable(name TableName, p TableParams) (Table, error) {
-	t := Table{name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition}
+	t := Table{id: p.ID, name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition}
 
 	err := validateUTF8(textField{"comment", p.Comment}, textField{definitionField, p.Definition})
 	if err != nil {
