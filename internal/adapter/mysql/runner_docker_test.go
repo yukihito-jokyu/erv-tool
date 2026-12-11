@@ -103,6 +103,8 @@ func TestConnectionCollation(t *testing.T) {
 		{name: "charset を複数書ける", query: "?charset=utf8mb4,utf8", want: defaultCollation},
 		{name: "空の collation は指定が無いのと同じ", query: "?collation=", want: defaultCollation},
 		{name: "空の charset は指定が無いのと同じ", query: "?charset=", want: defaultCollation},
+		{name: "= の無い collation は指定が無いのと同じ", query: "?collation", want: defaultCollation},
+		{name: "= の無い charset は指定が無いのと同じ", query: "?charset", want: defaultCollation},
 		{
 			name:  "空の charset と、空でない collation",
 			query: "?charset=&collation=utf8mb4_bin",

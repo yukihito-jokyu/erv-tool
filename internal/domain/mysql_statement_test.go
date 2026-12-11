@@ -142,13 +142,15 @@ func TestMySQLColumnRenames(t *testing.T) {
 			want: []string{"t.a -> a2", "t.b -> b2", "t.c -> c2"},
 		},
 		{
-			name:   "読まない実行コメントは、入れ子のコメントを数え、文字列を見ずに閉じる",
+			name:   "読まない実行コメントは、中のコメントを 1 段だけ数え、文字列を見ずに閉じる",
 			server: "9.7.4",
 			statements: []string{
 				"/*!99999 /* x */ ALTER TABLE t RENAME COLUMN a TO a2 */ ALTER TABLE t RENAME COLUMN b TO b2;\n" +
-					"/*!99999 'x */ ALTER TABLE t RENAME COLUMN c TO c2; -- '",
+					"/*!99999 'x */ ALTER TABLE t RENAME COLUMN c TO c2; -- '\n" +
+					"/*!99999 /* /* */ SELECT 1 */\nALTER TABLE t RENAME COLUMN d TO d2;\n" +
+					"/*!99999 /* */ */ ALTER TABLE t RENAME COLUMN e TO e2;",
 			},
-			want: []string{"t.b -> b2", "t.c -> c2"},
+			want: []string{"t.b -> b2", "t.c -> c2", "t.d -> d2", "t.e -> e2"},
 		},
 		{
 			name: "イベントの定義の本体は読まない",
@@ -170,6 +172,66 @@ func TestMySQLColumnRenames(t *testing.T) {
 				"CREATE PROCEDURE IF NOT EXISTS `db`.q() ALTER TABLE t CHANGE b b2 int",
 			},
 			want: []string{"t.a -> a2", "t.b -> b2"},
+		},
+		{
+			name: "イベントの本体の中の関数の IF や列の begin で、本体を閉じ損ねない",
+			statements: []string{
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO " +
+					"UPDATE t SET c = CASE WHEN d > 0 THEN IF(e > 0, 1, 2) ELSE 3 END;\n" +
+					"ALTER TABLE t RENAME COLUMN a TO a2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO " +
+					"UPDATE t SET c = CASE WHEN d > 0 THEN 1 ELSE IF(e > 0, 1, 2) END;\n" +
+					"ALTER TABLE t RENAME COLUMN b TO b2;",
+				"ALTER EVENT e DO UPDATE t SET c = CASE WHEN d > 0 THEN IF(e > 0, 1, 2) ELSE 3 END;\n" +
+					"ALTER TABLE t RENAME COLUMN c TO c2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO " +
+					"DO IF(1, 0, 0);\nALTER TABLE t RENAME COLUMN d TO d2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO UPDATE t SET begin = 1;\n" +
+					"ALTER TABLE t RENAME COLUMN e TO e2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO BEGIN\n  UPDATE t SET begin = 1;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN f TO f2;",
+			},
+			want: []string{"t.a -> a2", "t.b -> b2", "t.c -> c2", "t.d -> d2", "t.e -> e2", "t.f -> f2"},
+		},
+		{
+			name: "イベントの本体の中の列の end や、ハンドラーの IF で、本体を早く閉じない",
+			statements: []string{
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO BEGIN\n  UPDATE t SET end = 1;\n" +
+					"  ALTER TABLE t RENAME COLUMN a TO a2;\nEND;\nALTER TABLE t RENAME COLUMN b TO b2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  DECLARE CONTINUE HANDLER FOR SQLEXCEPTION IF 1 THEN SET @x = 1; END IF;\n" +
+					"  ALTER TABLE t RENAME COLUMN c TO c2;\nEND;\nALTER TABLE t RENAME COLUMN d TO d2;",
+			},
+			want: []string{"t.b -> b2", "t.d -> d2"},
+		},
+		{
+			name: "イベントの本体の複合文（括弧の条件の IF・REPEAT・ハンドラー・ラベル・CASE）を数える",
+			statements: []string{
+				"CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO BEGIN\n" +
+					"  DECLARE EXIT HANDLER FOR SQLSTATE VALUE '42000', NOT FOUND BEGIN SELECT 1; END;\n" +
+					"  IF 1 THEN IF (@x = 1) THEN SET @y = 1; END IF; END IF;\n" +
+					"  WHILE @x < 1 DO IF (@x = 0) THEN SET @x = 1; END IF; END WHILE;\n" +
+					"  REPEAT SET @x = @x + 1; UNTIL @x > 3 END REPEAT;\n" +
+					"  l: BEGIN m: LOOP LEAVE m; END LOOP m; END l;\n" +
+					"  IF (CASE WHEN @x THEN 1 END) = 1 THEN SELECT 1;\n" +
+					"  ELSEIF @x THEN SELECT 2; ELSE SELECT 3; END IF;\n" +
+					"  CASE @x WHEN 1 THEN SELECT CASE WHEN 1 THEN 2 END; ELSE BEGIN END; END CASE;\n" +
+					"  ALTER TABLE t RENAME COLUMN a TO a2;\nEND;\nALTER TABLE t RENAME COLUMN b TO b2;",
+			},
+			want: []string{"t.b -> b2"},
+		},
+		{
+			name: "DEFINER のホストが点で区切った名前や IP でも、定義するものの種類を読む",
+			statements: []string{
+				"CREATE DEFINER=root@db.example.com EVENT e1 ON SCHEDULE AT '2099-01-01' DO " +
+					"ALTER TABLE t RENAME COLUMN a TO a2;",
+				"CREATE DEFINER = root@127.0.0.1 EVENT e2 ON SCHEDULE AT '2099-01-01' DO " +
+					"ALTER TABLE t RENAME COLUMN b TO b2;",
+				"CREATE DEFINER=root@db.example.com PROCEDURE p() SQL SECURITY INVOKER " +
+					"ALTER TABLE t RENAME COLUMN c TO c2;",
+				"CREATE DEFINER = root@127.0.0.1 PROCEDURE q() ALTER TABLE t RENAME COLUMN d TO d2;",
+			},
+			want: []string{"t.c -> c2", "t.d -> d2"},
 		},
 	}
 	for _, tt := range tests {
@@ -265,6 +327,12 @@ func TestMySQLWithoutEmptyStatements(t *testing.T) {
 			server: "9.7.4",
 			sql:    "/*!99999 SET @x = 1 */;\n/*!90704 SET @y = 1 */;\n/*! SET @z = 1 */;\n/*M!100616 SET @w = 1 */;",
 			want:   "/*!99999 SET @x = 1 */ \n/*!90704 SET @y = 1 */;\n/*! SET @z = 1 */;\n/*M!100616 SET @w = 1 */ ",
+		},
+		{
+			name:   "読まない実行コメントの中のコメントは 1 段で、最初の */ で閉じる",
+			server: "9.7.4",
+			sql:    "/*!99999 /* /* */ SET @x = 1 */;\nCREATE TABLE u (id int);",
+			want:   "/*!99999 /* /* */ SET @x = 1 */ \nCREATE TABLE u (id int);",
 		},
 		{
 			name: "サーバーの版が分からなければ、実行コメントは空にしない",
