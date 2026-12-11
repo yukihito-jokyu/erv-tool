@@ -463,10 +463,34 @@ func parseSources(s selectSQL, entries []fromEntry) ([]SQLSource, error) {
 			return nil, err
 		}
 
+		src.lateral = src.lateral || isFunction(src) && usesEarlierSource(s, e, sources)
 		sources = append(sources, src)
 	}
 
 	return sources, nil
+}
+
+// isFunction は、FROM の項目が関数（generate_series(…)）かを返す。副問い合わせと表は関数でない。
+func isFunction(src SQLSource) bool {
+	return !strings.HasPrefix(src.relation, "(") && strings.HasSuffix(src.relation, ")")
+}
+
+// usesEarlierSource は、FROM の項目 e が、前の項目 earlier の列を「別名.」で使うかを返す。
+// FROM の関数は、LATERAL と書かなくても前の項目の列を使えるので（generate_series(1, d.id)）、単独では読めない。
+func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
+	for i := e.first; i < e.last; i++ {
+		if !isName(s.toks[i]) || s.toks[i+1].kind != sqlTokenDot {
+			continue
+		}
+
+		name := s.text(i, i)
+
+		if slices.ContainsFunc(earlier, func(src SQLSource) bool { return strings.EqualFold(src.ref, name) }) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // parseSource は、FROM の項目 1 つ（toks[first] から toks[last]）を読む。

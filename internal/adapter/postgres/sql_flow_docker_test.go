@@ -116,6 +116,8 @@ func TestSQLFlowShapes(t *testing.T) {
 		dropped    string
 		whole      bool
 		sourceRows string
+		// setup は、shapeFlowSetup の後に流す SQL。
+		setup string
 	}{
 		{
 			name:    "LEFT JOIN は相手の無い右の行だけを外す",
@@ -222,13 +224,20 @@ func TestSQLFlowShapes(t *testing.T) {
 			stages:  "read:2,2/join:1/filter:1/select:1",
 			dropped: "2 no-partner, 2 no-partner",
 		},
+		{
+			name:    "LATERAL と書かない関数が前の項目の列を使うなら、読む段階に出さずに分ける（#88）",
+			sql:     "SELECT d.k, g FROM dso d, generate_series(1, d.id) g",
+			setup:   "INSERT INTO dso VALUES (3, 0)",
+			stages:  "read:4/join:8/select:8",
+			dropped: "3 no-partner",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			db := provide(t, server).URL
-			execSQL(t, connectT(t, db), shapeFlowSetup)
+			execSQL(t, connectT(t, db), shapeFlowSetup+";"+tt.setup)
 
 			out := collectShape(t, db, tt.sql)
 

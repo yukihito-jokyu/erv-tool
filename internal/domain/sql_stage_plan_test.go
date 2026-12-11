@@ -83,6 +83,20 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 2,
 		},
 		{
+			name:    "LATERAL と書かない関数でも、前の項目の列を使うものは読む段階に出さない",
+			sql:     "SELECT d.id, g FROM dso d, generate_series(1, d.id) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, d.id) g", "d.id, g"},
+			reads:   1,
+		},
+		{
+			name:    "前の項目の列を使わない関数は、読む段階に出す",
+			sql:     "SELECT d.id, g FROM dso d, generate_series(1, 2) g, pg_catalog.unnest(ARRAY[1]) u",
+			kinds:   "read/join/join/select",
+			clauses: []string{"", "generate_series(1, 2) g", "pg_catalog.unnest(ARRAY[1]) u", "d.id, g"},
+			reads:   3,
+		},
+		{
 			name: "LATERAL は読む段階に出さない。副問い合わせと関数",
 			sql: "SELECT * FROM (SELECT 1 AS id) s CROSS JOIN LATERAL (SELECT s.id) l" +
 				" JOIN generate_series(1, 2) ON true",
