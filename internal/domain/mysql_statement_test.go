@@ -310,6 +310,86 @@ func TestMySQLColumnRenames(t *testing.T) {
 			want: []string{"t.a -> a2", "t.b -> b2", "t.c -> c2", "t.d -> d2", "t.e -> e2", "t.f -> f2"},
 		},
 		{
+			name: "条件の . で終わる数・ODBC の {d …}・LIKE の ESCAPE の後ろの値の直後の THEN・DO・END を数える",
+			statements: []string{
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n  DECLARE do, end INT DEFAULT 1;\n" +
+					"  IF do > 0. THEN BEGIN SET @x = 1; END; END IF;\n" +
+					"  WHILE end > 0. DO BEGIN SET @x = 1; END; END WHILE;\n" +
+					"  REPEAT BEGIN SET @x = 1; END; UNTIL end >= 1. END REPEAT;\n" +
+					"  IF CASE WHEN do THEN 1. END = 1 THEN BEGIN SET @x = 1; END; END IF;\n" +
+					"  ALTER TABLE t RENAME COLUMN a TO a2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pa TO pa2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n" +
+					"  IF NOW() > {d '2020-01-01'} THEN BEGIN SET @x = 1; END; END IF;\n" +
+					"  WHILE {ts '2020-01-01 00:00:00'} > NOW() DO BEGIN SET @x = 1; END; END WHILE;\n" +
+					"  REPEAT BEGIN SET @x = 1; END; UNTIL NOW() > {t '00:00:00'} END REPEAT;\n" +
+					"  ALTER TABLE t RENAME COLUMN b TO b2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pb TO pb2;",
+				"CREATE EVENT ev ON SCHEDULE AT '2099-01-01' DO BEGIN\n  DECLARE do, end CHAR(1) DEFAULT '|';\n" +
+					"  WHILE 'a' LIKE 'b' ESCAPE do DO BEGIN SET @x = 1; END; END WHILE;\n" +
+					"  REPEAT BEGIN SET @x = 1; END; UNTIL 'a' LIKE 'a' ESCAPE end END REPEAT;\n" +
+					"  ALTER TABLE t RENAME COLUMN c TO c2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pc TO pc2;",
+				"CREATE PROCEDURE p() BEGIN\n  DECLARE do, end INT DEFAULT 1;\n" +
+					"  IF do > 0. THEN ALTER TABLE t RENAME COLUMN d TO d2; END IF;\n" +
+					"  WHILE end > 0. DO ALTER TABLE t RENAME COLUMN e TO e2; SET end = 0; END WHILE;\n" +
+					"  IF CASE WHEN do THEN 1. END = 1 THEN ALTER TABLE t RENAME COLUMN f TO f2; END IF;\n" +
+					"  IF NOW() > {d '2020-01-01'} THEN ALTER TABLE t RENAME COLUMN g TO g2; END IF;\nEND",
+				"CREATE PROCEDURE p() BEGIN\n  DECLARE do CHAR(1) DEFAULT '|';\n" +
+					"  WHILE 'a' LIKE 'a' ESCAPE do DO ALTER TABLE t RENAME COLUMN h TO h2; SET do = '!'; " +
+					"END WHILE;\nEND",
+			},
+			want: []string{
+				"t.pa -> pa2", "t.pb -> pb2", "t.pc -> pc2", "t.d -> d2", "t.e -> e2", "t.f -> f2", "t.g -> g2",
+				"t.h -> h2",
+			},
+		},
+		{
+			name: "escape という変数は、LIKE の右辺の後ろでなければ ESCAPE と読まない",
+			statements: []string{
+				"CREATE PROCEDURE p() BEGIN\n  DECLARE escape INT DEFAULT 1;\n" +
+					"  IF escape THEN ALTER TABLE t RENAME COLUMN a TO a2; END IF;\n" +
+					"  WHILE escape DO ALTER TABLE t RENAME COLUMN b TO b2; SET escape = 0; END WHILE;\n" +
+					"  IF 'a' LIKE 'a' ESCAPE escape THEN ALTER TABLE t RENAME COLUMN c TO c2; END IF;\n" +
+					"  IF 1 = 1 AND escape = 0 THEN ALTER TABLE t RENAME COLUMN d TO d2; END IF;\nEND",
+			},
+			want: []string{"t.a -> a2", "t.b -> b2", "t.c -> c2", "t.d -> d2"},
+		},
+		{
+			name: "ON SCHEDULE の中の @do と括弧の中の do を、イベントの本体の始まりと読まない",
+			statements: []string{
+				"CREATE EVENT ev ON SCHEDULE AT @do DO BEGIN\n" +
+					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN a TO a2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pa TO pa2;",
+				"CREATE EVENT ev ON SCHEDULE EVERY 1 DAY STARTS COALESCE(@do, NOW()) DO BEGIN\n" +
+					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN b TO b2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pb TO pb2;",
+				"CREATE EVENT ev ON SCHEDULE AT TIMESTAMP(@do) DO BEGIN\n" +
+					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN c TO c2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pc TO pc2;",
+				"CREATE EVENT ev ON SCHEDULE EVERY @do SECOND DO BEGIN\n" +
+					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN d TO d2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pd TO pd2;",
+				"CREATE EVENT ev ON SCHEDULE AT NOW() + INTERVAL @do SECOND DO BEGIN\n" +
+					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN e TO e2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pe TO pe2;",
+				"CREATE EVENT ev ON SCHEDULE EVERY 1 DAY STARTS @do + INTERVAL 1 DAY ENDS @do + INTERVAL 2 DAY " +
+					"DO BEGIN\n" +
+					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN f TO f2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pf TO pf2;",
+				"ALTER EVENT ev ON SCHEDULE AT @do + INTERVAL 1 DAY DO BEGIN\n" +
+					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN g TO g2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN pg TO pg2;",
+				"CREATE EVENT ev ON SCHEDULE EVERY 1. DAY DO BEGIN\n" +
+					"  SET @x = 1;\n  ALTER TABLE t RENAME COLUMN h TO h2;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN ph TO ph2;",
+			},
+			want: []string{
+				"t.pa -> pa2", "t.pb -> pb2", "t.pc -> pc2", "t.pd -> pd2", "t.pe -> pe2", "t.pf -> pf2", "t.pg -> pg2",
+				"t.ph -> ph2",
+			},
+		},
+		{
 			name: "DEFINER のホストが点で区切った名前や IP でも、定義するものの種類を読む",
 			statements: []string{
 				"CREATE DEFINER=root@db.example.com EVENT e1 ON SCHEDULE AT '2099-01-01' DO " +
