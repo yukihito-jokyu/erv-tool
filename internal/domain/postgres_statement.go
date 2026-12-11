@@ -979,9 +979,15 @@ func dropsOnCommit(toks []sqlToken) bool {
 	return false
 }
 
-// callsSetConfig は、toks に set_config の名前（引用符で囲んだものも含む）があるかを返す。
+// callsSetConfig は、toks が、set_config の名前（引用符で囲んだものも含む）に「(」が続く（set_config を呼ぶ）字句を持つかを返す。
 func callsSetConfig(sql string, toks []sqlToken) bool {
-	return slices.ContainsFunc(toks, func(t sqlToken) bool { return namesAs(sql, t, "set_config") })
+	for i := 1; i < len(toks); i++ {
+		if toks[i].kind == sqlTokenOpen && namesAs(sql, toks[i-1], "set_config") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // writesSettings は、toks が、pg_settings（スキーマを書いたもの、引用符で囲んだものも含む）を対象にする UPDATE

@@ -636,16 +636,14 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: `UPDATE pg_catalog."pg_settings" SET setting = 's1' WHERE name = 'search_path'`, want: all},
 		{sql: "SELECT U&\"set!005Fconfig\" UESCAPE '!'\n''('search_path', 's1', false)", want: all, wantAtEnd: all},
 		{sql: "UPDATE ONLY pg_catalog.pg_settings SET setting = 's1' WHERE name = 'search_path'", want: all},
-		{
-			sql:       "UPDATE U&\"pg!005Fsettings\" UESCAPE '!'\n'' SET setting = 's1' WHERE name = 'search_path'",
-			want:      all,
-			wantAtEnd: all,
-		},
+		{sql: "UPDATE U&\"pg!005Fsettings\" UESCAPE '!'\n'' SET setting = 's1' WHERE name = 'search_path'", want: all},
 		{
 			sql:  "WITH x AS (UPDATE pg_settings SET setting = 's1' WHERE name = 'search_path' RETURNING 1) SELECT 1",
 			want: all,
 		},
 		{sql: "SELECT setting FROM pg_settings WHERE name = 'search_path'", want: names()},
+		{sql: "SAVEPOINT U&\"s!0070\" UESCAPE '!'\n''", want: names()},
+		{sql: "SELECT set_config FROM log", want: names()},
 		{
 			sql:  "UPDATE log SET v = (SELECT setting FROM pg_settings WHERE name = 'server_version') WHERE id = -1",
 			want: names(),
@@ -699,7 +697,7 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: `ALTER TABLE s1.other RENAME TO U&"t"`, want: names("s1.other", "t")},
 		{sql: `ALTER TABLE s1.other RENAME TO U&"!0074" UESCAPE '!'`, want: names("s1.other", "t")},
 		{sql: `DROP VIEW U&"\0074", U&"a""b"`, want: names("t", `a"b`)},
-		{sql: `ALTER TABLE other RENAME TO U&"\zz"`, want: all, wantAtEnd: all},
+		{sql: `ALTER TABLE other RENAME TO U&"\zz"`, want: all},
 		{sql: "SELECT * INTO TEMP items FROM t", want: names("pg_temp.items")},
 		{sql: "select 1 into temporary table Items", want: names("pg_temp.items")},
 		{sql: "SELECT 1 INTO s.Items", want: names("s.items")},
