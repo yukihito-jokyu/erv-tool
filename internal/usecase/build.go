@@ -86,8 +86,14 @@ type MigrationReaders struct {
 // Databases は、マイグレーションを流す使い捨ての DB に関わる実装。
 // マイグレーションは、いつもサーバー（Docker で立てたものか、設定の接続先）の上に Server で作った作業用の DB に流す。
 type Databases struct {
-	// Docker は、Docker でコンテナを立てる。設定に接続先が無いときに使う。
+	// Docker は、Docker でコンテナを立てる。設定に接続先が無いときに使う。DB の種類は DatabaseRequest で渡す。
 	Docker DatabaseProvider
+	// Dialects は、DB の種類ごとの、作業用の DB を作り、流し、読む実装。
+	Dialects map[domain.Dialect]DialectDatabases
+}
+
+// DialectDatabases は、1 つの DB の種類の、作業用の DB を作り、流し、読む実装。
+type DialectDatabases struct {
 	// Server は、渡された接続先のサーバーに作業用の DB を作る。
 	Server DatabaseProvider
 	// Runner は、作業用の DB にマイグレーションを流す。
@@ -131,10 +137,15 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 		return BuildOutput{}, fmt.Errorf("read setting: %w", u.reader.Locate(ctx, in.ConfigPath, versionErr))
 	}
 
+	dbs, ok := u.databases.Dialects[setting.Dialect()]
+	if !ok {
+		return BuildOutput{}, fmt.Errorf("build: %w: %s", domain.ErrUnsupportedDialect, setting.Dialect())
+	}
+
 	var versions []VersionOutput
 
 	err = u.withServer(ctx, setting, func(server domain.DatabaseURL) error {
-		snapshots, runs, snapErr := u.snapshot(ctx, setting, server, migrations)
+		snapshots, runs, snapErr := u.snapshot(ctx, setting, dbs, server, migrations)
 		if snapErr != nil {
 			return snapErr
 		}
@@ -203,7 +214,8 @@ type versionRun struct {
 // 前の版に重ねる形式は全部の版を 1 つの作業用の DB に順に流し、宣言型は版ごとに新しい作業用の DB に流す。
 // 最初に失敗した版で止まる。版ごとに流した結果も、スナップショットと同じ順に返す。
 func (u *BuildUsecase) snapshot(
-	ctx context.Context, setting domain.BuildSetting, server domain.DatabaseURL, migrations domain.Migrations,
+	ctx context.Context, setting domain.BuildSetting, dbs DialectDatabases, server domain.DatabaseURL,
+	migrations domain.Migrations,
 ) (domain.Snapshots, []versionRun, error) {
 	all := migrations.All()
 
@@ -219,9 +231,9 @@ func (u *BuildUsecase) snapshot(
 	runs := make([]versionRun, 0, len(all))
 
 	for _, group := range groups {
-		err := withDatabase(ctx, u.databases.Server, DatabaseRequest{Dialect: setting.Dialect(), URL: server},
+		err := withDatabase(ctx, dbs.Server, DatabaseRequest{Dialect: setting.Dialect(), URL: server},
 			func(db Database) error {
-				s, r, err := u.applyAll(ctx, db.URL, group)
+				s, r, err := u.applyAll(ctx, dbs, setting.Dialect(), db.URL, group)
 				items = append(items, s...)
 				runs = append(runs, r...)
 
@@ -242,13 +254,13 @@ func (u *BuildUsecase) snapshot(
 
 // applyAll は、ms を順に url の DB に流し、1 つ流すごとにスキーマを読む。失敗したら、それまでの結果と誤りを返す。
 func (u *BuildUsecase) applyAll(
-	ctx context.Context, url domain.DatabaseURL, ms []domain.Migration,
+	ctx context.Context, dbs DialectDatabases, kind domain.Dialect, url domain.DatabaseURL, ms []domain.Migration,
 ) ([]domain.Snapshot, []versionRun, error) {
 	items := make([]domain.Snapshot, 0, len(ms))
 	runs := make([]versionRun, 0, len(ms))
 
 	for _, m := range ms {
-		s, r, err := u.apply(ctx, url, m)
+		s, r, err := u.apply(ctx, dbs, kind, url, m)
 		if err != nil {
 			return items, runs, err
 		}
@@ -262,21 +274,27 @@ func (u *BuildUsecase) applyAll(
 
 // apply は、m を url の DB に流し、流した後のスキーマを読む。流した結果も返す。
 // 流せなければ、ファイルと版を付けた誤り（*domain.MigrationFileError）を返す。
+// MySQL では、前の版の列と合わせる手がかりに、版の SQL に書いた列の名前の変更をスナップショットに添える。
 func (u *BuildUsecase) apply(
-	ctx context.Context, url domain.DatabaseURL, m domain.Migration,
+	ctx context.Context, dbs DialectDatabases, kind domain.Dialect, url domain.DatabaseURL, m domain.Migration,
 ) (domain.Snapshot, versionRun, error) {
-	r, err := u.run(ctx, url, m)
+	r, err := u.run(ctx, dbs.Runner, url, m)
 	if err != nil {
 		return domain.Snapshot{}, versionRun{}, fmt.Errorf("apply migration: %w",
 			&domain.MigrationFileError{Files: []string{m.File()}, Err: fmt.Errorf("version %s: %w", m.Version(), err)})
 	}
 
-	schema, err := u.databases.Schemas.Read(ctx, url)
+	schema, err := dbs.Schemas.Read(ctx, url)
 	if err != nil {
 		return domain.Snapshot{}, versionRun{}, fmt.Errorf("read schema: version %s: %w", m.Version(), err)
 	}
 
-	snapshot, err := domain.NewSnapshot(m.Version(), schema)
+	var renames []domain.ColumnRename
+	if kind == domain.DialectMySQL {
+		renames = domain.MySQLColumnRenames(m.Statements())
+	}
+
+	snapshot, err := domain.NewSnapshotWithColumnRenames(m.Version(), schema, renames)
 	if err != nil {
 		return domain.Snapshot{}, versionRun{}, fmt.Errorf("snapshot: %w", err)
 	}
@@ -287,8 +305,10 @@ func (u *BuildUsecase) apply(
 // run は、1 本の接続で m の文を順に流し、流すのにかかった時間と、文が変えた行（取り消した分を除く）を返す。
 // 接続を開く時間と閉じる時間は含めない。
 // m.InTransaction() なら、文の全部を 1 つのトランザクションで囲んで流す。
-func (u *BuildUsecase) run(ctx context.Context, url domain.DatabaseURL, m domain.Migration) (versionRun, error) {
-	session, err := u.databases.Runner.Connect(ctx, url)
+func (u *BuildUsecase) run(
+	ctx context.Context, runner MigrationRunner, url domain.DatabaseURL, m domain.Migration,
+) (versionRun, error) {
+	session, err := runner.Connect(ctx, url)
 	if err != nil {
 		return versionRun{}, err
 	}
@@ -349,7 +369,7 @@ func summarize(
 	setting domain.BuildSetting, migrations domain.Migrations, snapshots domain.Snapshots, runs []versionRun,
 ) []VersionOutput {
 	all := migrations.All()
-	diffs := snapshots.Diffs(setting.MigrationsFormat())
+	diffs := snapshots.Diffs(setting.MigrationsFormat(), setting.Dialect())
 	out := make([]VersionOutput, 0, snapshots.Len())
 
 	for i, s := range snapshots.All() {

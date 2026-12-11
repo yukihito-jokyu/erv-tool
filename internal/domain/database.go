@@ -11,6 +11,11 @@ import (
 // 18 は、マイナーの直しの版が出ていて手当ての期間（2030-11-14 まで）がある、いちばん新しいメジャー。
 const DefaultPostgresVersion = "18.7-alpine3.24"
 
+// DefaultMySQLVersion は、database.version が無いときに Docker で立てる MySQL の版（公式イメージ mysql の tag）。
+// 9.7 は、直しの版が出ていて手当ての期間（Premier が 2031-04、Extended が 2034-04 まで）がある、いちばん新しい LTS。
+// 3 桁の tag（9.7.4）は直しの版（9.7.4.1）が出ると動くので、4 桁で止める。
+const DefaultMySQLVersion = "9.7.4.1-oraclelinux9"
+
 // maxNamespaceLength は、持ち主の名前空間の印の長さの上限。Docker のラベルの値に収まる長さにする。
 const maxNamespaceLength = 253
 

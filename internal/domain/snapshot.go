@@ -6,6 +6,8 @@ import "slices"
 type Snapshot struct {
 	version MigrationVersion
 	schema  Schema
+	// renames は、その版の SQL に書いた列の名前の変更。MySQL で、前の版の列と合わせるのに使う。
+	renames []ColumnRename
 }
 
 // NewSnapshot は、version の版まで流した後のスキーマ schema を Snapshot にする。
@@ -16,6 +18,19 @@ func NewSnapshot(version MigrationVersion, schema Schema) (Snapshot, error) {
 	}
 
 	return Snapshot{version: version, schema: schema}, nil
+}
+
+// NewSnapshotWithColumnRenames は、NewSnapshot に、その版の SQL に書いた列の名前の変更 renames（MySQLColumnRenames）を
+// 添える。Snapshots.Diffs は、MySQL の重ねる形式で、前の版の列と合わせるのに使う。
+func NewSnapshotWithColumnRenames(version MigrationVersion, schema Schema, renames []ColumnRename) (Snapshot, error) {
+	s, err := NewSnapshot(version, schema)
+	if err != nil {
+		return Snapshot{}, err
+	}
+
+	s.renames = slices.Clone(renames)
+
+	return s, nil
 }
 
 // Version は版を返す。

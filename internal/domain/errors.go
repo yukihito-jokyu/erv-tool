@@ -155,8 +155,6 @@ var (
 	ErrSchemaForeignKeyColumnsMismatch = errors.New("schema: foreign key must reference as many columns as it has")
 	// ErrSchemaReferenceNotForeignKey は、外部キーでない制約に指す先があることを表す。
 	ErrSchemaReferenceNotForeignKey = errors.New("schema: only a foreign key references a table")
-	// ErrSchemaReferencedTableNotFound は、外部キーの指す先のテーブルがスキーマに無いことを表す。
-	ErrSchemaReferencedTableNotFound = errors.New("schema: referenced table is not found")
 	// ErrSchemaIndexColumnsRequired は、索引にキーの列も式も無いことを表す。
 	ErrSchemaIndexColumnsRequired = errors.New("schema: index needs columns")
 	// ErrSchemaIndexKeyInvalid は、索引のキーが、列と式のどちらか一方だけを持つのでないことを表す。

@@ -393,7 +393,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			u := usecase.NewBuildUsecase(
 				reader,
 				usecase.MigrationReaders{Flyway: migrationReader},
-				usecase.Databases{Docker: docker, Server: &fakeProvider{}, Runner: db, Schemas: db},
+				usecase.Databases{Docker: docker, Dialects: dialects(&fakeProvider{}, db)},
 				writer,
 				db.now,
 			)
@@ -470,7 +470,7 @@ func TestBuildUsecaseBuildPicksDatabaseProvider(t *testing.T) {
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
 				usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: newMigrations(t, "1")}},
-				usecase.Databases{Docker: docker, Server: server, Runner: db, Schemas: db},
+				usecase.Databases{Docker: docker, Dialects: dialects(server, db)},
 				&fakeWriter{},
 				db.now,
 			)
@@ -619,7 +619,7 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
 				usecase.MigrationReaders{Flyway: reader, Declarative: reader},
-				usecase.Databases{Docker: &fakeProvider{}, Server: server, Runner: db, Schemas: db},
+				usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(server, db)},
 				writer,
 				db.now,
 			)
@@ -691,7 +691,7 @@ func TestBuildUsecaseBuildInTransaction(t *testing.T) {
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
 				usecase.MigrationReaders{Flyway: reader},
-				usecase.Databases{Docker: &fakeProvider{}, Server: &fakeProvider{}, Runner: db, Schemas: db},
+				usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(&fakeProvider{}, db)},
 				&fakeWriter{},
 				db.now,
 			)
@@ -784,7 +784,7 @@ func TestBuildUsecaseBuildDataChanges(t *testing.T) {
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
 				usecase.MigrationReaders{Flyway: reader},
-				usecase.Databases{Docker: &fakeProvider{}, Server: &fakeProvider{}, Runner: db, Schemas: db},
+				usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(&fakeProvider{}, db)},
 				&fakeWriter{},
 				db.now,
 			)
@@ -879,7 +879,7 @@ func TestBuildUsecaseBuildDeclarativeFailsOnSecondVersion(t *testing.T) {
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
 				usecase.MigrationReaders{Declarative: reader},
-				usecase.Databases{Docker: &fakeProvider{}, Server: server, Runner: db, Schemas: db},
+				usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(server, db)},
 				writer,
 				db.now,
 			)
@@ -939,7 +939,7 @@ func TestBuildUsecaseBuildVersionFiles(t *testing.T) {
 			u := usecase.NewBuildUsecase(
 				&fakeReader{setting: setting},
 				usecase.MigrationReaders{Flyway: reader, Declarative: reader},
-				usecase.Databases{Docker: &fakeProvider{}, Server: &fakeProvider{}, Runner: db, Schemas: db},
+				usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(&fakeProvider{}, db)},
 				&fakeWriter{},
 				db.now,
 			)
@@ -984,7 +984,7 @@ func TestBuildUsecaseBuildReleasesAfterCancel(t *testing.T) {
 	u := usecase.NewBuildUsecase(
 		&fakeReader{setting: setting},
 		usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: newMigrations(t, "1")}},
-		usecase.Databases{Docker: docker, Server: &fakeProvider{}, Runner: db, Schemas: db},
+		usecase.Databases{Docker: docker, Dialects: dialects(&fakeProvider{}, db)},
 		&cancelingWriter{cancel: cancel},
 		db.now,
 	)
@@ -1059,7 +1059,7 @@ func TestBuildUsecaseBuildPicksMigrationReader(t *testing.T) {
 					Prisma:        prisma,
 					Declarative:   declarative,
 				},
-				usecase.Databases{Docker: &fakeProvider{}, Server: &fakeProvider{}, Runner: db, Schemas: db},
+				usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(&fakeProvider{}, db)},
 				&fakeWriter{},
 				db.now,
 			)
