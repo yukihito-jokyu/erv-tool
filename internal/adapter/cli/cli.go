@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
@@ -112,14 +113,14 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 	}
 
 	c.printfIgnoringWriteError(
-		c.stdout, "erv build: read %d versions from %s\n", len(out.Versions), oneLineText(out.MigrationsPath),
+		c.stdout, "erv build: read %d versions from %s\n", len(out.Versions), quotePath(out.MigrationsPath),
 	)
 
 	for _, v := range out.Versions {
 		c.printfIgnoringWriteError(c.stdout,
 			"erv build: applied %s (%s) in %v: tables %d, columns %d, constraints %d, indexes %d, triggers %d, "+
 				"functions %d, extensions %d\n",
-			v.Version, oneLineText(v.File), v.Elapsed.Round(time.Microsecond),
+			v.Version, quotePath(v.File), v.Elapsed.Round(time.Microsecond),
 			v.Tables, v.Columns, v.Constraints, v.Indexes, v.Triggers, v.Functions, v.Extensions)
 
 		for _, ch := range v.Changes {
@@ -129,7 +130,7 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 		c.printDataChanges(v)
 	}
 
-	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", oneLineText(out.OutputPath))
+	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", quotePath(out.OutputPath))
 
 	return ExitOK
 }
@@ -144,9 +145,9 @@ func (c *CLI) printDataChanges(v usecase.VersionOutput) {
 	c.printfIgnoringWriteError(c.stdout, "erv build:   data summary: %s\n", v.DataSummary)
 
 	for _, d := range v.DataChanges {
-		table := oneLineText(d.Table)
-		if table == "" {
-			table = "(table unknown)"
+		table := "(table unknown)"
+		if d.Table != "" {
+			table = quoteName(d.Table)
 		}
 
 		rows := "rows unknown"
@@ -160,8 +161,7 @@ func (c *CLI) printDataChanges(v usecase.VersionOutput) {
 
 // changeLine は、変更 1 つを「<種類> <テーブル>.<名前>: "<前>" -> "<後>"」の形にする。
 // テーブルか名前が無ければ、その分を省く。前後の値は、どちらも 1 行のときだけ書く（関数の定義などは長いので省く）。
-// テーブルと名前に、改行などの制御文字や引用符があれば、Go の文字列の形に逃がして 1 行に収める。
-// 名前で行が折れると、後ろの行を erv build の行（wrote など）と取り違えるため。
+// テーブルと名前は quoteName で逃がす。
 func changeLine(ch usecase.ChangeOutput) string {
 	target := ch.Name
 	if ch.Table != "" {
@@ -171,11 +171,7 @@ func changeLine(ch usecase.ChangeOutput) string {
 		}
 	}
 
-	if quoted := strconv.Quote(target); quoted != `"`+target+`"` {
-		target = quoted
-	}
-
-	line := ch.Kind + " " + target
+	line := ch.Kind + " " + quoteName(target)
 
 	hasValue := ch.Before != "" || ch.After != ""
 	if hasValue && !strings.Contains(ch.Before+ch.After, "\n") {
@@ -185,27 +181,49 @@ func changeLine(ch usecase.ChangeOutput) string {
 	return line
 }
 
-// 制御文字や行区切りの無い文字列は、erv-build の Action が wrote の行からそのまま読むので、手を加えない。
-func oneLineText(s string) string {
-	breaks := func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }
-	if strings.ContainsFunc(s, breaks) {
+// quotePath は、見えない文字（Cc・Cf・Zl・Zp）か不正な UTF-8 のあるパスを Go の文字列の形にする。
+// 行が折れて偽の erv build の行（wrote など）ができず、端末で見た目が崩れないようにする。
+// 引用符とバックスラッシュは逃がさない。erv-build の Action が wrote の行からパスをそのまま読むため。
+func quotePath(s string) string {
+	if hasHidden(s) {
 		return strconv.Quote(s)
 	}
 
 	return s
 }
 
+// quoteName は、名前（表・列などの名前）を quotePath と同じ文字に加えて引用符かバックスラッシュがあるときも逃がす。
+// 逃がした名前と、もとから \n などの字面を持つ名前を見分けられるようにするため。
+func quoteName(s string) string {
+	if hasHidden(s) || strings.ContainsAny(s, `"\`) {
+		return strconv.Quote(s)
+	}
+
+	return s
+}
+
+func hasHidden(s string) bool {
+	hidden := func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) }
+
+	return !utf8.ValidString(s) || strings.ContainsFunc(s, hidden)
+}
+
+// lineBreakEscaper は、エラーの文を 1 件 1 行にするため、行区切りの文字だけを \n などの形に置き換える。
+var lineBreakEscaper = strings.NewReplacer(
+	"\n", `\n`, "\r", `\r`, "\v", `\v`, "\f", `\f`, "\u0085", `\u0085`, "\u2028", `\u2028`, "\u2029", `\u2029`,
+)
+
 func (c *CLI) printError(err error) {
 	var dl diagnosticLiner
 	if errors.As(err, &dl) {
 		for _, line := range dl.DiagnosticLines() {
-			c.printfIgnoringWriteError(c.stderr, "%s\n", line)
+			c.printfIgnoringWriteError(c.stderr, "%s\n", lineBreakEscaper.Replace(line))
 		}
 
 		return
 	}
 
-	c.printfIgnoringWriteError(c.stderr, "erv build: %v\n", err)
+	c.printfIgnoringWriteError(c.stderr, "erv build: %s\n", lineBreakEscaper.Replace(err.Error()))
 }
 
 func (*CLI) printfIgnoringWriteError(w io.Writer, format string, args ...any) {
