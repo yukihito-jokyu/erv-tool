@@ -231,6 +231,13 @@ func TestSQLFlowShapes(t *testing.T) {
 			stages:  "read:4/join:8/select:8",
 			dropped: "3 no-partner",
 		},
+		{
+			name:       "FROM の項目が 1 つなら、絞り込んだ後の全部 NULL の行も元の行を指す（#88）",
+			sql:        "SELECT n.id FROM allnull n WHERE n.id IS NULL",
+			stages:     "read:2/filter:1/select:1",
+			dropped:    "1 condition",
+			sourceRows: "read:[0] [1]/filter:[1]/select:",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

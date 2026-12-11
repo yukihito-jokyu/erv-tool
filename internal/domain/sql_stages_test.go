@@ -233,6 +233,24 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[0 0] [-1 -1]]", "[[] []]"},
 		},
 		{
+			name: "FROM の項目が 1 つなら、読む段階より後でも、全部の列が NULL の行は元の行を指す",
+			sql:  "SELECT t.id FROM t WHERE t.id IS NULL",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, cols, "1|NULL", "NULL|NULL", "NULL|NULL")},
+					{result(t, cols, "NULL|NULL", "NULL|NULL")},
+					{result(t, []string{"id"}, "NULL", "NULL")},
+				}
+			},
+			want: []string{
+				"[[0] [1] [2]]",
+				"[[1] [2]] × [0/0/0 1 condition t.id IS NULL]",
+				"[[] []]",
+			},
+		},
+		{
 			name: "全部の列が NULL の項目を持つ同じ値の行は、その項目の行が見分けられないので、残りの項目で同じ行を指してよい",
 			sql:  "SELECT t.id FROM t CROSS JOIN u",
 			results: func(t *testing.T) [][]domain.SQLQueryResult {
