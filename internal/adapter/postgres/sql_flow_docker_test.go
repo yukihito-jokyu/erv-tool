@@ -108,6 +108,13 @@ const orderedAggSetup = "CREATE TABLE ag (id int, k int, s text, v float8);" +
 	"CREATE INDEX ag_k_s ON ag (k, s DESC);" +
 	"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET enable_sort = off', current_database()); END $$"
 
+// distinctAggSetup は、ORDER BY を付けると計画が変わり、SELECT DISTINCT の前の string_agg の値と、
+// 同じ値の重なり方が変わる表。enable_sort を切ると、ORDER BY のあるものは (k, g, s DESC) の索引を読む。
+const distinctAggSetup = "CREATE TABLE dg (k int, g int, s text);" +
+	"INSERT INTO dg VALUES (1, 1, 'a'), (1, 1, 'b'), (1, 2, 'a,b'), (1, 3, 'e'), (1, 3, 'f'), (1, 4, 'f,e');" +
+	"CREATE INDEX dg_k_g_s ON dg (k, g, s DESC);" +
+	"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET enable_sort = off', current_database()); END $$"
+
 // TestSQLFlowShapes は、デザインの例に無い形も PostgreSQL で段階に分けて流せることを確かめる。
 // stages は段階の種類と、行の集まりごとの行の数。dropped は外れた行を「最初の列の値 理由」にして並べたもの
 // （ORDER BY の無い段階の行の順は決まらないため）。whole は 1 段階に落とすか。sourceRows は、段階ごとの行の SourceRows を
@@ -247,6 +254,13 @@ func TestSQLFlowShapes(t *testing.T) {
 			whole:  true,
 		},
 		{
+			name:   "GROUP BY でも、SELECT DISTINCT で並べ替えの段階の行が変われば 1 段階に落とす（まとまりと行の対応が変わる）",
+			sql:    "SELECT DISTINCT dg.k, string_agg(dg.s, ',') AS x FROM dg GROUP BY dg.k, dg.g ORDER BY dg.k",
+			setup:  distinctAggSetup,
+			stages: "whole:3",
+			whole:  true,
+		},
+		{
 			name:    "「.」の直後の left・join・limit は、結合や句の語にしない（#88）",
 			sql:     "SELECT c.left FROM kw c JOIN kw x ON c.left = x.join WHERE c.limit > 0",
 			stages:  "read:2,2/join:1/filter:1/select:1",
@@ -258,6 +272,27 @@ func TestSQLFlowShapes(t *testing.T) {
 			setup:   "INSERT INTO dso VALUES (3, 0)",
 			stages:  "read:4/join:8/select:8",
 			dropped: "3 no-partner",
+		},
+		{
+			name: "引数の副問い合わせの中で同じ別名を定めた関数は、前の項目を使わないので読む段階に出す",
+			sql: "SELECT d.id, g FROM dso d" +
+				" JOIN generate_series(1, (SELECT max(d.id) + 1 FROM dso d)) g ON g = d.id",
+			stages:  "read:3,5/join:3/select:3",
+			dropped: "2 no-partner, 5 no-partner",
+		},
+		{
+			name: "関数の名前の前置きが前の項目の別名と同じ綴りでも、前の項目を使わないので読む段階に出す",
+			sql:  "SELECT s.id, f FROM a s JOIN s.fn(5) f ON f = s.id",
+			setup: "CREATE SCHEMA s;" +
+				" CREATE FUNCTION s.fn(n int) RETURNS SETOF int LANGUAGE sql AS $$ SELECT generate_series(1, n) $$",
+			stages:  "read:3,5/join:3/select:3",
+			dropped: "4 no-partner, 5 no-partner",
+		},
+		{
+			name:    "引用符の別名と引用符の無い「別名.」は、同じ名前として照らす",
+			sql:     `SELECT "d".k, g FROM dso "d", generate_series(1, d.id) g`,
+			stages:  "read:3/join:8/select:8",
+			dropped: "",
 		},
 		{
 			name:       "FROM の項目が 1 つなら、絞り込んだ後の全部 NULL の行も元の行を指す（#88）",

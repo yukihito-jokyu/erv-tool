@@ -431,6 +431,30 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 			},
 		},
 		{
+			name: "GROUP BY でも、SELECT DISTINCT があれば、並べ替えの段階の行が前の段階の行と違えば落とす（まとまりと行の対応が変わりうる）",
+			sql:  "SELECT DISTINCT g.k, string_agg(g.s, ',') FROM g GROUP BY g.k, g.n ORDER BY g.k",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				cols := []string{"k", "string_agg"}
+
+				return [][]domain.SQLQueryResult{
+					{
+						result(
+							t,
+							[]string{"k", "s", "n", "erv:end"},
+							"1|a|1|NULL",
+							"1|b|1|NULL",
+							"1|e|2|NULL",
+							"1|f|2|NULL",
+						),
+					},
+					{result(t, cols, "1|a,b", "1|e,f")},
+					{result(t, cols, "1|b,a", "1|f,e")},
+				}
+			},
+		},
+		{
 			name: "GROUP BY でも、HAVING があれば、並べ替えの段階の行が前の段階の行と違えば落とす（残るまとまりが変わりうる）",
 			sql: "SELECT g.k, string_agg(g.s, ',') FROM g GROUP BY g.k" +
 				" HAVING string_agg(g.s, ',') LIKE 'b%' ORDER BY g.k",
