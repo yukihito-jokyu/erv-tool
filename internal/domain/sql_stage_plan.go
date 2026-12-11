@@ -106,6 +106,9 @@ type SQLStagePlan struct {
 	// ordered は ORDER BY があるか。limited は LIMIT か OFFSET があるか。
 	ordered bool
 	limited bool
+	// groupsKept は、ORDER BY を付けても、列を選ぶ前の行の組が変わらないか（GROUP BY があり、DISTINCT ON が無い）。
+	// 変わるのは、行の順で決まる集約（string_agg・sum(float8) など）の値だけ。
+	groupsKept bool
 	// unsplit は、段階に分けなかった理由。分けたら nil。
 	unsplit error
 }
@@ -236,12 +239,15 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 		}
 	}
 
+	distinctOn := len(toks) > 2 && toks[1].word == "DISTINCT" && toks[2].word == "ON"
+
 	return SQLStagePlan{
-		sql:     sql,
-		sources: sources,
-		stages:  stages,
-		ordered: s.has(clauseOrder),
-		limited: s.has(clauseLimit) || s.has(clauseOffset),
+		sql:        sql,
+		sources:    sources,
+		stages:     stages,
+		ordered:    s.has(clauseOrder),
+		limited:    s.has(clauseLimit) || s.has(clauseOffset),
+		groupsKept: s.has(clauseGroup) && !distinctOn,
 	}, nil
 }
 

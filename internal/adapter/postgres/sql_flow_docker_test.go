@@ -100,6 +100,14 @@ const shapeFlowSetup = "CREATE TABLE a (id int, k int); CREATE TABLE b (id int);
 	`CREATE TABLE kw ("left" int, "join" int, "limit" int); INSERT INTO kw VALUES (1, 1, 1), (2, 3, 0);` +
 	"CREATE FUNCTION log_call(x int) RETURNS int LANGUAGE sql AS $$ INSERT INTO audit VALUES (x); SELECT x $$"
 
+// orderedAggSetup は、ORDER BY を付けると計画が変わり、string_agg と sum(float8) の値が変わる表。
+// enable_sort を切ると、ORDER BY の無い GROUP BY は表を順に読む HashAggregate、ORDER BY のあるものは
+// (k, s DESC) の索引を読む GroupAggregate になり、まとまりの中の行の順が逆になる。
+const orderedAggSetup = "CREATE TABLE ag (id int, k int, s text, v float8);" +
+	"INSERT INTO ag VALUES (1, 1, 'a', 1e16), (2, 1, 'b', -1e16), (3, 1, 'c', 1), (4, 2, 'd', 0.5);" +
+	"CREATE INDEX ag_k_s ON ag (k, s DESC);" +
+	"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET enable_sort = off', current_database()); END $$"
+
 // TestSQLFlowShapes は、デザインの例に無い形も PostgreSQL で段階に分けて流せることを確かめる。
 // stages は段階の種類と、行の集まりごとの行の数。dropped は外れた行を「最初の列の値 理由」にして並べたもの
 // （ORDER BY の無い段階の行の順は決まらないため）。whole は 1 段階に落とすか。sourceRows は、段階ごとの行の SourceRows を
@@ -116,8 +124,9 @@ func TestSQLFlowShapes(t *testing.T) {
 		dropped    string
 		whole      bool
 		sourceRows string
-		// setup は、shapeFlowSetup の後に流す SQL。
-		setup string
+		// setup は、shapeFlowSetup の後に流す SQL。values は、見たい段階の行の値（describeValues の形）。
+		setup  string
+		values string
 	}{
 		{
 			name:    "LEFT JOIN は相手の無い右の行だけを外す",
@@ -219,6 +228,26 @@ func TestSQLFlowShapes(t *testing.T) {
 			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[0 0]/select:",
 		},
 		{
+			name:   "行の順で値が変わる集約は、ORDER BY で計画が変わっても、LIMIT が無ければ分ける（#88）",
+			sql:    "SELECT ag.k, string_agg(ag.s, ','), sum(ag.v) FROM ag GROUP BY ag.k ORDER BY ag.k",
+			setup:  orderedAggSetup,
+			stages: "read:4/group:2/order:2",
+			values: "group:1|a,b,c|1 2|d|0.5/order:1|c,b,a|0 2|d|0.5",
+		},
+		{
+			name:   "行の順で値が変わる集約で、LIMIT があれば 1 段階に落とす（#88 の範囲の外）",
+			sql:    "SELECT ag.k, string_agg(ag.s, ','), sum(ag.v) FROM ag GROUP BY ag.k ORDER BY ag.k LIMIT 1",
+			setup:  orderedAggSetup,
+			stages: "whole:1",
+			whole:  true,
+		},
+		{
+			name:   "GROUP BY でも、DISTINCT ON で並べ替えの段階の行が変われば 1 段階に落とす",
+			sql:    "SELECT DISTINCT ON (d.k) d.k, d.id FROM dso d GROUP BY d.k, d.id ORDER BY d.k, d.id DESC",
+			stages: "whole:2",
+			whole:  true,
+		},
+		{
 			name:    "「.」の直後の left・join・limit は、結合や句の語にしない（#88）",
 			sql:     "SELECT c.left FROM kw c JOIN kw x ON c.left = x.join WHERE c.limit > 0",
 			stages:  "read:2,2/join:1/filter:1/select:1",
@@ -260,6 +289,10 @@ func TestSQLFlowShapes(t *testing.T) {
 
 			if tt.sourceRows != "" && strings.Join(refs, "/") != tt.sourceRows {
 				t.Errorf("source rows = %s, want %s", strings.Join(refs, "/"), tt.sourceRows)
+			}
+
+			if got := describeValues(out); tt.values != "" && got != tt.values {
+				t.Errorf("values = %s, want %s", got, tt.values)
 			}
 		})
 	}
@@ -348,6 +381,34 @@ func sortedSourceRows(set usecase.SQLRowSetOutput) string {
 	slices.Sort(rows)
 
 	return strings.Join(rows, " ")
+}
+
+// describeValues は、まとめる・並べて絞る段階の行の値を「種類:行 行」にして「/」でつなぐ。行は値を「|」でつなぎ、並べる。
+func describeValues(out usecase.SQLFlowOutput) string {
+	var stages []string
+
+	for _, s := range out.Stages {
+		if s.Kind != "group" && s.Kind != "order" {
+			continue
+		}
+
+		var rows []string
+
+		for _, r := range s.Sets[0].Rows {
+			values := make([]string, 0, len(r.Values))
+			for _, v := range r.Values {
+				values = append(values, *v)
+			}
+
+			rows = append(rows, strings.Join(values, "|"))
+		}
+
+		slices.Sort(rows)
+
+		stages = append(stages, s.Kind+":"+strings.Join(rows, " "))
+	}
+
+	return strings.Join(stages, "/")
 }
 
 func collectShape(t *testing.T, db domain.DatabaseURL, sql string) usecase.SQLFlowOutput {
