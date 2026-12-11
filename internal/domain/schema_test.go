@@ -78,7 +78,7 @@ func TestNewSchemaSortsAndKeepsValues(t *testing.T) {
 	}
 }
 
-// TestNewSchemaKeepsEnumsSequencesAndTriggerStates は、列挙型とシーケンスをスキーマと名前の順に並べ、シーケンスを持つ列を持ち、列挙型の値は
+// TestNewSchemaKeepsEnumsSequencesAndTriggerStates は、列挙型とシーケンスをスキーマと名前の順に並べ、列挙型の値は
 // 渡した順（型の中の順）のまま持ち、トリガーの状態を持つことを確かめる。値の無い列挙型と空の値も PostgreSQL で作れる。
 func TestNewSchemaKeepsEnumsSequencesAndTriggerStates(t *testing.T) {
 	t.Parallel()

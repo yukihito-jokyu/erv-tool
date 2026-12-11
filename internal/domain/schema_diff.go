@@ -734,10 +734,6 @@ func enumValuesText(values []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// diffSequences は、シーケンスの追加・削除と、定義と持つ列の変更を返す。シーケンスはスキーマと名前の組で追う。
-// 列が持つシーケンスの追加と削除は、同じ版でその列かテーブルを足す・消すとき（serial や IDENTITY の列、テーブルと一緒に
-// 作って消すとき）だけ、tableChanges のその変更に含めて出さない。持つ列の名前が変わっただけのとき（列の名前の変更や、
-// テーブルの名前の変更で前のテーブルを消して後のテーブルを足したとき）も、持つ列の変更にしない。
 func diffSequences(before, after []Sequence, tableChanges []Change) []Change {
 	stated := make(changeSet, len(tableChanges))
 	for _, c := range tableChanges {
@@ -781,10 +777,8 @@ func diffSequences(before, after []Sequence, tableChanges []Change) []Change {
 	return slices.DeleteFunc(changes, func(c Change) bool { return c.kind == "" })
 }
 
-// changeSet は、同じ版のテーブルと列の変更の集まり。
 type changeSet map[Change]bool
 
-// ownerGoes は、シーケンスを持つ列のテーブルか列が、この版で table か column の種類の変更（足す・消す）を受けたかを返す。
 func (s changeSet) ownerGoes(q Sequence, table, column ChangeKind) bool {
 	if q.ownerColumn == "" {
 		return false
@@ -794,8 +788,6 @@ func (s changeSet) ownerGoes(q Sequence, table, column ChangeKind) bool {
 		s[Change{kind: column, table: q.ownerTable, name: q.ownerColumn}]
 }
 
-// ownerRenamed は、シーケンスを持つ列が、テーブルの名前の変更（前のテーブルの削除と後のテーブルの追加）か、列の名前の
-// 変更で b から a に変わっただけかを返す。
 func (s changeSet) ownerRenamed(b, a Sequence) bool {
 	if b.ownerColumn == "" || a.ownerColumn == "" {
 		return false
