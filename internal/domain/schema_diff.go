@@ -424,12 +424,32 @@ type columnChanges map[TableName][]Change
 
 // columnChanges は、前と後の両方にある同じ種類のテーブルの、列の変更を返す。子の列の変更から親から伝わったものを除くため、
 // テーブルの変更を出す前に、先に全部のテーブルの列の変更を出しておく。
+// 列を内部の番号で追うときは、名前を変えたテーブル（前に同じ名前が無く、同じ内部の番号の表があるもの）の列の変更も、前と後の
+// 名前で引けるようにする。テーブルの変更としては出さず（削除と追加にする）、名前を変えた親から伝わった変更を子から除くのに使う。
 func (r diffRules) columnChanges(before map[TableName]Table, after []Table, renames columnRenames) columnChanges {
 	columns := columnChanges{}
+	afterNames := indexBy(after, Table.Name)
+
+	var beforeIDs map[uint32]Table
+	if r.tracking == trackByNumber {
+		beforeIDs = indexBy(slices.Collect(maps.Values(before)), func(t Table) uint32 { return t.id })
+	}
 
 	for _, a := range after {
 		if b, ok := before[a.name]; ok && b.kind == a.kind {
 			columns[a.name] = r.diffColumns(b, a, renames[a.name])
+
+			continue
+		}
+
+		b, ok := beforeIDs[a.id]
+		if !ok || a.id == 0 || b.kind != a.kind {
+			continue
+		}
+
+		columns[a.name] = r.diffColumns(b, a, nil)
+		if _, taken := afterNames[b.name]; !taken {
+			columns[b.name] = columns[a.name]
 		}
 	}
 
