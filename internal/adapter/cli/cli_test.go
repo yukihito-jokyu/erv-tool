@@ -218,6 +218,70 @@ func TestCLIRunEscapesPaths(t *testing.T) {
 	}
 }
 
+// データの行の表の名前に改行があっても、行が折れて偽の erv build の行（wrote など）ができないよう、パスと同じく逃がして
+// 1 行に収める。
+func TestCLIRunEscapesDataTables(t *testing.T) {
+	t.Parallel()
+
+	const head = "erv build: read 1 versions from db\n" +
+		"erv build: applied 1 (V1__a.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
+		"triggers 0, functions 0, extensions 0\n" +
+		"erv build:   data summary: update\n"
+
+	tests := []struct {
+		name  string
+		table string
+		want  string
+	}{
+		{
+			name:  "改行の無い名前は、空白や日本語や引用符があってもそのまま書く",
+			table: `public.顧客 a"b`,
+			want:  `erv build:   data delete: public.顧客 a"b, 1 rows` + "\n",
+		},
+		{
+			name:  "改行のある名前は、逃がして 1 行に収める",
+			table: "public.nl\nerv build: wrote evil",
+			want:  `erv build:   data delete: "public.nl\nerv build: wrote evil", 1 rows` + "\n",
+		},
+		{
+			name:  "復帰のある名前も、逃がして 1 行に収める",
+			table: "public.a\rb",
+			want:  `erv build:   data delete: "public.a\rb", 1 rows` + "\n",
+		},
+		{
+			name:  "行区切りのある名前も、逃がして 1 行に収める",
+			table: "public.a\u2028b\u2029c",
+			want:  `erv build:   data delete: "public.a\u2028b\u2029c", 1 rows` + "\n",
+		},
+		{
+			name:  "表のわからない行は、そのまま書く",
+			table: "",
+			want:  "erv build:   data delete: (table unknown), 1 rows\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			out := usecase.BuildOutput{
+				MigrationsPath: "db", OutputPath: "out/site",
+				Versions: []usecase.VersionOutput{{
+					Version: "1", File: "V1__a.sql", DataSummary: "update",
+					DataChanges: []usecase.DataChangeOutput{{Kind: "delete", Table: tt.table, Rows: 1}},
+				}},
+			}
+			want := head + tt.want + "erv build: wrote out/site\n"
+
+			var stdout, stderr bytes.Buffer
+
+			code := New("v1.2.3", &fakeBuilder{out: out}, &stdout, &stderr).Run(t.Context(), []string{"build"})
+			if code != ExitOK || stdout.String() != want {
+				t.Errorf("code = %d, stdout =\n%s\nwant\n%s", code, stdout.String(), want)
+			}
+		})
+	}
+}
+
 func TestChangeLine(t *testing.T) {
 	t.Parallel()
 
