@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -468,6 +469,8 @@ func dataChangeOf(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (domain
 }
 
 // resolveTable は、文に書いたテーブルの名前 name を、スキーマと名前に直す。テーブルが無ければゼロ値を返す。
+// 引いた名前が UTF-8 でなければ、ゼロ値（分からないテーブル）を返す。UTF8 でないサーバーは、UTF-8 で送った長い名前を
+// 文字の途中で切ることがある。そうした名前は、search_path から修飾なしで引いたときも返る。
 func resolveTable(ctx context.Context, conn *pgx.Conn, name string) (domain.TableNameParams, error) {
 	var p domain.TableNameParams
 
@@ -478,6 +481,10 @@ func resolveTable(ctx context.Context, conn *pgx.Conn, name string) (domain.Tabl
 
 	if err != nil {
 		return domain.TableNameParams{}, fmt.Errorf("postgres: resolve table %s: %w", name, err)
+	}
+
+	if !utf8.ValidString(p.Namespace) || !utf8.ValidString(p.Name) {
+		return domain.TableNameParams{}, nil
 	}
 
 	return p, nil
