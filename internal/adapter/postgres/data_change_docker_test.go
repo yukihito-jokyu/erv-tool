@@ -29,7 +29,10 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		statements []string
 		// inTransaction は、statements を Transaction で囲むこと。
 		inTransaction bool
-		want          []string
+		// encoding は、作業用の DB の代わりに作って流す DB の文字コード。空なら作業用の DB に流す。
+		// erv と同じく、client_encoding は変えない（DB の文字コードのまま、UTF-8 のバイトを送る）。
+		encoding string
+		want     []string
 	}{
 		{
 			name: "文ごとに分けた版では、文ごとの行数とテーブルを返す",
@@ -343,6 +346,30 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert public.t 1", "insert public.t 1"},
 		},
 		{
+			name: "LATIN1 の DB では、PostgreSQL がバイトで切る 63 バイトより長い ASCII の外の名前のセーブポイントを、分からないものにする",
+			statements: []string{
+				table,
+				`BEGIN; SAVEPOINT "` + strings.Repeat("é", 31) + `"; INSERT INTO t VALUES (1, 1);` +
+					` SAVEPOINT "` + strings.Repeat("é", 32) + `"; INSERT INTO t VALUES (2, 1), (3, 1);` +
+					` ROLLBACK TO "` + strings.Repeat("é", 31) + `";` +
+					` INSERT INTO t VALUES (4, 1), (5, 1), (6, 1); COMMIT;`,
+				`BEGIN; INSERT INTO t VALUES (7, 1); SAVEPOINT "` + strings.Repeat("é", 32) + `";` +
+					` INSERT INTO t VALUES (8, 1); ROLLBACK TO "` + strings.Repeat("é", 32) + `x"; COMMIT;`,
+			},
+			encoding: "LATIN1",
+			want:     []string{"unknown ? ?", "insert public.t 3", "insert public.t 1"},
+		},
+		{
+			name: "LATIN1 の DB では、63 バイトより長い ASCII の外の名前の対象は、後ろの文が名前の引き方を変えるときだけ分からないものにする",
+			statements: []string{
+				`CREATE TABLE "é` + strings.Repeat("a", 70) + `" (id int);`,
+				`INSERT INTO "é` + strings.Repeat("a", 70) + `" VALUES (1), (2);`,
+				`INSERT INTO "é` + strings.Repeat("a", 70) + `" VALUES (3); CREATE TABLE other (id int);`,
+			},
+			encoding: "LATIN1",
+			want:     []string{"insert public.é" + strings.Repeat("a", 61) + " 2", "insert ? 1"},
+		},
+		{
 			name:       "引用符で囲んだ ANALYZE の EXPLAIN で行を変える文は unknown にする",
 			statements: []string{table, `EXPLAIN ("analyze") INSERT INTO t VALUES (1, 1);`},
 			want:       []string{"unknown ? ?"},
@@ -358,14 +385,7 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			db := provide(t, server)
-			t.Cleanup(func() {
-				if err := db.Release(context.WithoutCancel(t.Context())); err != nil {
-					t.Errorf("Release: %v", err)
-				}
-			})
-
-			got := runDataChanges(t, db.URL, tt.statements, tt.inTransaction)
+			got := runDataChanges(t, caseDatabase(t, server, tt.encoding), tt.statements, tt.inTransaction)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("changes = %q, want %q", got, tt.want)
 			}
@@ -523,4 +543,26 @@ func runDataChanges(t *testing.T, url domain.DatabaseURL, statements []string, i
 	}
 
 	return texts
+}
+
+// caseDatabase は、encoding が空なら作業用の DB を、空でなければ、文字コードが encoding の DB を server に作って返す。
+func caseDatabase(t *testing.T, server domain.DatabaseURL, encoding string) domain.DatabaseURL {
+	t.Helper()
+
+	if encoding == "" {
+		db := provide(t, server)
+		t.Cleanup(func() {
+			if err := db.Release(context.WithoutCancel(t.Context())); err != nil {
+				t.Errorf("Release: %v", err)
+			}
+		})
+
+		return db.URL
+	}
+
+	name := "encoding_" + randomName()
+	execSQL(t, connectT(t, server), "CREATE DATABASE "+name+" ENCODING '"+encoding+
+		"' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0")
+
+	return server.WithDatabase(name)
 }

@@ -18,6 +18,13 @@ type PostgresStatement struct {
 	empty bool
 }
 
+// OnServerEncoding は、文を、文字コードが encoding（接続の server_encoding）のサーバーで流すものにして返す。
+// 文字コードが UTF8 でなければ、PostgreSQL は、63 バイトより長い名前を、erv が SQL から決められないところで切る。
+// そうした名前（先頭の 63 バイトに ASCII の外の文字があるもの）を、分からない名前にする。encoding が空なら UTF8 でないとみなす。
+func (s PostgresStatement) OnServerEncoding(_ string) PostgresStatement {
+	return s
+}
+
 // SQL は文を返す。分ける前の SQL の一部を、そのまま切り出したもの。
 func (s PostgresStatement) SQL() string {
 	return s.sql

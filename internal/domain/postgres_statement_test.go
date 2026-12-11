@@ -962,6 +962,80 @@ func TestPostgresStatementTransactionStep(t *testing.T) {
 	}
 }
 
+// TestPostgresStatementOnServerEncoding は、サーバーの文字コードが UTF8 でなければ、63 バイトより長く、先頭の 63 バイトに
+// ASCII の外の文字がある名前を、分からない名前にすることを確かめる。
+func TestPostgresStatementOnServerEncoding(t *testing.T) {
+	t.Parallel()
+
+	e31, e32 := `"`+strings.Repeat("é", 31)+`"`, `"`+strings.Repeat("é", 32)+`"`
+	other := domain.PostgresNameChange{Names: []domain.PostgresRelation{{Name: "other"}}}
+
+	tests := []struct {
+		name, encoding, sql string
+		// wantName は TransactionStep の名前、wantTarget は TargetName、wantAll は NameChange の All、
+		// wantCovered は、名前 other を作る変化が文の対象を覆うか。
+		wantName, wantTarget string
+		wantAll, wantCovered bool
+	}{
+		{
+			name: "LATIN1 では、64 バイトの ASCII の外の名前のセーブポイントは分からない", encoding: "LATIN1",
+			sql: "SAVEPOINT " + e32,
+		},
+		{
+			name: "LATIN1 でも、62 バイトの名前は分かる", encoding: "LATIN1",
+			sql: "ROLLBACK TO " + e31, wantName: strings.Repeat("é", 31),
+		},
+		{
+			name: "LATIN1 でも、ASCII だけの名前は 63 バイトで切る", encoding: "LATIN1",
+			sql: "RELEASE " + strings.Repeat("s", 64), wantName: strings.Repeat("s", 63),
+		},
+		{
+			name: "LATIN1 でも、先頭の 63 バイトが ASCII の名前は 63 バイトで切る", encoding: "LATIN1",
+			sql: `SAVEPOINT "` + strings.Repeat("s", 63) + `é"`, wantName: strings.Repeat("s", 63),
+		},
+		{
+			name: "UTF8 では、文字を割らずに切る", encoding: "UTF8",
+			sql: "SAVEPOINT " + e32, wantName: strings.Repeat("é", 31),
+		},
+		{name: "SQL_ASCII でも分からない", encoding: "SQL_ASCII", sql: "SAVEPOINT " + e32},
+		{name: "文字コードが分からなければ分からない", sql: "SAVEPOINT " + e32},
+		{
+			name: "LATIN1 では、分からない名前の対象は、どの名前の変化にも覆われる", encoding: "LATIN1",
+			sql: "INSERT INTO " + e32 + " VALUES (1)", wantCovered: true,
+		},
+		{
+			name: "LATIN1 でも、分かる名前の対象は、違う名前の変化に覆われない", encoding: "LATIN1",
+			sql: "INSERT INTO " + e31 + " VALUES (1)", wantTarget: strings.Repeat("é", 31),
+		},
+		{
+			name: "LATIN1 では、分からない名前を作る文は、どの名前の引き方も変えうる", encoding: "LATIN1",
+			sql: "CREATE TABLE " + e32 + " (id int)", wantAll: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			st := domain.SplitPostgresSQL(tt.sql)[0].OnServerEncoding(tt.encoding)
+			if _, name := st.TransactionStep(); name != tt.wantName {
+				t.Errorf("TransactionStep(%q) name = %q, want %q", tt.sql, name, tt.wantName)
+			}
+
+			if got := st.TargetName(); got != tt.wantTarget {
+				t.Errorf("TargetName(%q) = %q, want %q", tt.sql, got, tt.wantTarget)
+			}
+
+			if got := st.NameChange().All; got != tt.wantAll {
+				t.Errorf("NameChange(%q).All = %v, want %v", tt.sql, got, tt.wantAll)
+			}
+
+			if got := other.Covers(st); got != tt.wantCovered {
+				t.Errorf("Covers(%q) = %v, want %v", tt.sql, got, tt.wantCovered)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementTarget(t *testing.T) {
 	t.Parallel()
 
