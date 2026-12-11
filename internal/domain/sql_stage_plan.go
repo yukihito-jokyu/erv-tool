@@ -107,7 +107,8 @@ type SQLStagePlan struct {
 	ordered bool
 	limited bool
 	// groupsKept は、ORDER BY を付けても、列を選ぶ前の行の組が変わらないか。
-	// 変わるのは、行の順で決まる集約（string_agg・sum(float8) など）の値だけ。HAVING があると、その値で残るまとまりが変わりうる。
+	// 変わるのは、行の順で決まる集約（string_agg・sum(float8) など）の値だけ。HAVING・DISTINCT があると、
+	// その値で残るまとまりや、まとまりと行の対応が変わりうる。
 	groupsKept bool
 	// unsplit は、段階に分けなかった理由。分けたら nil。
 	unsplit error
@@ -250,7 +251,7 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 		}
 	}
 
-	distinctOn := len(toks) > 2 && toks[1].word == "DISTINCT" && toks[2].word == "ON"
+	distinct := len(toks) > 1 && toks[1].word == "DISTINCT"
 
 	return SQLStagePlan{
 		sql:        sql,
@@ -258,7 +259,7 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 		stages:     stages,
 		ordered:    s.has(clauseOrder),
 		limited:    s.has(clauseLimit) || s.has(clauseOffset),
-		groupsKept: s.has(clauseGroup) && !s.has(clauseHaving) && !distinctOn,
+		groupsKept: s.has(clauseGroup) && !s.has(clauseHaving) && !distinct,
 	}, nil
 }
 
