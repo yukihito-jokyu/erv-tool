@@ -783,12 +783,15 @@ func buildTable(name TableName, p TableParams) (Table, error) {
 		collation: p.Collation, partitionBy: p.PartitionBy,
 	}
 
-	for _, pp := range p.Partitions {
-		t.partitions = append(t.partitions, Partition{name: pp.Name, definition: pp.Definition})
+	err := validateUTF8(
+		textField{"comment", p.Comment}, textField{definitionField, p.Definition},
+		textField{collationField, p.Collation}, textField{"partition by", p.PartitionBy},
+	)
+	if err != nil {
+		return Table{}, err
 	}
 
-	err := validateUTF8(textField{"comment", p.Comment}, textField{definitionField, p.Definition})
-	if err != nil {
+	if t.partitions, err = t.newPartitions(p.Partitions); err != nil {
 		return Table{}, err
 	}
 
@@ -828,6 +831,33 @@ func buildTable(name TableName, p TableParams) (Table, error) {
 	}
 
 	return t, nil
+}
+
+// newPartitions は、MySQL のパーティションを、テーブルの中の順のまま作る。分け方があるテーブルだけが、パーティションを
+// 1 つ以上持つ。
+func (t Table) newPartitions(ps []PartitionParams) ([]Partition, error) {
+	if (t.partitionBy == "") != (len(ps) == 0) || (len(ps) > 0 && t.kind != TableKindTable) {
+		return nil, fmt.Errorf("%w: %q with %d partitions", ErrSchemaPartitionsInvalid, t.partitionBy, len(ps))
+	}
+
+	partitions := make([]Partition, 0, len(ps))
+	for _, p := range ps {
+		if err := validateIdentifier(p.Name); err != nil {
+			return nil, fmt.Errorf("partition %q: %w", p.Name, err)
+		}
+
+		if err := validateUTF8(textField{definitionField, p.Definition}); err != nil {
+			return nil, fmt.Errorf("partition %q: %w", p.Name, err)
+		}
+
+		partitions = append(partitions, Partition{name: p.Name, definition: p.Definition})
+	}
+
+	if err := noDuplicate(partitions, Partition.Name); err != nil {
+		return nil, fmt.Errorf("partition %w", err)
+	}
+
+	return partitions, nil
 }
 
 // validateInherited は、親の無いテーブルに、親から写した列・制約・索引が無いかを確かめる。
@@ -912,28 +942,12 @@ func (t Table) newParents(ps []TableNameParams, kind ParentKind) ([]TableName, P
 func newColumns(ps []ColumnParams) ([]Column, error) {
 	columns := make([]Column, 0, len(ps))
 	for _, p := range ps {
-		if err := validateIdentifier(p.Name); err != nil {
-			return nil, fmt.Errorf("column %q: %w", p.Name, err)
-		}
-
-		if p.Number < 1 || p.Number > maxColumnNumber {
-			return nil, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnNumberOutOfRange)
-		}
-
-		if p.Type == "" {
-			return nil, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnTypeRequired)
-		}
-
-		err := validateUTF8(textField{"type", p.Type}, textField{"default", p.Default}, textField{"comment", p.Comment})
+		c, err := newColumn(p)
 		if err != nil {
-			return nil, fmt.Errorf("column %s: %w", p.Name, err)
+			return nil, err
 		}
 
-		columns = append(columns, Column{
-			number: p.Number, name: p.Name, dataType: p.Type, notNull: p.NotNull,
-			defaultValue: p.Default, comment: p.Comment, inherited: p.Inherited,
-			collation: p.Collation, generation: p.Generation, extra: p.Extra,
-		})
+		columns = append(columns, c)
 	}
 
 	slices.SortFunc(columns, func(a, b Column) int { return cmp.Compare(a.number, b.number) })
@@ -949,6 +963,38 @@ func newColumns(ps []ColumnParams) ([]Column, error) {
 	}
 
 	return columns, nil
+}
+
+func newColumn(p ColumnParams) (Column, error) {
+	if err := validateIdentifier(p.Name); err != nil {
+		return Column{}, fmt.Errorf("column %q: %w", p.Name, err)
+	}
+
+	if p.Number < 1 || p.Number > maxColumnNumber {
+		return Column{}, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnNumberOutOfRange)
+	}
+
+	if p.Type == "" {
+		return Column{}, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnTypeRequired)
+	}
+
+	err := validateUTF8(
+		textField{"type", p.Type}, textField{"default", p.Default}, textField{"comment", p.Comment},
+		textField{collationField, p.Collation}, textField{"generation", p.Generation}, textField{"extra", p.Extra},
+	)
+	if err != nil {
+		return Column{}, fmt.Errorf("column %s: %w", p.Name, err)
+	}
+
+	if p.Generation != "" && p.Default != "" {
+		return Column{}, fmt.Errorf("column %s: %w", p.Name, ErrSchemaColumnGeneratedWithDefault)
+	}
+
+	return Column{
+		number: p.Number, name: p.Name, dataType: p.Type, notNull: p.NotNull,
+		defaultValue: p.Default, comment: p.Comment, inherited: p.Inherited,
+		collation: p.Collation, generation: p.Generation, extra: p.Extra,
+	}, nil
 }
 
 // newSortedByName は、ps のそれぞれを build で作り、名前の順に並べて、同じ名前が無いかを確かめる。
@@ -1450,8 +1496,12 @@ func validateIdentifier(name string) error {
 	return nil
 }
 
-// definitionField は、定義の文字列の誤りに付ける名前。
-const definitionField = "definition"
+const (
+	// definitionField は、定義の文字列の誤りに付ける名前。
+	definitionField = "definition"
+	// collationField は、照合順序の文字列の誤りに付ける名前。
+	collationField = "collation"
+)
 
 // textField は、UTF-8 かを確かめる文字列と、誤りに付ける、それが何かの名前。
 type textField struct {

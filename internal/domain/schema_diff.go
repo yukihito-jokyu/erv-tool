@@ -176,8 +176,8 @@ func (d SchemaDiff) Version() MigrationVersion {
 	return d.version
 }
 
-// Changes は変更を返す。テーブルの名前の順、同じテーブルの中では、テーブルそのもの・親とのつながり・列・制約・索引・
-// トリガーの順。パーティションと継承の子の列の変更は、親（前か後の親）に同じ変更があれば、親から伝わったものとして親にだけ
+// Changes は変更を返す。テーブルの名前の順、同じテーブルの中では、テーブルそのもの・親とのつながり・パーティション・列・
+// 制約・索引・トリガーの順。パーティションと継承の子の列の変更は、親（前か後の親）に同じ変更があれば、親から伝わったものとして親にだけ
 // 出し、子には出さない。子が親から受け継いだ制約・索引の変更は、親にだけ出す。
 // テーブルの後に、列挙型、シーケンス、関数、拡張の順に並ぶ。
 func (d SchemaDiff) Changes() []Change {
@@ -401,7 +401,14 @@ func (r diffRules) diffTable(before, after Table, renames columnRenames, columns
 		})
 	}
 
+	if before.collation != after.collation {
+		changes = append(changes, Change{
+			kind: ChangeTableCollationChanged, table: name, before: before.collation, after: after.collation,
+		})
+	}
+
 	changes = append(changes, diffParents(before, after)...)
+	changes = append(changes, diffPartitions(before, after)...)
 	changes = append(changes, columns.own(before, after)...)
 	// 制約と索引の定義は列の名前を含むので、前の定義に列の名前の変更を当ててから比べる。外部キーの指す先の列には、
 	// 指す先のテーブルの名前の変更を当てる。
@@ -513,6 +520,23 @@ func diffTriggers(table TableName, before, after []Trigger) []Change {
 	}
 
 	return tr.diff(before, after)
+}
+
+// diffPartitions は、MySQL のパーティションの分け方の変更と、パーティションの追加・削除・範囲の変更を返す。パーティションは
+// 名前で合わせる。分け方を変えても、同じ名前で範囲の同じパーティションは変更にしない。
+func diffPartitions(before, after Table) []Change {
+	var changes []Change
+
+	if before.partitionBy != after.partitionBy {
+		changes = append(changes, Change{
+			kind: ChangeTablePartitioningChanged, table: after.name,
+			before: before.partitionBy, after: after.partitionBy,
+		})
+	}
+
+	return append(changes, named(after.name, Partition.Name, Partition.Definition, changeKinds{
+		added: ChangePartitionAdded, dropped: ChangePartitionDropped, changed: ChangePartitionChanged,
+	}).diff(before.partitions, after.partitions)...)
 }
 
 // parentLink は、テーブルと親 1 つのつながり。
@@ -890,11 +914,19 @@ func diffColumn(table TableName, before, after Column) []Change {
 		{ChangeColumnNotNullChanged, notNullString(before.notNull), notNullString(after.notNull)},
 		{ChangeColumnDefaultChanged, before.defaultValue, after.defaultValue},
 		{ChangeColumnCommentChanged, before.comment, after.comment},
+		{ChangeColumnCollationChanged, before.collation, after.collation},
+		{ChangeColumnGenerationChanged, before.generation, after.generation},
+		{ChangeColumnExtraChanged, before.extra, after.extra},
 	}
 
 	var changes []Change
 
 	for _, p := range pairs {
+		// 照合順序の有無は、文字列の型かどうかで決まり、型の変更として出る。
+		if p.kind == ChangeColumnCollationChanged && (p.before == "" || p.after == "") {
+			continue
+		}
+
 		if p.before != p.after {
 			changes = append(
 				changes,
@@ -919,7 +951,7 @@ type changeKinds struct {
 	added, dropped, changed ChangeKind
 }
 
-// named は、名前で追うもの（制約・索引・トリガー・拡張）を追うやり方を返す。table はそのテーブル（拡張ではゼロ値）。
+// named は、名前で追うもの（制約・索引・トリガー・パーティション・拡張）を追うやり方を返す。table はそのテーブル（拡張ではゼロ値）。
 // 同じ名前で definition の違うものを kinds.changed にする。前後は definition。
 func named[T any](table TableName, name, definition func(T) string, kinds changeKinds) tracker[T, string] {
 	return tracker[T, string]{
