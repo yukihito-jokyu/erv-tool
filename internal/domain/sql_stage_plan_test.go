@@ -136,6 +136,60 @@ func TestPlanSQLStages(t *testing.T) {
 	}
 }
 
+// TestPlanSQLStagesOrderQueries は、並べて絞る段階で流す SQL を確かめる。ORDER BY と LIMIT・OFFSET があれば、
+// LIMIT・OFFSET の前の行を取る SQL を先に流す。
+func TestPlanSQLStagesOrderQueries(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		want []string
+	}{
+		{
+			name: "ORDER BY と LIMIT",
+			sql:  designSQL,
+			want: []string{strings.TrimSuffix(designSQL, " LIMIT 10;"), strings.TrimSuffix(designSQL, ";")},
+		},
+		{
+			name: "ORDER BY と OFFSET と LIMIT",
+			sql:  "SELECT a.id FROM a ORDER BY a.id OFFSET $2 LIMIT $1",
+			want: []string{"SELECT a.id FROM a ORDER BY a.id", "SELECT a.id FROM a ORDER BY a.id OFFSET $2 LIMIT $1"},
+		},
+		{
+			name: "ORDER BY だけ",
+			sql:  "SELECT a.id FROM a ORDER BY a.id",
+			want: []string{"SELECT a.id FROM a ORDER BY a.id"},
+		},
+		{
+			name: "ORDER BY の無い LIMIT",
+			sql:  "SELECT a.id FROM a LIMIT 1",
+			want: []string{"SELECT a.id FROM a LIMIT 1"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			stages := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(2)).Stages()
+
+			order := stages[len(stages)-1]
+			if order.Kind() != domain.SQLStageOrder {
+				t.Fatalf("last stage = %s, want order", order.Kind())
+			}
+
+			var got []string
+			for _, q := range order.Queries() {
+				got = append(got, q.SQL())
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("queries = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPlanSQLStagesUnsplit(t *testing.T) {
 	t.Parallel()
 
