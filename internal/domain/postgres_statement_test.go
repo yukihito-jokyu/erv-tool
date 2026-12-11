@@ -968,14 +968,12 @@ func TestPostgresStatementOnServerEncoding(t *testing.T) {
 	t.Parallel()
 
 	e31, e32 := `"`+strings.Repeat("é", 31)+`"`, `"`+strings.Repeat("é", 32)+`"`
-	other := domain.PostgresNameChange{Names: []domain.PostgresRelation{{Name: "other"}}}
 
 	tests := []struct {
 		name, encoding, sql string
-		// wantName は TransactionStep の名前、wantTarget は TargetName、wantAll は NameChange の All、
-		// wantCovered は、名前 other を作る変化が文の対象を覆うか。
+		// wantName は TransactionStep の名前、wantTarget は Target、wantAll は NameChange の All。
 		wantName, wantTarget string
-		wantAll, wantCovered bool
+		wantAll              bool
 	}{
 		{
 			name: "LATIN1 では、64 バイトの ASCII の外の名前のセーブポイントは分からない", encoding: "LATIN1",
@@ -1000,12 +998,16 @@ func TestPostgresStatementOnServerEncoding(t *testing.T) {
 		{name: "SQL_ASCII でも分からない", encoding: "SQL_ASCII", sql: "SAVEPOINT " + e32},
 		{name: "文字コードが分からなければ分からない", sql: "SAVEPOINT " + e32},
 		{
-			name: "LATIN1 では、分からない名前の対象は、どの名前の変化にも覆われる", encoding: "LATIN1",
-			sql: "INSERT INTO " + e32 + " VALUES (1)", wantCovered: true,
+			name: "LATIN1 では、分からない名前の対象は読まない", encoding: "LATIN1",
+			sql: "INSERT INTO public." + e32 + " VALUES (1)",
 		},
 		{
-			name: "LATIN1 でも、分かる名前の対象は、違う名前の変化に覆われない", encoding: "LATIN1",
-			sql: "INSERT INTO " + e31 + " VALUES (1)", wantTarget: strings.Repeat("é", 31),
+			name: "LATIN1 では、分からない名前のスキーマの対象も読まない", encoding: "LATIN1",
+			sql: "DELETE FROM " + e32 + ".t",
+		},
+		{
+			name: "LATIN1 でも、分かる名前の対象は読む", encoding: "LATIN1",
+			sql: "INSERT INTO public." + e31 + " VALUES (1)", wantTarget: "public." + e31,
 		},
 		{
 			name: "LATIN1 では、分からない名前を作る文は、どの名前の引き方も変えうる", encoding: "LATIN1",
@@ -1021,16 +1023,12 @@ func TestPostgresStatementOnServerEncoding(t *testing.T) {
 				t.Errorf("TransactionStep(%q) name = %q, want %q", tt.sql, name, tt.wantName)
 			}
 
-			if got := st.TargetName(); got != tt.wantTarget {
-				t.Errorf("TargetName(%q) = %q, want %q", tt.sql, got, tt.wantTarget)
+			if got := st.Target(); got != tt.wantTarget {
+				t.Errorf("Target(%q) = %q, want %q", tt.sql, got, tt.wantTarget)
 			}
 
 			if got := st.NameChange().All; got != tt.wantAll {
 				t.Errorf("NameChange(%q).All = %v, want %v", tt.sql, got, tt.wantAll)
-			}
-
-			if got := other.Covers(st); got != tt.wantCovered {
-				t.Errorf("Covers(%q) = %v, want %v", tt.sql, got, tt.wantCovered)
 			}
 		})
 	}

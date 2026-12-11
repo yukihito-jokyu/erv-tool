@@ -360,14 +360,17 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want:     []string{"unknown ? ?", "insert public.t 3", "insert public.t 1"},
 		},
 		{
-			name: "LATIN1 の DB では、63 バイトより長い ASCII の外の名前の対象は、後ろの文が名前の引き方を変えるときだけ分からないものにする",
+			name: "LATIN1 の DB では、PostgreSQL が文字の途中で切る名前の対象を引かずに、分からないものにする",
 			statements: []string{
-				`CREATE TABLE "é` + strings.Repeat("a", 70) + `" (id int);`,
-				`INSERT INTO "é` + strings.Repeat("a", 70) + `" VALUES (1), (2);`,
-				`INSERT INTO "é` + strings.Repeat("a", 70) + `" VALUES (3); CREATE TABLE other (id int);`,
+				`CREATE TABLE "` + strings.Repeat("é", 32) + `" (id int);`,
+				`CREATE TABLE "é` + strings.Repeat("a", 70) + `" (id int); CREATE TABLE ` + strings.Repeat("a", 70) +
+					` (id int);`,
+				`INSERT INTO "` + strings.Repeat("é", 32) + `" VALUES (1), (2);`,
+				`INSERT INTO "é` + strings.Repeat("a", 70) + `" VALUES (3);`,
+				`INSERT INTO "` + strings.Repeat("a", 70) + `" VALUES (4);`,
 			},
 			encoding: "LATIN1",
-			want:     []string{"insert public.é" + strings.Repeat("a", 61) + " 2", "insert ? 1"},
+			want:     []string{"insert ? 2", "insert ? 1", "insert public." + strings.Repeat("a", 63) + " 1"},
 		},
 		{
 			name:       "引用符で囲んだ ANALYZE の EXPLAIN で行を変える文は unknown にする",
