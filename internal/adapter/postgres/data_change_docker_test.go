@@ -208,6 +208,15 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1"},
 		},
 		{
+			name: "SELECT … INTO は、「.」と AS の後ろの into を名前と読み、後ろの INTO まで見る",
+			statements: []string{
+				`CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE m ("into" int);`,
+				"SET search_path TO s1, public; INSERT INTO items VALUES (1), (2);" +
+					" WITH y AS (SELECT m.into AS id FROM public.m) SELECT id AS into INTO items FROM y;",
+			},
+			want: []string{"insert ? 2"},
+		},
+		{
 			name: "U&\"…\" の名前を解き、名前の変化とセーブポイントに使う",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE SCHEMA s2; CREATE TABLE s1.other (id int); CREATE TABLE s2.u (id int);",
