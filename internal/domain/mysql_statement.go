@@ -88,7 +88,6 @@ func definedKind(stmt []sqlToken) int {
 // eventBody は、stmt がイベントの定義（CREATE EVENT・ALTER EVENT）なら、DO の後ろの字句（本体の始まり）を返す。
 // DO は、イベントの名前と RENAME TO の後ろの名前（do という名前もある）を除いて探す。
 func eventBody(stmt []sqlToken) ([]sqlToken, bool) {
-	// IF NOT EXISTS は 3 つ、RENAME TO は 2 つ。
 	const (
 		ifNotExists = 3
 		renameTo    = 2
@@ -116,7 +115,6 @@ func eventBody(stmt []sqlToken) ([]sqlToken, bool) {
 	return nil, true
 }
 
-// afterMySQLObjectName は、stmt[i] から始まる、DB 名で修飾できる名前（db.do）の後ろの位置を返す。
 func afterMySQLObjectName(stmt []sqlToken, i int) int {
 	for i+1 < len(stmt) && stmt[i+1].kind == sqlTokenDot {
 		i += 2
@@ -209,14 +207,11 @@ func afterMySQLCondition(sql string, toks []sqlToken, i int, word string) int {
 	return len(toks) + 1
 }
 
-// qualifiedMySQLName は、toks[i] が @ か . の直後の名前（@then・@@do・u.end）なら true。
 func qualifiedMySQLName(sql string, toks []sqlToken, i int) bool {
 	return i > 0 && (toks[i-1].kind == sqlTokenDot ||
 		(toks[i-1].kind == sqlTokenOther && sql[toks[i-1].start:toks[i-1].end] == "@"))
 }
 
-// endsMySQLOperand は、toks[i] が式の値の終わり（名前・数・文字列・閉じ括弧。AND や WHEN などの演算のキーワードは除く）
-// なら true。
 func endsMySQLOperand(sql string, toks []sqlToken, i int) bool {
 	switch t := toks[i]; t.kind {
 	case sqlTokenQuoted, sqlTokenString, sqlTokenClose:
