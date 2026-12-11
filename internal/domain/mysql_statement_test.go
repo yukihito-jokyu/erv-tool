@@ -190,8 +190,13 @@ func TestMySQLColumnRenames(t *testing.T) {
 					"ALTER TABLE t RENAME COLUMN e TO e2;",
 				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO BEGIN\n  UPDATE t SET begin = 1;\nEND;\n" +
 					"ALTER TABLE t RENAME COLUMN f TO f2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO SET @begin = 1;\nALTER TABLE t RENAME COLUMN g TO g2;",
+				"CREATE EVENT e ON SCHEDULE AT '2099-01-01' DO BEGIN\n  SET @loop = 1;\nEND;\n" +
+					"ALTER TABLE t RENAME COLUMN h TO h2;",
 			},
-			want: []string{"t.a -> a2", "t.b -> b2", "t.c -> c2", "t.d -> d2", "t.e -> e2", "t.f -> f2"},
+			want: []string{
+				"t.a -> a2", "t.b -> b2", "t.c -> c2", "t.d -> d2", "t.e -> e2", "t.f -> f2", "t.g -> g2", "t.h -> h2",
+			},
 		},
 		{
 			name: "イベントの本体の中の列の end や、ハンドラーの IF で、本体を早く閉じない",
