@@ -923,13 +923,18 @@ func setsLookup(sql string, toks []sqlToken) bool {
 
 // selectInto は、SELECT・WITH で始まる toks が、INTO で作るテーブル（SELECT … INTO）の名前を返す。
 // WITH の後ろの括弧で囲んだ SELECT … INTO もテーブルを作る。PostgreSQL は、副問い合わせと WITH の中の SELECT … INTO を
-// 誤りにするので、括弧の中の INTO も見る。INSERT INTO・MERGE INTO の INTO は見ない。INTO の後ろの名前が読めなければ
-// All を真にする。
+// 誤りにするので、括弧の中の INTO も見る。INSERT INTO・MERGE INTO の INTO と、名前の位置（labelAt）の into は見ない。
+// INTO をすべて見て、その後ろの名前を Names に入れる。名前が 1 つでも読めなければ All を真にする。
 func selectInto(sql string, toks []sqlToken) PostgresNameChange {
+	var change PostgresNameChange
+
+	label := make([]bool, len(toks))
 	for i, t := range toks {
+		label[i] = labelAt(toks, label, i)
+
 		switch {
-		case t.word != wordInto || i == 0:
-		case toks[i-1].word == wordInsert || toks[i-1].word == wordMerge:
+		case t.word != wordInto || i == 0 || label[i]:
+		case (toks[i-1].word == wordInsert || toks[i-1].word == wordMerge) && !label[i-1]:
 		default:
 			j, temp := intoName(toks, i+1)
 
@@ -938,11 +943,25 @@ func selectInto(sql string, toks []sqlToken) PostgresNameChange {
 				return PostgresNameChange{All: true}
 			}
 
-			return PostgresNameChange{Names: names}
+			change.Names = append(change.Names, names...)
 		}
 	}
 
-	return PostgresNameChange{}
+	return change
+}
+
+// labelAt は、toks[i] が、予約語も名前として書ける位置にあるかを返す。label には toks[:i] の答えが入っている。
+// そうした位置は、列や項目を選ぶ「.」の後ろ（「1.」のような数の「.」は除く）と、別名を付けるキーワードの AS の後ろ。
+// AS そのものが名前の位置にあれば（m.as・AS as）、その後ろは名前の位置ではない。
+func labelAt(toks []sqlToken, label []bool, i int) bool {
+	switch {
+	case i == 0:
+		return false
+	case toks[i-1].kind == sqlTokenDot:
+		return i < 2 || toks[i-2].kind != sqlTokenWord || !isDigitByte(toks[i-2].word[0])
+	}
+
+	return toks[i-1].word == "AS" && !label[i-1]
 }
 
 // intoName は、SELECT … INTO の INTO の後ろ toks[i] から修飾の語を飛ばし、名前の位置と、一時表を作るかを返す。
