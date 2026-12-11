@@ -73,6 +73,16 @@ func TestPlanSQLStages(t *testing.T) {
 			reads:   3,
 		},
 		{
+			name: "「.」の直後の語は、結合・句・AND・OR の語にしない",
+			sql: "SELECT c.left, x.limit FROM a c JOIN b x ON c.left = x.join" +
+				" WHERE c.order = 1 AND x.or = 2 AND x.and IS NULL",
+			kinds: "read/join/filter/filter/filter/select",
+			clauses: []string{
+				"", "JOIN b x ON c.left = x.join", "c.order = 1", "x.or = 2", "x.and IS NULL", "c.left, x.limit",
+			},
+			reads: 2,
+		},
+		{
 			name: "LATERAL は読む段階に出さない。副問い合わせと関数",
 			sql: "SELECT * FROM (SELECT 1 AS id) s CROSS JOIN LATERAL (SELECT s.id) l" +
 				" JOIN generate_series(1, 2) ON true",

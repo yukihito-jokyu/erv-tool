@@ -97,6 +97,7 @@ const shapeFlowSetup = "CREATE TABLE a (id int, k int); CREATE TABLE b (id int);
 	"CREATE TABLE allnull (id int, k int); INSERT INTO allnull VALUES (1, 1), (NULL, NULL);" +
 	"CREATE TABLE dso (k int, id int); INSERT INTO dso VALUES (1, 1), (2, 3), (2, 4);" +
 	"CREATE TABLE audit (id int);" +
+	`CREATE TABLE kw ("left" int, "join" int, "limit" int); INSERT INTO kw VALUES (1, 1, 1), (2, 3, 0);` +
 	"CREATE FUNCTION log_call(x int) RETURNS int LANGUAGE sql AS $$ INSERT INTO audit VALUES (x); SELECT x $$"
 
 // TestSQLFlowShapes は、デザインの例に無い形も PostgreSQL で段階に分けて流せることを確かめる。
@@ -214,6 +215,12 @@ func TestSQLFlowShapes(t *testing.T) {
 			stages:     "read:2,2/join:1/select:1",
 			dropped:    "4 no-partner, NULL no-partner",
 			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[0 0]/select:",
+		},
+		{
+			name:    "「.」の直後の left・join・limit は、結合や句の語にしない（#88）",
+			sql:     "SELECT c.left FROM kw c JOIN kw x ON c.left = x.join WHERE c.limit > 0",
+			stages:  "read:2,2/join:1/filter:1/select:1",
+			dropped: "2 no-partner, 2 no-partner",
 		},
 	}
 	for _, tt := range tests {
