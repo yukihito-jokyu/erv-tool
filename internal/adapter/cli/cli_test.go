@@ -195,6 +195,17 @@ func TestChangeLine(t *testing.T) {
 			want: `partition_attached public.logs_2026: "" -> "public.logs"`,
 		},
 		{
+			name: "末尾が点の列の名前も、そのまま書く",
+			ch: usecase.ChangeOutput{
+				Kind:   "column_renamed",
+				Table:  "public.t",
+				Name:   "after.",
+				Before: "end.",
+				After:  "after.",
+			},
+			want: `column_renamed public.t.after.: "end." -> "after."`,
+		},
+		{
 			name: "改行のある表の名前は、逃がして 1 行に収める",
 			ch:   usecase.ChangeOutput{Kind: "table_added", Table: "public.x\nerv build: wrote /evil"},
 			want: `table_added "public.x\nerv build: wrote /evil"`,
