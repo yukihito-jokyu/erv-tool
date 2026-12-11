@@ -83,6 +83,13 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 2,
 		},
 		{
+			name:    "「1.」のような数の後の語は、これまでどおり句や AND の語として読む",
+			sql:     "SELECT a.id FROM a WHERE a.k = 1. AND a.id > 0 ORDER BY a.id",
+			kinds:   "read/filter/filter/select/order",
+			clauses: []string{"", "a.k = 1.", "a.id > 0", "a.id", "ORDER BY a.id"},
+			reads:   1,
+		},
+		{
 			name:    "LATERAL と書かない関数でも、前の項目の列を使うものは読む段階に出さない",
 			sql:     "SELECT d.id, g FROM dso d, generate_series(1, d.id) g",
 			kinds:   "read/join/select",

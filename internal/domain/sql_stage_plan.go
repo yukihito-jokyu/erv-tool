@@ -182,21 +182,33 @@ func (s selectSQL) has(name string) bool {
 	return ok
 }
 
-// lexSelect は、SELECT を字句に分け、最後の「;」を落とす。「.」の直後の語（c.left・x.limit）は列などの名前で、
-// 結合や句の語ではないので、語として読まない。
+// lexSelect は、SELECT を字句に分け、最後の「;」を落とす。名前の「.」の直後の語（c.left・x.limit）は列などの名前で、
+// 結合や句の語ではないので、語として読まない。数の「.」（1. AND）の後の語は、これまでどおり読む。
 func lexSelect(sql string) []sqlToken {
 	toks := lexPostgres(sql)
 	for len(toks) > 0 && toks[len(toks)-1].kind == sqlTokenSemicolon {
 		toks = toks[:len(toks)-1]
 	}
 
-	for i := 1; i < len(toks); i++ {
-		if toks[i-1].kind == sqlTokenDot {
+	for i := 2; i < len(toks); i++ {
+		if toks[i-1].kind == sqlTokenDot && qualifies(sql, toks[i-2]) {
 			toks[i].word = ""
 		}
 	}
 
 	return toks
+}
+
+// qualifies は、字句 t の後の「.」が、名前を区切るもの（c.left・"C".left・(x).left）かを返す。数の「.」なら false。
+func qualifies(sql string, t sqlToken) bool {
+	switch t.kind {
+	case sqlTokenQuoted, sqlTokenClose:
+		return true
+	case sqlTokenWord:
+		return !isDigitByte(sql[t.start])
+	default:
+		return false
+	}
 }
 
 func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
