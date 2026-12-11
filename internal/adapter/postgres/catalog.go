@@ -15,7 +15,8 @@ import (
 
 // relationFilter は、読むテーブルとビューを選ぶ。システムのスキーマ（pg_catalog・information_schema・pg_toast など、
 // pg_ で始まるもの。利用者は pg_ で始まるスキーマを作れない）と、拡張が入れたものは除く。
-// 外部テーブル（relkind f）と、索引・シーケンス・複合型は読まない。列・制約・索引・トリガーも、この表のものだけを読む。
+// 外部テーブル（relkind f）と、索引・シーケンス・複合型は、テーブルとしては読まない（シーケンスは userSequences で読む）。
+// 列・制約・索引・トリガーも、この表のものだけを読む。
 const relationFilter = `
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -121,8 +122,10 @@ WHERE i.indrelid IN (` + relationOids + `)
 // 写したものを 14 は tgisinternal にし、15 からはしない。版に依らず同じに読むよう、tgisinternal の写したものも見る。
 // ただし、外部キーや遅らせる UNIQUE のために DB が作るトリガーも写されるので、制約のトリガー（contype t）でない制約の
 // ものは除く。
+// 動くかどうか（tgenabled）は pg_get_triggerdef に出ないので、別に読む。パーティションに写したトリガーは、子だけを
+// DISABLE しても、親のものだけを読むので変わらない。
 const triggersOf = `
-SELECT t.tgrelid, t.tgname, pg_get_triggerdef(t.oid, true)
+SELECT t.tgrelid, t.tgname, pg_get_triggerdef(t.oid, true), t.tgenabled::text
 FROM pg_trigger t
 WHERE t.tgrelid IN (` + relationOids + `)
   AND (NOT t.tgisinternal
@@ -130,6 +133,45 @@ WHERE t.tgrelid IN (` + relationOids + `)
                                              WHERE tc.oid = t.tgconstraint AND tc.contype <> 't')))
   AND NOT EXISTS (SELECT 1 FROM pg_trigger parent
                   WHERE parent.oid = t.tgparentid AND parent.tgrelid IN (` + relationOids + `))`
+
+// userEnums は列挙型を読む。値は型の中の順（enumsortorder。ADD VALUE … BEFORE で途中に入れたものも、その位置）に並べる。
+// 拡張が入れたものは除く。
+const userEnums = `
+SELECT n.nspname, t.typname,
+       ARRAY(SELECT e.enumlabel::text FROM pg_enum e WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder)
+FROM pg_type t
+JOIN pg_namespace n ON n.oid = t.typnamespace
+WHERE t.typtype = 'e'
+  AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                  WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')`
+
+// userSequences はシーケンスを読む。serial と IDENTITY の列のものも、定義を変えられるので読み、持つ列のテーブル（スキーマ
+// 付き）と列の名前を読む（pg_depend で列に、serial と OWNED BY は deptype a、IDENTITY は i でつながる。持つ列は 1 つまで）。
+// 定義は ALTER SEQUENCE で変えられるもの（型・開始・増分・最小・最大・キャッシュ・循環）だけにし、今の値（last_value）は
+// INSERT や setval で動くデータなので読まない。拡張が入れたものは除く。
+const userSequences = `
+SELECT n.nspname, c.relname,
+       'AS ' || format_type(s.seqtypid, NULL) || ' START WITH ' || s.seqstart || ' INCREMENT BY ' || s.seqincrement
+       || ' MINVALUE ' || s.seqmin || ' MAXVALUE ' || s.seqmax || ' CACHE ' || s.seqcache
+       || CASE WHEN s.seqcycle THEN ' CYCLE' ELSE ' NO CYCLE' END,
+       coalesce(o.nspname, ''), coalesce(o.relname, ''), coalesce(o.attname, '')
+FROM pg_sequence s
+JOIN pg_class c ON c.oid = s.seqrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN LATERAL (
+  SELECT rn.nspname, rc.relname, a.attname
+  FROM pg_depend d
+  JOIN pg_class rc ON rc.oid = d.refobjid
+  JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+  JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+  WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass
+    AND d.refobjsubid > 0 AND d.deptype IN ('a', 'i')
+  ORDER BY d.deptype, d.refobjid, d.refobjsubid
+  LIMIT 1) o ON true
+WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                  WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')`
 
 // userFunctions は、関数とプロシージャを読む。集約・ウィンドウ関数は pg_get_functiondef が定義を返せないので読まない。
 const userFunctions = `
@@ -250,6 +292,14 @@ func readCatalog(ctx context.Context, tx pgx.Tx) (domain.SchemaParams, error) {
 	var p domain.SchemaParams
 	for _, oid := range oids {
 		p.Tables = append(p.Tables, *tables[oid])
+	}
+
+	if p.Enums, err = readEnums(ctx, tx); err != nil {
+		return domain.SchemaParams{}, err
+	}
+
+	if p.Sequences, err = readSequences(ctx, tx); err != nil {
+		return domain.SchemaParams{}, err
 	}
 
 	if p.Functions, err = readFunctions(ctx, tx); err != nil {
@@ -390,11 +440,13 @@ func readIndexes(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.Table
 
 func readTriggers(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.TableParams) error {
 	var (
-		oid uint32
-		t   domain.TriggerParams
+		oid     uint32
+		t       domain.TriggerParams
+		enabled string
 	)
 
-	err := forEach(ctx, tx, triggersOf, []any{&oid, &t.Name, &t.Definition}, func() error {
+	err := forEach(ctx, tx, triggersOf, []any{&oid, &t.Name, &t.Definition, &enabled}, func() error {
+		t.State = triggerState(enabled)
 		tables[oid].Triggers = append(tables[oid].Triggers, t)
 
 		return nil
@@ -406,41 +458,66 @@ func readTriggers(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.Tabl
 	return nil
 }
 
-func readFunctions(ctx context.Context, tx pgx.Tx) ([]domain.FunctionParams, error) {
+func readEnums(ctx context.Context, tx pgx.Tx) ([]domain.EnumParams, error) {
 	var (
-		functions []domain.FunctionParams
-		f         domain.FunctionParams
+		enums []domain.EnumParams
+		e     domain.EnumParams
 	)
 
-	err := forEach(ctx, tx, userFunctions, []any{&f.Namespace, &f.Name, &f.Arguments, &f.Definition},
-		func() error {
-			functions = append(functions, f)
-
-			return nil
-		})
-	if err != nil {
-		return nil, fmt.Errorf("functions: %w", err)
-	}
-
-	return functions, nil
-}
-
-func readExtensions(ctx context.Context, tx pgx.Tx) ([]domain.ExtensionParams, error) {
-	var (
-		extensions []domain.ExtensionParams
-		e          domain.ExtensionParams
-	)
-
-	err := forEach(ctx, tx, userExtensions, []any{&e.Name, &e.Version, &e.Namespace}, func() error {
-		extensions = append(extensions, e)
+	err := forEach(ctx, tx, userEnums, []any{&e.Namespace, &e.Name, &e.Values}, func() error {
+		e.Values = slices.Clone(e.Values)
+		enums = append(enums, e)
 
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("extensions: %w", err)
+		return nil, fmt.Errorf("enums: %w", err)
 	}
 
-	return extensions, nil
+	return enums, nil
+}
+
+func readSequences(ctx context.Context, tx pgx.Tx) ([]domain.SequenceParams, error) {
+	return readList(ctx, tx, "sequences", userSequences, func(q *domain.SequenceParams) []any {
+		return []any{
+			&q.Namespace,
+			&q.Name,
+			&q.Definition,
+			&q.OwnedBy.Table.Namespace,
+			&q.OwnedBy.Table.Name,
+			&q.OwnedBy.Column,
+		}
+	})
+}
+
+func readFunctions(ctx context.Context, tx pgx.Tx) ([]domain.FunctionParams, error) {
+	return readList(ctx, tx, "functions", userFunctions, func(f *domain.FunctionParams) []any {
+		return []any{&f.Namespace, &f.Name, &f.Arguments, &f.Definition}
+	})
+}
+
+func readExtensions(ctx context.Context, tx pgx.Tx) ([]domain.ExtensionParams, error) {
+	return readList(ctx, tx, "extensions", userExtensions, func(e *domain.ExtensionParams) []any {
+		return []any{&e.Name, &e.Version, &e.Namespace}
+	})
+}
+
+func readList[T any](ctx context.Context, tx pgx.Tx, what, sql string, fields func(*T) []any) ([]T, error) {
+	var (
+		items []T
+		item  T
+	)
+
+	err := forEach(ctx, tx, sql, fields(&item), func() error {
+		items = append(items, item)
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+
+	return items, nil
 }
 
 // forEach は sql を流し、行ごとに scans へ読んでから fn を呼ぶ。
@@ -466,6 +543,21 @@ func tableKind(relkind string) domain.TableKind {
 		return domain.TableKindMaterializedView
 	default:
 		return domain.TableKindTable
+	}
+}
+
+func triggerState(tgenabled string) domain.TriggerState {
+	switch tgenabled {
+	case "O":
+		return domain.TriggerStateEnabled
+	case "D":
+		return domain.TriggerStateDisabled
+	case "R":
+		return domain.TriggerStateReplica
+	case "A":
+		return domain.TriggerStateAlways
+	default:
+		return domain.TriggerState(tgenabled)
 	}
 }
 

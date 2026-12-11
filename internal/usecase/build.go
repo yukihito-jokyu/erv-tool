@@ -63,9 +63,9 @@ type DataChangeOutput struct {
 type ChangeOutput struct {
 	// Kind は変更の種類（table_added・column_renamed・column_type_changed など）。
 	Kind string
-	// Table は、変わったもののテーブル（<スキーマ>.<名前>）。関数と拡張では空。
+	// Table は、変わったもののテーブル（<スキーマ>.<名前>）。列挙型・シーケンス・関数・拡張では空。
 	Table string
-	// Name は、変わったもの（列・制約・索引・トリガー・関数・拡張）の名前。テーブルそのものの変更では空。
+	// Name は、変わったもの（列・制約・索引・トリガー・列挙型・シーケンス・関数・拡張）の名前。テーブルそのものの変更では空。
 	// 名前の変更では後の名前。関数は <スキーマ>.<名前>(<引数の型>)。
 	Name string
 	// Before・After は、変わる前と後の値（名前・型・コメント・定義・版など）。追加と削除では空。
