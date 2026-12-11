@@ -406,7 +406,8 @@ func TestMySQLColumnRenames(t *testing.T) {
 					"  IF @dt. THEN ALTER TABLE t RENAME COLUMN d TO d2; END IF;\n" +
 					"  WHILE @1. DO ALTER TABLE t RENAME COLUMN e TO e2; SET @1. = 0; END WHILE;\n" +
 					"  IF 'a' LIKE 'a' ESCAPE @.1.do THEN ALTER TABLE t RENAME COLUMN f TO f2; END IF;\n" +
-					"  IF @'q' = 1 AND @`q` = 1 AND @@x.do = 1 THEN ALTER TABLE t RENAME COLUMN g TO g2; END IF;\nEND",
+					"  IF @'q' = 1 AND @`q` = 1 AND @@session.autocommit = 1 THEN\n" +
+					"    ALTER TABLE t RENAME COLUMN g TO g2;\n  END IF;\nEND",
 				"CREATE PROCEDURE p() BEGIN\n  DECLARE do, end DATE DEFAULT '2020-01-01';\n" +
 					"  WHILE { d do } > '2000-01-01' DO ALTER TABLE t RENAME COLUMN h TO h2; SET do = '1999-01-01'; " +
 					"END WHILE;\n" +
