@@ -683,6 +683,61 @@ func TestSnapshotsDiffsRenamesInDefinitions(t *testing.T) {
 				`constraint_changed public.t.ck "CHECK (\"Old A\" > 0)" -> "CHECK (a > 0)"`,
 			},
 		},
+		{
+			name: "前の定義に当てた名前は、キーワード（PostgreSQL が引用符で囲むもの）なら引用符で囲む",
+			schemas: []domain.SchemaParams{
+				defs(1, []string{"id", "a", "b"}, "",
+					"CREATE UNIQUE INDEX ix ON public.t USING btree (a, b)"),
+				defs(1, []string{"id", "order", "int", "a", "b"}, "",
+					"CREATE UNIQUE INDEX ix ON public.t USING btree (a, b)"),
+			},
+			want: []string{
+				`column_renamed public.t.order "a" -> "order"`,
+				`column_renamed public.t.int "b" -> "int"`,
+				`column_added public.t.a`,
+				`column_added public.t.b`,
+				`index_changed public.t.ix "CREATE UNIQUE INDEX ix ON public.t USING btree (\"order\", \"int\")" -> ` +
+					`"CREATE UNIQUE INDEX ix ON public.t USING btree (a, b)"`,
+			},
+		},
+		{
+			name: "OPERATOR(…) の後ろの列にも、名前の変更を当てる",
+			schemas: []domain.SchemaParams{
+				defs(1, []string{"id", "e", "b"}, "CHECK ((e OPERATOR(public.<>) b))",
+					"CREATE INDEX ix ON public.t USING btree (id) WHERE (e OPERATOR(public.=) b)"),
+				defs(1, []string{"id", "e", "b2"}, "CHECK ((e OPERATOR(public.<>) b2))",
+					"CREATE INDEX ix ON public.t USING btree (id) WHERE (e OPERATOR(public.=) b2)"),
+			},
+			want: []string{`column_renamed public.t.b2 "b" -> "b2"`},
+		},
+		{
+			name: "引用符の無い true・false（リテラル）には、同じ名前の列の名前の変更を当てない",
+			schemas: []domain.SchemaParams{
+				defs(1, []string{"id", "flag", "true", "false"}, `CHECK (((flag = true) AND ("false" = false)))`,
+					"CREATE INDEX ix ON public.t USING btree (id) WHERE (flag = true)"),
+				defs(1, []string{"id", "flag", "yes", "no"}, "CHECK (((flag = true) AND (no = false)))",
+					"CREATE INDEX ix ON public.t USING btree (id) WHERE (flag = true)"),
+			},
+			want: []string{
+				`column_renamed public.t.yes "true" -> "yes"`,
+				`column_renamed public.t.no "false" -> "no"`,
+			},
+		},
+		{
+			name: "AS・RETURNING の後ろの型と、名前付きの引数（=> の前）には、同じ名前の列の名前の変更を当てない",
+			schemas: []domain.SchemaParams{
+				defs(1, []string{"id", "text", "days"}, "CHECK ((XMLSERIALIZE(CONTENT x AS text NO INDENT) <> text))",
+					`CREATE INDEX ix ON public.t USING btree (JSON_VALUE(j, '$."a"' RETURNING text), `+
+						"make_interval(days => days))"),
+				defs(1, []string{"id", "body", "d"}, "CHECK ((XMLSERIALIZE(CONTENT x AS text NO INDENT) <> body))",
+					`CREATE INDEX ix ON public.t USING btree (JSON_VALUE(j, '$."a"' RETURNING text), `+
+						"make_interval(days => d))"),
+			},
+			want: []string{
+				`column_renamed public.t.body "text" -> "body"`,
+				`column_renamed public.t.d "days" -> "d"`,
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -698,6 +753,7 @@ func TestSnapshotsDiffsInheritedColumns(t *testing.T) {
 	t.Parallel()
 
 	v := col(2, "v", "text")
+	w := col(2, "w", "text")
 	notNull := v
 	notNull.NotNull, notNull.Default, notNull.Comment = true, "'x'::text", "子だけ"
 
@@ -784,6 +840,49 @@ func TestSnapshotsDiffsInheritedColumns(t *testing.T) {
 				),
 			},
 			want: []string{`column_renamed public.p.w "v" -> "w"`},
+		},
+		{
+			name: "同じ版で親の名前を変えても、親から伝わった変更は子に出さない",
+			schemas: []domain.SchemaParams{
+				withIDs(family(domain.ParentKindPartition, v, inherited(v)), 1, "p"),
+				withIDs(family(domain.ParentKindPartition, w, inherited(w)), 1, "q"),
+			},
+			want: []string{
+				`table_dropped public.p`,
+				`partition_detached public.p_1 "public.p" -> ""`,
+				`partition_attached public.p_1 "" -> "public.q"`,
+				`table_added public.q`,
+			},
+		},
+		{
+			name: "同じ版で中段の名前を変えても、親の親から伝わった変更は一番上の親にだけ出す",
+			schemas: []domain.SchemaParams{
+				withIDs(withGrandchild(family(domain.ParentKindPartition, v, inherited(v)), inherited(v)), 1, "p"),
+				renamedChild(withIDs(
+					withGrandchild(family(domain.ParentKindPartition, w, inherited(w)), inherited(w)), 1, "p",
+				), "p_2"),
+			},
+			want: []string{
+				`column_renamed public.p.w "v" -> "w"`,
+				`table_dropped public.p_1`,
+				`partition_detached public.p_1_a "public.p_1" -> ""`,
+				`partition_attached public.p_1_a "" -> "public.p_2"`,
+				`table_added public.p_2`,
+			},
+		},
+		{
+			name: "ID の無い（0 の）表は ID で合わせないので、名前を変えた親の変更は子に出る",
+			schemas: []domain.SchemaParams{
+				withIDs(family(domain.ParentKindPartition, v, inherited(v)), 0, "p"),
+				withIDs(family(domain.ParentKindPartition, w, inherited(w)), 0, "q"),
+			},
+			want: []string{
+				`table_dropped public.p`,
+				`partition_detached public.p_1 "public.p" -> ""`,
+				`partition_attached public.p_1 "" -> "public.q"`,
+				`column_renamed public.p_1.w "v" -> "w"`,
+				`table_added public.q`,
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -1121,6 +1220,32 @@ func withGrandchild(s domain.SchemaParams, column domain.ColumnParams) domain.Sc
 	g := diffTable("p_1_a", inherited(col(1, "id", "integer")), column)
 	g.Parents, g.ParentKind = []domain.TableNameParams{{Namespace: "public", Name: "p_1"}}, domain.ParentKindPartition
 	s.Tables = append(s.Tables, g)
+
+	return s
+}
+
+// withIDs は、family か withGrandchild のスキーマの親 p の名前を parent にし、表に前から id・id+1… の ID を付ける。
+// id が 0 なら、どの表も ID を持たない。
+func withIDs(s domain.SchemaParams, id uint32, parent string) domain.SchemaParams {
+	for i := range s.Tables {
+		if id != 0 {
+			s.Tables[i].ID = id + uint32(i)
+		}
+
+		if len(s.Tables[i].Parents) > 0 && s.Tables[i].Parents[0].Name == "p" {
+			s.Tables[i].Parents[0].Name = parent
+		}
+	}
+
+	s.Tables[0].Name = parent
+
+	return s
+}
+
+// renamedChild は、withGrandchild のスキーマの中段 p_1 の名前を name にする。
+func renamedChild(s domain.SchemaParams, name string) domain.SchemaParams {
+	s.Tables[1].Name = name
+	s.Tables[2].Parents[0].Name = name
 
 	return s
 }
