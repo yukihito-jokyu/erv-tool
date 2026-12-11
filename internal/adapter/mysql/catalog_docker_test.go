@@ -102,6 +102,50 @@ func TestCatalogReaderKeepsForeignKeyToMissingTable(t *testing.T) {
 	}
 }
 
+// TestCatalogReaderReadsEnumValuesInColumnType は、ENUM と SET の値が列の型（COLUMN_TYPE）に入ることを確かめる。
+// MySQL には列挙型・シーケンス・トリガーの DISABLE が無いので、値を変えた版は列の型の変更として差分に出る。
+func TestCatalogReaderReadsEnumValuesInColumnType(t *testing.T) {
+	t.Parallel()
+
+	url := workDatabase(t)
+	execAll(t, url,
+		"CREATE TABLE e (id int PRIMARY KEY, m enum('sad','ok'), s set('a','b'))",
+		"CREATE TRIGGER tr BEFORE UPDATE ON e FOR EACH ROW SET NEW.id = NEW.id",
+	)
+
+	types := func() []string {
+		t.Helper()
+
+		schema, err := NewCatalogReader().Read(t.Context(), url)
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+
+		var got []string
+
+		for _, c := range schema.Tables()[0].Columns() {
+			got = append(got, c.Type())
+		}
+
+		for _, tr := range schema.Tables()[0].Triggers() {
+			got = append(got, tr.Name()+"="+string(tr.State()))
+		}
+
+		return got
+	}
+
+	if got, want := types(), []string{"int", "enum('sad','ok')", "set('a','b')", "tr="}; !slices.Equal(got, want) {
+		t.Errorf("before = %q, want %q", got, want)
+	}
+
+	execAll(t, url, "ALTER TABLE e MODIFY m enum('sad','a, b','ok','it''s'), MODIFY s set('a','b','c')")
+
+	want := []string{"int", "enum('sad','a, b','ok','it''s')", "set('a','b','c')", "tr="}
+	if got := types(); !slices.Equal(got, want) {
+		t.Errorf("after = %q, want %q", got, want)
+	}
+}
+
 func describeTable(t domain.Table) []string {
 	out := []string{fmt.Sprintf("table %s %s %s", t.Name(), t.Kind(), t.Comment()+t.Definition())}
 
