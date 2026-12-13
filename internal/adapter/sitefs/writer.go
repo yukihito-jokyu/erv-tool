@@ -2,29 +2,204 @@
 package sitefs
 
 import (
+	"bytes"
 	"context"
+	"embed"
 	"fmt"
+	"html/template"
+	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
-const dirPerm = 0o750
+const (
+	dirPerm  = 0o750
+	filePerm = 0o644
+)
+
+// site は、どのサイトにも同じものを置くファイル。assets は web/ を Vite で作ったもの（task web:build）、
+// fonts は PlemolJP の公式の配布物とその使用許諾。
+//
+//go:embed site
+var site embed.FS
+
+// page は、画面の HTML の雛形。画面のデータは JSON で埋め、assets/erv.js が読んで描く。
+// file:// で開けるよう、ES モジュールではなく普通の script で読む（#15）。
+// html/template は application/json の script の中の値を JSON にし、< などを < にするので、値が script を閉じない。
+var page = template.Must(template.New("page").Parse(`<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} | erv</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="assets/erv.css">
+</head>
+<body>
+<div id="root"></div>
+<script id="erv-data" type="application/json">{{.Data}}</script>
+<script src="assets/erv.js"></script>
+</body>
+</html>
+`))
 
 var _ usecase.SiteWriter = (*Writer)(nil)
 
-// Writer はサイトを書き出す。今は出力先のフォルダを作るだけ。
+// Writer はサイトを書き出す。
 type Writer struct{}
+
+// pageData は、1 つの画面の HTML に埋めるデータ。web/src/page-data.ts の PageData と同じ形。
+type pageData struct {
+	Screen string `json:"screen"`
+	// Version・Prev・Next は ER 図の画面だけが持つ。Prev・Next は前と後の版の ER 図のファイル。
+	Version string `json:"version,omitempty"`
+	Prev    string `json:"prev,omitempty"`
+	Next    string `json:"next,omitempty"`
+	Links   links  `json:"links"`
+}
+
+// links は、画面ごとのファイル。ヘッダのリンクに使う。
+type links struct {
+	ER        string `json:"er"`
+	Relations string `json:"relations"`
+	History   string `json:"history"`
+	SQLFlow   string `json:"sqlFlow"`
+}
+
+// file は、書き出す 1 つの HTML。
+type file struct {
+	name  string
+	title string
+	data  pageData
+}
+
+// siteLinks は、画面ごとのファイル。ER 図は最新の版を index.html にも置き、そこを入口にする。
+var siteLinks = links{
+	ER:        "index.html",
+	Relations: "relations.html",
+	History:   "history.html",
+	SQLFlow:   "sql-flow.html",
+}
 
 // NewWriter は Writer を作る。
 func NewWriter() *Writer {
 	return &Writer{}
 }
 
-// Write は outputPath のフォルダを作る。既にあれば何もしない。
-func (*Writer) Write(_ context.Context, outputPath string) error {
-	if err := os.MkdirAll(outputPath, dirPerm); err != nil {
+// Write は site.OutputPath に、画面の HTML と、画面が読む JS・CSS・フォントを書き出す。
+// 同じ名前のファイルは上書きし、ほかのファイルには触れない。
+func (*Writer) Write(_ context.Context, s usecase.Site) error {
+	if err := os.MkdirAll(s.OutputPath, dirPerm); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
+	}
+
+	if err := copyStatic(s.OutputPath); err != nil {
+		return err
+	}
+
+	for _, f := range files(s.Versions) {
+		b, err := render(f)
+		if err != nil {
+			return err
+		}
+
+		if err := writeFile(filepath.Join(s.OutputPath, f.name), b); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// files は、書き出す HTML を並べる。ER 図は版ごとに er-<版>.html を作り、最新の版を index.html にも置く。
+// 版は数を「.」か「_」で区切ったもの（domain.MigrationVersion）なので、そのままファイルの名前に使える。
+func files(versions []usecase.VersionOutput) []file {
+	erFile := func(i int) string { return "er-" + versions[i].Version + ".html" }
+	erPage := func(i int) pageData {
+		d := pageData{Screen: "er", Version: versions[i].Version, Links: siteLinks}
+		if i > 0 {
+			d.Prev = erFile(i - 1)
+		}
+
+		if i < len(versions)-1 {
+			d.Next = erFile(i + 1)
+		}
+
+		return d
+	}
+
+	out := make([]file, 0, len(versions))
+	for i, v := range versions {
+		out = append(out, file{name: erFile(i), title: "ER 図 " + v.Version, data: erPage(i)})
+	}
+
+	index := file{name: siteLinks.ER, title: "ER 図", data: pageData{Screen: "er", Links: siteLinks}}
+	if last := len(versions) - 1; last >= 0 {
+		index = file{name: siteLinks.ER, title: "ER 図 " + versions[last].Version, data: erPage(last)}
+	}
+
+	return append(out,
+		index,
+		file{name: siteLinks.Relations, title: "リレーション定義", data: pageData{Screen: "relations", Links: siteLinks}},
+		file{name: siteLinks.History, title: "変更履歴", data: pageData{Screen: "history", Links: siteLinks}},
+		file{name: siteLinks.SQLFlow, title: "SQL の動き", data: pageData{Screen: "sqlFlow", Links: siteLinks}},
+	)
+}
+
+// copyStatic は、埋め込んだ site の中身を out に写す。os.CopyFS は既にあるファイルを上書きしないので、自分で写す。
+func copyStatic(out string) error {
+	err := fs.WalkDir(site, "site", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		rel, relErr := filepath.Rel("site", filepath.FromSlash(name))
+		if relErr != nil {
+			return fmt.Errorf("static %s: %w", name, relErr)
+		}
+
+		dst := filepath.Join(out, rel)
+		if d.IsDir() {
+			if mkErr := os.MkdirAll(dst, dirPerm); mkErr != nil {
+				return fmt.Errorf("create %s: %w", dst, mkErr)
+			}
+
+			return nil
+		}
+
+		b, readErr := site.ReadFile(name)
+		if readErr != nil {
+			return fmt.Errorf("static %s: %w", name, readErr)
+		}
+
+		return writeFile(dst, b)
+	})
+	if err != nil {
+		return fmt.Errorf("copy static files: %w", err)
+	}
+
+	return nil
+}
+
+func render(f file) ([]byte, error) {
+	var buf bytes.Buffer
+
+	err := page.Execute(&buf, struct {
+		Title string
+		Data  pageData
+	}{Title: f.title, Data: f.data})
+	if err != nil {
+		return nil, fmt.Errorf("render %s: %w", f.name, err)
+	}
+
+	return buf.Bytes(), nil
+}
+
+func writeFile(name string, b []byte) error {
+	if err := os.WriteFile(name, b, filePerm); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 
 	return nil
