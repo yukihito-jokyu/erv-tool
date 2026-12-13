@@ -206,6 +206,8 @@ type diffRules struct {
 	lex     func(sql string) []sqlToken
 	quote   byte
 	keyword func(name string) bool
+	// prefixLength は、引用符付きの名前の後ろの括弧を、関数の引数でなく、列の前置きの長さ（MySQL の `c`(10)）と読むか。
+	prefixLength bool
 }
 
 // Diffs は、版ごとに、1 つ前の版のスキーマとの違いを返す。版の順に並ぶ。
@@ -228,6 +230,7 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 		rules.lex = func(sql string) []sqlToken { return lexMySQL(sql, MySQLVersion{}) }
 		rules.quote = '`'
 		rules.keyword = func(string) bool { return false }
+		rules.prefixLength = true
 	}
 
 	diffs := make([]SchemaDiff, 0, len(s.items))
@@ -617,11 +620,12 @@ func (r diffRules) definitionChange(c Change, own, referenced map[string]string)
 }
 
 type renamedDefinition struct {
-	def     string
-	toks    []sqlToken
-	renamed map[int]string
-	quote   byte
-	keyword func(name string) bool
+	def          string
+	toks         []sqlToken
+	renamed      map[int]string
+	quote        byte
+	keyword      func(name string) bool
+	prefixLength bool
 }
 
 // renamedDefinition は、定義 def の列の名前に当たる字句に、own・referenced の名前の変更を当てる。
@@ -630,13 +634,18 @@ type renamedDefinition struct {
 //   - 引用符の無い名前で、大文字を含むもの。PostgreSQL は定義のキーワードを大文字で書き、引用符の要らない名前は小文字
 //     だけなので、キーワード（DESC など）にあたる
 //   - 引用符の無い名前で、名前なら引用符で囲むキーワード（小文字で書くリテラルの true・false など）
-//   - 引用符の無い名前で、後ろが括弧のもの。関数の名前（lower(v) など）か、索引の方式（btree など）
+//   - 後ろが括弧の名前。関数の名前（lower(v)、キーワードと同じ名前の "left"(v, 2) など）か、索引の方式（btree など）。
+//     ただし MySQL の引用符付きの名前は、後ろの括弧が前置きの長さ（`c`(10)）なので、列の名前にあたる
+//   - XMLELEMENT・XMLPI の NAME の後ろの名前（要素の名前）
 //   - :: の後ろの名前（型の名前）、COLLATE の後ろの名前（照合順序）、AS・RETURNING の後ろの名前（型の名前）と、
 //     後ろが => の名前（名前付きの引数）
 //   - 引用符の無い名前で、前が名前か閉じ括弧（OPERATOR(…) の閉じ括弧を除く）のもの。何語かの型の名前の続き
 //     （character varying など）か、演算子クラス
 func (r diffRules) renamedDefinition(def string, own, referenced map[string]string) renamedDefinition {
-	d := renamedDefinition{def: def, toks: r.lex(def), renamed: map[int]string{}, quote: r.quote, keyword: r.keyword}
+	d := renamedDefinition{
+		def: def, toks: r.lex(def), renamed: map[int]string{}, quote: r.quote, keyword: r.keyword,
+		prefixLength: r.prefixLength,
+	}
 	scope := renameScope{own: own, referenced: referenced, refDepth: -1}
 
 	for i, t := range d.toks {
@@ -695,11 +704,11 @@ func (d renamedDefinition) columnAt(i int) bool {
 	t := d.toks[i]
 
 	switch prev := d.textAt(i - 1); {
-	case qualifiedAt(d.toks, i), prev == "COLLATE", prev == "AS", prev == "RETURNING",
+	case qualifiedAt(d.toks, i), prev == "COLLATE", prev == "AS", prev == "RETURNING", d.xmlNameAt(i),
 		strings.HasSuffix(d.def[:t.start], "::"), strings.HasPrefix(strings.TrimLeft(d.def[t.end:], " "), "=>"):
 		return false
 	case t.kind == sqlTokenQuoted:
-		return true
+		return d.prefixLength || d.textAt(i+1) != "("
 	}
 
 	afterName := false
@@ -711,6 +720,15 @@ func (d renamedDefinition) columnAt(i int) bool {
 	}
 
 	return !hasUpper(d.textAt(i)) && !d.keyword(d.textAt(i)) && d.textAt(i+1) != "(" && !afterName
+}
+
+// xmlNameAt は、toks[i] が XMLELEMENT(NAME x …)・XMLPI(NAME x …) の要素の名前 x かを返す。
+func (d renamedDefinition) xmlNameAt(i int) bool {
+	name := i - 1
+	open := name - 1
+	fn := d.textAt(open - 1)
+
+	return d.textAt(name) == "NAME" && d.textAt(open) == "(" && (fn == "XMLELEMENT" || fn == "XMLPI")
 }
 
 func (d renamedDefinition) operatorEndsAt(i int) bool {
