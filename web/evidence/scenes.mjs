@@ -52,6 +52,11 @@ export const scenes = {
     ],
     corner: "bottom-right",
   },
+  "er-diff-invoices": {
+    page: diffVersionPage,
+    marks: (page) => [page.getByRole("article", { name: /^invoices 請求書/u })],
+    corner: "bottom-right",
+  },
   "er-diff-step": {
     page: diffVersionPage,
     video: true,
