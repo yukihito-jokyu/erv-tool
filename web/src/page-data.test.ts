@@ -20,6 +20,7 @@ const orders: DiagramTable = {
   indexChanged: true,
   foreignKeys: [{ columns: ["customer_id"], table: "public.customers", referencedColumns: ["id"] }],
   constraints: 2,
+  triggers: ["trg_orders_updated_at"],
   changes: [
     { kind: "column_type_changed", name: "amount", before: "integer", after: "bigint" },
     { kind: "index_added", name: "ix_orders_amount", before: "", after: "" },
@@ -162,6 +163,10 @@ describe("parsePageData", () => {
     {
       name: "テーブルの変更が無い",
       text: JSON.stringify({ screen: "er", links, diagram: [{ ...orders, changes: null }] }),
+    },
+    {
+      name: "トリガーが無い",
+      text: JSON.stringify({ screen: "er", links, diagram: [{ ...orders, triggers: undefined }] }),
     },
     { name: "制約の数が負", text: JSON.stringify({ screen: "er", links, diagram: [{ ...orders, constraints: -1 }] }) },
     { name: "パネルがオブジェクトでない", text: JSON.stringify({ screen: "er", links, panel: "x" }) },

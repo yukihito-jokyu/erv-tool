@@ -1,3 +1,6 @@
+import type { ReactNode } from "react";
+import { useId } from "react";
+
 import type { Box, Row } from "./diff-layout";
 import { hasCard } from "./change-places";
 import { layoutDiff } from "./diff-layout";
@@ -68,24 +71,47 @@ function rowKey(row: Row): string {
   }
 }
 
-function RowView({ table, row }: { table: DiagramTable; row: Row }) {
+// RowShell は、行の入れ物。選べる箱では、行を押しても見出しの選ぶボタン selectFor を押したことにする。
+function RowShell({
+  className,
+  selectFor,
+  children,
+}: {
+  className: string;
+  selectFor: string | null;
+  children: ReactNode;
+}) {
+  return selectFor === null ? (
+    <div className={className}>{children}</div>
+  ) : (
+    <label className={className} htmlFor={selectFor}>
+      {children}
+    </label>
+  );
+}
+
+function RowView({ table, row, selectFor }: { table: DiagramTable; row: Row; selectFor: string | null }) {
   switch (row.kind) {
     case "more": {
-      return <div className="diagram-row diagram-row--more">ほか {row.count} 列</div>;
+      return (
+        <RowShell className="diagram-row diagram-row--more" selectFor={selectFor}>
+          ほか {row.count} 列
+        </RowShell>
+      );
     }
     case "index": {
       return (
-        <div className="diagram-row diagram-row--index">
+        <RowShell className="diagram-row diagram-row--index" selectFor={selectFor}>
           <span className="diagram-mark diagram-mark--key">IX+</span>
           <span className="diagram-col-name">({row.index.keys.join(", ")})</span>
-        </div>
+        </RowShell>
       );
     }
     case "column": {
       const { column } = row;
       const mark = columnMark(table, column);
       return (
-        <div className={`diagram-row diagram-row--${column.change || "same"}`}>
+        <RowShell className={`diagram-row diagram-row--${column.change || "same"}`} selectFor={selectFor}>
           <span className={mark.length > 1 ? "diagram-mark diagram-mark--key" : "diagram-mark"}>{mark}</span>
           <span className="diagram-col-name" title={column.name}>
             {column.name}
@@ -103,7 +129,7 @@ function RowView({ table, row }: { table: DiagramTable; row: Row }) {
               <span className="diagram-type-after"> → {column.type}</span>
             </span>
           )}
-        </div>
+        </RowShell>
       );
     }
   }
@@ -118,6 +144,7 @@ function TableBox({ box, selection }: { box: Box; selection: Selection }) {
   const tag = badge(table);
   const selectable = hasCard(table);
   const selected = selectable && selection.selected === table.id;
+  const selectId = useId();
   return (
     <article
       className={`diagram-table diagram-table--${table.status}${selected ? " diagram-table--selected" : ""}`}
@@ -127,6 +154,7 @@ function TableBox({ box, selection }: { box: Box; selection: Selection }) {
       <div className="diagram-head">
         {selectable && (
           <button
+            id={selectId}
             type="button"
             className="diagram-select"
             aria-label={`${label(table)} を選ぶ`}
@@ -151,7 +179,7 @@ function TableBox({ box, selection }: { box: Box; selection: Selection }) {
         {tag !== "" && <span className="diagram-badge">{tag}</span>}
       </div>
       {box.rows.map((row) => (
-        <RowView key={rowKey(row)} table={table} row={row} />
+        <RowView key={rowKey(row)} table={table} row={row} selectFor={selectable ? selectId : null} />
       ))}
     </article>
   );
@@ -177,8 +205,8 @@ export function Legend() {
   );
 }
 
-// ErDiff は、ER 図「差分のみ」を描く。関連の線は #22 で描く。変わったテーブルの箱の見出しを押すと選び、もう一度押すと
-// 外す（#20）。関わるだけのテーブルはパネルにカードが無いので選べない。
+// ErDiff は、ER 図「差分のみ」を描く。関連の線は #22 で描く。変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。
+// 関わるだけのテーブルはパネルにカードが無いので選べない。
 export function ErDiff({ tables, selection }: { tables: DiagramTable[]; selection: Selection }) {
   if (tables.length === 0) {
     return <p className="diagram-empty">この版で変わったテーブルはありません。</p>;

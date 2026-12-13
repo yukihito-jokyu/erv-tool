@@ -89,7 +89,7 @@ export type ChangeKind = (typeof changeKinds)[number];
 export type Change = { kind: ChangeKind; name: string; before: string; after: string };
 
 // DiagramTable は、ER 図「差分のみ」に出すテーブル 1 つ。Go の sitefs の diagramTable と同じ形。
-// constraints は制約（主キー・UNIQUE・外部キー・CHECK）の数。changes は版でのスキーマの変更で、行だけを変えたテーブルと
+// constraints は制約（主キー・UNIQUE・外部キー・CHECK）の数。triggers はトリガーの名前（消したテーブルでは前の版のもの）。changes は版でのスキーマの変更で、行だけを変えたテーブルと
 // 関わるだけのテーブルでは空。
 export type DiagramTable = {
   id: string;
@@ -103,6 +103,7 @@ export type DiagramTable = {
   indexChanged: boolean;
   foreignKeys: ForeignKey[];
   constraints: number;
+  triggers: string[];
   changes: Change[];
 };
 
@@ -280,6 +281,7 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
       referencedColumns: texts(fk.referencedColumns, "referencedColumns"),
     })),
     constraints: count(t.constraints, "constraints"),
+    triggers: texts(t.triggers, "triggers"),
     changes: parseChanges(t.changes, "changes"),
   };
 }

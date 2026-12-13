@@ -1,5 +1,5 @@
 import type { Mark, Place } from "./change-places";
-import { cardSections, changedGroups, hasCard, places, sectionNames } from "./change-places";
+import { cardSections, changedGroups, hasCard, places, sectionNames, triggerChanges } from "./change-places";
 import type { Change, DiagramTable, Panel } from "./page-data";
 import { label } from "./table-label";
 import { dataNames } from "./version-summary";
@@ -180,9 +180,7 @@ export function VersionPanel({
   onSelect: (id: string) => void;
 }) {
   const cards = tables.filter((t) => hasCard(t));
-  const triggers = cards.flatMap((table) =>
-    table.changes.filter((c) => places[c.kind].where === "trigger").map((change) => ({ table, change })),
-  );
+  const triggers = cards.flatMap((table) => triggerChanges(table).map((change) => ({ table, change })));
   const objects = [...triggers, ...panel.objectChanges.map((change) => ({ table: null, change }))];
   return (
     <aside className="version-panel" aria-label="版の説明">

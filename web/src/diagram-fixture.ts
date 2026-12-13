@@ -23,6 +23,7 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
     indexChanged: false,
     foreignKeys: [],
     constraints: 1,
+    triggers: [],
     changes: [],
     ...extra,
   };

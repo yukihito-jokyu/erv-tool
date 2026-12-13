@@ -557,7 +557,7 @@ button {
   outline-offset: 3px;
 }
 
-/* 箱を選ぶボタン。見出しを覆う。行は覆わず、行の title（省いた長い型など）を見られるようにする */
+/* 箱を選ぶボタン。見出しを覆う。行はボタンを指す label にして、押すと選び、行の title（省いた長い型など）も見られるようにする */
 .diagram-table--added .diagram-head,
 .diagram-table--changed .diagram-head,
 .diagram-table--data .diagram-head,
@@ -572,6 +572,10 @@ button {
   padding: 0;
   border: 0;
   background: transparent;
+  cursor: pointer;
+}
+
+label.diagram-row {
   cursor: pointer;
 }
 

@@ -110,6 +110,23 @@ describe("版の説明のパネル", () => {
     ]);
   });
 
+  it("足したテーブルと消したテーブルのトリガーも、下の「関数・トリガー・拡張」に出す", () => {
+    renderPanel(panel, [
+      table("customers", {
+        status: "added",
+        triggers: ["trg_customers_set_updated_at"],
+        changes: [change("table_added")],
+      }),
+      table("tmp_imports", { status: "dropped", triggers: ["trg_tmp"], changes: [change("table_dropped")] }),
+    ]);
+
+    const items = within(screen.getByRole("list", { name: "関数・トリガー・拡張の変更" })).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toStrictEqual([
+      "+ トリガー customers.trg_customers_set_updated_at",
+      "− トリガー tmp_imports.trg_tmp",
+    ]);
+  });
+
   it("テーブルの変更を、見出しごとに決まった順で出す", () => {
     const contacts = table("contacts", {
       columns: [

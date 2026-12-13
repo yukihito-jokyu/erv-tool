@@ -122,6 +122,16 @@ export function hasCard(table: DiagramTable): boolean {
   return table.status !== "neighbor";
 }
 
+// triggerChanges は、テーブルのトリガーの変更を返す。足したテーブルと消したテーブルのトリガーは、違いに出ないので、
+// テーブルのトリガーを足したか消したものにする。
+export function triggerChanges(table: DiagramTable): Change[] {
+  if (table.status === "added" || table.status === "dropped") {
+    const kind = table.status === "added" ? "trigger_added" : "trigger_dropped";
+    return table.triggers.map((name) => ({ kind, name, before: "", after: "" }));
+  }
+  return table.changes.filter((c) => places[c.kind].where === "trigger");
+}
+
 // CardSection は、カードの見出し 1 つと、その下の変更。
 export type CardSection = { section: Section; changes: Change[] };
 
