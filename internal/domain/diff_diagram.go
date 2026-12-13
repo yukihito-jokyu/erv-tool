@@ -124,7 +124,7 @@ func (t DiagramTable) Columns() []DiagramColumn {
 	return slices.Clone(t.columns)
 }
 
-// AddedIndexes は、版で足した索引を返す。
+// AddedIndexes は、版で足した索引を返す。足したテーブルでは、そのテーブルの索引すべて。
 func (t DiagramTable) AddedIndexes() []Index {
 	return slices.Clone(t.addedIndexes)
 }
@@ -259,6 +259,10 @@ func referencedTables(t Table) []TableName {
 func newDiagramTable(e diagramEntry, changes []Change, before Table) DiagramTable {
 	t := DiagramTable{table: e.table, status: e.status, data: e.data}
 	t.addedIndexes, t.indexChanged = indexChanges(e.table, changes)
+
+	if e.status == DiagramTableAdded {
+		t.addedIndexes = slices.Clone(e.table.indexes)
+	}
 
 	marks := markColumns(changes)
 	t.columns = diagramColumns(e.table, e.table.columns, func(col Column) DiagramColumn {
