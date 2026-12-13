@@ -84,17 +84,6 @@ type encodings struct {
 	lowersNonASCII bool
 }
 
-// nameEncoding は、カタログから引いた名前を受け取る文字コードを返す。文を直さない接続（client_encoding がサーバーと同じか、
-// どちらかが SQL_ASCII）では、サーバーのバイトのまま受け取る。erv が書いたバイトと同じになる。文を直す接続では、
-// カタログを読むときと同じ readEncoding に直す。
-func (e encodings) nameEncoding() string {
-	if e.client == e.server || e.client == sqlASCII || e.server == sqlASCII {
-		return e.server
-	}
-
-	return readEncoding(e.server)
-}
-
 // splitsASCII は、client_encoding が、2 バイト目に ASCII のバイトを使いうる、クライアントにだけ使える文字コードで、
 // sql に ASCII の外のバイトがあること。erv は文を UTF-8 として区切るので、そうした問い合わせを、PostgreSQL と同じ位置で
 // 文に区切れるとは限らない（「ソ」の 2 バイト目の \ を、E 文字列の中で引用符を逃がす印と読むなど）。

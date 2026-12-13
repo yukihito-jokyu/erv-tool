@@ -521,14 +521,14 @@ func dataChangeOf(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (domain
 // resolveTable は、文に書いたテーブルの名前 name を、スキーマと名前に直す。テーブルが無ければゼロ値を返す。
 // enc は、問い合わせを受け取ったときの接続の文字コード。サーバーは、問い合わせ全体をそのときの client_encoding から直すので、
 // 名前も同じに直して引く。問い合わせの中や後で client_encoding を変えても、引き方は変わらない。
-// 返す名前は、文を直さない接続ではサーバーのバイトのまま（書いたバイトと同じ）、直す接続ではカタログと同じに UTF-8 に直して受ける。
+// 返す名前は、カタログを読むときと同じ readEncoding（ふつうは UTF8）に直して受け、ER 図の表の名前と同じにする。
 // 引いた名前が UTF-8 でなければ、ゼロ値（分からないテーブル）を返す。UTF8 でないサーバーは、UTF-8 で送った長い名前を
 // 文字の途中で切ることがある。そうした名前は、search_path から修飾なしで引いたときも返る。
 func resolveTable(ctx context.Context, conn *pgx.Conn, name string, enc encodings) (domain.TableNameParams, error) {
 	var namespace, table string
 
 	err := conn.QueryRow(ctx, resolveTableSQL, pgx.QueryExecModeExec,
-		hex.EncodeToString([]byte(name)), enc.client, enc.nameEncoding()).Scan(&namespace, &table)
+		hex.EncodeToString([]byte(name)), enc.client, readEncoding(enc.server)).Scan(&namespace, &table)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.TableNameParams{}, nil
 	}
