@@ -14,7 +14,6 @@ import { drawOverlay, evidencePath, isStage, overlayFor } from "./evidence.ts";
 import { mainScenes, scenes } from "./scenes.mjs";
 
 const viewport = { width: 1280, height: 800 };
-// 静的なページは一瞬で切り替わるので、操作の間に見て分かるだけ待つ
 const pauseMs = 1000;
 const msPerSecond = 1000;
 const secondDigits = 2;
@@ -146,7 +145,6 @@ try {
   for (const [i, name] of args.names.entries()) {
     const scene = scenes[name];
     const at = { ...args, seq: i + 1, name };
-    // 場面は順に撮る。通し番号は撮った順で、修正前と修正後で同じになる
     const take = scene.video ? record : shoot;
     // oxlint-disable-next-line eslint/no-await-in-loop -- 1 つのブラウザで場面を順に撮る
     const written = await take(browser, at, scene);

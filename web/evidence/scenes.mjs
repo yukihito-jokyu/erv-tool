@@ -19,7 +19,6 @@ export const scenes = {
     page: "sql-flow.html",
     marks: (page) => [page.getByRole("link", { name: "ER 図" })],
   },
-  // 最新の版から 2 つ戻り、2 つ進む
   "version-step": {
     page: "index.html",
     video: true,
