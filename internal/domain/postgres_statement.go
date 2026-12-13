@@ -1005,48 +1005,46 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 		depth: make([]int, len(toks)),
 	}
 
-	// cteBody は、toks[i] が、WITH の問い合わせの本体を囲む「(」か「)」か。
 	cteBody := make([]bool, len(toks))
-
-	// levels は、開いている括弧ごとの、「(」の添え字と、その中で WITH の問い合わせの後ろに SEARCH・CYCLE があったか。
-	// levels[0] は括弧の外。
-	type level struct {
-		open     int
-		searched bool
-	}
-
-	levels := []level{{open: -1}}
+	scopes := []parenScope{{open: -1}}
 
 	for i, t := range toks {
-		top := len(levels) - 1
+		top := len(scopes) - 1
 		places.label[i] = labelAt(toks, places.label, i)
 		places.depth[i] = top
-		places.head[i] = headAt(toks, places.label, cteBody, levels[top].searched, i)
+		places.head[i] = headAt(toks, places.label, cteBody, scopes[top], i)
 
 		switch {
 		case t.kind == sqlTokenOpen:
 			cteBody[i] = opensCTEBody(toks, places.label, i)
-			levels = append(levels, level{open: i})
+			scopes = append(scopes, parenScope{open: i})
 		case t.kind == sqlTokenClose && top > 0:
-			cteBody[i] = cteBody[levels[top].open]
-			levels = levels[:top]
+			cteBody[i] = cteBody[scopes[top].open]
+			scopes = scopes[:top]
 		case (t.word == "SEARCH" || t.word == "CYCLE") && i > 0 && !places.label[i] && cteBody[i-1]:
-			levels[top].searched = true
+			scopes[top].hasSearchCycle = true
 		}
 	}
 
 	return places
 }
 
-// headAt は、toks[i] が文の頭か（stmtPlace）を返す。searched は、toks[i] を囲む括弧の中で、WITH の問い合わせの後ろに
-// SEARCH・CYCLE があったか。
-func headAt(toks []sqlToken, label, cteBody []bool, searched bool, i int) stmtPlace {
+// parenScope は、開いている括弧の 1 つ。括弧の外は、open を -1 にする。
+type parenScope struct {
+	// open は、「(」の添え字。
+	open int
+	// hasSearchCycle は、括弧の中で、WITH の問い合わせの後ろに SEARCH・CYCLE があったか。
+	hasSearchCycle bool
+}
+
+// headAt は、括弧 scope の中の toks[i] が文の頭か（stmtPlace）を返す。
+func headAt(toks []sqlToken, label, cteBody []bool, scope parenScope, i int) stmtPlace {
 	switch {
 	case label[i]:
 		return notStmtHead
 	case i == 0 || toks[i-1].kind == sqlTokenOpen || cteBody[i-1]:
 		return stmtHead
-	case !searched:
+	case !scope.hasSearchCycle:
 		return notStmtHead
 	case i >= 2 && (isNameToken(toks[i-1]) || toks[i-1].kind == sqlTokenUnicodeQuoted) &&
 		(toks[i-2].word == wordSet || toks[i-2].word == "USING"):
