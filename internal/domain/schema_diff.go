@@ -462,13 +462,11 @@ func (r diffRules) diffColumns(before, after Table, own map[string]string) []Cha
 	return columnTracker(after.name, tracksNumber, own).diff(before.columns, after.columns)
 }
 
-// columnChanges は、テーブルの列の変更。子の列の変更から親から伝わったものを除くため、テーブルの変更を出す前に、先に全部の
-// テーブルの列の変更を出しておく。
+// MUST KILL: 全部のテーブルの列の変更を先に出す順序の理由が、型にも呼び出しの形にも表れていない。
 type columnChanges struct {
 	// named は、前と後の両方にある同じ名前・同じ種類のテーブルの、列の変更。テーブルの行に出す（#11）。
 	named map[TableName][]Change
-	// byID は、前と後の両方にある同じ ID・同じ種類のテーブルの、列の変更（後の ID ごと）。名前を変えた親や、同じ名前の別の
-	// 表がある親の変更を引くのに使う。列を内部の番号で追う形式で、ID のある（0 でない）表だけ。
+	// MUST KILL: 名前の byID だけでは、ID が 0 の表を含まないことも、後の版の ID が鍵であることも分からない。
 	byID          map[uint32][]Change
 	before, after map[TableName]Table
 }
@@ -507,7 +505,7 @@ func (cs columnChanges) own(before, after Table) []Change {
 	fromParents := changeSet{}
 
 	for _, p := range slices.Concat(tablesNamed(before.parents, cs.before), tablesNamed(after.parents, cs.after)) {
-		// 親の名前を子の前の名前に変えた版では、前の親が後の表自身になる。表は自分の親にならない。
+		// MUST KILL: 自分自身を親から外す条件が、名前の無い裸の比較になっている。
 		if p.id != 0 && p.id == after.id {
 			continue
 		}
