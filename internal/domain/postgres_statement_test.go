@@ -524,6 +524,24 @@ func TestPostgresStatementNestsRowChange(t *testing.T) {
 		{sql: "SELECT (update) FROM t", want: false},
 		{sql: "SELECT (delete), (merge) FROM t", want: false},
 		{sql: "CREATE TABLE perms (update boolean, delete boolean)", want: false},
+		{
+			sql:  "WITH y AS (WITH z AS (SELECT 8 AS v) INSERT INTO log SELECT v FROM z RETURNING id) SELECT * FROM y",
+			want: true,
+		},
+		{sql: "WITH y AS (WITH z AS (SELECT 8 AS v) UPDATE t SET v = z.v FROM z RETURNING id) SELECT 1", want: true},
+		{sql: "WITH y AS (WITH z AS MATERIALIZED (SELECT 1) DELETE FROM t RETURNING id) SELECT 1", want: true},
+		{
+			sql:  "WITH y AS (WITH z AS (SELECT 5 AS v) MERGE INTO t USING z ON true WHEN MATCHED THEN DELETE) SELECT",
+			want: true,
+		},
+		{sql: "COPY (WITH z AS (SELECT 2 AS v) DELETE FROM t USING z RETURNING t.id) TO STDOUT", want: true},
+		{
+			sql: "WITH y AS (WITH RECURSIVE r(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET ord" +
+				" INSERT INTO t SELECT n FROM r RETURNING n) SELECT 1",
+			want: true,
+		},
+		{sql: "SELECT * FROM (WITH z AS (SELECT 1) SELECT 1 insert FROM z) q", want: false},
+		{sql: "SELECT (WITH z AS (SELECT 1) SELECT (1) update FROM z)", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.sql, func(t *testing.T) {
@@ -772,6 +790,26 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: "SELECT DISTINCT ON (id) insert INTO x FROM m", want: names("x")},
 		{sql: "WITH y AS (SELECT 1), z AS (SELECT 2) INSERT INTO t SELECT * FROM z", want: names()},
 		{sql: "WITH RECURSIVE r(n) AS (SELECT 1) SEARCH BREADTH FIRST BY n SET ord SELECT 1 insert INTO x", want: all},
+		{
+			sql: "WITH RECURSIVE r(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET U&\"\\006Frd\" INSERT INTO t" +
+				" SELECT n FROM r",
+			want: names(),
+		},
+		{
+			sql: "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n FROM r) CYCLE n SET c" +
+				" USING U&\"!0070ath\" UESCAPE '!' INSERT INTO t SELECT 1",
+			want: names(),
+		},
+		{
+			sql: "SELECT (WITH RECURSIVE r(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET ord SELECT count(*) FROM r)" +
+				" insert INTO fresh",
+			want: names("fresh"),
+		},
+		{
+			sql: "WITH y AS (WITH RECURSIVE r(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET ord" +
+				" INSERT INTO t SELECT n FROM r RETURNING n) SELECT 1 insert INTO x",
+			want: names("x"),
+		},
 		{sql: "SELECT xmlelement(name into) INTO x", want: names("x")},
 		{sql: "SELECT xmlpi(NAME into) INTO x", want: names("x")},
 		{sql: "SELECT xmlelement(name e, xmlattributes(1 AS into), xmlelement(name into)) INTO x", want: names("x")},

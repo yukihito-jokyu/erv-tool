@@ -169,6 +169,18 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert public.t 2", "unknown ? ?", "unknown ? ?", "unknown ? ?"},
 		},
 		{
+			name: "入れ子の WITH の後ろで行を変える文を、データを変える CTE と見て unknown にする",
+			statements: []string{
+				table, "CREATE TABLE log (id int, v int);",
+				"INSERT INTO log VALUES (1, 1), (2, 1), (3, 1);" +
+					" WITH y AS (WITH z AS (SELECT 8 AS v) INSERT INTO log SELECT v, 1 FROM z RETURNING id)" +
+					" SELECT * FROM y;",
+				"INSERT INTO t VALUES (1, 1), (2, 1);" +
+					" WITH y AS (WITH z AS (SELECT 8 AS v) UPDATE t SET v = z.v FROM z RETURNING id) SELECT * FROM y;",
+			},
+			want: []string{"insert public.log 3", "unknown ? ?", "insert public.t 2", "unknown ? ?"},
+		},
+		{
 			name: "EXPLAIN ANALYZE で行を変える文は unknown にする。ANALYZE の無い EXPLAIN は数えない",
 			statements: []string{
 				table,
