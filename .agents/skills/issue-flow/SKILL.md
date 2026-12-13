@@ -72,6 +72,7 @@ base プラグインのルートは、`~/.claude/plugins/cache/*/base/*/skills/b
 - 修正後は、修正前と同じ場面を同じ連番・同じ操作で撮り、パスの見直しの回と通し番号も修正前と同じにする。`STAGE` だけを `before` から `after` に変え、`ROUND` と `SCENES` は修正前と同じにして撮る
 - 画像と動画は、develop と履歴をつながない枝 `evidence/<issue番号>` に置いて push し、そのコミットの SHA を使った `https://github.com/<owner>/<repo>/blob/<SHA>/<パス>?raw=true` で貼る。パスは `<見直しの回>/<時点>-<通し番号>-<場面>.<拡張子>` にする（例：`0/impl-1-er.png`、`1/before-2-version-step.gif`）。時点は実装後が `impl`、修正前が `before`、修正後が `after` で、修正前と修正後は同じ回のフォルダに並ぶ。拡張子は png・gif・mp4。通し番号は、その時点・その回で撮った順の番号（`SCENES` に並べた順）で、画像の中の①②とは別に振る。場面は英小文字・数字・`-` だけで書く（例：`er-diff-only`）。実装後の見直しの回は 0 にする。`task web:evidence` は `OUT` の下にこのパスで書き出すので、`OUT` の中身をそのまま証跡の枝に置く
 - 枝 `evidence/<issue番号>` は issue ごとに 1 本にする。既にあれば、その上にコミットを積んで push する。枝の作り直し、force-push、削除はしない
+- 証跡の枝のコミットも、[commit スキル](../commit/SKILL.md) のとおり hook を飛ばさずに作る（`--no-verify` や `core.hooksPath` の付け替えをしない）
 - 動画は `?raw=true` で開くとダウンロードになり、PR の上で再生されない。動画の場面は、同じ通し番号と場面で mp4（H.264）と GIF（毎秒 10 コマ）の 2 つに書き出される。GIF を画像として貼り、mp4 はその下にリンクで置く
 - 貼った後、貼った URL を `curl -sIL` で取り、200 と `image/png`・`image/gif` などの画像の型が返ることを確かめる。結果は貼った所の `## 確かめたこと` かコメントに書く
 
