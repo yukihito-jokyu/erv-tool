@@ -983,10 +983,11 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 	}
 
 	cteBody := make([]bool, len(toks))
-	scopes := []parenScope{{open: -1}}
+	opens := []int{}
+	scopes := []parenScope{{}}
 
 	for i, t := range toks {
-		top := len(scopes) - 1
+		top := len(opens)
 		places.label[i] = labelAt(toks, places.label, i)
 		places.depth[i] = top
 		places.head[i] = headAt(toks, places.label, cteBody, scopes[top], i)
@@ -994,10 +995,14 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 		switch {
 		case t.kind == sqlTokenOpen:
 			cteBody[i] = opensCTEBody(toks, places.label, i)
-			scopes = append(scopes, parenScope{open: i})
+			opens = append(opens, i)
+			scopes = append(scopes, parenScope{})
+
 		case t.kind == sqlTokenClose && top > 0:
-			cteBody[i] = cteBody[scopes[top].open]
+			cteBody[i] = cteBody[opens[top-1]]
+			opens = opens[:top-1]
 			scopes = scopes[:top]
+
 		case (t.word == "SEARCH" || t.word == "CYCLE") && i > 0 && !places.label[i] && cteBody[i-1]:
 			scopes[top].hasSearchCycle = true
 		}
@@ -1006,8 +1011,8 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 	return places
 }
 
+// parenScope は、括弧の中（scopes[0] は括弧の外）の読み分けの状態。開いた「(」の位置は opens に別に持つ。
 type parenScope struct {
-	open           int // MUST KILL: 括弧の外を open == -1 で表す番兵をやめ、型で区別する
 	hasSearchCycle bool
 }
 
