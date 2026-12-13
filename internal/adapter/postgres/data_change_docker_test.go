@@ -334,6 +334,18 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1", "insert ? 2", "insert ? 3"},
 		},
 		{
+			name: "AS を省いた insert の別名・列の後ろの INTO を名前の変化と見て、xmlelement の NAME の後ろの into は INTO と読まない",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE log (id int);" +
+					" CREATE TABLE m (id int, insert int); INSERT INTO m VALUES (1, 1);",
+				"SET search_path TO s1, public;" +
+					" INSERT INTO items VALUES (1), (2); SELECT insert INTO items FROM public.m;",
+				"SET search_path TO public; INSERT INTO log VALUES (1), (2), (3);" +
+					" SELECT 1 AS id INTO fresh FROM (SELECT xmlelement(name into) AS e) q;",
+			},
+			want: []string{"insert public.m 1", "insert ? 2", "insert public.log 3"},
+		},
+		{
 			name: "63 バイトで切ると同じになるセーブポイントと、savepoint という名前のセーブポイントまで戻した文を数えない",
 			statements: []string{
 				table,
