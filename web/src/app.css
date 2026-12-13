@@ -333,7 +333,7 @@ button {
   color: var(--muted);
 }
 
-/* 型の前後は、前の型を省いてでも後の型を見せる */
+/* 型の前後は、前の型を先に省く。後の型が欄より長いときは、「→」と型の頭を残して右で省く */
 .diagram-col-type--changed {
   display: flex;
   justify-content: flex-end;
@@ -349,6 +349,9 @@ button {
 
 .diagram-type-after {
   flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: pre;
 }
 
