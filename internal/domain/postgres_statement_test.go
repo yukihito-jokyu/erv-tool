@@ -500,6 +500,9 @@ func TestPostgresStatementUpdatesOnConflict(t *testing.T) {
 	}
 }
 
+const searchRecursive = "WITH RECURSIVE r(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM r WHERE n < 3)" +
+	" SEARCH DEPTH FIRST BY n SET ord"
+
 func TestPostgresStatementNestsRowChange(t *testing.T) {
 	t.Parallel()
 
@@ -552,6 +555,8 @@ func TestPostgresStatementNestsRowChange(t *testing.T) {
 		},
 		{sql: `WITH u AS (UPDATE t * U&"a" SET v = 1 RETURNING id) SELECT 1`, want: true},
 		{sql: "CREATE TABLE p (update int, set int)", want: false},
+		{sql: "SELECT (" + searchRecursive + " SELECT n delete FROM r ORDER BY n LIMIT 1)", want: false},
+		{sql: "COPY (" + searchRecursive + " SELECT n delete FROM r) TO STDOUT", want: false},
 		{sql: "SELECT array_agg(update ORDER BY id) FROM t", want: false},
 	}
 	for _, tt := range tests {
@@ -579,6 +584,7 @@ func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
 		{sql: "EXPLAIN (COSTS OFF, ANALYZE true) MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE", want: true},
 		{sql: "EXPLAIN ANALYZE WITH d AS (DELETE FROM t RETURNING *) SELECT 1", want: true},
 		{sql: "EXPLAIN ANALYZE EXECUTE q", want: true},
+		{sql: "EXPLAIN ANALYZE " + searchRecursive + " SELECT n delete FROM r", want: false},
 		{sql: "EXPLAIN INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN (ANALYZE false) INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN (ANALYZE off, COSTS OFF) DELETE FROM t", want: false},
@@ -803,7 +809,18 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: `SELECT (SELECT a FROM json_to_record('{"a":1}') AS (a int)) insert INTO x`, want: names("x")},
 		{sql: "SELECT DISTINCT ON (id) insert INTO x FROM m", want: names("x")},
 		{sql: "WITH y AS (SELECT 1), z AS (SELECT 2) INSERT INTO t SELECT * FROM z", want: names()},
-		{sql: "WITH RECURSIVE r(n) AS (SELECT 1) SEARCH BREADTH FIRST BY n SET ord SELECT 1 insert INTO x", want: all},
+		{
+			sql:  "WITH RECURSIVE r(n) AS (SELECT 1) SEARCH BREADTH FIRST BY n SET ord SELECT 1 insert INTO x",
+			want: names("x"),
+		},
+		{sql: searchRecursive + " SELECT 1 merge INTO y FROM r", want: names("y")},
+		{sql: searchRecursive + ", b AS (SELECT 1) SELECT 1 insert INTO w FROM b", want: names("w")},
+		{sql: searchRecursive + " CYCLE n SET c USING p INSERT INTO t SELECT n FROM r", want: names()},
+		{
+			sql: "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n FROM r) CYCLE n SET c TO 1 DEFAULT 0 USING p" +
+				" SELECT 1 insert INTO z",
+			want: names("z"),
+		},
 		{
 			sql: "WITH RECURSIVE r(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET U&\"\\006Frd\" INSERT INTO t" +
 				" SELECT n FROM r",
