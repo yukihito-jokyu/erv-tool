@@ -862,7 +862,6 @@ func runDataChanges(t *testing.T, url domain.DatabaseURL, statements []string, i
 	return texts
 }
 
-// catalogInserts は、url の DB のカタログから読んだ表ごとに、「insert <表> 1」を返す。
 func catalogInserts(t *testing.T, url domain.DatabaseURL) []string {
 	t.Helper()
 

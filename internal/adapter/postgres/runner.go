@@ -145,7 +145,6 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 		return execError(err, sql, line)
 	}
 
-	// 文に区切れない問い合わせは、文と組まない。
 	unsplit := enc.splitsASCII(sql)
 
 	var stmts []domain.PostgresStatement
