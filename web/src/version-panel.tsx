@@ -116,8 +116,10 @@ function CardBody({ table, selectFor }: { table: DiagramTable; selectFor: string
         <div key={section}>
           <div className="change-card-section">{sectionNames[section]}</div>
           <ul className="panel-items">
-            {changes.map((c) => (
-              <CardChange key={`${c.kind}:${c.name}`} table={table} change={c} />
+            {changes.map((c, i) => (
+              // 変更は種類と名前で見分けられない（継承は名前が空、関数の名前は引用符を外してつなぐ）。一覧は版ごとに決まり、並べ替えないので位置で見分ける。
+              // oxlint-disable-next-line react/no-array-index-key -- 並べ替えない一覧で、位置のほかに見分ける値が無い
+              <CardChange key={i} table={table} change={c} />
             ))}
           </ul>
         </div>
@@ -233,8 +235,10 @@ export function VersionPanel({
           <p className="panel-empty">この版での変更はありません。</p>
         ) : (
           <ul className="panel-items" aria-label="関数・トリガー・拡張の変更">
-            {objects.map(({ table, change }) => (
-              <ObjectChange key={`${table?.id ?? ""}:${change.kind}:${change.name}`} table={table} change={change} />
+            {objects.map(({ table, change }, i) => (
+              // CardBody と同じく、種類と名前で見分けられないので位置で見分ける。
+              // oxlint-disable-next-line react/no-array-index-key -- 並べ替えない一覧で、位置のほかに見分ける値が無い
+              <ObjectChange key={i} table={table} change={change} />
             ))}
           </ul>
         )}
