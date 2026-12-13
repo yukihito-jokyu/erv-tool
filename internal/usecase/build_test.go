@@ -66,11 +66,13 @@ type fakeWriter struct {
 	err         error
 	gotPaths    []string
 	gotVersions []string
+	gotGroups   []usecase.DiagramGroupOutput
 }
 
 func (f *fakeWriter) Write(_ context.Context, site usecase.Site) error {
 	f.gotPaths = append(f.gotPaths, site.OutputPath)
 	f.gotVersions = append(f.gotVersions, joinVersions(site.Versions))
+	f.gotGroups = site.Groups
 
 	return f.err
 }
@@ -265,6 +267,7 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			Columns:       2,
 			Changes:       tablesAdded("t1"),
 			Diagram:       diagramAdded("t1"),
+			Unchanged:     diagramUnchanged("t0"),
 			SchemaSummary: "tablesAdded", SummaryTables: 1,
 		},
 	}
@@ -557,6 +560,7 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 				{
 					Version: "2", File: "V2__x.sql", Elapsed: 2 * step, Tables: 3, Columns: 3,
 					Changes: tablesAdded("t1", "t2"), Diagram: diagramAdded("t1", "t2"),
+					Unchanged:     diagramUnchanged("t0"),
 					SchemaSummary: "tablesAdded", SummaryTables: 2,
 				},
 			},
@@ -587,6 +591,7 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 					Columns:       2,
 					Changes:       tablesAdded("t1"),
 					Diagram:       diagramAdded("t1"),
+					Unchanged:     diagramUnchanged("t0"),
 					SchemaSummary: "tablesAdded", SummaryTables: 1,
 				},
 			},
@@ -1273,9 +1278,22 @@ func diagramAdded(names ...string) []usecase.DiagramTableOutput {
 	tables := make([]usecase.DiagramTableOutput, 0, len(names))
 	for _, name := range names {
 		tables = append(tables, usecase.DiagramTableOutput{
-			ID: `"public"."` + name + `"`, Schema: "public", Name: name, Status: "added",
+			ID: `"public"."` + name + `"`, Schema: "public", Name: name, Kind: "table", Status: "added",
 			Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "integer"}},
 			Changes: tablesAdded(name),
+		})
+	}
+
+	return tables
+}
+
+// diagramUnchanged は、テストの DB が作る列 id だけのテーブル names を、変わっていないテーブルとして図に出したもの。
+func diagramUnchanged(names ...string) []usecase.DiagramTableOutput {
+	tables := make([]usecase.DiagramTableOutput, 0, len(names))
+	for _, name := range names {
+		tables = append(tables, usecase.DiagramTableOutput{
+			ID: `"public"."` + name + `"`, Schema: "public", Name: name, Kind: "table", Status: "unchanged",
+			Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "integer"}},
 		})
 	}
 
