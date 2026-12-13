@@ -19,11 +19,14 @@ import (
 // 変わるので、どの接続でも同じ pg_temp と書く。
 // 行を変えられるもの（テーブル・パーティションを持つテーブル・ビュー・外部テーブル）だけを引く。行を変えた後に、同じ名前の
 // 索引やシーケンスを引いたなら、名前の引き方が変わったので、テーブルを分からないものにする。
+// 文と同じ接続で引くので、文が search_path を pg_catalog より前に置いたスキーマの演算子を使わないよう、演算子も
+// pg_catalog で書く。
 const resolveTableSQL = `SELECT
-  CASE WHEN n.oid = pg_catalog.pg_my_temp_schema() THEN 'pg_temp' ELSE n.nspname END,
+  CASE WHEN n.oid OPERATOR(pg_catalog.=) pg_catalog.pg_my_temp_schema() THEN 'pg_temp' ELSE n.nspname END,
   c.relname
-FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE c.oid = pg_catalog.to_regclass($1) AND c.relkind IN ('r', 'p', 'v', 'f')`
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1)
+  AND c.relkind OPERATOR(pg_catalog.=) ANY ('{r,p,v,f}')`
 
 // rowLog は、1 本の接続で流した文が変えた行を、流した順に持つ。取り消した文の分は除く。
 type rowLog struct {
@@ -318,7 +321,10 @@ func lookupSafety(
 }
 
 // eventTriggersSQL は、止めていない（evtenabled が D でない）イベントトリガーがあるかを返す。
-const eventTriggersSQL = `SELECT EXISTS (SELECT FROM pg_event_trigger WHERE evtenabled <> 'D')`
+// 文と同じ接続で引くので、一時表や、search_path で pg_catalog より前に置いたスキーマのものを引かないよう、pg_catalog で書く。
+const eventTriggersSQL = `SELECT EXISTS (
+  SELECT FROM pg_catalog.pg_event_trigger WHERE evtenabled OPERATOR(pg_catalog.<>) 'D'
+)`
 
 // eventTriggersOn は、1 つの問い合わせの文 stmts を流す間に、イベントトリガーが動いたかもしれないかを返す（lookupSafety）。
 // stmts がイベントトリガーを作るか、変えるか、消すか、流した後に止めていないイベントトリガーがあれば真。
