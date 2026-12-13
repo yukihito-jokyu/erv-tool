@@ -38,6 +38,25 @@ async function stepBackAndForth(page, pause) {
   await forward(next, pause, steps);
 }
 
+const minListVersions = 2;
+const halves = 2;
+
+// pickFromList は、左の版の一覧の最初・真ん中・最後の版を順に押す（#19）
+async function pickFromList(page, pause) {
+  const items = page.getByRole("navigation", { name: "版(古い順)" }).getByRole("link");
+  const count = await items.count();
+  if (count < minListVersions) {
+    throw new Error("capture: version-list-step needs a site with 2 or more versions");
+  }
+  await pause();
+  for (const at of [0, Math.floor(count / halves), count - 1]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 版を順に移る
+    await items.nth(at).click();
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 版を順に移る
+    await pause();
+  }
+}
+
 export const scenes = {
   er: {
     page: "index.html",
@@ -89,6 +108,20 @@ export const scenes = {
     video: true,
     act: (page, pause) => stepBackAndForth(page, pause),
     corner: "bottom-right",
+  },
+  // 左の版の一覧（#19）。① は一覧、② は開いている版の印
+  "version-list": {
+    page: diffVersionPage,
+    marks: (page) => [
+      page.getByRole("navigation", { name: "版(古い順)" }),
+      page.locator('.version-item[aria-current="page"]'),
+    ],
+    corner: "bottom-right",
+  },
+  "version-list-step": {
+    page: "index.html",
+    video: true,
+    act: (page, pause) => pickFromList(page, pause),
   },
   relations: {
     page: "relations.html",
