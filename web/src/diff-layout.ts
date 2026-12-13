@@ -3,6 +3,7 @@
 // 中央の列を指す向きで分ける（指す側が左）。寸法はデザイン「erv 画面デザイン」の差分のみから取った。
 
 import type { DiagramColumn, DiagramIndex, DiagramTable } from "./page-data";
+import type { ColumnMode } from "./view-state";
 
 export const boxWidth = 220;
 export const headerHeight = 52;
@@ -21,10 +22,11 @@ export type Box = { table: DiagramTable; rows: Row[]; x: number; y: number; heig
 
 export type DiffLayout = { boxes: Box[]; width: number; height: number };
 
-// visibleRows は、箱に出す行を返す。足したテーブルと消したテーブルはすべての列を出す。ほかは主キー・外部キーと
-// 変わった列だけを出し、残りを「ほか N 列」にまとめる。足した索引は列の後に置く。
-export function visibleRows(table: DiagramTable): Row[] {
-  const all = table.status === "added" || table.status === "dropped";
+// visibleRows は、箱に出す行を返す。columns が "all" か、足したテーブルと消したテーブルはすべての列を出す。ほかは
+// 主キー・外部キーと変わった列だけを出し、残りを「ほか N 列」にまとめる。足した索引は列の後に置く。
+// 行の数は、Go の domain.DiagramTable.RowCount と同じ決まりにする（ER 図「全体」の枠の高さに使う）。
+export function visibleRows(table: DiagramTable, columns: ColumnMode = "keys"): Row[] {
+  const all = columns === "all" || table.status === "added" || table.status === "dropped";
   const shown = table.columns.filter((c) => all || c.primaryKey || c.foreignKey || c.change !== "");
   const rows: Row[] = shown.map((column) => ({ kind: "column", column }));
   const hidden = table.columns.length - shown.length;
@@ -37,8 +39,9 @@ export function visibleRows(table: DiagramTable): Row[] {
   return rows;
 }
 
-function boxHeight(rows: Row[]): number {
-  return headerHeight + rows.length * rowHeight;
+// boxHeight は、見出しの下に rows 行ある箱の高さを返す。
+export function boxHeight(rows: number): number {
+  return headerHeight + rows * rowHeight;
 }
 
 // rowCenter は、box の列 name の行の、縦の真ん中を返す。行に出ていなければ undefined。
@@ -85,7 +88,7 @@ function stack(tables: DiagramTable[], x: number): Box[] {
   let y = marginY;
   return tables.map((table) => {
     const rows = visibleRows(table);
-    const box = { table, rows, x, y, height: boxHeight(rows) };
+    const box = { table, rows, x, y, height: boxHeight(rows.length) };
     y += box.height + boxGap;
     return box;
   });
@@ -101,7 +104,7 @@ type Anchor = { own: string; target: Box; targetColumn: string };
 function align(tables: DiagramTable[], x: number, anchors: (t: DiagramTable) => Anchor[]): Box[] {
   const wanted = tables.map((table) => {
     const rows = visibleRows(table);
-    const box: Box = { table, rows, x, y: 0, height: boxHeight(rows) };
+    const box: Box = { table, rows, x, y: 0, height: boxHeight(rows.length) };
     const offsets: number[] = [];
     const targets: number[] = [];
     for (const a of anchors(table)) {

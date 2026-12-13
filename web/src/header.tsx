@@ -1,4 +1,12 @@
 import type { ErPageData, Links } from "./page-data";
+import { Segmented } from "./segmented";
+import type { ViewMode, ViewState } from "./view-state";
+import { withView } from "./view-state";
+
+const viewOptions: ReadonlyArray<{ value: ViewMode; text: string }> = [
+  { value: "diff", text: "差分のみ" },
+  { value: "full", text: "全体" },
+];
 
 const chevronLeft = "M15 6l-6 6 6 6";
 const chevronRight = "M9 6l6 6-6 6";
@@ -45,15 +53,28 @@ function VersionStep({ href, label, path }: { href: string | null; label: string
   );
 }
 
-export function ErHeader({ data }: { data: ErPageData }) {
+// ErHeader は、ER 図の画面のヘッダ。前後の版へのリンクは、表示 view を持ち越す。版があれば表示範囲の切り替えを出す。
+export function ErHeader({
+  data,
+  view,
+  onView,
+}: {
+  data: ErPageData;
+  view: ViewState;
+  onView: (view: ViewMode) => void;
+}) {
+  const step = (href: string | null) => (href === null ? null : withView(href, view));
   return (
     <header className="header">
       <Brand />
       <div className="version-step">
-        <VersionStep href={data.prev} label="前の版" path={chevronLeft} />
+        <VersionStep href={step(data.prev)} label="前の版" path={chevronLeft} />
         <span className="version-current">{data.version ?? "版なし"}</span>
-        <VersionStep href={data.next} label="次の版" path={chevronRight} />
+        <VersionStep href={step(data.next)} label="次の版" path={chevronRight} />
       </div>
+      {data.version !== null && (
+        <Segmented label="表示範囲" options={viewOptions} value={view.view} onChange={onView} className="seg--view" />
+      )}
       <div className="spacer" />
       <nav className="screen-links" aria-label="ほかの画面">
         <a className="quietbtn" href={data.links.relations}>

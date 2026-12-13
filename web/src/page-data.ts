@@ -1,13 +1,21 @@
 // Go（internal/adapter/sitefs）が HTML の <script id="erv-data"> に埋める、1 つの画面のデータ。
 
+import type { ChangeKind } from "./change-kind";
+import { changeKinds } from "./change-kind";
+
+export type { ChangeKind } from "./change-kind";
+
 export type ScreenId = "er" | "relations" | "history" | "sqlFlow";
 
 // Links は画面ごとの書き出したファイル。ファイルの名前は Go が決める。
 export type Links = Record<ScreenId, string>;
 
-// TableStatus は、ER 図「差分のみ」に出すテーブルが版でどう変わったか。neighbor は、変わっていないが、
-// 変わったテーブルと外部キーで関わるテーブル。
-export type TableStatus = "added" | "changed" | "data" | "dropped" | "neighbor";
+// TableStatus は、ER 図に出すテーブルが版でどう変わったか。neighbor は、変わっていないが、
+// 変わったテーブルと外部キーで関わるテーブル。unchanged は、ER 図「全体」だけに出す、変わっていないテーブル。
+export type TableStatus = "added" | "changed" | "data" | "dropped" | "neighbor" | "unchanged";
+
+// TableKind は、テーブルの種類。ビューも列を持つ箱として出す。
+export type TableKind = "table" | "view" | "materialized_view";
 
 // ColumnChange は、列が版でどう変わったか。空は変わっていない列（足したテーブルと消したテーブルの列も空）。
 export type ColumnChange = "" | "added" | "changed" | "dropped";
@@ -30,60 +38,6 @@ export type DiagramIndex = { name: string; keys: string[] };
 // ForeignKey の table は、指す先のテーブルの DiagramTable.id。
 export type ForeignKey = { columns: string[]; table: string; referencedColumns: string[] };
 
-// changeKinds は、スキーマの変更の種類。Go の domain.ChangeKind と同じ値。
-export const changeKinds = [
-  "table_added",
-  "table_dropped",
-  "table_comment_changed",
-  "view_definition_changed",
-  "table_collation_changed",
-  "table_persistence_changed",
-  "table_partitioning_changed",
-  "partition_added",
-  "partition_dropped",
-  "partition_changed",
-  "partition_attached",
-  "partition_detached",
-  "inheritance_added",
-  "inheritance_dropped",
-  "column_added",
-  "column_dropped",
-  "column_renamed",
-  "column_type_changed",
-  "column_not_null_changed",
-  "column_default_changed",
-  "column_comment_changed",
-  "column_collation_changed",
-  "column_generation_changed",
-  "column_extra_changed",
-  "constraint_added",
-  "constraint_dropped",
-  "constraint_changed",
-  "index_added",
-  "index_dropped",
-  "index_changed",
-  "trigger_added",
-  "trigger_dropped",
-  "trigger_changed",
-  "trigger_state_changed",
-  "enum_added",
-  "enum_dropped",
-  "enum_values_changed",
-  "sequence_added",
-  "sequence_dropped",
-  "sequence_changed",
-  "sequence_owner_changed",
-  "function_added",
-  "function_dropped",
-  "function_changed",
-  "extension_added",
-  "extension_dropped",
-  "extension_changed",
-  "extension_schema_changed",
-] as const;
-
-export type ChangeKind = (typeof changeKinds)[number];
-
 // Change は、スキーマの変更 1 つ。name は変わったものの名前で、テーブルそのものの変更では空。before・after は変わる前と後の値
 // （名前・型・定義・版など）で、追加と削除では空。Go の sitefs の change と同じ形。
 export type Change = { kind: ChangeKind; name: string; before: string; after: string };
@@ -96,6 +50,7 @@ export type DiagramTable = {
   schema: string;
   name: string;
   comment: string;
+  kind: TableKind;
   status: TableStatus;
   data: DataSummary;
   columns: DiagramColumn[];
@@ -121,6 +76,13 @@ export type VersionSummary = { schema: SchemaSummary; tables: number; data: Data
 // VersionItem は、版の一覧の 1 行。href は、その版の ER 図のファイル。
 export type VersionItem = { version: string; href: string; summary: VersionSummary };
 
+// DiagramSlot は、ER 図「全体」のテーブル 1 つの枠。keyRows・allRows は、全部の版を通した、箱の見出しの下の行の数の最大
+// （列の表示が「主キーと変更」と「すべての列」のとき）。id は DiagramTable.id。
+export type DiagramSlot = { id: string; keyRows: number; allRows: number };
+
+// DiagramGroup は、ER 図「全体」の帯 1 つ。tables は置く順に並ぶ。どの版の画面も同じものを持つ。
+export type DiagramGroup = { name: string; tables: DiagramSlot[] };
+
 export type ErPageData = {
   screen: "er";
   version: string | null;
@@ -133,6 +95,10 @@ export type ErPageData = {
   versions: VersionItem[];
   // panel は、右の版の説明のパネル。Go は版が無ければ省くので、無ければ null にする。
   panel: Panel | null;
+  // unchanged は、ER 図「全体」に diagram と合わせて出す、版で変わっていないテーブル。Go は空なら省くので、無ければ空にする。
+  unchanged: DiagramTable[];
+  // groups は、ER 図「全体」の帯と枠。Go は空なら省くので、無ければ空にする。
+  groups: DiagramGroup[];
 };
 
 export type OtherPageData = {
@@ -143,7 +109,8 @@ export type OtherPageData = {
 export type PageData = ErPageData | OtherPageData;
 
 const screenIds: readonly ScreenId[] = ["er", "relations", "history", "sqlFlow"];
-const tableStatuses: readonly TableStatus[] = ["added", "changed", "data", "dropped", "neighbor"];
+const tableStatuses: readonly TableStatus[] = ["added", "changed", "data", "dropped", "neighbor", "unchanged"];
+const tableKinds: readonly TableKind[] = ["table", "view", "materialized_view"];
 const columnChanges: readonly ColumnChange[] = ["", "added", "changed", "dropped"];
 const dataSummaries: readonly DataSummary[] = ["", "insert", "update", "unknown"];
 const schemaSummaries: readonly SchemaSummary[] = [
@@ -267,6 +234,7 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
     schema: stringField(t, "schema"),
     name: stringField(t, "name"),
     comment: stringField(t, "comment"),
+    kind: oneOf(tableKinds, t.kind, "table kind"),
     status: oneOf(tableStatuses, t.status, "table status"),
     data: oneOf(dataSummaries, t.data, "data summary"),
     columns: records(t.columns, "columns").map((c) => parseColumn(c)),
@@ -300,11 +268,25 @@ function parsePanel(value: unknown): Panel | null {
   };
 }
 
-function parseDiagram(value: unknown): DiagramTable[] {
+function parseTables(value: unknown, key: string): DiagramTable[] {
   if (value === undefined) {
     return [];
   }
-  return records(value, "diagram").map((t) => parseTable(t));
+  return records(value, key).map((t) => parseTable(t));
+}
+
+function parseGroups(value: unknown): DiagramGroup[] {
+  if (value === undefined) {
+    return [];
+  }
+  return records(value, "groups").map((g) => ({
+    name: stringField(g, "name"),
+    tables: records(g.tables, "tables").map((s) => ({
+      id: stringField(s, "id"),
+      keyRows: count(s.keyRows, "keyRows"),
+      allRows: count(s.allRows, "allRows"),
+    })),
+  }));
 }
 
 function parseVersions(value: unknown): VersionItem[] {
@@ -346,9 +328,11 @@ export function parsePageData(text: string): PageData {
       prev: optionalString(value, "prev"),
       next: optionalString(value, "next"),
       links,
-      diagram: parseDiagram(value.diagram),
+      diagram: parseTables(value.diagram, "diagram"),
       versions: parseVersions(value.versions),
       panel: parsePanel(value.panel),
+      unchanged: parseTables(value.unchanged, "unchanged"),
+      groups: parseGroups(value.groups),
     };
   }
   return { screen, links };

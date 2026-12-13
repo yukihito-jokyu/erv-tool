@@ -16,6 +16,7 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
     schema: "public",
     name,
     comment: "",
+    kind: "table",
     status: "changed",
     data: "",
     columns: [column("id", "bigint", { primaryKey: true })],

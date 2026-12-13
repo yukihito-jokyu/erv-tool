@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { places } from "./change-places";
 import { change, table, v1022 } from "./diagram-fixture";
 import type { DiagramTable, Panel } from "./page-data";
-import { changeKinds } from "./page-data";
+import { changeKinds } from "./change-kind";
 import { VersionPanel } from "./version-panel";
 
 afterEach(cleanup);

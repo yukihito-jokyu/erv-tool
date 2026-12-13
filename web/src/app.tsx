@@ -1,10 +1,41 @@
 import { useEffect, useState } from "react";
 
+import type { Selection } from "./er-diff";
 import { ErDiff, Legend } from "./er-diff";
+import { ErFull } from "./er-full";
 import { ErHeader, SubHeader } from "./header";
 import type { ErPageData, OtherPageData, PageData } from "./page-data";
+import { Segmented } from "./segmented";
 import { VersionList } from "./version-list";
 import { VersionPanel } from "./version-panel";
+import type { ColumnMode, ViewState } from "./view-state";
+import { readViewState, viewHash } from "./view-state";
+
+const columnOptions: ReadonlyArray<{ value: ColumnMode; text: string }> = [
+  { value: "keys", text: "主キーと変更" },
+  { value: "all", text: "すべての列" },
+];
+
+// useViewState は、URL の # に載せた表示の切り替え。変えたら # を書き換え、版のリンクで持ち越せるようにする。
+// 利用者が # を書き換えたとき（アドレス欄や戻る）も読み直す。
+function useViewState(): [ViewState, (next: ViewState) => void] {
+  const [view, setView] = useState(() => readViewState(globalThis.location.hash));
+  useEffect(() => {
+    const onHash = () => {
+      setView(readViewState(globalThis.location.hash));
+    };
+    globalThis.addEventListener("hashchange", onHash);
+    return () => {
+      globalThis.removeEventListener("hashchange", onHash);
+    };
+  }, []);
+  const change = (next: ViewState) => {
+    setView(next);
+    const { pathname, search } = globalThis.location;
+    globalThis.history.replaceState(null, "", pathname + search + viewHash(next));
+  };
+  return [view, change];
+}
 
 const titles: Record<OtherPageData["screen"], string> = {
   relations: "リレーション定義",
@@ -12,9 +43,61 @@ const titles: Record<OtherPageData["screen"], string> = {
   sqlFlow: "SQL の動き",
 };
 
-// ErPage は、ER 図の画面。図とパネルで選んだテーブルを持つ。Esc で選んだものを外す。
+// ErMain は、版の ER 図。表示範囲が全体なら全部のテーブルを帯ごとに、差分のみなら変わったテーブルを出す。
+function ErMain({
+  data,
+  version,
+  view,
+  setView,
+  selection,
+}: {
+  data: ErPageData;
+  version: string;
+  view: ViewState;
+  setView: (next: ViewState) => void;
+  selection: Selection;
+}) {
+  if (view.view === "diff") {
+    return (
+      <main className="main">
+        <div className="main-head">
+          <h1 className="title">{version}</h1>
+          <Legend />
+        </div>
+        <ErDiff tables={data.diagram} selection={selection} />
+      </main>
+    );
+  }
+  const tables = [...data.diagram, ...data.unchanged];
+  return (
+    <main className="main">
+      <div className="main-head">
+        <h1 className="title">
+          {version}
+          <span className="title-note">全体・{tables.filter((t) => t.status !== "dropped").length} テーブル</span>
+        </h1>
+        <div className="column-mode">
+          列
+          <Segmented
+            label="箱に出す列"
+            options={columnOptions}
+            value={view.columns}
+            onChange={(next) => {
+              setView({ ...view, columns: next });
+            }}
+            className="seg--columns"
+          />
+        </div>
+      </div>
+      <ErFull groups={data.groups} tables={tables} columns={view.columns} selection={selection} />
+    </main>
+  );
+}
+
+// ErPage は、ER 図の画面。図とパネルで選んだテーブルと、表示の切り替えを持つ。Esc で選んだものを外す。
 function ErPage({ data }: { data: ErPageData }) {
   const [selected, setSelected] = useState<string | null>(null);
+  const [view, setView] = useViewState();
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -31,16 +114,24 @@ function ErPage({ data }: { data: ErPageData }) {
   };
   return (
     <div className="page">
-      <ErHeader data={data} />
+      <ErHeader
+        data={data}
+        view={view}
+        onView={(next) => {
+          setView({ ...view, view: next });
+        }}
+      />
       <div className="er-body">
-        <VersionList versions={data.versions} current={data.version} />
-        <main className="main">
-          <div className="main-head">
-            <h1 className="title">{data.version ?? "版がありません"}</h1>
-            {data.version !== null && <Legend />}
-          </div>
-          {data.version !== null && <ErDiff tables={data.diagram} selection={{ selected, onSelect }} />}
-        </main>
+        <VersionList versions={data.versions} current={data.version} view={view} />
+        {data.version === null ? (
+          <main className="main">
+            <div className="main-head">
+              <h1 className="title">版がありません</h1>
+            </div>
+          </main>
+        ) : (
+          <ErMain data={data} version={data.version} view={view} setView={setView} selection={{ selected, onSelect }} />
+        )}
         {data.panel !== null && (
           <VersionPanel panel={data.panel} tables={data.diagram} selected={selected} onSelect={onSelect} />
         )}
