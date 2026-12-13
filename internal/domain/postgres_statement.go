@@ -947,7 +947,6 @@ func (s PostgresStatement) selectInto(toks []sqlToken) PostgresNameChange {
 	)
 
 	label := make([]bool, len(toks))
-	// cteBody は、toks[i] が、WITH の問い合わせの本体を囲む「(」か「)」かを持つ。
 	cteBody := make([]bool, len(toks))
 
 	for i, t := range toks {
@@ -990,8 +989,7 @@ func (s PostgresStatement) selectInto(toks []sqlToken) PostgresNameChange {
 	return change
 }
 
-// statementHead は、toks[i] が、文の頭の INSERT・MERGE かを返す。tail は、WITH の問い合わせの後ろに SEARCH・CYCLE があるか。
-// 2 つめの戻り値は、文の頭か、別名や列の名前かを読み分けられたか。
+// MUST KILL: 意味の分からない (bool, bool) の戻り値と tail の引数を、名前の付いた型か名前付きの戻り値で表す。
 func statementHead(toks []sqlToken, label, cteBody []bool, tail bool, i int) (bool, bool) {
 	switch {
 	case toks[i].word != wordInsert && toks[i].word != wordMerge || label[i]:
@@ -1009,7 +1007,7 @@ func statementHead(toks []sqlToken, label, cteBody []bool, tail bool, i int) (bo
 }
 
 // opensCTEBody は、「(」の toks[i] が、WITH の問い合わせの本体を開くか（AS・AS [NOT] MATERIALIZED の後ろか）を返す。
-// AS の後ろの MATERIALIZED・NOT は label が真になるので、AS だけ label を見る。
+// MUST KILL: AS だけ label を見る理由（AS の後ろの MATERIALIZED・NOT は label が真になる）を、label の作り方か名前で自明にする。
 func opensCTEBody(toks []sqlToken, label []bool, i int) bool {
 	j := i - 1
 	if j >= 0 && toks[j].word == "MATERIALIZED" {
