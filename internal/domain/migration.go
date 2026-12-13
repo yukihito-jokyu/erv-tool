@@ -221,9 +221,15 @@ func (m Migrations) Len() int {
 }
 
 // MigrationDescriptionFromSQL は SQL の先頭のコメントから版の説明を取る。
-// 先頭の空行を飛ばし、続けて「--」で始まる行を説明とする。改行は \n・\r\n・\r のどれでもよい。
-// 各行は「--」と前後の空白を除き、中身の無い行と、罫線の記号の3文字以上の繰り返しだけの行（===== など）を捨てて、
-// 改行（\n）でつなぐ。行のつなぎ方は表示する側が決める。「--」の行が無ければ空を返す。
+// 先頭の空行を飛ばし、続けて並ぶコメントを説明とする。空行か、コメントでない行で終わる。改行は \n・\r\n・\r のどれでもよい。
+// コメントは次の 3 つ。PostgreSQL と MySQL の両方の書き方を、DB の種類に依らずに読む（# の行で始まる PostgreSQL の SQL は流せない）。
+//   - 「--」で始まる行
+//   - 「#」で始まる行（MySQL）
+//   - 「/*」から「*/」までのブロック。中の空行では切れない。各行の先頭の「*」を除く。入れ子は見ず、最初の「*/」で閉じる。
+//     「*/」の後ろに文があれば、そこで終わる。MySQL の実行されるコメント（/*!）とヒント（/*+）は文として扱う
+//
+// 各行は印と前後の空白を除き、中身の無い行と、罫線の記号の3文字以上の繰り返しだけの行（===== など）を捨てて、
+// 改行（\n）でつなぐ。行のつなぎ方は表示する側が決める。コメントが無ければ空を返す。
 // SQL が UTF-8 でなければ ErrMigrationSQLNotUTF8 を返す。
 func MigrationDescriptionFromSQL(sql string) (string, error) {
 	if !utf8.ValidString(sql) {
@@ -233,29 +239,71 @@ func MigrationDescriptionFromSQL(sql string) (string, error) {
 	sql = strings.TrimPrefix(sql, "\uFEFF")
 	sql = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(sql)
 
-	var lines []string
-
-	started := false
+	var d descriptionReader
 
 	for line := range strings.Lines(sql) {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" && !started {
-			continue
-		}
-
-		text, ok := strings.CutPrefix(trimmed, "--")
-		if !ok {
+		if !d.read(strings.TrimSpace(line)) {
 			break
-		}
-
-		started = true
-
-		if text = strings.TrimSpace(text); text != "" && !isRule(text) {
-			lines = append(lines, text)
 		}
 	}
 
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(d.lines, "\n"), nil
+}
+
+// descriptionReader は、SQL の先頭のコメントを 1 行ずつ読み、説明の行を集める。
+type descriptionReader struct {
+	lines []string
+	// started は、コメントを読み始めたこと。inBlock は、閉じていない「/*」の中にいること。
+	started, inBlock bool
+}
+
+// read は、前後の空白を除いた行 trimmed を読み、続けて読むなら真を返す。
+func (d *descriptionReader) read(trimmed string) bool {
+	if d.inBlock {
+		return d.block(trimmed)
+	}
+
+	if trimmed == "" {
+		return !d.started
+	}
+
+	if text, ok := strings.CutPrefix(trimmed, "--"); ok {
+		return d.keep(text)
+	}
+
+	if text, ok := strings.CutPrefix(trimmed, "#"); ok {
+		return d.keep(text)
+	}
+
+	body, ok := strings.CutPrefix(trimmed, "/*")
+	if !ok || strings.HasPrefix(body, "!") || strings.HasPrefix(body, "+") {
+		return false
+	}
+
+	d.started, d.inBlock = true, true
+
+	return d.block(body)
+}
+
+// block は、「/*」の中の行 text を読む。「*/」で閉じ、その後ろに文があれば偽を返す。
+func (d *descriptionReader) block(text string) bool {
+	body, rest, closed := strings.Cut(text, "*/")
+	d.keep(strings.Trim(body, "*"))
+
+	d.inBlock = !closed
+
+	return !closed || strings.TrimSpace(rest) == ""
+}
+
+// keep は、コメントの中身 text が罫線や空でなければ説明の行に足し、真を返す。
+func (d *descriptionReader) keep(text string) bool {
+	d.started = true
+
+	if text = strings.TrimSpace(text); text != "" && !isRule(text) {
+		d.lines = append(d.lines, text)
+	}
+
+	return true
 }
 
 // ruleRunes は、罫線に使う記号。
