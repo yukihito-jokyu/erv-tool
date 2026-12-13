@@ -1055,22 +1055,30 @@ func changedSequence(from, to sequenceSide, b, a Sequence) []Change {
 }
 
 func renamedSequence(from, to sequenceSide, b, a Sequence) bool {
-	if b.namespace == a.namespace && b.name == a.name {
-		return false
-	}
+	sameName := b.namespace == a.namespace && b.name == a.name
 
-	o := from.owner(b)
-	movedWithTable := o != (owner{}) && o == to.owner(a) && from.has(o) && to.has(o) && b.name == a.name &&
-		b.namespace == b.ownerTable.namespace && a.namespace == a.ownerTable.namespace
-
-	return !movedWithTable
+	return !sameName && !movedWithOwnerTable(from, to, b, a)
 }
 
-type owner struct {
-	tableID uint32
-	number  int
-	table   TableName
-	column  string
+func movedWithOwnerTable(from, to sequenceSide, b, a Sequence) bool {
+	o := from.owner(b)
+	_, inFrom := from.ownerTable(o)
+	_, inTo := to.ownerTable(o)
+	ownerTableRead := inFrom && inTo
+	sameOwner := o == to.owner(a)
+	inOwnerSchema := b.namespace == b.ownerTable.namespace && a.namespace == a.ownerTable.namespace
+
+	return b.name == a.name && ownerTableRead && sameOwner && inOwnerSchema
+}
+
+type sequenceOwner struct {
+	byID   columnID
+	byName columnName
+}
+
+type columnName struct {
+	table  TableName
+	column string
 }
 
 type sequenceSide struct {
@@ -1103,34 +1111,36 @@ func (d sequenceSide) find(q Sequence) (Sequence, bool) {
 	return found, ok
 }
 
-func (d sequenceSide) owner(q Sequence) owner {
+func (d sequenceSide) owner(q Sequence) sequenceOwner {
 	switch {
 	case q.ownerColumn == "":
-		return owner{}
-	case d.byID && q.ownerTableID != 0:
-		return owner{tableID: q.ownerTableID, number: q.ownerNumber}
+		return sequenceOwner{}
+	case d.byID && q.ownerID.table != 0:
+		return sequenceOwner{byID: q.ownerID}
 	default:
-		return owner{table: q.ownerTable, column: q.ownerColumn}
+		return sequenceOwner{byName: columnName{table: q.ownerTable, column: q.ownerColumn}}
 	}
 }
 
-func (d sequenceSide) has(w owner) bool {
-	if w.tableID != 0 {
-		t, ok := d.tableIDs[w.tableID]
+func (d sequenceSide) ownerTable(w sequenceOwner) (Table, bool) {
+	if w.byID != (columnID{}) {
+		t, ok := d.tableIDs[w.byID.table]
 
-		return ok && slices.ContainsFunc(t.columns, func(c Column) bool { return c.number == w.number })
+		return t, ok && slices.ContainsFunc(t.columns, func(c Column) bool { return c.number == w.byID.number })
 	}
 
-	t, ok := d.tables[w.table]
+	t, ok := d.tables[w.byName.table]
 
-	return ok && slices.ContainsFunc(t.columns, func(c Column) bool { return c.name == w.column })
+	return t, ok && slices.ContainsFunc(t.columns, func(c Column) bool { return c.name == w.byName.column })
 }
 
 func (d sequenceSide) ownerOnlyHere(q Sequence, other sequenceSide) bool {
 	w := d.owner(q)
-	sameTableThere := other.has(w) && other.tables[w.table].kind == d.tables[w.table].kind
+	here, inHere := d.ownerTable(w)
+	there, inThere := other.ownerTable(w)
+	sameTableThere := inThere && there.kind == here.kind
 
-	return w != (owner{}) && d.has(w) && !sameTableThere
+	return inHere && !sameTableThere
 }
 
 func (d sequenceSide) bornOrDiedWithOwner(q Sequence, other sequenceSide) bool {

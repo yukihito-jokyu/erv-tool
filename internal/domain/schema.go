@@ -333,14 +333,18 @@ type Enum struct {
 
 // Sequence はシーケンス 1 つ。
 type Sequence struct {
-	id           uint32
-	namespace    string
-	name         string
-	definition   string
-	ownerTable   TableName
-	ownerColumn  string
-	ownerTableID uint32
-	ownerNumber  int
+	id          uint32
+	namespace   string
+	name        string
+	definition  string
+	ownerTable  TableName
+	ownerColumn string
+	ownerID     columnID
+}
+
+type columnID struct {
+	table  uint32
+	number int
 }
 
 // Function は関数 1 つ。
@@ -1392,18 +1396,31 @@ func sequenceOwnedBy(q Sequence, o SequenceOwnerParams) (Sequence, error) {
 		return Sequence{}, fmt.Errorf("owner %w", err)
 	}
 
-	if err := validateIdentifier(o.Column); err != nil {
+	if err = validateIdentifier(o.Column); err != nil {
 		return Sequence{}, fmt.Errorf("owner column %q: %w", o.Column, err)
 	}
 
-	if (o.TableID != 0 || o.ColumnNumber != 0) && (o.ColumnNumber < 1 || o.ColumnNumber > maxColumnNumber) {
-		return Sequence{}, fmt.Errorf("owner column %q: %w", o.Column, ErrSchemaColumnNumberOutOfRange)
+	id, err := newColumnID(o.TableID, o.ColumnNumber)
+	if err != nil {
+		return Sequence{}, fmt.Errorf("owner column %q: %w", o.Column, err)
 	}
 
-	q.ownerTable, q.ownerColumn = table, o.Column
-	q.ownerTableID, q.ownerNumber = o.TableID, o.ColumnNumber
+	q.ownerTable, q.ownerColumn, q.ownerID = table, o.Column, id
 
 	return q, nil
+}
+
+func newColumnID(table uint32, number int) (columnID, error) {
+	id := columnID{table: table, number: number}
+	if id == (columnID{}) {
+		return id, nil
+	}
+
+	if number < 1 || number > maxColumnNumber {
+		return columnID{}, ErrSchemaColumnNumberOutOfRange
+	}
+
+	return id, nil
 }
 
 func sortedByQualifiedName[T any](kind string, items []T, key func(T) [2]string) ([]T, error) {
