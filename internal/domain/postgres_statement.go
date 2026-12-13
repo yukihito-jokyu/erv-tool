@@ -366,11 +366,12 @@ func (s PostgresStatement) ChangesEventTriggers() bool {
 
 var functionVerbs = []string{
 	wordSelect, wordWith, "VALUES", wordTable, wordCall, wordExecute, "DO", wordExplain, wordFetch, "MOVE", wordCopy,
+	"REFRESH",
 }
 
 // CallsFunctions は、文が利用者の関数を呼びうるかを返す。関数は、イベントトリガーを作ってから消しうる。
-// 行を変える文（主の文が行を変える WITH と、COPY … FROM を含む）と、イベントトリガーを動かしうる文（SELECT … INTO を含む）は、
-// 式やトリガーの中で関数を呼んでも偽とする。
+// 問い合わせを流す DDL（SELECT … INTO・CREATE TABLE … AS・CREATE MATERIALIZED VIEW・REFRESH MATERIALIZED VIEW）も真とする。
+// 行を変える文（主の文が行を変える WITH と、COPY … FROM を含む）と、ほかの DDL は、式やトリガーの中で関数を呼んでも偽とする。
 func (s PostgresStatement) CallsFunctions() bool {
 	toks := lexPostgres(s.sql)
 	for len(toks) > 0 && toks[0].kind == sqlTokenOpen {
@@ -378,7 +379,11 @@ func (s PostgresStatement) CallsFunctions() bool {
 	}
 
 	switch {
-	case len(toks) == 0 || !slices.Contains(functionVerbs, toks[0].word) || s.FiresEventTriggers():
+	case len(toks) == 0:
+		return false
+	case toks[0].word == wordCreate:
+		return createsFromQuery(toks)
+	case !slices.Contains(functionVerbs, toks[0].word):
 		return false
 	case toks[0].word == wordCopy:
 		return !s.CopiesIn()
@@ -1263,7 +1268,8 @@ func skipObjectModifiers(toks []sqlToken) (int, bool) {
 	return i, temp
 }
 
-func cascades(toks []sqlToken) bool {
+// hasWord は、toks の括弧の外に、語 w があるかを返す。
+func hasWord(toks []sqlToken, w string) bool {
 	depth := 0
 
 	for _, t := range toks {
@@ -1272,12 +1278,27 @@ func cascades(toks []sqlToken) bool {
 			depth++
 		case t.kind == sqlTokenClose:
 			depth--
-		case depth == 0 && t.word == "CASCADE":
+		case depth == 0 && t.word == w:
 			return true
 		}
 	}
 
 	return false
+}
+
+// createsFromQuery は、CREATE で始まる toks が、問い合わせを流して中身を作る CREATE TABLE … AS か
+// CREATE MATERIALIZED VIEW かを返す。
+func createsFromQuery(toks []sqlToken) bool {
+	i, _ := skipObjectModifiers(toks)
+
+	switch {
+	case i >= len(toks):
+		return false
+	case toks[i].word == "VIEW":
+		return hasWord(toks[:i], "MATERIALIZED")
+	}
+
+	return toks[i].word == wordTable && hasWord(toks[i+1:], "AS")
 }
 
 // changesRowsAfterWith は、WITH で始まる toks の主の文が、行を変える文かを返す。括弧の外で、「)」のすぐ後ろに行を変える文の
@@ -1522,7 +1543,8 @@ func (s PostgresStatement) relationChange(toks []sqlToken) PostgresNameChange {
 	switch {
 	case i >= len(toks):
 		return PostgresNameChange{}
-	case slices.Contains(allNamesKinds, toks[i].word), verb == wordDrop && toks[i].word != wordTable && cascades(toks):
+	case slices.Contains(allNamesKinds, toks[i].word),
+		verb == wordDrop && toks[i].word != wordTable && hasWord(toks, "CASCADE"):
 		return PostgresNameChange{All: true}
 	case !slices.Contains(relationKinds, toks[i].word), verb == wordAlter && !movesName(toks):
 		return PostgresNameChange{Unqualified: dropsUnnamed(verb, toks[i].word, toks)}
