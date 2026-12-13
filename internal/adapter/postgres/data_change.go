@@ -226,19 +226,21 @@ func (s *migrationSession) recordUnsplit(tags []pgconn.CommandTag, sql string) e
 }
 
 // hidesRowChange は、文に区切れない問い合わせ sql の SELECT と EXPLAIN が、行を変えたかもしれないかを返す。文を読めないので、
-// データを変える CTE と EXPLAIN ANALYZE に要る語が、sql のどこかにあるかで決める。
+// データを変える CTE と EXPLAIN ANALYZE（準備した文の EXECUTE を含む）に要る語が、sql のどこかにあるかで決める。
 func hidesRowChange(sql string) bool {
-	upper := strings.ToUpper(sql)
-	contains := func(words ...string) bool {
-		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(upper, w) })
-	}
-
 	// ANALY は、EXPLAIN の ANALYZE と、PostgreSQL が同じに読む英国式の綴りの両方に当たる。
-	return contains("WITH", "ANALY") && contains("INSERT", "UPDATE", "DELETE", "MERGE")
+	return mentions(sql, "WITH", "ANALY") && mentions(sql, "INSERT", "UPDATE", "DELETE", "MERGE", "EXECUTE")
+}
+
+// mentions は、sql のどこかに、words のどれかが、大文字と小文字を区別せずにあるかを返す。
+func mentions(sql string, words ...string) bool {
+	upper := strings.ToUpper(sql)
+
+	return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(upper, w) })
 }
 
 // step は、tag を返した文 stmt（分からなければ nil）がトランザクションを進める文なら、それを当てて stepped を真にする。
-// 取り消したのが ROLLBACK か ROLLBACK TO か分からなければ、取り消しすぎたかもしれないので、DataChangeUnknown を足す。
+// 取り消したのが ROLLBACK か ROLLBACK TO か分からなければ、rollbackUnsure で当てる。
 func (l *rowLog) step(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (bool, error) {
 	step, name, uncertain := transactionStep(tag, stmt)
 	if step == domain.PostgresTxNone {
