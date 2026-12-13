@@ -201,6 +201,7 @@ func TestPairStatements(t *testing.T) {
 			tags: tags("INSERT 0 1", "UPDATE 2"),
 			want: 2,
 		},
+		{name: "コメントだけの問い合わせは、0 個の文と組む", sql: "-- コメントだけ\n", want: 0},
 		{name: "数が合わなければ組まない", sql: "INSERT INTO t VALUES (1); SELECT 1;", tags: tags("INSERT 0 1"), want: -1},
 		{
 			name: "行を変えたタグの語が文と違えば組まない",
@@ -213,9 +214,9 @@ func TestPairStatements(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := pairStatements(tt.sql, tt.tags, encodings{server: "UTF8", client: "UTF8"})
-			if (got == nil && tt.want != -1) || (got != nil && len(got) != tt.want) {
-				t.Errorf("pairStatements(%q) = %d statements (nil %v), want %d", tt.sql, len(got), got == nil, tt.want)
+			got, ok := pairStatements(tt.sql, tt.tags, encodings{server: "UTF8", client: "UTF8"})
+			if (!ok && tt.want != -1) || (ok && len(got) != tt.want) {
+				t.Errorf("pairStatements(%q) = %d statements (ok %v), want %d", tt.sql, len(got), ok, tt.want)
 			}
 		})
 	}

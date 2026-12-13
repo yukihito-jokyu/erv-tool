@@ -147,9 +147,13 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 
 	unsplit := enc.splitsASCII(sql)
 
-	var stmts []domain.PostgresStatement
+	var (
+		stmts  []domain.PostgresStatement
+		paired bool
+	)
+
 	if !unsplit {
-		stmts = pairStatements(sql, tags, enc)
+		stmts, paired = pairStatements(sql, tags, enc)
 	}
 
 	if !inTx {
@@ -163,7 +167,7 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, idleAfter)
 
 	// 組めない問い合わせが、トランザクションが終わるときに名前の引き方を変える文（SET LOCAL など）を流したかは分からない。
-	if stmts == nil && !idleAfter {
+	if !paired && !idleAfter {
 		s.atEnd = domain.PostgresNameChange{All: true}
 	}
 

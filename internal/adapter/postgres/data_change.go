@@ -440,8 +440,8 @@ var rowTagVerbs = []string{"INSERT", "UPDATE", "DELETE", "MERGE", "COPY"}
 // pairStatements は、sql を分けた文のうち空でないものを、同じ順に tags（空の結果を除いたもの）と組んで返す。
 // 空の文（「;;」の後ろ）には、PostgreSQL は結果を返さない。
 // 数が合わないか、行を変えたタグ（rowTagVerbs）の語が、組んだ文の最初の語とも WITH・EXECUTE とも違えば、
-// 組めないとして nil を返す。
-func pairStatements(sql string, tags []pgconn.CommandTag, enc encodings) []domain.PostgresStatement {
+// 組めないとして ok を偽にする。
+func pairStatements(sql string, tags []pgconn.CommandTag, enc encodings) ([]domain.PostgresStatement, bool) {
 	var stmts []domain.PostgresStatement
 
 	for _, st := range domain.SplitPostgresSQL(sql) {
@@ -451,7 +451,7 @@ func pairStatements(sql string, tags []pgconn.CommandTag, enc encodings) []domai
 	}
 
 	if len(stmts) != len(tags) {
-		return nil
+		return nil, false
 	}
 
 	for i, tag := range tags {
@@ -461,11 +461,11 @@ func pairStatements(sql string, tags []pgconn.CommandTag, enc encodings) []domai
 
 		verb, _, _ := strings.Cut(tag.String(), " ")
 		if v := stmts[i].Verb(); v != verb && v != "WITH" && v != "EXECUTE" {
-			return nil
+			return nil, false
 		}
 	}
 
-	return stmts
+	return stmts, true
 }
 
 // isRowTag は、tag が行を変えたことを返すタグ（rowTagVerbs で始まる）かを返す。
