@@ -27,6 +27,9 @@
             pkgs.python314
             pkgs.uv
             pkgs.nixfmt
+            # 書き出す画面（web/）を React と Vite で作る（#15）
+            pkgs.nodejs_26
+            pkgs.pnpm_12
           ];
           checkEnv = {
             GOTOOLCHAIN = "local";
