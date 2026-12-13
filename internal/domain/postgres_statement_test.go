@@ -623,6 +623,35 @@ func TestPostgresStatementFiresEventTriggers(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementSetsTransaction(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want bool
+	}{
+		{sql: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", want: true},
+		{sql: "set local transaction read write", want: true},
+		{sql: "SET SESSION TRANSACTION DEFERRABLE", want: true},
+		{sql: "SET transaction_isolation = 'serializable'", want: true},
+		{sql: "SET TRANSACTION SNAPSHOT '00000003-0000001B-1'", want: true},
+		{sql: "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE", want: false},
+		{sql: "SET default_transaction_isolation = 'serializable'", want: false},
+		{sql: "SET LOCAL lock_timeout = '1s'", want: false},
+		{sql: `SET "transaction_isolation" = 'serializable'`, want: true},
+		{sql: "BEGIN ISOLATION LEVEL SERIALIZABLE", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].SetsTransaction(); got != tt.want {
+				t.Errorf("SetsTransaction(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementNameChange(t *testing.T) {
 	t.Parallel()
 

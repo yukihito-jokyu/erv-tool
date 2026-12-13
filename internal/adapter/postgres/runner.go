@@ -75,13 +75,19 @@ type migrationSession struct {
 // 文ごとの結果（コマンドタグ）を読み、文が変えた行を s.rows に足す（record）。
 func (s *migrationSession) exec(ctx context.Context, sql string, line int) error {
 	// COPY … FROM STDIN を送ると、PostgreSQL がデータを待ち、pgx の Exec は返らない。送る前に誤りにする。
-	for _, st := range domain.SplitPostgresSQL(sql) {
+	split := domain.SplitPostgresSQL(sql)
+	for _, st := range split {
 		if n := st.CopyFromStdinLine(); n > 0 {
 			return fmt.Errorf("line %d: %w", line+n-1, ErrCopyFromStdin)
 		}
 	}
 
 	inTx := s.conn.PgConn().TxStatus() != txStatusIdle
+
+	triggersBefore, err := eventTriggersBefore(ctx, s.conn, split, inTx)
+	if err != nil {
+		return err
+	}
 
 	tags, err := execTags(ctx, s.conn.PgConn(), sql)
 	if err != nil {
@@ -94,7 +100,7 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 		s.atEnd = domain.PostgresNameChange{}
 	}
 
-	eventTriggers, err := eventTriggersOn(ctx, s.conn, stmts)
+	eventTriggers, err := eventTriggersOn(ctx, s.conn, stmts, triggersBefore)
 	if err != nil {
 		return err
 	}

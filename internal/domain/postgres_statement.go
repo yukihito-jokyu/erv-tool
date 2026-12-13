@@ -365,6 +365,22 @@ func (s PostgresStatement) ChangesEventTriggers() bool {
 	return true
 }
 
+// SetsTransaction は、文が今のトランザクションの特性を決める SET（SET [LOCAL | SESSION] TRANSACTION … と、
+// transaction_isolation などの transaction_ で始まる設定の SET）かを返す。PostgreSQL は、トランザクションの中で問い合わせを
+// 流した後にこれを流すと、分離レベルなどを変えるものを誤りにする。引用符で囲んだ設定の名前は読まずに、真とする。
+func (s PostgresStatement) SetsTransaction() bool {
+	toks := lexPostgresN(s.sql, maxSetTransactionTokens)
+	if len(toks) < 2 || toks[0].word != wordSet {
+		return false
+	}
+
+	if toks[1].word == wordLocal || toks[1].word == wordSession {
+		toks = toks[1:]
+	}
+
+	return len(toks) > 1 && (toks[1].word == "" || strings.HasPrefix(toks[1].word, "TRANSACTION"))
+}
+
 // TargetName は、Target のテーブルの名前の最後の部分（スキーマを除いたもの）を、PostgreSQL が引くときの形
 // （引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）で返す。読めなければ空。
 func (s PostgresStatement) TargetName() string {
@@ -441,17 +457,20 @@ const (
 	wordIndex     = "INDEX"
 	wordSavepoint = "SAVEPOINT"
 	wordLocal     = "LOCAL"
+	wordSession   = "SESSION"
 	wordSchema    = "SCHEMA"
 	wordSelect    = "SELECT"
 	wordCreate    = "CREATE"
 	wordDrop      = "DROP"
 	// maxTransactionTokens は、TransactionStep が読む、文の先頭の字句の数。ROLLBACK WORK TO SAVEPOINT <名前> の 5 つ。
 	maxTransactionTokens = 5
-	wordInsert           = "INSERT"
-	wordUpdate           = "UPDATE"
-	wordDelete           = "DELETE"
-	wordMerge            = "MERGE"
-	wordExecute          = "EXECUTE"
+	// maxSetTransactionTokens は、SetsTransaction が読む、文の先頭の字句の数。SET LOCAL TRANSACTION の 3 つ。
+	maxSetTransactionTokens = 3
+	wordInsert              = "INSERT"
+	wordUpdate              = "UPDATE"
+	wordDelete              = "DELETE"
+	wordMerge               = "MERGE"
+	wordExecute             = "EXECUTE"
 	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
 	wordOnly = "ONLY"
 	// tempSchema は、一時表のスキーマの名前。接続ごとのスキーマは、後ろに _<番号> が付く。
@@ -969,14 +988,14 @@ func setsLookup(sql string, toks []sqlToken) bool {
 
 	i := 1
 	// SET の後ろの LOCAL・SESSION は効く範囲。SESSION AUTHORIZATION の SESSION は設定の名前。
-	if toks[0].word == wordSet && (word(i) == wordLocal || (word(i) == "SESSION" && word(i+1) != "AUTHORIZATION")) {
+	if toks[0].word == wordSet && (word(i) == wordLocal || (word(i) == wordSession && word(i+1) != "AUTHORIZATION")) {
 		i++
 	}
 
 	switch {
 	case i >= len(toks):
 		return true
-	case word(i) == wordSchema, word(i) == "ALL", word(i) == "SESSION" && word(i+1) == "AUTHORIZATION":
+	case word(i) == wordSchema, word(i) == "ALL", word(i) == wordSession && word(i+1) == "AUTHORIZATION":
 		return true
 	case !isNameToken(toks[i]) && toks[i].kind != sqlTokenUnicodeQuoted:
 		return true

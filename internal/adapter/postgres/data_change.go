@@ -320,23 +320,47 @@ func lookupSafety(
 	return safe, atEnd
 }
 
-// eventTriggersSQL は、止めていない（evtenabled が D でない）イベントトリガーがあるかを返す。
-// 文と同じ接続で引くので、一時表や、search_path で pg_catalog より前に置いたスキーマのものを引かないよう、pg_catalog で書く。
-const eventTriggersSQL = `SELECT EXISTS (
-  SELECT FROM pg_catalog.pg_event_trigger WHERE evtenabled OPERATOR(pg_catalog.<>) 'D'
-)`
+// eventTriggersSQL は、イベントトリガーがあるかを返す。止めた（evtenabled が D の）ものも入れる。問い合わせの中の関数が、
+// 止めたものを動かしてから止めうる。
+// 文と同じ接続で引くので、一時表を引かないよう、pg_catalog で書く。
+const eventTriggersSQL = `SELECT EXISTS (SELECT FROM pg_catalog.pg_event_trigger)`
 
-// eventTriggersOn は、1 つの問い合わせの文 stmts を流す間に、イベントトリガーが動いたかもしれないかを返す（lookupSafety）。
-// stmts がイベントトリガーを作るか、変えるか、消すか、流した後に止めていないイベントトリガーがあれば真。
-// stmts にイベントトリガーを動かしうる文が無ければ、引かずに偽を返す。
-func eventTriggersOn(ctx context.Context, conn *pgx.Conn, stmts []domain.PostgresStatement) (bool, error) {
+// eventTriggersBefore は、1 つの問い合わせの文 stmts を流す前に、流す間にイベントトリガーが動くかもしれないかを返す。
+// stmts にイベントトリガーを動かしうる文が無ければ偽を、イベントトリガーを作るか、変えるか、消す文があれば真を、引かずに返す。
+// ほかは、今イベントトリガーがあるかを引く。動いたイベントトリガーや問い合わせの中の関数が、それを止めるか消すと、
+// 流した後に引いても分からない。inTx（トランザクションの中にいる）で、stmts が SetsTransaction の文を含めば、
+// 先に引くとその SET が誤りになるので、引かずに真を返す。
+func eventTriggersBefore(
+	ctx context.Context,
+	conn *pgx.Conn,
+	stmts []domain.PostgresStatement,
+	inTx bool,
+) (bool, error) {
 	switch {
-	case slices.ContainsFunc(stmts, domain.PostgresStatement.ChangesEventTriggers):
-		return true, nil
 	case !slices.ContainsFunc(stmts, domain.PostgresStatement.FiresEventTriggers):
 		return false, nil
+	case slices.ContainsFunc(stmts, domain.PostgresStatement.ChangesEventTriggers),
+		inTx && slices.ContainsFunc(stmts, domain.PostgresStatement.SetsTransaction):
+		return true, nil
 	}
 
+	return hasEventTriggers(ctx, conn)
+}
+
+// eventTriggersOn は、1 つの問い合わせの文 stmts を流す間に、イベントトリガーが動いたかもしれないかを返す（lookupSafety）。
+// before は、流す前の eventTriggersBefore。偽でも、stmts にイベントトリガーを動かしうる文があり、流した後にイベントトリガーが
+// あれば真。問い合わせの中の関数が作ったかもしれない。
+func eventTriggersOn(
+	ctx context.Context, conn *pgx.Conn, stmts []domain.PostgresStatement, before bool,
+) (bool, error) {
+	if before || !slices.ContainsFunc(stmts, domain.PostgresStatement.FiresEventTriggers) {
+		return before, nil
+	}
+
+	return hasEventTriggers(ctx, conn)
+}
+
+func hasEventTriggers(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	var on bool
 	if err := conn.QueryRow(ctx, eventTriggersSQL, pgx.QueryExecModeExec).Scan(&on); err != nil {
 		return false, fmt.Errorf("postgres: read event triggers: %w", err)
