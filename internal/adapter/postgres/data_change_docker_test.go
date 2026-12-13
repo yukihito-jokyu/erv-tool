@@ -578,6 +578,39 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want:     []string{"unknown ? ?", "unknown ? ?"},
 		},
 		{
+			name: "SJIS の接続で文を組まない問い合わせの ROLLBACK TO の後も、セーブポイントまで戻した行を数えない",
+			statements: []string{
+				table,
+				`SET client_encoding = 'SJIS';`,
+				`BEGIN; SAVEPOINT a;`,
+				"ROLLBACK TO a; SELECT '\x83\x5c';",
+				`INSERT INTO t VALUES (1, 1); ROLLBACK TO a; COMMIT;`,
+			},
+			encoding: "UTF8",
+			want:     []string{"unknown ? ?"},
+		},
+		{
+			name: "SJIS の接続で文を組まない問い合わせの、準備した INSERT の EXPLAIN ANALYZE EXECUTE は unknown にする",
+			statements: []string{
+				table + `PREPARE p AS INSERT INTO t VALUES (1, 1);`,
+				`SET client_encoding = 'SJIS';`,
+				"EXPLAIN ANALYZE EXECUTE p; -- \x83\x5c\n",
+			},
+			encoding: "UTF8",
+			want:     []string{"unknown ? ?"},
+		},
+		{
+			name: "トランザクションの中のコメントだけの問い合わせは、COMMIT の前に引く対象を変えない",
+			statements: []string{
+				table,
+				`BEGIN;`,
+				"-- コメントだけ\n",
+				`INSERT INTO t VALUES (1, 1); COMMIT;`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert public.t 1"},
+		},
+		{
 			name: "LATIN1 の DB の既定の接続では、対象の名前をカタログと同じに UTF-8 に直す",
 			statements: []string{
 				`CREATE TABLE "é" (id int);`,
