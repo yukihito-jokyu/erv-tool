@@ -152,6 +152,8 @@ var (
 	ErrSchemaPartitionsInvalid = errors.New(
 		"schema: only a table with a partitioning method has partitions, and it has at least one",
 	)
+	// ErrSchemaUnloggedNotTable は、テーブルでないもの（ビュー・マテリアライズドビュー）が UNLOGGED であることを表す。
+	ErrSchemaUnloggedNotTable = errors.New("schema: only a table is unlogged")
 	// ErrSchemaColumnNotFound は、制約や索引が、テーブルに無い列を指していることを表す。
 	ErrSchemaColumnNotFound = errors.New("schema: column is not found")
 	// ErrSchemaConstraintKindInvalid は、制約の種類が primary_key・unique・foreign_key・check のどれでもないことを表す。

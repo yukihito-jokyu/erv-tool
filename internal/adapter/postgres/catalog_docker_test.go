@@ -112,6 +112,10 @@ ALTER TABLE tickets DISABLE TRIGGER tg_off;
 ALTER TABLE tickets ENABLE REPLICA TRIGGER tg_replica;
 ALTER TABLE tickets ENABLE ALWAYS TRIGGER tg_always;
 ALTER TABLE events_2026_q1 DISABLE TRIGGER trg_events;
+ALTER TABLE logs SET UNLOGGED;
+ALTER TABLE nullables SET UNLOGGED;
+ALTER TABLE nullables SET LOGGED;
+ALTER TABLE ext_parted_1a SET UNLOGGED;
 `
 
 // schemaCounts は、1 つの版のスキーマの数の要約。
@@ -199,6 +203,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "列挙型を値の順に読み、拡張が入れたものを含めない", check: checkFixtureEnums},
 		{name: "シーケンスを定義（今の値を除く）と持つ列（名前を変えた後のテーブルと列）で読み、拡張が入れたものを含めない", check: checkFixtureSequences},
 		{name: "トリガーの状態を読み、パーティションの子だけの DISABLE は親に出さない", check: checkFixtureTriggerStates},
+		{name: "UNLOGGED のテーブル（パーティションの子も）を読み、LOGGED に戻したものは含めない", check: checkFixtureUnlogged},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -731,6 +736,22 @@ func checkFixtureTriggerStates(t *testing.T, s domain.Schema) {
 
 	if got, want := states("public.events"), []string{"trg_events="}; !slices.Equal(got, want) {
 		t.Errorf("events triggers = %q, want %q", got, want)
+	}
+}
+
+func checkFixtureUnlogged(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	var got []string
+
+	for _, tb := range s.Tables() {
+		if tb.Unlogged() {
+			got = append(got, tb.Name().String())
+		}
+	}
+
+	if want := []string{"public.ext_parted_1a", "public.logs"}; !slices.Equal(got, want) {
+		t.Errorf("unlogged tables = %q, want %q", got, want)
 	}
 }
 

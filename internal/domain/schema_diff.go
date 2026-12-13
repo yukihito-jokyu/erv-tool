@@ -21,6 +21,9 @@ const (
 	ChangeViewDefinitionChanged ChangeKind = "view_definition_changed"
 	// ChangeTableCollationChanged は、テーブルの既定の照合順序の変更（MySQL）。前後は照合順序。
 	ChangeTableCollationChanged ChangeKind = "table_collation_changed"
+	// ChangeTablePersistenceChanged は、テーブルの UNLOGGED と LOGGED の間の変更（PostgreSQL の SET UNLOGGED・SET LOGGED）。
+	// 前後は LOGGED か UNLOGGED。
+	ChangeTablePersistenceChanged ChangeKind = "table_persistence_changed"
 	// ChangeTablePartitioningChanged は、MySQL のパーティションの分け方の変更（PARTITION BY・REMOVE PARTITIONING）。
 	// 前後は分け方で、パーティションが無ければ空。
 	ChangeTablePartitioningChanged ChangeKind = "table_partitioning_changed"
@@ -126,6 +129,8 @@ const (
 	notNullText  = "NOT NULL"
 	nullableText = "NULL"
 )
+
+var persistenceSQL = map[bool]string{false: "LOGGED", true: "UNLOGGED"}
 
 // Change は、隣り合う版のスキーマの変更 1 つ。
 type Change struct {
@@ -404,6 +409,13 @@ func (r diffRules) diffTable(before, after Table, renames columnRenames, columns
 	if before.collation != after.collation {
 		changes = append(changes, Change{
 			kind: ChangeTableCollationChanged, table: name, before: before.collation, after: after.collation,
+		})
+	}
+
+	if before.unlogged != after.unlogged {
+		changes = append(changes, Change{
+			kind: ChangeTablePersistenceChanged, table: name,
+			before: persistenceSQL[before.unlogged], after: persistenceSQL[after.unlogged],
 		})
 	}
 

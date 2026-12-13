@@ -28,7 +28,8 @@ WHERE c.relkind IN ('r', 'p', 'v', 'm')
 const userRelations = `
 SELECT c.oid, n.nspname, c.relname, c.relkind::text,
        coalesce(obj_description(c.oid, 'pg_class'), ''),
-       CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) ELSE '' END` + relationFilter
+       CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) ELSE '' END,
+       c.relpersistence = 'u'` + relationFilter
 
 const relationOids = `SELECT c.oid` + relationFilter
 
@@ -324,7 +325,11 @@ func readTables(ctx context.Context, tx pgx.Tx) (map[uint32]*domain.TableParams,
 		t    domain.TableParams
 	)
 
-	err := forEach(ctx, tx, userRelations, []any{&oid, &t.Namespace, &t.Name, &kind, &t.Comment, &t.Definition},
+	err := forEach(
+		ctx,
+		tx,
+		userRelations,
+		[]any{&oid, &t.Namespace, &t.Name, &kind, &t.Comment, &t.Definition, &t.Unlogged},
 		func() error {
 			t.Kind = tableKind(kind)
 			tables[oid] = &domain.TableParams{
@@ -334,11 +339,13 @@ func readTables(ctx context.Context, tx pgx.Tx) (map[uint32]*domain.TableParams,
 				Kind:       t.Kind,
 				Comment:    t.Comment,
 				Definition: t.Definition,
+				Unlogged:   t.Unlogged,
 			}
 			oids = append(oids, oid)
 
 			return nil
-		})
+		},
+	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("tables: %w", err)
 	}

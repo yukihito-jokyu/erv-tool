@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -126,6 +127,27 @@ func TestNewSchemaKeepsEnumsSequencesAndTriggerStates(t *testing.T) {
 
 	if got := s.Tables()[1].Triggers()[0].State(); got != domain.TriggerStateDisabled {
 		t.Errorf("trigger state = %q, want %q", got, domain.TriggerStateDisabled)
+	}
+}
+
+func TestNewSchemaKeepsUnlogged(t *testing.T) {
+	t.Parallel()
+
+	tables := validTables()
+	tables[1].Unlogged = true
+
+	s, err := domain.NewSchema(domain.SchemaParams{Tables: tables})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	got := map[string]bool{}
+	for _, tb := range s.Tables() {
+		got[tb.Name().String()] = tb.Unlogged()
+	}
+
+	if want := map[string]bool{"public.customers": true, "public.orders": false}; !maps.Equal(got, want) {
+		t.Errorf("unlogged = %v, want %v", got, want)
 	}
 }
 
@@ -741,6 +763,21 @@ func TestNewSchemaRejects(t *testing.T) {
 			name:   "パーティションの分け方が無いのにパーティションがある",
 			modify: func(p *domain.SchemaParams) { p.Tables[1].Partitions = []domain.PartitionParams{{Name: "p0"}} },
 			want:   domain.ErrSchemaPartitionsInvalid,
+		},
+		{
+			name: "ビューが UNLOGGED",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Kind, p.Tables[1].Definition, p.Tables[1].Unlogged = domain.TableKindView, "SELECT 1", true
+			},
+			want: domain.ErrSchemaUnloggedNotTable,
+		},
+		{
+			name: "マテリアライズドビューが UNLOGGED",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Kind, p.Tables[1].Definition = domain.TableKindMaterializedView, "SELECT 1"
+				p.Tables[1].Unlogged = true
+			},
+			want: domain.ErrSchemaUnloggedNotTable,
 		},
 		{
 			name: "ビューにパーティションがある",
