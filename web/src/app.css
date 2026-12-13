@@ -557,7 +557,6 @@ button {
   outline-offset: 3px;
 }
 
-/* 箱を選ぶボタン。見出しを覆う。行はボタンを指す label にして、押すと選び、行の title（省いた長い型など）も見られるようにする */
 .diagram-table--added .diagram-head,
 .diagram-table--changed .diagram-head,
 .diagram-table--data .diagram-head,
@@ -630,7 +629,6 @@ label.diagram-row {
   font-weight: 700;
 }
 
-/* 目的は、コメントの行の区切りを残す */
 .panel-purpose {
   margin: 0;
   font-size: 14px;
