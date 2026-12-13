@@ -2,6 +2,27 @@
 // page は書き出したフォルダからのパス。marks は枠を描く所で、①②の順になる。act は撮る前の操作で、video の場面では録る操作になる。
 // 札が見せたい所と重なる場面は、corner で空いている隅（top-left・bottom-right・bottom-left）に移す。
 
+const maxBackSteps = 2;
+
+// 押せる「前の版」があるうちだけ left 歩まで戻り、戻った歩数を返す。版が少ないサイトでも、押せないリンクを押して止まらない
+async function back(prev, pause, left) {
+  if (left === 0 || (await prev.count()) === 0) {
+    return 0;
+  }
+  await prev.click();
+  await pause();
+  return 1 + (await back(prev, pause, left - 1));
+}
+
+async function forward(next, pause, left) {
+  if (left === 0) {
+    return;
+  }
+  await next.click();
+  await pause();
+  await forward(next, pause, left - 1);
+}
+
 export const scenes = {
   er: {
     page: "index.html",
@@ -26,14 +47,11 @@ export const scenes = {
       const prev = page.getByRole("link", { name: "前の版" });
       const next = page.getByRole("link", { name: "次の版" });
       await pause();
-      await prev.click();
-      await pause();
-      await prev.click();
-      await pause();
-      await next.click();
-      await pause();
-      await next.click();
-      await pause();
+      const steps = await back(prev, pause, maxBackSteps);
+      if (steps === 0) {
+        throw new Error("capture: version-step needs a site with 2 or more versions");
+      }
+      await forward(next, pause, steps);
     },
   },
 };
