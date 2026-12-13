@@ -316,6 +316,15 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 2", "insert a.t 3", "insert ? 4", "insert a.k 5"},
 		},
 		{
+			name: "後ろの ALTER の TO や SET SCHEMA の後ろの cascade は名前なので、前の文のテーブルを引く",
+			statements: []string{
+				"CREATE SCHEMA cascade; CREATE TABLE t (id int); CREATE TABLE other (x int); CREATE TABLE u (id int);",
+				"INSERT INTO t VALUES (1); ALTER TABLE other RENAME COLUMN x TO cascade;",
+				"INSERT INTO t VALUES (1), (2); ALTER TABLE u SET SCHEMA cascade;",
+			},
+			want: []string{"insert public.t 1", "insert public.t 2"},
+		},
+		{
 			name: "ON COMMIT DROP の一時表と一緒に消える一時のビューと継承の子に足した行は、テーブルを分からないものにする",
 			statements: []string{
 				"CREATE TABLE v (id int); CREATE TABLE c (id int);",
