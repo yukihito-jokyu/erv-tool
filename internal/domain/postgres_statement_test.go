@@ -531,7 +531,8 @@ func TestPostgresStatementNestsRowChange(t *testing.T) {
 		{sql: "WITH y AS (WITH z AS (SELECT 8 AS v) UPDATE t SET v = z.v FROM z RETURNING id) SELECT 1", want: true},
 		{sql: "WITH y AS (WITH z AS MATERIALIZED (SELECT 1) DELETE FROM t RETURNING id) SELECT 1", want: true},
 		{
-			sql:  "WITH y AS (WITH z AS (SELECT 5 AS v) MERGE INTO t USING z ON true WHEN MATCHED THEN DELETE) SELECT",
+			sql: "WITH y AS (WITH z AS (SELECT 5 AS v) MERGE INTO t USING z ON true WHEN MATCHED THEN DELETE)" +
+				" SELECT 1",
 			want: true,
 		},
 		{sql: "COPY (WITH z AS (SELECT 2 AS v) DELETE FROM t USING z RETURNING t.id) TO STDOUT", want: true},
