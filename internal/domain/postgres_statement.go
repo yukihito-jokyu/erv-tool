@@ -992,6 +992,10 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 		places.depth[i] = top
 		places.head[i] = headAt(toks, places.label, cteBody, scopes[top], i)
 
+		if places.head[i] == stmtHead && beginsStatement(t) {
+			scopes[top].inSearchCycle = false
+		}
+
 		switch {
 		case t.kind == sqlTokenOpen:
 			cteBody[i] = opensCTEBody(toks, places.label, i)
@@ -1004,7 +1008,7 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 			scopes = scopes[:top]
 
 		case (t.word == "SEARCH" || t.word == "CYCLE") && i > 0 && !places.label[i] && cteBody[i-1]:
-			scopes[top].hasSearchCycle = true
+			scopes[top].inSearchCycle = true
 		}
 	}
 
@@ -1012,8 +1016,20 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 }
 
 // parenScope は、括弧の中（scopes[0] は括弧の外）の読み分けの状態。開いた「(」の位置は opens に別に持つ。
+// inSearchCycle は、WITH の問い合わせの後ろの SEARCH・CYCLE の句を読んでいて、まだ文が始まっていないこと。
 type parenScope struct {
-	hasSearchCycle bool
+	inSearchCycle bool
+}
+
+// beginsStatement は、文の頭の t で、WITH の後ろの文が始まるかを返す。SEARCH … SET 列の後ろの「,」・CYCLE や、
+// CYCLE … SET 列の後ろの TO・USING では、まだ文が始まらない。
+func beginsStatement(t sqlToken) bool {
+	switch t.word {
+	case wordSelect, "VALUES", "TABLE", wordInsert, wordUpdate, wordDelete, wordMerge:
+		return true
+	}
+
+	return t.kind == sqlTokenOpen
 }
 
 func headAt(toks []sqlToken, label, cteBody []bool, scope parenScope, i int) stmtPlace {
@@ -1022,7 +1038,7 @@ func headAt(toks []sqlToken, label, cteBody []bool, scope parenScope, i int) stm
 		return notStmtHead
 	case i == 0 || toks[i-1].kind == sqlTokenOpen || cteBody[i-1]:
 		return stmtHead
-	case !scope.hasSearchCycle:
+	case !scope.inSearchCycle:
 		return notStmtHead
 	case i >= 2 && (isNameToken(toks[i-1]) || toks[i-1].kind == sqlTokenUnicodeQuoted) &&
 		(toks[i-2].word == wordSet || toks[i-2].word == "USING"):
