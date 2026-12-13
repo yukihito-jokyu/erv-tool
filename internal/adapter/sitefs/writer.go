@@ -67,6 +67,24 @@ type pageData struct {
 	Diagram []diagramTable `json:"diagram,omitempty"`
 	// Versions は、版の一覧に出す全部の版。古い順に並ぶ。ER 図の画面だけが持ち、版が無ければ省く。
 	Versions []versionItem `json:"versions,omitempty"`
+	// Panel は、右の版の説明のパネルに出すもの。版の ER 図の画面だけが持ち、版が無ければ省く。
+	Panel *panel `json:"panel,omitempty"`
+}
+
+// panel は、web/src/page-data.ts の Panel と同じ形。テーブルごとの変更は diagram の changes にある。
+type panel struct {
+	File        string `json:"file"`
+	Description string `json:"description"`
+	// ObjectChanges は、テーブルに属さないもの（列挙型・シーケンス・関数・拡張）の変更。空でも null にしない。
+	ObjectChanges []change `json:"objectChanges"`
+}
+
+// change は、web/src/page-data.ts の Change と同じ形。
+type change struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Before string `json:"before"`
+	After  string `json:"after"`
 }
 
 // versionItem は、web/src/page-data.ts の VersionItem と同じ形。
@@ -94,6 +112,9 @@ type diagramTable struct {
 	AddedIndexes []diagramIndex  `json:"addedIndexes"`
 	IndexChanged bool            `json:"indexChanged"`
 	ForeignKeys  []foreignKey    `json:"foreignKeys"`
+	Constraints  int             `json:"constraints"`
+	Triggers     []string        `json:"triggers"`
+	Changes      []change        `json:"changes"`
 }
 
 type diagramColumn struct {
@@ -205,6 +226,11 @@ func files(versions []usecase.VersionOutput) ([]file, error) {
 			Links:    siteLinks,
 			Diagram:  diagram(versions[i].Diagram),
 			Versions: list,
+			Panel: &panel{
+				File:          versions[i].File,
+				Description:   versions[i].Description,
+				ObjectChanges: changes(versions[i].ObjectChanges),
+			},
 		}
 		if i > 0 {
 			d.Prev = names[i-1]
@@ -245,6 +271,9 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 			AddedIndexes: make([]diagramIndex, 0, len(t.AddedIndexes)),
 			IndexChanged: t.IndexChanged,
 			ForeignKeys:  make([]foreignKey, 0, len(t.ForeignKeys)),
+			Constraints:  t.Constraints,
+			Triggers:     nonNil(t.Triggers),
+			Changes:      changes(t.Changes),
 		}
 
 		for _, c := range t.Columns {
@@ -262,6 +291,15 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 		}
 
 		out = append(out, d)
+	}
+
+	return out
+}
+
+func changes(cs []usecase.ChangeOutput) []change {
+	out := make([]change, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, change{Kind: c.Kind, Name: c.Name, Before: c.Before, After: c.After})
 	}
 
 	return out

@@ -37,6 +37,7 @@ describe("ER 図の画面", () => {
         links,
         versions: [],
         diagram: [],
+        panel: null,
       },
       title: "1_0_22",
       prev: "er-1_0_21.html",
@@ -44,21 +45,39 @@ describe("ER 図の画面", () => {
     },
     {
       name: "最初の版は前へ進めない",
-      data: { screen: "er", version: "1_0_15", prev: null, next: "er-1_0_16.html", links, versions: [], diagram: [] },
+      data: {
+        screen: "er",
+        version: "1_0_15",
+        prev: null,
+        next: "er-1_0_16.html",
+        links,
+        versions: [],
+        diagram: [],
+        panel: null,
+      },
       title: "1_0_15",
       prev: null,
       next: "er-1_0_16.html",
     },
     {
       name: "最後の版は後へ進めない",
-      data: { screen: "er", version: "1_0_25", prev: "er-1_0_24.html", next: null, links, versions: [], diagram: [] },
+      data: {
+        screen: "er",
+        version: "1_0_25",
+        prev: "er-1_0_24.html",
+        next: null,
+        links,
+        versions: [],
+        diagram: [],
+        panel: null,
+      },
       title: "1_0_25",
       prev: "er-1_0_24.html",
       next: null,
     },
     {
       name: "版が無ければどちらへも進めない",
-      data: { screen: "er", version: null, prev: null, next: null, links, versions: [], diagram: [] },
+      data: { screen: "er", version: null, prev: null, next: null, links, versions: [], diagram: [], panel: null },
       title: "版がありません",
       prev: null,
       next: null,
@@ -83,7 +102,18 @@ describe("ER 図の画面", () => {
 
   it("ほかの画面へのリンクを並べる", () => {
     render(
-      <App data={{ screen: "er", version: "1_0_22", prev: null, next: null, links, versions: [], diagram: [] }} />,
+      <App
+        data={{
+          screen: "er",
+          version: "1_0_22",
+          prev: null,
+          next: null,
+          links,
+          versions: [],
+          diagram: [],
+          panel: null,
+        }}
+      />,
     );
 
     const nav = screen.getByRole("navigation", { name: "ほかの画面" });
@@ -116,7 +146,18 @@ describe("ER 図のほかの画面", () => {
 describe("ER 図「差分のみ」", () => {
   it("V1_0_22：変わったテーブルと指されるテーブルを、状態の記号・列の変更・索引の追加とともに出す", () => {
     render(
-      <App data={{ screen: "er", version: "1_0_22", prev: null, next: null, links, versions: [], diagram: v1022 }} />,
+      <App
+        data={{
+          screen: "er",
+          version: "1_0_22",
+          prev: null,
+          next: null,
+          links,
+          versions: [],
+          diagram: v1022,
+          panel: null,
+        }}
+      />,
     );
 
     const boxes = screen.getAllByRole("article").map((box) => box.getAttribute("aria-label"));
@@ -163,7 +204,11 @@ describe("ER 図「差分のみ」", () => {
       table("categories", { comment: "商品の分類", status: "data", data: "insert" }),
       table("tenants", { status: "data", data: "update" }),
     ];
-    render(<App data={{ screen: "er", version: "1_0_16", prev: null, next: null, links, versions: [], diagram }} />);
+    render(
+      <App
+        data={{ screen: "er", version: "1_0_16", prev: null, next: null, links, versions: [], diagram, panel: null }}
+      />,
+    );
 
     expect(rowsOf(screen.getByRole("article", { name: "categories 商品の分類（データ投入）" }))[0]).toBe(
       "categories商品の分類データ投入",
@@ -181,7 +226,9 @@ describe("ER 図「差分のみ」", () => {
         ],
       }),
     ];
-    render(<App data={{ screen: "er", version: "1", prev: null, next: null, links, versions: [], diagram }} />);
+    render(
+      <App data={{ screen: "er", version: "1", prev: null, next: null, links, versions: [], diagram, panel: null }} />,
+    );
 
     expect(rowsOf(screen.getByRole("article", { name: "t（変更）" })).slice(1)).toStrictEqual([
       "PKidbigint",
@@ -189,10 +236,14 @@ describe("ER 図「差分のみ」", () => {
       "−xinteger",
     ]);
   });
+});
 
+describe("ER 図「差分のみ」の見出し", () => {
   it("public 以外のスキーマのテーブルは、スキーマを付けて出す", () => {
     const diagram = [table("events", { id: "audit.events", schema: "audit", status: "added" })];
-    render(<App data={{ screen: "er", version: "1", prev: null, next: null, links, versions: [], diagram }} />);
+    render(
+      <App data={{ screen: "er", version: "1", prev: null, next: null, links, versions: [], diagram, panel: null }} />,
+    );
 
     expect(screen.getByRole("article", { name: "audit.events（追加）" })).toBeDefined();
   });
@@ -206,7 +257,9 @@ describe("ER 図「差分のみ」", () => {
         indexChanged: true,
       }),
     ];
-    render(<App data={{ screen: "er", version: "1", prev: null, next: null, links, versions: [], diagram }} />);
+    render(
+      <App data={{ screen: "er", version: "1", prev: null, next: null, links, versions: [], diagram, panel: null }} />,
+    );
 
     const box = screen.getByRole("article", { name: "billing.invoice_line_items 請求書の明細（変更）" });
     expect(within(box).getByTitle("billing.invoice_line_items").textContent).toBe("~ billing.invoice_line_items");
@@ -215,7 +268,18 @@ describe("ER 図「差分のみ」", () => {
 
   it("変わったテーブルが無い版は、そう書く", () => {
     render(
-      <App data={{ screen: "er", version: "1_0_24", prev: null, next: null, links, versions: [], diagram: [] }} />,
+      <App
+        data={{
+          screen: "er",
+          version: "1_0_24",
+          prev: null,
+          next: null,
+          links,
+          versions: [],
+          diagram: [],
+          panel: null,
+        }}
+      />,
     );
 
     expect(screen.getByText("この版で変わったテーブルはありません。")).toBeDefined();

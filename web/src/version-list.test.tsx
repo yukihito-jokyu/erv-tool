@@ -59,7 +59,7 @@ const versions: VersionItem[] = [
 ];
 
 function erPage(version: string | null, list: VersionItem[]): ErPageData {
-  return { screen: "er", version, prev: null, next: null, links, diagram: [], versions: list };
+  return { screen: "er", version, prev: null, next: null, links, diagram: [], versions: list, panel: null };
 }
 
 function items(): Array<[string, string | null, string | null]> {

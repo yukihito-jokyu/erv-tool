@@ -30,6 +30,8 @@ type VersionOutput struct {
 	Version string
 	// File は、マイグレーションのフォルダからの相対パス。フォルダの中に無いもの（宣言型の <コミット>:<ファイル> など）はそのまま。
 	File string
+	// Description は、版の説明（マイグレーションの先頭のコメント。domain.Migration.Description）。無ければ空。
+	Description string
 	// Elapsed は、版の SQL を流すのにかかった時間。接続を開く時間と、流した後にスキーマを読む時間は含めない。
 	Elapsed time.Duration
 	// Tables からは、流した後のスキーマにあるものの数。Tables はビューも含み、Columns などは全部のテーブルの合計。
@@ -42,6 +44,8 @@ type VersionOutput struct {
 	Extensions  int
 	// Changes は、1 つ前の版のスキーマからの変更。最初の版は、空のスキーマからの変更（全部の追加）。
 	Changes []ChangeOutput
+	// ObjectChanges は、Changes のうち、テーブルに属さないもの（列挙型・シーケンス・関数・拡張）の変更。無ければ nil。
+	ObjectChanges []ChangeOutput
 	// DataSummary は、版の文が変えた行のまとめ。"insert"（足しただけ。データ投入）・"update"（変えたか消した。データ更新）・
 	// "unknown"（変えたか消したものが無く、どう変えたかが分からないものがある）のどれかで、行を変えていなければ空。
 	DataSummary string
@@ -76,6 +80,13 @@ type DiagramTableOutput struct {
 	IndexChanged bool
 	// ForeignKeys は、テーブルの外部キー。消したテーブルでは前の版のもの。
 	ForeignKeys []ForeignKeyOutput
+	// Constraints は、テーブルの制約（主キー・UNIQUE・外部キー・CHECK）の数。消したテーブルでは前の版のもの。
+	Constraints int
+	// Triggers は、テーブルのトリガーの名前。消したテーブルでは前の版のもの。足したテーブルと消したテーブルのトリガーは
+	// Changes に出ないので、版の説明のパネルはこれで出す。無ければ nil。
+	Triggers []string
+	// Changes は、版でのテーブルのスキーマの変更。行だけを変えたテーブルと関わるだけのテーブルでは nil。
+	Changes []ChangeOutput
 }
 
 // DiagramColumnOutput は、図に出すテーブルの列 1 つ。
@@ -438,14 +449,17 @@ func summarize(
 		summary := domain.NewVersionSummary(diffs[i], runs[i].data)
 		before = s.Schema()
 
+		changes := changeOutputs(diffs[i].Changes())
 		v := VersionOutput{
 			Version:       s.Version().String(),
 			File:          relativeFile(setting.MigrationsPath(), all[i].File()),
+			Description:   all[i].Description(),
 			Elapsed:       runs[i].elapsed,
 			Tables:        len(s.Schema().Tables()),
 			Functions:     len(s.Schema().Functions()),
 			Extensions:    len(s.Schema().Extensions()),
-			Changes:       changeOutputs(diffs[i].Changes()),
+			Changes:       changes,
+			ObjectChanges: objectChanges(changes),
 			DataSummary:   string(summary.Data()),
 			DataChanges:   dataChangeOutputs(runs[i].data),
 			SchemaSummary: string(summary.Schema()),
@@ -471,51 +485,65 @@ func diagramOutputs(d domain.DiffDiagram) []DiagramTableOutput {
 	var out []DiagramTableOutput
 
 	for _, dt := range d.Tables() {
-		t := dt.Table()
-		o := DiagramTableOutput{
-			ID:           t.Name().Key(),
-			Schema:       t.Name().Namespace(),
-			Name:         t.Name().Name(),
-			Comment:      t.Comment(),
-			Status:       string(dt.Status()),
-			Data:         string(dt.Data()),
-			IndexChanged: dt.IndexChanged(),
-		}
-
-		for _, c := range dt.Columns() {
-			typeBefore, _ := c.TypeBefore()
-			o.Columns = append(o.Columns, DiagramColumnOutput{
-				Name: c.Column().
-					Name(),
-				Type:       c.Column().Type(),
-				PrimaryKey: c.PrimaryKey(),
-				ForeignKey: c.ForeignKey(),
-				Change:     string(c.Change()),
-				TypeBefore: typeBefore,
-			})
-		}
-
-		for _, ix := range dt.AddedIndexes() {
-			keys := make([]string, 0, len(ix.Keys()))
-			for _, k := range ix.Keys() {
-				keys = append(keys, cmp.Or(k.Column(), k.Expression()))
-			}
-
-			o.AddedIndexes = append(o.AddedIndexes, DiagramIndexOutput{Name: ix.Name(), Keys: keys})
-		}
-
-		for _, c := range t.Constraints() {
-			if c.Kind() == domain.ConstraintKindForeignKey {
-				o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
-					Columns: c.Columns(), Table: c.ReferencedTable().Key(), ReferencedColumns: c.ReferencedColumns(),
-				})
-			}
-		}
-
-		out = append(out, o)
+		out = append(out, diagramTableOutput(dt))
 	}
 
 	return out
+}
+
+// diagramTableOutput は、図に出すテーブル 1 つを版の結果の形にする。
+func diagramTableOutput(dt domain.DiagramTable) DiagramTableOutput {
+	t := dt.Table()
+	o := DiagramTableOutput{
+		ID:           t.Name().Key(),
+		Schema:       t.Name().Namespace(),
+		Name:         t.Name().Name(),
+		Comment:      t.Comment(),
+		Status:       string(dt.Status()),
+		Data:         string(dt.Data()),
+		IndexChanged: dt.IndexChanged(),
+		Constraints:  len(t.Constraints()),
+	}
+
+	for _, tr := range t.Triggers() {
+		o.Triggers = append(o.Triggers, tr.Name())
+	}
+
+	if changes := dt.Changes(); len(changes) > 0 {
+		o.Changes = changeOutputs(changes)
+	}
+
+	for _, c := range dt.Columns() {
+		typeBefore, _ := c.TypeBefore()
+		o.Columns = append(o.Columns, DiagramColumnOutput{
+			Name: c.Column().
+				Name(),
+			Type:       c.Column().Type(),
+			PrimaryKey: c.PrimaryKey(),
+			ForeignKey: c.ForeignKey(),
+			Change:     string(c.Change()),
+			TypeBefore: typeBefore,
+		})
+	}
+
+	for _, ix := range dt.AddedIndexes() {
+		keys := make([]string, 0, len(ix.Keys()))
+		for _, k := range ix.Keys() {
+			keys = append(keys, cmp.Or(k.Column(), k.Expression()))
+		}
+
+		o.AddedIndexes = append(o.AddedIndexes, DiagramIndexOutput{Name: ix.Name(), Keys: keys})
+	}
+
+	for _, c := range t.Constraints() {
+		if c.Kind() == domain.ConstraintKindForeignKey {
+			o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
+				Columns: c.Columns(), Table: c.ReferencedTable().Key(), ReferencedColumns: c.ReferencedColumns(),
+			})
+		}
+	}
+
+	return o
 }
 
 // dataChangeOutputs は、data を版の結果の形にする。無ければ nil を返す。
@@ -534,6 +562,19 @@ func dataChangeOutputs(data domain.DataChanges) []DataChangeOutput {
 		}
 
 		out = append(out, o)
+	}
+
+	return out
+}
+
+// objectChanges は、changes のうちテーブルに属さないものを返す。無ければ nil を返す。
+func objectChanges(changes []ChangeOutput) []ChangeOutput {
+	var out []ChangeOutput
+
+	for _, c := range changes {
+		if c.Table == "" {
+			out = append(out, c)
+		}
 	}
 
 	return out

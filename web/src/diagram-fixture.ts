@@ -1,9 +1,13 @@
-import type { DiagramColumn, DiagramTable } from "./page-data";
+import type { Change, ChangeKind, DiagramColumn, DiagramTable } from "./page-data";
 
 // テストで使う、examples/postgres の V1_0_22 の差分（erv build の出力を縮めたもの）。
 
 export function column(name: string, type: string, extra: Partial<DiagramColumn> = {}): DiagramColumn {
   return { name, type, primaryKey: false, foreignKey: false, change: "", typeBefore: "", ...extra };
+}
+
+export function change(kind: ChangeKind, name = "", before = "", after = ""): Change {
+  return { kind, name, before, after };
 }
 
 export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramTable {
@@ -18,6 +22,9 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
     addedIndexes: [],
     indexChanged: false,
     foreignKeys: [],
+    constraints: 1,
+    triggers: [],
+    changes: [],
     ...extra,
   };
 }
@@ -37,6 +44,8 @@ export const v1022: DiagramTable[] = [
       column("status", "text"),
     ],
     foreignKeys: [toCustomers],
+    constraints: 3,
+    changes: [change("table_added")],
   }),
   table("orders", {
     comment: "注文",
@@ -54,6 +63,12 @@ export const v1022: DiagramTable[] = [
     addedIndexes: [{ name: "ix_orders_invoiced_at", keys: ["invoiced_at"] }],
     indexChanged: true,
     foreignKeys: [toCustomers],
+    constraints: 2,
+    changes: [
+      change("column_type_changed", "amount", "integer", "bigint"),
+      change("column_added", "invoiced_at"),
+      change("index_added", "ix_orders_invoiced_at"),
+    ],
   }),
   table("legacy_bills", {
     comment: "旧請求(廃止)",
@@ -64,6 +79,8 @@ export const v1022: DiagramTable[] = [
       column("amount", "integer"),
     ],
     foreignKeys: [toCustomers],
+    constraints: 2,
+    changes: [change("table_dropped")],
   }),
   table("customers", {
     comment: "取引先",

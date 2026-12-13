@@ -58,6 +58,46 @@ async function pickFromList(page, pause) {
   }
 }
 
+const panelName = "版の説明";
+
+// panelCard は、パネルの、name のテーブルのカードの見出し（#20）
+function panelCard(page, name) {
+  return page
+    .getByRole("complementary", { name: panelName })
+    .getByRole("button", { name: new RegExp(`^${name}`, "u") });
+}
+
+// selectAndRelease は、図の箱とパネルのカードを押して選び、もう一度押して外し、最後に Esc で外す（#20）
+async function selectAndRelease(page, pause) {
+  await pause();
+  for (const name of ["orders", "invoices", "invoices"]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 箱を順に押す
+    await page.getByRole("button", { name: `${name} を選ぶ` }).click();
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 箱を順に押す
+    await pause();
+  }
+  await panelCard(page, "legacy_bills").click();
+  await pause();
+  await page.keyboard.press("Escape");
+  await pause();
+}
+
+// panelCardBody は、パネルの、name のテーブルのカードの、見出しの後ろの明細（PR #134 の見直し 1 回目）
+function panelCardBody(page, name) {
+  return panelCard(page, name).locator("xpath=following-sibling::*[1]");
+}
+
+// selectFromCardBody は、カードの明細を押して選び、もう一度押して外し、ほかのカードの明細を押して選び直す
+async function selectFromCardBody(page, pause) {
+  await pause();
+  for (const name of ["orders", "orders", "invoices"]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 明細を順に押す
+    await panelCardBody(page, name).click();
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 明細を順に押す
+    await pause();
+  }
+}
+
 export const scenes = {
   er: {
     page: "index.html",
@@ -82,6 +122,7 @@ export const scenes = {
   // スキーマ付きの長い名前と札（1.0.28）、型の欄より長い型への変更（1.0.29）の版を足して書き出したサイトで開く
   "er-diff-cycle": {
     page: "er-1.0.27.html",
+    viewport: { width: 1280, height: 900 },
     marks: (page) => [
       page.locator(".diagram"),
       page.getByRole("article", { name: /^cycle_a/u }),
@@ -131,6 +172,57 @@ export const scenes = {
     page: "index.html",
     video: true,
     act: (page, pause) => pickFromList(page, pause),
+  },
+  // 右の版の説明のパネル（#20）。① はパネル、② は orders のカード
+  "version-panel": {
+    page: diffVersionPage,
+    marks: (page) => [page.getByRole("complementary", { name: panelName }), panelCard(page, "orders").locator("..")],
+    corner: "bottom-left",
+  },
+  // 図の orders の箱を押して選んだところ。① は選んだ箱、② は強調したカード
+  "version-panel-select": {
+    page: diffVersionPage,
+    act: (page) => page.getByRole("button", { name: "orders を選ぶ" }).click(),
+    marks: (page) => [
+      page.getByRole("article", { name: "orders 注文（変更）" }),
+      panelCard(page, "orders").locator(".."),
+    ],
+    corner: "bottom-left",
+  },
+  // 一覧・図・パネルが 1 行に収まらない幅では、パネルを図の下に全幅で置く。① はパネル
+  "version-panel-narrow": {
+    page: diffVersionPage,
+    viewport: { width: 1000, height: 1500 },
+    marks: (page) => [page.getByRole("complementary", { name: panelName })],
+    corner: "bottom-right",
+  },
+  "version-panel-select-step": {
+    page: diffVersionPage,
+    video: true,
+    act: (page, pause) => selectAndRelease(page, pause),
+    corner: "bottom-left",
+  },
+  // version-panel-card-body-step・version-panel-1180・version-panel-replaced は、PR #134 の見直し 1 回目で撮った。
+  // examples/postgres の写しに、reports を足す版（1.0.26）と、同じ名前のビューに置き換える版（1.0.27）を足して書き出したサイトで開く
+  "version-panel-card-body-step": {
+    page: diffVersionPage,
+    video: true,
+    act: (page, pause) => selectFromCardBody(page, pause),
+    corner: "bottom-left",
+  },
+  // 一覧の 232px・図の 560px と左右の余白 48px・パネルの 360px が 1 行に収まらない、1200px より少し狭い幅。① はパネル
+  "version-panel-1180": {
+    page: diffVersionPage,
+    viewport: { width: 1180, height: 1500 },
+    marks: (page) => [page.getByRole("complementary", { name: panelName })],
+    corner: "top-left",
+  },
+  // テーブルを同じ名前のビューに置き換えた版。① は図の reports の箱、② は reports のカード
+  "version-panel-replaced": {
+    page: "er-1.0.27.html",
+    viewport: { width: 1280, height: 900 },
+    marks: (page) => [page.getByRole("article", { name: /^reports/u }), panelCard(page, "reports").locator("..")],
+    corner: "bottom-left",
   },
   relations: {
     page: "relations.html",
