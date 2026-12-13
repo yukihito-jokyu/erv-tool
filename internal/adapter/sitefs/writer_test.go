@@ -494,7 +494,6 @@ func rawDiagram(t *testing.T, name string) string {
 	return rawField(t, name, "diagram")
 }
 
-// rawField は、name の画面のデータの key を、書き出したままの JSON で返す。無ければ空。
 func rawField(t *testing.T, name, key string) string {
 	t.Helper()
 

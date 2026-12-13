@@ -76,7 +76,6 @@ type versionItem struct {
 	Summary summary `json:"summary"`
 }
 
-// summary は、版の要約。文にするのは web/src/version-list.tsx の summaryText。
 type summary struct {
 	Schema string `json:"schema"`
 	Tables int    `json:"tables"`

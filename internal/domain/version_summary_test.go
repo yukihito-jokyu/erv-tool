@@ -179,7 +179,6 @@ func TestNewVersionSummary(t *testing.T) {
 	}
 }
 
-// seqNo は、orders.seq_no が持つシーケンス（serial の列のもの）。
 func seqNo() domain.SequenceParams {
 	return domain.SequenceParams{
 		Namespace: "public", Name: "orders_seq_no_seq", Definition: "AS bigint START WITH 1",
