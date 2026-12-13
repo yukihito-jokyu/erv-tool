@@ -333,6 +333,7 @@ func (s PostgresStatement) TargetName() string {
 // lookupSettings の設定を変える SET LOCAL と set_config は、トランザクションが終わると設定が戻るので All を真にする。
 // 中で何をするかが分からない DO・CALL・EXECUTE も All を真にする。
 // CREATE … TEMP TABLE … ON COMMIT DROP は、トランザクションが終わるとテーブルが消えるので、Names にその名前を入れる。
+// 消すときは CASCADE と同じく、頼る一時のビューや継承の子など、名前を書いていないものも消すので、Unqualified も真にする。
 // 前に流した文のテーブルを、トランザクションが終わった後に引くと、流したときのものと違うかもしれない。
 func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 	toks := executedTokens(s.sql, lexPostgres(s.sql))
@@ -345,7 +346,10 @@ func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 	case len(toks) > 1 && toks[0].word == wordSet && toks[1].word == wordLocal:
 		return PostgresNameChange{All: setsLookup(s.sql, toks)}
 	case toks[0].word == wordCreate && dropsOnCommit(toks):
-		return s.relationChange(toks)
+		c := s.relationChange(toks)
+		c.Unqualified = !c.All
+
+		return c
 	}
 
 	return PostgresNameChange{}
