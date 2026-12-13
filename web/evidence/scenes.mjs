@@ -61,6 +61,7 @@ export const scenes = {
   er: {
     page: "index.html",
     marks: (page) => [page.locator(".version-step"), page.getByRole("navigation", { name: "ほかの画面" })],
+    corner: "bottom-right",
   },
   "er-diff-only": {
     page: diffVersionPage,
