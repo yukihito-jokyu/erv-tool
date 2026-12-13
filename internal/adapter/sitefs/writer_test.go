@@ -220,6 +220,72 @@ type ref struct {
 	to   string
 }
 
+// ER 図の画面のデータの diagram は、web/src/page-data.ts の DiagramTable と同じ形にする。テーブルの中の配列は空でも配列にする。
+func TestWriterWriteDiagram(t *testing.T) {
+	t.Parallel()
+
+	orders := usecase.DiagramTableOutput{
+		ID: "public.orders", Schema: "public", Name: "orders", Comment: "注文", Status: "changed",
+		Columns: []usecase.DiagramColumnOutput{
+			{Name: "id", Type: "bigint", PrimaryKey: true},
+			{Name: "customer_id", Type: "bigint", ForeignKey: true},
+			{Name: "amount", Type: "bigint", Change: "changed", TypeBefore: "integer"},
+		},
+		AddedIndexes: []usecase.DiagramIndexOutput{{Name: "ix_orders_amount", Keys: []string{"amount"}}},
+		IndexChanged: true,
+		ForeignKeys: []usecase.ForeignKeyOutput{
+			{Columns: []string{"customer_id"}, Table: "public.customers", ReferencedColumns: []string{"id"}},
+		},
+	}
+	categories := usecase.DiagramTableOutput{
+		ID: "public.categories", Schema: "public", Name: "categories", Status: "data", Data: "insert",
+	}
+
+	tests := []struct {
+		name    string
+		diagram []usecase.DiagramTableOutput
+		want    string
+	}{
+		{
+			name:    "列・足した索引・外部キーを持つ",
+			diagram: []usecase.DiagramTableOutput{orders},
+			want: `[{"id":"public.orders","schema":"public","name":"orders","comment":"注文","status":"changed",` +
+				`"data":"",` +
+				`"columns":[` +
+				`{"name":"id","type":"bigint","primaryKey":true,"foreignKey":false,"change":"","typeBefore":""},` +
+				`{"name":"customer_id","type":"bigint","primaryKey":false,"foreignKey":true,"change":"",` +
+				`"typeBefore":""},` +
+				`{"name":"amount","type":"bigint","primaryKey":false,"foreignKey":false,"change":"changed",` +
+				`"typeBefore":"integer"}],` +
+				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
+				`"foreignKeys":[{"columns":["customer_id"],"table":"public.customers","referencedColumns":["id"]}]}]`,
+		},
+		{
+			name:    "無い列・索引・外部キーは空の配列にする",
+			diagram: []usecase.DiagramTableOutput{categories},
+			want: `[{"id":"public.categories","schema":"public","name":"categories","comment":"","status":"data",` +
+				`"data":"insert","columns":[],"addedIndexes":[],"indexChanged":false,"foreignKeys":[]}]`,
+		},
+		{
+			name: "変わったテーブルが無ければ diagram を省く",
+			want: ``,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			out := write(t, []usecase.VersionOutput{{Version: "1", Diagram: tt.diagram}})
+
+			for _, name := range []string{"er-1.html", "index.html"} {
+				if got := rawDiagram(t, filepath.Join(out, name)); got != tt.want {
+					t.Errorf("%s: diagram = %s, want %s", name, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func versions(names ...string) []usecase.VersionOutput {
 	out := make([]usecase.VersionOutput, 0, len(names))
 	for _, n := range names {
@@ -366,4 +432,24 @@ func fileRefs(t *testing.T, fsys fs.FS) []ref {
 	}
 
 	return refs
+}
+
+// rawDiagram は、name の画面のデータの diagram を、書き出したままの JSON で返す。無ければ空。
+func rawDiagram(t *testing.T, name string) string {
+	t.Helper()
+
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var raw struct {
+		Diagram json.RawMessage `json:"diagram"`
+	}
+
+	if err := json.Unmarshal(dataPattern.FindSubmatch(b)[1], &raw); err != nil {
+		t.Fatal(err)
+	}
+
+	return string(raw.Diagram)
 }

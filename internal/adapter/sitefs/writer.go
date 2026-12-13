@@ -63,6 +63,42 @@ type pageData struct {
 	Prev    string `json:"prev,omitempty"`
 	Next    string `json:"next,omitempty"`
 	Links   links  `json:"links"`
+	// Diagram は、ER 図「差分のみ」に出すテーブル。無ければ省く。
+	Diagram []diagramTable `json:"diagram,omitempty"`
+}
+
+// diagramTable は、web/src/page-data.ts の DiagramTable と同じ形。配列は空でも null にしない。
+type diagramTable struct {
+	ID           string          `json:"id"`
+	Schema       string          `json:"schema"`
+	Name         string          `json:"name"`
+	Comment      string          `json:"comment"`
+	Status       string          `json:"status"`
+	Data         string          `json:"data"`
+	Columns      []diagramColumn `json:"columns"`
+	AddedIndexes []diagramIndex  `json:"addedIndexes"`
+	IndexChanged bool            `json:"indexChanged"`
+	ForeignKeys  []foreignKey    `json:"foreignKeys"`
+}
+
+type diagramColumn struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	PrimaryKey bool   `json:"primaryKey"`
+	ForeignKey bool   `json:"foreignKey"`
+	Change     string `json:"change"`
+	TypeBefore string `json:"typeBefore"`
+}
+
+type diagramIndex struct {
+	Name string   `json:"name"`
+	Keys []string `json:"keys"`
+}
+
+type foreignKey struct {
+	Columns           []string `json:"columns"`
+	Table             string   `json:"table"`
+	ReferencedColumns []string `json:"referencedColumns"`
 }
 
 type links struct {
@@ -140,7 +176,12 @@ func files(versions []usecase.VersionOutput) ([]file, error) {
 	}
 
 	erPage := func(i int) pageData {
-		d := pageData{Screen: "er", Version: versions[i].Version, Links: siteLinks}
+		d := pageData{
+			Screen:  "er",
+			Version: versions[i].Version,
+			Links:   siteLinks,
+			Diagram: diagram(versions[i].Diagram),
+		}
 		if i > 0 {
 			d.Prev = names[i-1]
 		}
@@ -168,6 +209,47 @@ func files(versions []usecase.VersionOutput) ([]file, error) {
 		file{name: siteLinks.History, title: "変更履歴", data: pageData{Screen: "history", Links: siteLinks}},
 		file{name: siteLinks.SQLFlow, title: "SQL の動き", data: pageData{Screen: "sqlFlow", Links: siteLinks}},
 	), nil
+}
+
+// diagram は、版の図のテーブルを画面のデータの形にする。
+func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
+	out := make([]diagramTable, 0, len(tables))
+
+	for _, t := range tables {
+		d := diagramTable{
+			ID: t.ID, Schema: t.Schema, Name: t.Name, Comment: t.Comment, Status: t.Status, Data: t.Data,
+			Columns:      make([]diagramColumn, 0, len(t.Columns)),
+			AddedIndexes: make([]diagramIndex, 0, len(t.AddedIndexes)),
+			IndexChanged: t.IndexChanged,
+			ForeignKeys:  make([]foreignKey, 0, len(t.ForeignKeys)),
+		}
+
+		for _, c := range t.Columns {
+			d.Columns = append(d.Columns, diagramColumn(c))
+		}
+
+		for _, ix := range t.AddedIndexes {
+			d.AddedIndexes = append(d.AddedIndexes, diagramIndex{Name: ix.Name, Keys: nonNil(ix.Keys)})
+		}
+
+		for _, fk := range t.ForeignKeys {
+			d.ForeignKeys = append(d.ForeignKeys, foreignKey{
+				Columns: nonNil(fk.Columns), Table: fk.Table, ReferencedColumns: nonNil(fk.ReferencedColumns),
+			})
+		}
+
+		out = append(out, d)
+	}
+
+	return out
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+
+	return s
 }
 
 // copyStatic は、埋め込んだ site の中身を out に写す。os.CopyFS は既にあるファイルを上書きしないので、自分で写す。
