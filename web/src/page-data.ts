@@ -30,7 +30,67 @@ export type DiagramIndex = { name: string; keys: string[] };
 // ForeignKey の table は、指す先のテーブルの DiagramTable.id。
 export type ForeignKey = { columns: string[]; table: string; referencedColumns: string[] };
 
+// changeKinds は、スキーマの変更の種類。Go の domain.ChangeKind と同じ値。
+export const changeKinds = [
+  "table_added",
+  "table_dropped",
+  "table_comment_changed",
+  "view_definition_changed",
+  "table_collation_changed",
+  "table_persistence_changed",
+  "table_partitioning_changed",
+  "partition_added",
+  "partition_dropped",
+  "partition_changed",
+  "partition_attached",
+  "partition_detached",
+  "inheritance_added",
+  "inheritance_dropped",
+  "column_added",
+  "column_dropped",
+  "column_renamed",
+  "column_type_changed",
+  "column_not_null_changed",
+  "column_default_changed",
+  "column_comment_changed",
+  "column_collation_changed",
+  "column_generation_changed",
+  "column_extra_changed",
+  "constraint_added",
+  "constraint_dropped",
+  "constraint_changed",
+  "index_added",
+  "index_dropped",
+  "index_changed",
+  "trigger_added",
+  "trigger_dropped",
+  "trigger_changed",
+  "trigger_state_changed",
+  "enum_added",
+  "enum_dropped",
+  "enum_values_changed",
+  "sequence_added",
+  "sequence_dropped",
+  "sequence_changed",
+  "sequence_owner_changed",
+  "function_added",
+  "function_dropped",
+  "function_changed",
+  "extension_added",
+  "extension_dropped",
+  "extension_changed",
+  "extension_schema_changed",
+] as const;
+
+export type ChangeKind = (typeof changeKinds)[number];
+
+// Change は、スキーマの変更 1 つ。name は変わったものの名前で、テーブルそのものの変更では空。before・after は変わる前と後の値
+// （名前・型・定義・版など）で、追加と削除では空。Go の sitefs の change と同じ形。
+export type Change = { kind: ChangeKind; name: string; before: string; after: string };
+
 // DiagramTable は、ER 図「差分のみ」に出すテーブル 1 つ。Go の sitefs の diagramTable と同じ形。
+// constraints は制約（主キー・UNIQUE・外部キー・CHECK）の数。changes は版でのスキーマの変更で、行だけを変えたテーブルと
+// 関わるだけのテーブルでは空。
 export type DiagramTable = {
   id: string;
   schema: string;
@@ -42,7 +102,13 @@ export type DiagramTable = {
   addedIndexes: DiagramIndex[];
   indexChanged: boolean;
   foreignKeys: ForeignKey[];
+  constraints: number;
+  changes: Change[];
 };
+
+// Panel は、右の版の説明のパネルに出すもの。file はマイグレーションのフォルダからのパス、description は先頭のコメント
+// （無ければ空）、objectChanges はテーブルに属さないもの（列挙型・シーケンス・関数・拡張）の変更。
+export type Panel = { file: string; description: string; objectChanges: Change[] };
 
 // SchemaSummary は、版の一覧の要約に出す、版のスキーマの変わり方。空はスキーマを変えていないこと。
 // 決まりは Go の domain.NewVersionSummary にある。
@@ -64,6 +130,8 @@ export type ErPageData = {
   diagram: DiagramTable[];
   // versions は、全部の版を古い順に並べたもの。Go は版が無ければ省くので、無ければ空にする。
   versions: VersionItem[];
+  // panel は、右の版の説明のパネル。Go は版が無ければ省くので、無ければ null にする。
+  panel: Panel | null;
 };
 
 export type OtherPageData = {
@@ -176,6 +244,22 @@ function parseColumn(c: Record<string, unknown>): DiagramColumn {
   };
 }
 
+function parseChanges(value: unknown, key: string): Change[] {
+  return records(value, key).map((c) => ({
+    kind: oneOf(changeKinds, c.kind, "change kind"),
+    name: stringField(c, "name"),
+    before: stringField(c, "before"),
+    after: stringField(c, "after"),
+  }));
+}
+
+function count(value: unknown, key: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new PageDataError(`${key} must be a non-negative integer`);
+  }
+  return value;
+}
+
 function parseTable(t: Record<string, unknown>): DiagramTable {
   return {
     id: stringField(t, "id"),
@@ -195,6 +279,22 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
       table: stringField(fk, "table"),
       referencedColumns: texts(fk.referencedColumns, "referencedColumns"),
     })),
+    constraints: count(t.constraints, "constraints"),
+    changes: parseChanges(t.changes, "changes"),
+  };
+}
+
+function parsePanel(value: unknown): Panel | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    throw new PageDataError("panel must be an object");
+  }
+  return {
+    file: stringField(value, "file"),
+    description: stringField(value, "description"),
+    objectChanges: parseChanges(value.objectChanges, "objectChanges"),
   };
 }
 
@@ -213,10 +313,7 @@ function parseVersions(value: unknown): VersionItem[] {
     if (!isRecord(v.summary)) {
       throw new PageDataError("summary must be an object");
     }
-    const { tables } = v.summary;
-    if (typeof tables !== "number" || !Number.isInteger(tables) || tables < 0) {
-      throw new PageDataError("summary.tables must be a non-negative integer");
-    }
+    const tables = count(v.summary.tables, "summary.tables");
     return {
       version: stringField(v, "version"),
       href: stringField(v, "href"),
@@ -249,6 +346,7 @@ export function parsePageData(text: string): PageData {
       links,
       diagram: parseDiagram(value.diagram),
       versions: parseVersions(value.versions),
+      panel: parsePanel(value.panel),
     };
   }
   return { screen, links };

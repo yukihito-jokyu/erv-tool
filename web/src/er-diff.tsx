@@ -1,6 +1,8 @@
 import type { Box, Row } from "./diff-layout";
+import { hasCard } from "./change-places";
 import { layoutDiff } from "./diff-layout";
 import type { DiagramColumn, DiagramTable, TableStatus } from "./page-data";
+import { label } from "./table-label";
 import { dataNames } from "./version-summary";
 
 const marks: Record<TableStatus, string> = { added: "+ ", changed: "~ ", data: "", dropped: "− ", neighbor: "" };
@@ -12,11 +14,6 @@ const statusNames: Record<TableStatus, string> = {
   neighbor: "",
 };
 const changeMarks = { "": "", added: "+", changed: "~", dropped: "−" } as const;
-
-// label は、テーブルの名前。PostgreSQL の既定の public と、スキーマの無い DB（MySQL）では、スキーマを付けない。
-function label(table: DiagramTable): string {
-  return table.schema === "" || table.schema === "public" ? table.name : `${table.schema}.${table.name}`;
-}
 
 function badge(table: DiagramTable): string {
   switch (table.status) {
@@ -112,16 +109,34 @@ function RowView({ table, row }: { table: DiagramTable; row: Row }) {
   }
 }
 
-function TableBox({ box }: { box: Box }) {
+// Selection は、図とパネルで選んだテーブル。selected はテーブルの id で、選んでいなければ null。onSelect は id を選ぶか、
+// 選んでいるものなら外す。
+export type Selection = { selected: string | null; onSelect: (id: string) => void };
+
+function TableBox({ box, selection }: { box: Box; selection: Selection }) {
   const { table } = box;
   const tag = badge(table);
+  const selectable = hasCard(table);
+  const selected = selectable && selection.selected === table.id;
   return (
     <article
-      className={`diagram-table diagram-table--${table.status}`}
+      className={`diagram-table diagram-table--${table.status}${selected ? " diagram-table--selected" : ""}`}
       aria-label={boxName(table)}
       style={{ left: box.x, top: box.y }}
     >
       <div className="diagram-head">
+        {selectable && (
+          <button
+            type="button"
+            className="diagram-select"
+            aria-label={`${label(table)} を選ぶ`}
+            aria-pressed={selected}
+            title={[label(table), table.comment].filter((s) => s !== "").join("\n")}
+            onClick={() => {
+              selection.onSelect(table.id);
+            }}
+          />
+        )}
         <div className="diagram-title">
           <div className="diagram-name" title={label(table)}>
             {marks[table.status]}
@@ -162,8 +177,9 @@ export function Legend() {
   );
 }
 
-// ErDiff は、ER 図「差分のみ」を描く。関連の線は #22 で描く。
-export function ErDiff({ tables }: { tables: DiagramTable[] }) {
+// ErDiff は、ER 図「差分のみ」を描く。関連の線は #22 で描く。変わったテーブルの箱の見出しを押すと選び、もう一度押すと
+// 外す（#20）。関わるだけのテーブルはパネルにカードが無いので選べない。
+export function ErDiff({ tables, selection }: { tables: DiagramTable[]; selection: Selection }) {
   if (tables.length === 0) {
     return <p className="diagram-empty">この版で変わったテーブルはありません。</p>;
   }
@@ -172,7 +188,7 @@ export function ErDiff({ tables }: { tables: DiagramTable[] }) {
     <div className="diagram-scroll">
       <div className="diagram" style={{ width: layout.width, height: layout.height }}>
         {layout.boxes.map((box) => (
-          <TableBox key={box.table.id} box={box} />
+          <TableBox key={box.table.id} box={box} selection={selection} />
         ))}
       </div>
     </div>

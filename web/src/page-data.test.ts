@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { DiagramTable, VersionItem } from "./page-data";
+import type { DiagramTable, Panel, VersionItem } from "./page-data";
 import { PageDataError, parsePageData } from "./page-data";
 
 const links = { er: "index.html", relations: "relations.html", history: "history.html", sqlFlow: "sql-flow.html" };
@@ -19,6 +19,17 @@ const orders: DiagramTable = {
   addedIndexes: [{ name: "ix_orders_amount", keys: ["amount"] }],
   indexChanged: true,
   foreignKeys: [{ columns: ["customer_id"], table: "public.customers", referencedColumns: ["id"] }],
+  constraints: 2,
+  changes: [
+    { kind: "column_type_changed", name: "amount", before: "integer", after: "bigint" },
+    { kind: "index_added", name: "ix_orders_amount", before: "", after: "" },
+  ],
+};
+
+const panel: Panel = {
+  file: "V1_0_22__add_invoices.sql",
+  description: "注文から請求書を発行できるようにします。",
+  objectChanges: [{ kind: "function_changed", name: "public.f()", before: "a", after: "b" }],
 };
 
 const v1015: VersionItem = {
@@ -32,34 +43,68 @@ const v1016: VersionItem = {
   summary: { schema: "", tables: 0, data: "insert" },
 };
 
+const readCases = [
+  {
+    name: "ER 図の画面",
+    text: JSON.stringify({ screen: "er", version: "1_0_22", prev: "er-1_0_21.html", links }),
+    want: {
+      screen: "er",
+      version: "1_0_22",
+      prev: "er-1_0_21.html",
+      next: null,
+      links,
+      versions: [],
+      diagram: [],
+      panel: null,
+    },
+  },
+  {
+    name: "版の無い ER 図の画面",
+    text: JSON.stringify({ screen: "er", links }),
+    want: { screen: "er", version: null, prev: null, next: null, links, versions: [], diagram: [], panel: null },
+  },
+  {
+    name: "差分のテーブルを持つ ER 図の画面",
+    text: JSON.stringify({ screen: "er", version: "1_0_22", links, versions: [], diagram: [orders] }),
+    want: {
+      screen: "er",
+      version: "1_0_22",
+      prev: null,
+      next: null,
+      links,
+      versions: [],
+      diagram: [orders],
+      panel: null,
+    },
+  },
+  {
+    name: "版の一覧を持つ ER 図の画面",
+    text: JSON.stringify({ screen: "er", version: "1_0_16", links, versions: [v1015, v1016] }),
+    want: {
+      screen: "er",
+      version: "1_0_16",
+      prev: null,
+      next: null,
+      links,
+      diagram: [],
+      versions: [v1015, v1016],
+      panel: null,
+    },
+  },
+  {
+    name: "版の説明のパネルを持つ ER 図の画面",
+    text: JSON.stringify({ screen: "er", version: "1_0_22", links, panel }),
+    want: { screen: "er", version: "1_0_22", prev: null, next: null, links, diagram: [], versions: [], panel },
+  },
+  {
+    name: "ほかの画面は版を持たない",
+    text: JSON.stringify({ screen: "history", version: "1_0_22", links }),
+    want: { screen: "history", links },
+  },
+];
+
 describe("parsePageData", () => {
-  it.each([
-    {
-      name: "ER 図の画面",
-      text: JSON.stringify({ screen: "er", version: "1_0_22", prev: "er-1_0_21.html", links }),
-      want: { screen: "er", version: "1_0_22", prev: "er-1_0_21.html", next: null, links, versions: [], diagram: [] },
-    },
-    {
-      name: "版の無い ER 図の画面",
-      text: JSON.stringify({ screen: "er", links }),
-      want: { screen: "er", version: null, prev: null, next: null, links, versions: [], diagram: [] },
-    },
-    {
-      name: "差分のテーブルを持つ ER 図の画面",
-      text: JSON.stringify({ screen: "er", version: "1_0_22", links, versions: [], diagram: [orders] }),
-      want: { screen: "er", version: "1_0_22", prev: null, next: null, links, versions: [], diagram: [orders] },
-    },
-    {
-      name: "版の一覧を持つ ER 図の画面",
-      text: JSON.stringify({ screen: "er", version: "1_0_16", links, versions: [v1015, v1016] }),
-      want: { screen: "er", version: "1_0_16", prev: null, next: null, links, diagram: [], versions: [v1015, v1016] },
-    },
-    {
-      name: "ほかの画面は版を持たない",
-      text: JSON.stringify({ screen: "history", version: "1_0_22", links }),
-      want: { screen: "history", links },
-    },
-  ])("$name を読む", ({ text, want }) => {
+  it.each(readCases)("$name を読む", ({ text, want }) => {
     expect(parsePageData(text)).toStrictEqual(want);
   });
 
@@ -106,6 +151,28 @@ describe("parsePageData", () => {
       }),
     },
     { name: "要約が無い版", text: JSON.stringify({ screen: "er", links, versions: [{ ...v1015, summary: null }] }) },
+    {
+      name: "知らない変更の種類",
+      text: JSON.stringify({
+        screen: "er",
+        links,
+        diagram: [{ ...orders, changes: [{ kind: "table_moved", name: "", before: "", after: "" }] }],
+      }),
+    },
+    {
+      name: "テーブルの変更が無い",
+      text: JSON.stringify({ screen: "er", links, diagram: [{ ...orders, changes: null }] }),
+    },
+    { name: "制約の数が負", text: JSON.stringify({ screen: "er", links, diagram: [{ ...orders, constraints: -1 }] }) },
+    { name: "パネルがオブジェクトでない", text: JSON.stringify({ screen: "er", links, panel: "x" }) },
+    {
+      name: "パネルに説明が無い",
+      text: JSON.stringify({ screen: "er", links, panel: { ...panel, description: null } }),
+    },
+    {
+      name: "テーブルに属さない変更が配列でない",
+      text: JSON.stringify({ screen: "er", links, panel: { ...panel, objectChanges: {} } }),
+    },
   ])("$name なら PageDataError", ({ text }) => {
     expect(() => parsePageData(text)).toThrow(PageDataError);
   });
