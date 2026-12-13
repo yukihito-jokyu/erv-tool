@@ -113,3 +113,61 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 		t.Errorf("diagram = %+v, want %+v", got.Versions[1].Diagram, want)
 	}
 }
+
+func TestBuildUsecaseBuildDiagramKeepsDottedNamesApart(t *testing.T) {
+	t.Parallel()
+
+	table := func(id uint32, namespace, name, comment string) domain.TableParams {
+		return domain.TableParams{
+			ID: id, Namespace: namespace, Name: name, Kind: domain.TableKindTable, Comment: comment,
+			Columns: []domain.ColumnParams{{Number: 1, Name: "id", Type: "bigint"}},
+		}
+	}
+
+	child := table(1, "a", "b.c", "参照元")
+	parent := table(2, "a.b", "c", "参照先")
+	child.Constraints = []domain.ConstraintParams{{
+		Name: "child_fkey", Kind: domain.ConstraintKindForeignKey, Columns: []string{"id"},
+		ReferencedNamespace: "a.b", ReferencedTable: "c", ReferencedColumns: []string{"id"},
+		Definition: `FOREIGN KEY (id) REFERENCES "a.b".c (id)`,
+	}}
+
+	db := newFakeDB()
+	db.schemas = []domain.SchemaParams{{}, {Tables: []domain.TableParams{child, parent}}}
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "postgres",
+		DatabaseURL: "postgres://erv:" + password + "@db.example.com/app", OutputDir: "out",
+	})
+	if err != nil {
+		t.Fatalf("NewBuildSetting: %v", err)
+	}
+
+	u := usecase.NewBuildUsecase(
+		&fakeReader{setting: setting},
+		usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: newMigrations(t, "1", "2")}},
+		usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(&fakeProvider{}, db)},
+		&fakeWriter{},
+		db.now,
+	)
+
+	got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	ids := map[string]string{}
+	for _, d := range got.Versions[1].Diagram {
+		ids[d.Comment] = d.ID
+	}
+
+	if len(ids) != 2 || ids["参照元"] == ids["参照先"] {
+		t.Fatalf("IDs = %v, want 2 different IDs", ids)
+	}
+
+	for _, d := range got.Versions[1].Diagram {
+		if d.Comment == "参照元" && (len(d.ForeignKeys) != 1 || d.ForeignKeys[0].Table != ids["参照先"]) {
+			t.Errorf("foreign keys = %+v, want one to %q", d.ForeignKeys, ids["参照先"])
+		}
+	}
+}
