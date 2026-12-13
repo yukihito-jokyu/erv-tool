@@ -97,6 +97,16 @@ tasks:
           exit 1
         fi
 
+  web:evidence:
+    desc: erv build で書き出したサイトの画面の画像と動画を撮る（task web:evidence SITE=<書き出したフォルダ> OUT=<置き場所> STAGE=impl|before|after ROUND=<見直しの回> [SCENES=er,version-step]。手元の nix develop で動かす）
+    deps: [web:install]
+    requires:
+      vars: [SITE, OUT, STAGE, ROUND]
+    # SITE と OUT は task を呼んだフォルダから読む
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - node "{{.TASKFILE_DIR}}/web/evidence/capture.mjs" --site "{{.SITE}}" --out "{{.OUT}}" --stage "{{.STAGE}}" --round "{{.ROUND}}" {{if .SCENES}}--scenes "{{.SCENES}}"{{end}}
+
   dist:
     desc: 配るバイナリを OS と CPU の組ごとに作って固め、チェックサムを付ける（task dist VERSION=v1.2.3）
     requires:
