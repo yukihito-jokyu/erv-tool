@@ -87,7 +87,7 @@ export function drawOverlay(o: Overlay): void {
     frame.style.cssText = `position:fixed;left:${m.x - pad}px;top:${m.y - pad}px;width:${m.width + pad + pad}px;height:${m.height + pad + pad}px;box-sizing:border-box;border:3px solid #dc2626;border-radius:6px`;
     const num = document.createElement("span");
     num.textContent = m.text;
-    num.style.cssText = `position:fixed;left:${Math.max(0, m.x - pad - half)}px;top:${Math.max(0, m.y - pad - half)}px;width:${chip}px;height:${chip}px;border-radius:50%;background:#fff;color:#dc2626;font-weight:700;font-size:${chip}px;line-height:1;text-align:center`;
+    num.style.cssText = `position:fixed;left:${Math.min(Math.max(0, m.x - pad - half), innerWidth - chip)}px;top:${Math.min(Math.max(0, m.y - pad - half), innerHeight - chip)}px;width:${chip}px;height:${chip}px;border-radius:50%;background:#fff;color:#dc2626;font-weight:700;font-size:${chip}px;line-height:1;text-align:center`;
     layer.append(frame, num);
   }
 
