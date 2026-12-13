@@ -225,7 +225,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 	t.Parallel()
 
 	orders := usecase.DiagramTableOutput{
-		ID: `"public"."orders"`, Schema: "public", Name: "orders", Comment: "注文", Status: "changed",
+		ID: `"public"."orders"`, Schema: "public", Name: "orders", Comment: "注文", Kind: "table", Status: "changed",
 		Columns: []usecase.DiagramColumnOutput{
 			{Name: "id", Type: "bigint", PrimaryKey: true},
 			{Name: "customer_id", Type: "bigint", ForeignKey: true},
@@ -244,7 +244,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 		},
 	}
 	categories := usecase.DiagramTableOutput{
-		ID: `"public"."categories"`, Schema: "public", Name: "categories", Status: "data", Data: "insert",
+		ID: `"public"."categories"`, Schema: "public", Name: "categories", Kind: "view", Status: "data", Data: "insert",
 	}
 
 	tests := []struct {
@@ -256,7 +256,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 			name:    "列・足した索引・外部キーを持つ",
 			diagram: []usecase.DiagramTableOutput{orders},
 			want: `[{"id":"\"public\".\"orders\"","schema":"public","name":"orders","comment":"注文",` +
-				`"status":"changed","data":"",` +
+				`"kind":"table","status":"changed","data":"",` +
 				`"columns":[` +
 				`{"name":"id","type":"bigint","primaryKey":true,"foreignKey":false,"change":"","typeBefore":""},` +
 				`{"name":"customer_id","type":"bigint","primaryKey":false,"foreignKey":true,"change":"",` +
@@ -273,7 +273,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 			name:    "無い列・索引・外部キーは空の配列にする",
 			diagram: []usecase.DiagramTableOutput{categories},
 			want: `[{"id":"\"public\".\"categories\"","schema":"public","name":"categories","comment":"",` +
-				`"status":"data","data":"insert","columns":[],"addedIndexes":[],"indexChanged":false,` +
+				`"kind":"view","status":"data","data":"insert","columns":[],"addedIndexes":[],"indexChanged":false,` +
 				`"foreignKeys":[],"constraints":0,"triggers":[],"changes":[]}]`,
 		},
 		{
@@ -293,6 +293,59 @@ func TestWriterWriteDiagram(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// ER 図の画面のデータの unchanged は版ごとの変わっていないテーブル、groups は全部の版の画面に同じものを置く帯と枠（#21）。
+func TestWriterWriteFullDiagram(t *testing.T) {
+	t.Parallel()
+
+	tenants := usecase.DiagramTableOutput{
+		ID: `"public"."tenants"`, Schema: "public", Name: "tenants", Kind: "table", Status: "unchanged",
+		Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true}},
+	}
+	groups := []usecase.DiagramGroupOutput{
+		{Name: "取引先", Tables: []usecase.DiagramSlotOutput{{ID: `"public"."customers"`, KeyRows: 2, AllRows: 8}}},
+		{Name: "未分類", Tables: []usecase.DiagramSlotOutput{{ID: `"public"."tenants"`, KeyRows: 1, AllRows: 2}}},
+	}
+
+	out := t.TempDir()
+	site := usecase.Site{
+		OutputPath: out,
+		Versions: []usecase.VersionOutput{
+			{Version: "1"},
+			{Version: "2", Unchanged: []usecase.DiagramTableOutput{tenants}},
+		},
+		Groups: groups,
+	}
+
+	if err := NewWriter().Write(t.Context(), site); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	wantGroups := `[{"name":"取引先","tables":[{"id":"\"public\".\"customers\"","keyRows":2,"allRows":8}]},` +
+		`{"name":"未分類","tables":[{"id":"\"public\".\"tenants\"","keyRows":1,"allRows":2}]}]`
+	wantTenants := `[{"id":"\"public\".\"tenants\"","schema":"public","name":"tenants","comment":"","kind":"table",` +
+		`"status":"unchanged","data":"","columns":[{"name":"id","type":"bigint","primaryKey":true,` +
+		`"foreignKey":false,"change":"","typeBefore":""}],"addedIndexes":[],"indexChanged":false,` +
+		`"foreignKeys":[],"constraints":0,"triggers":[],"changes":[]}]`
+
+	tests := []struct {
+		page, unchanged string
+	}{
+		{page: "er-1.html", unchanged: ""},
+		{page: "er-2.html", unchanged: wantTenants},
+		{page: "index.html", unchanged: wantTenants},
+	}
+	for _, tt := range tests {
+		name := filepath.Join(out, tt.page)
+		if got := rawField(t, name, "groups"); got != wantGroups {
+			t.Errorf("%s: groups = %s, want %s", tt.page, got, wantGroups)
+		}
+
+		if got := rawField(t, name, "unchanged"); got != tt.unchanged {
+			t.Errorf("%s: unchanged = %s, want %s", tt.page, got, tt.unchanged)
+		}
 	}
 }
 
