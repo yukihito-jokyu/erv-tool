@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -84,6 +82,28 @@ type encodings struct {
 	lowersNonASCII bool
 }
 
+// nameEncoding は、カタログから引いた名前を受け取る文字コードを返す。文を直さない接続（client_encoding がサーバーと同じか、
+// どちらかが SQL_ASCII）では、サーバーのバイトのまま受け取る。erv が書いたバイトと同じになる。文を直す接続では、
+// カタログを読むときと同じ readEncoding に直す。
+func (e encodings) nameEncoding() string {
+	if e.client == e.server || e.client == sqlASCII || e.server == sqlASCII {
+		return e.server
+	}
+
+	return readEncoding(e.server)
+}
+
+// splitsASCII は、client_encoding が、2 バイト目に ASCII のバイトを使いうる、クライアントにだけ使える文字コードであること。
+// erv は文を UTF-8 として区切るので、そうした文字コードの名前を、PostgreSQL と同じ文字の境目で切れるとは限らない。
+func (e encodings) splitsASCII() bool {
+	switch e.client {
+	case "SJIS", "BIG5", "GBK", "UHC", "GB18030", "JOHAB":
+		return true
+	default:
+		return false
+	}
+}
+
 // localeSQL は、DB の lc_ctype と、DB の文字コードの 1 文字の最大のバイト数を返す。
 const localeSQL = `SELECT d.datctype, pg_catalog.pg_encoding_max_length(d.encoding)
 FROM pg_catalog.pg_database d WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()`
@@ -143,19 +163,9 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 
 	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, s.conn.PgConn().TxStatus() == txStatusIdle)
 
-	// 問い合わせの中で client_encoding が変わると、後で引く対象は、文を受け取ったときと違う文字コードから直る。
-	// ASCII の外のバイトを書いた対象は、流したときと別の名前になりうるので引かない。
-	if s.conn.PgConn().ParameterStatus("client_encoding") != enc.client {
-		for i, st := range stmts {
-			if strings.ContainsFunc(st.Target(), func(r rune) bool { return r >= utf8.RuneSelf }) {
-				lookupSafe[i] = false
-			}
-		}
-	}
-
 	s.rows.startQuery(inTx)
 
-	return s.record(ctx, stmts, tags, lookupSafe)
+	return s.record(ctx, stmts, tags, lookupSafe, enc)
 }
 
 // dataChanges は、流した文が変えた行のうち、取り消していないものを、流した順に返す。

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,11 +20,15 @@ import (
 // 変わるので、どの接続でも同じ pg_temp と書く。
 // 行を変えられるもの（テーブル・パーティションを持つテーブル・ビュー・外部テーブル）だけを引く。行を変えた後に、同じ名前の
 // 索引やシーケンスを引いたなら、名前の引き方が変わったので、テーブルを分からないものにする。
+// 名前は 16 進の文字で送り受けし、接続の今の client_encoding に左右されないようにする。$1 は書いた名前のバイト、
+// $2 は文を受け取ったときの client_encoding で、サーバーが文を直したのと同じに直す。$3 は返す名前の文字コード。
 const resolveTableSQL = `SELECT
-  CASE WHEN n.oid = pg_catalog.pg_my_temp_schema() THEN 'pg_temp' ELSE n.nspname END,
-  c.relname
+  pg_catalog.encode(pg_catalog.convert_to(
+    CASE WHEN n.oid = pg_catalog.pg_my_temp_schema() THEN 'pg_temp' ELSE n.nspname::text END, $3), 'hex'),
+  pg_catalog.encode(pg_catalog.convert_to(c.relname::text, $3), 'hex')
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE c.oid = pg_catalog.to_regclass($1) AND c.relkind IN ('r', 'p', 'v', 'f')`
+WHERE c.oid = pg_catalog.to_regclass(pg_catalog.convert_from(pg_catalog.decode($1, 'hex'), $2))
+  AND c.relkind IN ('r', 'p', 'v', 'f')`
 
 // rowLog は、1 本の接続で流した文が変えた行を、流した順に持つ。取り消した文の分は除く。
 type rowLog struct {
@@ -160,8 +165,9 @@ func (l *rowLog) savepointIndex(name string) (int, bool) {
 // record は、1 つの問い合わせを流した結果のコマンドタグ tags（空の結果を除いたもの）から、文が変えた行を s.rows に
 // 足し、トランザクションを進める文（BEGIN・COMMIT・ROLLBACK・SAVEPOINT など）を s.rows に当てる。
 // stmts は、tags と組んだ文（pairStatements）。組めなければ nil。lookupSafe は lookupSafety の結果。
+// enc は、問い合わせを受け取ったときの接続の文字コード。
 func (s *migrationSession) record(
-	ctx context.Context, stmts []domain.PostgresStatement, tags []pgconn.CommandTag, lookupSafe []bool,
+	ctx context.Context, stmts []domain.PostgresStatement, tags []pgconn.CommandTag, lookupSafe []bool, enc encodings,
 ) error {
 	for i, tag := range tags {
 		var stmt *domain.PostgresStatement
@@ -178,7 +184,7 @@ func (s *migrationSession) record(
 			continue
 		}
 
-		c, ok, err := dataChange(ctx, s.conn, tag, stmt, stmt != nil && lookupSafe[i])
+		c, ok, err := s.dataChange(ctx, tag, stmt, stmt != nil && lookupSafe[i], enc)
 		if err != nil {
 			return err
 		}
@@ -240,14 +246,14 @@ func transactionStep(
 
 // dataChange は、tag を返した文 stmt（分からなければ nil）が変えた行を返す。行を変えていなければ ok は偽。
 // 行数は、PostgreSQL が返すコマンドタグ（INSERT 0 4・UPDATE 4 など）から取る。
-// テーブルは、文の先頭に書いた対象（INSERT INTO <テーブル> など）を、流した後に同じ接続で pg_class から引く。
+// テーブルは、文の先頭に書いた対象（INSERT INTO <テーブル> など）を、流した後に同じ接続で pg_class から引く（resolveTable）。
 // 対象が読めない文（WITH … INSERT など）と、流した後に引くと違うかもしれない文（lookupSafe が偽）は、
 // テーブルを分からないものにする。
 // 行数を返さない TRUNCATE は行数を分からないものに、中で行を変えたかを返さない DO・CALL と、
 // 足したか直したかを返さない INSERT … ON CONFLICT DO UPDATE は DataChangeUnknown にする。
 // 0 行の文と、行を変えない文（SELECT など）は ok を偽にする。
-func dataChange(
-	ctx context.Context, conn *pgx.Conn, tag pgconn.CommandTag, stmt *domain.PostgresStatement, lookupSafe bool,
+func (s *migrationSession) dataChange(
+	ctx context.Context, tag pgconn.CommandTag, stmt *domain.PostgresStatement, lookupSafe bool, enc encodings,
 ) (domain.DataChange, bool, error) {
 	p, ok := dataChangeOf(tag, stmt)
 	if !ok {
@@ -255,7 +261,7 @@ func dataChange(
 	}
 
 	if lookupSafe && stmt.Target() != "" {
-		table, err := resolveTable(ctx, conn, stmt.Target())
+		table, err := resolveTable(ctx, s.conn, stmt.Target(), enc)
 		if err != nil {
 			return domain.DataChange{}, false, err
 		}
@@ -469,12 +475,21 @@ func dataChangeOf(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (domain
 }
 
 // resolveTable は、文に書いたテーブルの名前 name を、スキーマと名前に直す。テーブルが無ければゼロ値を返す。
+// enc は、問い合わせを受け取ったときの接続の文字コード。サーバーは、問い合わせ全体をそのときの client_encoding から直すので、
+// 名前も同じに直して引く。問い合わせの中や後で client_encoding を変えても、引き方は変わらない。
+// 名前の引き方が版のトランザクションを誤りにしないよう、サーバーが直せないかもしれない名前は引かずにゼロ値を返す。
+// 返す名前は、文を直さない接続ではサーバーのバイトのまま（書いたバイトと同じ）、直す接続ではカタログと同じに UTF-8 に直して受ける。
 // 引いた名前が UTF-8 でなければ、ゼロ値（分からないテーブル）を返す。UTF8 でないサーバーは、UTF-8 で送った長い名前を
 // 文字の途中で切ることがある。そうした名前は、search_path から修飾なしで引いたときも返る。
-func resolveTable(ctx context.Context, conn *pgx.Conn, name string) (domain.TableNameParams, error) {
-	var p domain.TableNameParams
+func resolveTable(ctx context.Context, conn *pgx.Conn, name string, enc encodings) (domain.TableNameParams, error) {
+	if enc.splitsASCII() && strings.ContainsFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		return domain.TableNameParams{}, nil
+	}
 
-	err := conn.QueryRow(ctx, resolveTableSQL, pgx.QueryExecModeExec, name).Scan(&p.Namespace, &p.Name)
+	var namespace, table string
+
+	err := conn.QueryRow(ctx, resolveTableSQL, pgx.QueryExecModeExec,
+		hex.EncodeToString([]byte(name)), enc.client, enc.nameEncoding()).Scan(&namespace, &table)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.TableNameParams{}, nil
 	}
@@ -483,6 +498,14 @@ func resolveTable(ctx context.Context, conn *pgx.Conn, name string) (domain.Tabl
 		return domain.TableNameParams{}, fmt.Errorf("postgres: resolve table %s: %w", name, err)
 	}
 
+	nsBytes, nsErr := hex.DecodeString(namespace)
+	tableBytes, tableErr := hex.DecodeString(table)
+
+	if err = errors.Join(nsErr, tableErr); err != nil {
+		return domain.TableNameParams{}, fmt.Errorf("postgres: resolve table %s: %w", name, err)
+	}
+
+	p := domain.TableNameParams{Namespace: string(nsBytes), Name: string(tableBytes)}
 	if !utf8.ValidString(p.Namespace) || !utf8.ValidString(p.Name) {
 		return domain.TableNameParams{}, nil
 	}
