@@ -41,7 +41,7 @@ async function stepBackAndForth(page, pause) {
 const minListVersions = 2;
 const halves = 2;
 
-// pickFromList は、左の版の一覧の最初・真ん中・最後の版を順に押す（#19）
+// pickFromList は、左の版の一覧の最初・真ん中・最後の版を順に押す（#19）。版が少なく位置が重なるときは、同じ版を続けて押さない
 async function pickFromList(page, pause) {
   const items = page.getByRole("navigation", { name: "版(古い順)" }).getByRole("link");
   const count = await items.count();
@@ -49,7 +49,7 @@ async function pickFromList(page, pause) {
     throw new Error("capture: version-list-step needs a site with 2 or more versions");
   }
   await pause();
-  for (const at of [0, Math.floor(count / halves), count - 1]) {
+  for (const at of new Set([0, Math.floor(count / halves), count - 1])) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- 版を順に移る
     await items.nth(at).click();
     // oxlint-disable-next-line eslint/no-await-in-loop -- 版を順に移る
