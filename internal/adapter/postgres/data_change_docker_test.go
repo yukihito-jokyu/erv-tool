@@ -304,7 +304,8 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			statements: []string{
 				"CREATE SCHEMA a; CREATE TABLE v (id int); CREATE TABLE a.t (id int, c int);" +
 					" CREATE VIEW a.v AS SELECT id, c FROM a.t; CREATE TABLE a.p (id int PRIMARY KEY);" +
-					" CREATE TABLE a.k (id int); CREATE TABLE w (id int, update int); CREATE TABLE a.u (id int, update int);" +
+					" CREATE TABLE a.k (id int); CREATE TABLE w (id int, update int);" +
+					" CREATE TABLE a.u (id int, update int);" +
 					" CREATE VIEW a.w AS SELECT id, update FROM a.u;",
 				"SET search_path TO a, public;",
 				"INSERT INTO v VALUES (1, 1), (2, 2); ALTER TABLE a.t DROP COLUMN c CASCADE;",
@@ -328,7 +329,8 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		{
 			name: "イベントトリガーが動くなら、後ろで DDL を流す前の文のテーブルを分からないものにする",
 			statements: []string{
-				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.zz (id int); CREATE VIEW s1.vv AS SELECT 1;" +
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.zz (id int);" +
+					" CREATE VIEW s1.vv AS SELECT 1;" +
 					" CREATE TABLE s1.yy (id int);" +
 					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
 					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
