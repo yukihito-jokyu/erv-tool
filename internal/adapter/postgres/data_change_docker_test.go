@@ -435,6 +435,16 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want:     []string{"insert ? 1"},
 		},
 		{
+			name: "SET LOCAL の client_encoding が COMMIT で戻れば、ASCII の外の文字の名前の対象は引かない",
+			statements: []string{
+				`CREATE TABLE "é" (id int); CREATE TABLE "Ã©" (id int);`,
+				`BEGIN; SET LOCAL client_encoding = 'LATIN1';`,
+				`INSERT INTO "é" VALUES (1); COMMIT;`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert ? 1"},
+		},
+		{
 			name: "問い合わせの中で client_encoding を変えれば、ASCII の外の文字の名前の対象は引かず、ASCII の名前の対象は引く",
 			statements: []string{
 				table + `CREATE SCHEMA s2; CREATE TABLE public."é" (id int); CREATE TABLE s2."Ã©" (id int);`,
