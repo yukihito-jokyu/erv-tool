@@ -1,0 +1,249 @@
+package domain_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+func TestUnchangedTables(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		before, after domain.SchemaParams
+		want          []string
+	}{
+		{
+			name:   "V1_0_22：差分のみに出ないテーブルだけを、変わっていないテーブルにする",
+			before: diagramV21(),
+			after:  diagramV22(),
+			want:   []string{"unchanged public.tenants ", "  PK id bigint"},
+		},
+		{
+			name:   "変更の無い版は全部のテーブル",
+			before: diagramV21(),
+			after:  diagramV21(),
+			want: []string{
+				"unchanged public.customers 取引先", "  PK id bigint", "  name text",
+				"unchanged public.legacy_bills 旧請求(廃止)",
+				"  PK id bigint", "  FK customer_id bigint", "  amount integer",
+				"unchanged public.order_items 注文の明細", "  PK id bigint", "  FK order_id bigint",
+				"unchanged public.orders 注文",
+				"  PK id bigint", "  FK customer_id bigint", "  status text", "  amount integer",
+				"unchanged public.tenants ", "  PK id bigint",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			before, after, diff := diagramPair(t, tt.before, tt.after)
+			shown := domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, domain.DataChanges{})
+
+			var got []string
+
+			for _, tbl := range domain.UnchangedTables(after.Schema(), shown) {
+				got = append(got, describeTable(tbl))
+				for _, c := range tbl.Columns() {
+					got = append(got, "  "+describeColumn(c))
+				}
+			}
+
+			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+				t.Errorf("tables:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
+func TestDiagramTableRowCount(t *testing.T) {
+	t.Parallel()
+
+	v21, v22, diff := diagramPair(t, diagramV21(), diagramV22())
+	changed := domain.NewDiffDiagram(v21.Schema(), v22.Schema(), diff, domain.DataChanges{}).Tables()
+	_, same, sameDiff := diagramPair(t, diagramV22(), diagramV22())
+	unchanged := domain.UnchangedTables(same.Schema(), domain.NewDiffDiagram(v22.Schema(), same.Schema(), sameDiff,
+		domain.DataChanges{}))
+
+	tables := map[string]domain.DiagramTable{}
+	for _, tbl := range append(changed, unchanged...) {
+		tables[string(tbl.Status())+" "+tbl.Table().Name().Name()] = tbl
+	}
+
+	tests := []struct {
+		table     string
+		keys, all int
+	}{
+		// 足したテーブルは、主キーと変更でもすべての列を出す。足した索引も 1 行。
+		{table: "added invoices", keys: 4, all: 4},
+		// 主キー・外部キー・変わった 2 列、「ほか 1 列」（status）、足した索引。
+		{table: "changed orders", keys: 6, all: 6},
+		{table: "dropped legacy_bills", keys: 3, all: 3},
+		// 主キーと「ほか 1 列」（name）。
+		{table: "neighbor customers", keys: 2, all: 2},
+		// 主キー・外部キーと「ほか 3 列」の 1 行。
+		{table: "unchanged orders", keys: 3, all: 5},
+		// 隠す列が無ければ「ほか N 列」の行は無い。
+		{table: "unchanged order_items", keys: 2, all: 2},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.table, func(t *testing.T) {
+			t.Parallel()
+
+			tbl, ok := tables[tt.table]
+			if !ok {
+				t.Fatalf("no table %q", tt.table)
+			}
+
+			if got := tbl.RowCount(domain.DiagramRowsKeys); got != tt.keys {
+				t.Errorf("RowCount(keys) = %d, want %d", got, tt.keys)
+			}
+
+			if got := tbl.RowCount(domain.DiagramRowsAll); got != tt.all {
+				t.Errorf("RowCount(all) = %d, want %d", got, tt.all)
+			}
+		})
+	}
+}
+
+func TestNewDiagramSlots(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		groups []domain.TableGroupParams
+		// want は、枠を帯の順に「<帯>: <テーブル> <主キーと変更の行数>/<すべての列の行数>」と書いたもの。
+		want []string
+	}{
+		{
+			name: "グループに書いた型の順に並べ、後から足したテーブルは後ろに置く。どれにも合わないものは未分類",
+			groups: []domain.TableGroupParams{
+				{Name: "取引先", Tables: []string{"customers"}},
+				{Name: "注文と請求", Tables: []string{"orders", "order_items", "invoices", "legacy_*"}},
+			},
+			want: []string{
+				"取引先: customers 2/2",
+				"注文と請求: orders 6/6",
+				"注文と請求: order_items 2/2",
+				"注文と請求: legacy_bills 3/3",
+				"注文と請求: invoices 4/4",
+				"未分類: tenants 1/1",
+			},
+		},
+		{
+			name:   "グループが無ければ、全部を未分類に、初めて出た版と名前の順に置く",
+			groups: nil,
+			want: []string{
+				"未分類: customers 2/2",
+				"未分類: legacy_bills 3/3",
+				"未分類: order_items 2/2",
+				"未分類: orders 6/6",
+				"未分類: tenants 1/1",
+				"未分類: invoices 4/4",
+			},
+		},
+		{
+			name: "2 つに合うテーブルは先のグループに入れ、テーブルの無いグループは省く。スキーマ付きの型にも合う",
+			groups: []domain.TableGroupParams{
+				{Name: "無し", Tables: []string{"nothing"}},
+				{Name: "A", Tables: []string{"public.tenants", "custom*s"}},
+				{Name: "B", Tables: []string{"customers", "*"}},
+			},
+			want: []string{
+				"A: tenants 1/1",
+				"A: customers 2/2",
+				"B: legacy_bills 3/3",
+				"B: order_items 2/2",
+				"B: orders 6/6",
+				"B: invoices 4/4",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := validParams()
+			p.TableGroups = tt.groups
+
+			setting, err := domain.NewBuildSetting(p)
+			if err != nil {
+				t.Fatalf("NewBuildSetting: %v", err)
+			}
+
+			slots := domain.NewDiagramSlots(setting.TableGroups(), diagramVersions(t,
+				domain.SchemaParams{}, diagramV21(), diagramV22(), diagramV22()))
+
+			var got []string
+
+			for _, g := range slots.Groups() {
+				for _, s := range g.Slots() {
+					got = append(got, fmt.Sprintf("%s: %s %d/%d", g.Name(), s.Table().Name(),
+						s.Rows(domain.DiagramRowsKeys), s.Rows(domain.DiagramRowsAll)))
+				}
+			}
+
+			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+				t.Errorf("slots:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
+// TestNewDiagramSlotsKeepsDroppedTable は、消した後に足し直したテーブルを、同じ 1 つの枠に置くことを確かめる。
+func TestNewDiagramSlotsKeepsDroppedTable(t *testing.T) {
+	t.Parallel()
+
+	slots := domain.NewDiagramSlots(nil, diagramVersions(t,
+		domain.SchemaParams{}, diagramV21(), diagramV22(), diagramV21()))
+
+	var got []string
+
+	for _, g := range slots.Groups() {
+		for _, s := range g.Slots() {
+			got = append(got, s.Table().Name())
+		}
+	}
+
+	want := "customers legacy_bills order_items orders tenants invoices"
+	if strings.Join(got, " ") != want {
+		t.Errorf("slots = %v, want %s", got, want)
+	}
+}
+
+func diagramPair(
+	t *testing.T, before, after domain.SchemaParams,
+) (domain.Snapshot, domain.Snapshot, domain.SchemaDiff) {
+	t.Helper()
+
+	b, a := mustSnapshot(t, "1.0.1", before), mustSnapshot(t, "1.0.2", after)
+
+	snapshots, err := domain.NewSnapshots([]domain.Snapshot{b, a})
+	if err != nil {
+		t.Fatalf("NewSnapshots: %v", err)
+	}
+
+	return b, a, snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres)[1]
+}
+
+// diagramVersions は、schemas[0] を版の前の空のスキーマとし、続く版ごとに、差分のみのテーブルと変わっていないテーブルを返す。
+func diagramVersions(t *testing.T, schemas ...domain.SchemaParams) [][]domain.DiagramTable {
+	t.Helper()
+
+	var out [][]domain.DiagramTable
+
+	for i := 1; i < len(schemas); i++ {
+		before, after, diff := diagramPair(t, schemas[i-1], schemas[i])
+		shown := domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, domain.DataChanges{})
+		out = append(out, append(shown.Tables(), domain.UnchangedTables(after.Schema(), shown)...))
+	}
+
+	return out
+}
