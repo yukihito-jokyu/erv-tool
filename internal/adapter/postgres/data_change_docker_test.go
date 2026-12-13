@@ -402,6 +402,21 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1", "insert ? 2", "insert ? 3", "insert ? 4"},
 		},
 		{
+			name: "関数を呼びうる文の後ろにイベントトリガーを動かしうる文が無ければ、関数が作ったイベントトリガーは動かない",
+			statements: []string{
+				"CREATE TABLE t (id int); CREATE TABLE u (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" ALTER TABLE public.t RENAME TO t_old; CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION mk() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" CREATE EVENT TRIGGER et ON ddl_command_end EXECUTE FUNCTION public.ef(); RETURN 1; END $f$;" +
+					" CREATE FUNCTION rm() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" DROP EVENT TRIGGER et; RETURN 1; END $f$;",
+				"INSERT INTO public.t VALUES (1); SELECT mk() INTO x; SELECT rm();",
+				"INSERT INTO public.t VALUES (1), (2); CREATE TABLE w (id int); SELECT * INTO TEMP u FROM public.t;",
+			},
+			want: []string{"insert public.t 1", "insert public.t 2"},
+		},
+		{
 			name: "流す前か後にイベントトリガーがあれば、止めたものも、問い合わせの中で止めるか消すものも、動いたものとする",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.a (id int); CREATE TABLE s1.b (id int);" +
