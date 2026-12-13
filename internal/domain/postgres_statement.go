@@ -982,15 +982,14 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 		depth: make([]int, len(toks)),
 	}
 
-	cteBody := make([]bool, len(toks))
-	opens := []int{}
+	closesCTE := make([]bool, len(toks))
 	scopes := []parenScope{{}}
 
 	for i, t := range toks {
-		top := len(opens)
+		top := len(scopes) - 1
 		places.label[i] = labelAt(toks, places.label, i)
 		places.depth[i] = top
-		places.head[i] = headAt(toks, places.label, cteBody, scopes[top], i)
+		places.head[i] = headAt(toks, places.label, closesCTE, scopes[top], i)
 
 		if places.head[i] == stmtHead && beginsStatement(t) {
 			scopes[top].inSearchCycle = false
@@ -998,16 +997,11 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 
 		switch {
 		case t.kind == sqlTokenOpen:
-			cteBody[i] = opensCTEBody(toks, places.label, i)
-			opens = append(opens, i)
-			scopes = append(scopes, parenScope{})
-
+			scopes = append(scopes, parenScope{cteBody: opensCTEBody(toks, places.label, i)})
 		case t.kind == sqlTokenClose && top > 0:
-			cteBody[i] = cteBody[opens[top-1]]
-			opens = opens[:top-1]
+			closesCTE[i] = scopes[top].cteBody
 			scopes = scopes[:top]
-
-		case (t.word == "SEARCH" || t.word == "CYCLE") && i > 0 && !places.label[i] && cteBody[i-1]:
+		case (t.word == "SEARCH" || t.word == "CYCLE") && i > 0 && !places.label[i] && closesCTE[i-1]:
 			scopes[top].inSearchCycle = true
 		}
 	}
@@ -1015,9 +1009,10 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 	return places
 }
 
-// parenScope は、括弧の中（scopes[0] は括弧の外）の読み分けの状態。開いた「(」の位置は opens に別に持つ。
+// parenScope は、括弧の中（scopes[0] は括弧の外）の読み分けの状態。cteBody は、WITH の問い合わせの本体の括弧であること。
 // inSearchCycle は、WITH の問い合わせの後ろの SEARCH・CYCLE の句を読んでいて、まだ文が始まっていないこと。
 type parenScope struct {
+	cteBody       bool
 	inSearchCycle bool
 }
 
@@ -1032,11 +1027,11 @@ func beginsStatement(t sqlToken) bool {
 	return t.kind == sqlTokenOpen
 }
 
-func headAt(toks []sqlToken, label, cteBody []bool, scope parenScope, i int) stmtPlace {
+func headAt(toks []sqlToken, label, closesCTE []bool, scope parenScope, i int) stmtPlace {
 	switch {
 	case label[i]:
 		return notStmtHead
-	case i == 0 || toks[i-1].kind == sqlTokenOpen || cteBody[i-1]:
+	case i == 0 || toks[i-1].kind == sqlTokenOpen || closesCTE[i-1]:
 		return stmtHead
 	case !scope.inSearchCycle:
 		return notStmtHead
