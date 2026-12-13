@@ -603,6 +603,12 @@ func TestPostgresStatementNameChange(t *testing.T) {
 
 		return c
 	}
+	// unqualified は、c に、スキーマを書いていない名前の引き方をどれも変えうること（Unqualified）を足したもの。
+	unqualified := func(c domain.PostgresNameChange) domain.PostgresNameChange {
+		c.Unqualified = true
+
+		return c
+	}
 
 	tests := []struct {
 		sql       string
@@ -683,8 +689,13 @@ func TestPostgresStatementNameChange(t *testing.T) {
 			wantAtEnd: names("pg_temp.items"),
 		},
 		{sql: "CREATE TEMP TABLE items (id int) ON COMMIT DELETE ROWS", want: names("pg_temp.items")},
-		{sql: "DROP TABLE IF EXISTS public.items, s.other CASCADE", want: all},
-		{sql: "DROP TABLE s1.parent", want: all},
+		{
+			sql:  "DROP TABLE IF EXISTS public.items, s.other CASCADE",
+			want: unqualified(names("public.items", "s.other")),
+		},
+		{sql: "DROP TABLE s1.parent", want: unqualified(names("s1.parent"))},
+		{sql: "drop foreign table if exists Ft restrict", want: unqualified(names("ft"))},
+		{sql: "DROP TABLE", want: all},
 		{sql: "DROP VIEW v CASCADE", want: all},
 		{sql: "DROP VIEW IF EXISTS public.v, w", want: names("public.v", "w")},
 		{sql: "DROP INDEX ix", want: names("ix")},
@@ -751,7 +762,7 @@ func TestPostgresStatementNameChange(t *testing.T) {
 			want: names("pg_temp." + strings.Repeat("n", 63)),
 		},
 		{sql: `CREATE TABLE "` + strings.Repeat("é", 33) + `" (id int)`, want: names(strings.Repeat("é", 31))},
-		{sql: "DROP TABLE " + strings.Repeat("N", 64) + " CASCADE", want: all},
+		{sql: "DROP TABLE " + strings.Repeat("N", 64) + " CASCADE", want: unqualified(names(strings.Repeat("n", 63)))},
 		{sql: "DROP VIEW " + strings.Repeat("V", 64), want: names(strings.Repeat("v", 63))},
 		{sql: "SELECT * INTO", want: all},
 		{sql: "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", want: names()},
@@ -773,12 +784,11 @@ func TestPostgresStatementNameChange(t *testing.T) {
 			t.Parallel()
 
 			st := domain.SplitPostgresSQL(tt.sql)[0]
-			if got := st.NameChange(); got.All != tt.want.All || !sameRelations(got.Names, tt.want.Names) {
+			if got := st.NameChange(); !sameNameChange(got, tt.want) {
 				t.Errorf("NameChange(%q) = %+v, want %+v", tt.sql, got, tt.want)
 			}
 
-			got := st.NameChangeAtTransactionEnd()
-			if got.All != tt.wantAtEnd.All || !sameRelations(got.Names, tt.wantAtEnd.Names) {
+			if got := st.NameChangeAtTransactionEnd(); !sameNameChange(got, tt.wantAtEnd) {
 				t.Errorf("NameChangeAtTransactionEnd(%q) = %+v, want %+v", tt.sql, got, tt.wantAtEnd)
 			}
 		})
@@ -843,6 +853,30 @@ func TestPostgresNameChangeCovers(t *testing.T) {
 			),
 			sql:  "INSERT INTO log VALUES (1)",
 			want: true,
+		},
+		{
+			name:   "Unqualified は、スキーマを書いていない対象を覆う",
+			change: domain.PostgresNameChange{Unqualified: true},
+			sql:    "INSERT INTO items VALUES (1)",
+			want:   true,
+		},
+		{
+			name:   "Unqualified は、スキーマを書いた対象を覆わない",
+			change: domain.PostgresNameChange{Unqualified: true},
+			sql:    "DELETE FROM public.items",
+			want:   false,
+		},
+		{
+			name:   "Unqualified は、pg_temp を書いた対象を覆わない",
+			change: domain.PostgresNameChange{Unqualified: true},
+			sql:    "UPDATE pg_temp.items SET id = 1",
+			want:   false,
+		},
+		{
+			name:   "Unqualified を足せば、スキーマを書いていない対象を覆う",
+			change: s1Items.With(domain.PostgresNameChange{Unqualified: true}),
+			sql:    "TRUNCATE log",
+			want:   true,
 		},
 		{
 			name: "All を足せば All",
@@ -1142,4 +1176,9 @@ func TestSQLLineAt(t *testing.T) {
 
 func sameRelations(a, b []domain.PostgresRelation) bool {
 	return len(a) == len(b) && (len(a) == 0 || slices.Equal(a, b))
+}
+
+// sameNameChange は、名前の変化 a と b が同じかを返す。
+func sameNameChange(a, b domain.PostgresNameChange) bool {
+	return a.All == b.All && a.Unqualified == b.Unqualified && sameRelations(a.Names, b.Names)
 }

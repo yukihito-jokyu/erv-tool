@@ -238,6 +238,10 @@ func (s PostgresStatement) TransactionStep() (PostgresTransactionStep, string) {
 type PostgresNameChange struct {
 	// All は、どの名前の引き方も変えうること（search_path を変える SET、スキーマを作る・消す文、DO など）。
 	All bool
+	// Unqualified は、スキーマを書いていない名前の引き方を、どれも変えうること。名前を書いていないもの（パーティションなど）を
+	// 消す文は、search_path の前のスキーマのものを消して、後ろのスキーマの同じ名前のものを引かせうる。スキーマを書いた名前は、
+	// 消えたものを引けなくなるだけで、別のものを引かない。
+	Unqualified bool
 	// Names は、作るか、消すか、名前やスキーマを変える、pg_class に入るもの（テーブル・ビュー・インデックス・シーケンス・型）
 	// の名前。
 	Names []PostgresRelation

@@ -286,6 +286,20 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1", "insert ? 2", "insert ? 3", "insert ? 1", "insert ? 2"},
 		},
 		{
+			name: "後ろの DROP TABLE は、スキーマを書いた前の文のテーブルを引き、書いていない文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE old (id int); CREATE TABLE p1 (id int);" +
+					" CREATE TABLE s1.parent (id int) PARTITION BY RANGE (id);" +
+					" CREATE TABLE s1.p1 PARTITION OF s1.parent FOR VALUES FROM (0) TO (10);",
+				"INSERT INTO public.t VALUES (1); DROP TABLE IF EXISTS nope;",
+				"INSERT INTO t VALUES (1), (2); DROP TABLE old;",
+				"SET search_path TO s1, public;",
+				"INSERT INTO s1.p1 VALUES (1), (2), (3); DROP TABLE s1.parent;",
+				"INSERT INTO public.t VALUES (1), (2), (3), (4); DROP TABLE public.p1 CASCADE;",
+			},
+			want: []string{"insert public.t 1", "insert ? 2", "insert ? 3", "insert public.t 4"},
+		},
+		{
 			name: "COMMIT・ROLLBACK TO の後ろで、名前の引き方を変える PREPARE した文を EXECUTE する前の文は、テーブルを分からないものにする",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE s1.items (id int);",
