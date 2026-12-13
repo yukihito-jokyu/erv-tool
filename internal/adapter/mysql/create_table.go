@@ -154,6 +154,7 @@ func eachTopLevel(s string, fn func(i int) bool) {
 	}
 }
 
+// MySQL では、引用符を 2 つ重ねたものは閉じず、文字列（'・"）の中では \ が次の 1 文字を逃がす。
 func skipQuoted(s string, i int) int {
 	q := s[i]
 

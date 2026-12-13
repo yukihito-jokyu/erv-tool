@@ -501,6 +501,7 @@ type partition struct {
 	subpartitions []string
 }
 
+// KEY の式（列の並び）が空なら、MySQL は主キーで分ける。
 func (p *partitioning) params(ct createTable) (string, []domain.PartitionParams) {
 	by := p.method + keyAlgorithmClause(ct.keyAlgorithm1) + " (" + p.expression + ")"
 	if p.subMethod != "" {
@@ -693,6 +694,7 @@ func (c *catalog) readRoutines(ctx context.Context) ([]domain.FunctionParams, er
 	return functions, nil
 }
 
+// SHOW CREATE の結果の列の数は種類で違うので、列の名前で選ぶ。
 func (c *catalog) showCreate(ctx context.Context, kind, name string) (string, error) {
 	rows, err := c.conn.QueryContext(ctx, "SHOW CREATE "+kind+" "+quoteIdentifier(name))
 	if err != nil {
