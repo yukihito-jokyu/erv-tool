@@ -1,6 +1,7 @@
 // 撮る場面（#25）。名前はパスの <場面> になる。修正前と修正後は、同じ場面を同じ順に撮る。
 // page は書き出したフォルダからのパス。marks は枠を描く所で、①②の順になる。act は撮る前の操作で、video の場面では録る操作になる。
 // 札が見せたい所と重なる場面は、corner で空いている隅（top-left・bottom-right・bottom-left）に移す。
+// 画面の幅を変えて撮る画像の場面は、viewport に { width, height } を書く。省くと capture.mjs の幅で撮る。
 
 const maxBackSteps = 2;
 
@@ -38,10 +39,30 @@ async function stepBackAndForth(page, pause) {
   await forward(next, pause, steps);
 }
 
+const minListVersions = 2;
+const halves = 2;
+
+// pickFromList は、左の版の一覧の最初・真ん中・最後の版を順に押す（#19）。版が少なく位置が重なるときは、同じ版を続けて押さない
+async function pickFromList(page, pause) {
+  const items = page.getByRole("navigation", { name: "版(古い順)" }).getByRole("link");
+  const count = await items.count();
+  if (count < minListVersions) {
+    throw new Error("capture: version-list-step needs a site with 2 or more versions");
+  }
+  await pause();
+  for (const at of new Set([0, Math.floor(count / halves), count - 1])) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 版を順に移る
+    await items.nth(at).click();
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 版を順に移る
+    await pause();
+  }
+}
+
 export const scenes = {
   er: {
     page: "index.html",
     marks: (page) => [page.locator(".version-step"), page.getByRole("navigation", { name: "ほかの画面" })],
+    corner: "bottom-right",
   },
   "er-diff-only": {
     page: diffVersionPage,
@@ -89,6 +110,27 @@ export const scenes = {
     video: true,
     act: (page, pause) => stepBackAndForth(page, pause),
     corner: "bottom-right",
+  },
+  // 左の版の一覧（#19）。① は一覧、② は開いている版の印
+  "version-list": {
+    page: diffVersionPage,
+    marks: (page) => [
+      page.getByRole("navigation", { name: "版(古い順)" }),
+      page.locator('.version-item[aria-current="page"]'),
+    ],
+    corner: "bottom-right",
+  },
+  // 図が一覧の右に収まらず、一覧の下へ回る狭い幅。① は一覧
+  "version-list-narrow": {
+    page: diffVersionPage,
+    viewport: { width: 700, height: 800 },
+    marks: (page) => [page.getByRole("navigation", { name: "版(古い順)" })],
+    corner: "bottom-right",
+  },
+  "version-list-step": {
+    page: "index.html",
+    video: true,
+    act: (page, pause) => pickFromList(page, pause),
   },
   relations: {
     page: "relations.html",

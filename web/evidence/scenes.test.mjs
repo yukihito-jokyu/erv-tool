@@ -47,3 +47,38 @@ describe("version-step", () => {
     await expect(scenes["version-step"].act(page, pause)).rejects.toThrow(/^capture: version-step /u);
   });
 });
+
+function listOf(versions) {
+  const clicked = [];
+  const page = {
+    getByRole: () => ({
+      getByRole: () => ({
+        count: () => Promise.resolve(versions),
+        nth: (at) => ({
+          click: () => {
+            clicked.push(at);
+            return Promise.resolve();
+          },
+        }),
+      }),
+    }),
+  };
+  return { page, clicked };
+}
+
+describe("version-list-step", () => {
+  it.each([
+    { versions: 5, want: "0 2 4" },
+    { versions: 3, want: "0 1 2" },
+    { versions: 2, want: "0 1" },
+  ])("版が $versions つなら $want の順に押す", async ({ versions, want }) => {
+    const { page, clicked } = listOf(versions);
+    await scenes["version-list-step"].act(page, pause);
+    expect(clicked.join(" ")).toBe(want);
+  });
+
+  it("版が 1 つなら、押せないことを書いて投げる", async () => {
+    const { page } = listOf(1);
+    await expect(scenes["version-list-step"].act(page, pause)).rejects.toThrow(/^capture: version-list-step /u);
+  });
+});

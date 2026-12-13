@@ -47,6 +47,10 @@ type VersionOutput struct {
 	DataSummary string
 	// DataChanges は、版の文が変えた行を、種類とテーブルの組ごとにまとめたもの。並びは最初に出た順。無ければ nil。
 	DataChanges []DataChangeOutput
+	// SchemaSummary は、版の一覧の要約に出すスキーマの変わり方（domain.SchemaSummary）。スキーマを変えていなければ空。
+	SchemaSummary string
+	// SummaryTables は、版で足した・消した・変えたテーブルの数。
+	SummaryTables int
 	// Diagram は、ER 図「差分のみ」に出すテーブル。版で足した・変えた・行だけを変えた・消したテーブル、
 	// その後にそれらと外部キーで関わるテーブルの順に並ぶ。変わったテーブルが無ければ nil。
 	Diagram []DiagramTableOutput
@@ -431,19 +435,22 @@ func summarize(
 
 	for i, s := range snapshots.All() {
 		diagram := domain.NewDiffDiagram(before, s.Schema(), diffs[i], runs[i].data)
+		summary := domain.NewVersionSummary(diffs[i], runs[i].data)
 		before = s.Schema()
 
 		v := VersionOutput{
-			Version:     s.Version().String(),
-			File:        relativeFile(setting.MigrationsPath(), all[i].File()),
-			Elapsed:     runs[i].elapsed,
-			Tables:      len(s.Schema().Tables()),
-			Functions:   len(s.Schema().Functions()),
-			Extensions:  len(s.Schema().Extensions()),
-			Changes:     changeOutputs(diffs[i].Changes()),
-			DataSummary: string(runs[i].data.Summary()),
-			DataChanges: dataChangeOutputs(runs[i].data),
-			Diagram:     diagramOutputs(diagram),
+			Version:       s.Version().String(),
+			File:          relativeFile(setting.MigrationsPath(), all[i].File()),
+			Elapsed:       runs[i].elapsed,
+			Tables:        len(s.Schema().Tables()),
+			Functions:     len(s.Schema().Functions()),
+			Extensions:    len(s.Schema().Extensions()),
+			Changes:       changeOutputs(diffs[i].Changes()),
+			DataSummary:   string(summary.Data()),
+			DataChanges:   dataChangeOutputs(runs[i].data),
+			SchemaSummary: string(summary.Schema()),
+			SummaryTables: summary.Tables(),
+			Diagram:       diagramOutputs(diagram),
 		}
 
 		for _, t := range s.Schema().Tables() {

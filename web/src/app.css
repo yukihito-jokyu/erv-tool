@@ -154,6 +154,93 @@ button {
   padding: var(--space-lg) var(--space-2xl);
 }
 
+/* ER 図の画面の、左の版の一覧と図。幅と印はデザインの「版(古い順)」から取った */
+.er-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  min-height: 0;
+  container: er-body / inline-size;
+}
+
+.er-body > .main {
+  flex: 999 1 560px;
+  min-width: 0;
+}
+
+.version-list {
+  flex: 0 0 232px;
+  box-sizing: border-box;
+  padding: var(--space-lg) 0;
+  border-right: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+/* 一覧の 232px と、図の 560px に左右の余白 48px を足した幅が 1 行に収まらず、図が一覧の下へ回る幅では、一覧を全幅にし、境目を下の線にする */
+@container er-body (width < 840px) {
+  .version-list {
+    flex-basis: 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+}
+
+.version-list-title {
+  padding: 0 20px var(--space-sm);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.version-list-items {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.version-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  box-sizing: border-box;
+  min-height: 52px;
+  padding: 6px 20px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.version-item:hover {
+  background: var(--ground);
+}
+
+.version-item:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
+.version-item[aria-current="page"] {
+  padding-left: 17px;
+  border-left: 3px solid var(--ink);
+  background: var(--tint);
+}
+
+.version-item-name {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.version-item-summary {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.version-item[aria-current="page"] .version-item-summary {
+  color: var(--ink);
+}
+
 .title {
   margin: 0;
   font-size: 26px;

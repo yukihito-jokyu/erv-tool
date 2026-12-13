@@ -288,6 +288,51 @@ func TestWriterWriteDiagram(t *testing.T) {
 	}
 }
 
+func TestWriterWriteVersionList(t *testing.T) {
+	t.Parallel()
+
+	vs := []usecase.VersionOutput{
+		{Version: "1_0_15", SchemaSummary: "tablesAdded", SummaryTables: 9},
+		{Version: "1_0_16", DataSummary: "insert"},
+		{Version: "1_0_24"},
+	}
+	want := `[{"version":"1_0_15","href":"er-1_0_15.html","summary":{"schema":"tablesAdded","tables":9,"data":""}},` +
+		`{"version":"1_0_16","href":"er-1_0_16.html","summary":{"schema":"","tables":0,"data":"insert"}},` +
+		`{"version":"1_0_24","href":"er-1_0_24.html","summary":{"schema":"","tables":0,"data":""}}]`
+
+	tests := []struct {
+		name     string
+		versions []usecase.VersionOutput
+		want     map[string]string
+	}{
+		{
+			name:     "ER 図の画面はどれも、全部の版を古い順に、ファイルと要約を付けて持つ",
+			versions: vs,
+			want: map[string]string{
+				"er-1_0_15.html": want, "er-1_0_16.html": want, "er-1_0_24.html": want, "index.html": want,
+				"relations.html": "", "history.html": "", "sql-flow.html": "",
+			},
+		},
+		{
+			name: "版が無ければ一覧を省く",
+			want: map[string]string{"index.html": "", "relations.html": "", "history.html": "", "sql-flow.html": ""},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			out := write(t, tt.versions)
+
+			for name, w := range tt.want {
+				if got := rawField(t, filepath.Join(out, name), "versions"); got != w {
+					t.Errorf("%s: versions = %s, want %s", name, got, w)
+				}
+			}
+		})
+	}
+}
+
 func versions(names ...string) []usecase.VersionOutput {
 	out := make([]usecase.VersionOutput, 0, len(names))
 	for _, n := range names {
@@ -398,7 +443,13 @@ func dataRefs(t *testing.T, fsys fs.FS) []ref {
 		}
 
 		d := parseData(t, name, b)
-		for _, to := range []string{d.Links.ER, d.Links.Relations, d.Links.History, d.Links.SQLFlow, d.Prev, d.Next} {
+
+		targets := []string{d.Links.ER, d.Links.Relations, d.Links.History, d.Links.SQLFlow, d.Prev, d.Next}
+		for _, v := range d.Versions {
+			targets = append(targets, v.Href)
+		}
+
+		for _, to := range targets {
 			if to != "" {
 				refs = append(refs, ref{from: name, to: to})
 			}
@@ -440,18 +491,22 @@ func fileRefs(t *testing.T, fsys fs.FS) []ref {
 func rawDiagram(t *testing.T, name string) string {
 	t.Helper()
 
+	return rawField(t, name, "diagram")
+}
+
+func rawField(t *testing.T, name, key string) string {
+	t.Helper()
+
 	b, err := os.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var raw struct {
-		Diagram json.RawMessage `json:"diagram"`
-	}
+	var raw map[string]json.RawMessage
 
 	if err := json.Unmarshal(dataPattern.FindSubmatch(b)[1], &raw); err != nil {
 		t.Fatal(err)
 	}
 
-	return string(raw.Diagram)
+	return string(raw[key])
 }
