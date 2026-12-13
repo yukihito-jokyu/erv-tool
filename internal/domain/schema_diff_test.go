@@ -664,6 +664,40 @@ func TestSnapshotsDiffsRenamesInDefinitions(t *testing.T) {
 			},
 		},
 		{
+			name: "引用符付きの関数の名前（後ろが括弧）にも、同じ名前の列の名前の変更を当てない",
+			schemas: []domain.SchemaParams{
+				defs(1, []string{"id", "left", "v"}, `CHECK (("left"(v, 1) <> ''::text))`,
+					`CREATE INDEX ix ON public.t USING btree ("left"(v, 2))`),
+				defs(1, []string{"id", "l", "v"}, `CHECK (("left"(v, 1) <> ''::text))`,
+					`CREATE INDEX ix ON public.t USING btree ("left"(v, 2))`),
+			},
+			want: []string{`column_renamed public.t.l "left" -> "l"`},
+		},
+		{
+			name: "列の名前の変更と同じ名前に引用符付きの関数を変えて作り直した索引は、変更",
+			schemas: []domain.SchemaParams{
+				defs(1, []string{"id", "left", "v"}, "",
+					`CREATE INDEX ix ON public.t USING btree ("left"(v, 2))`),
+				defs(1, []string{"id", "right", "v"}, "",
+					`CREATE INDEX ix ON public.t USING btree ("right"(v, 2))`),
+			},
+			want: []string{
+				`column_renamed public.t.right "left" -> "right"`,
+				`index_changed public.t.ix "CREATE INDEX ix ON public.t USING btree (\"left\"(v, 2))" -> ` +
+					`"CREATE INDEX ix ON public.t USING btree (\"right\"(v, 2))"`,
+			},
+		},
+		{
+			name: "XMLELEMENT・XMLPI の NAME の後ろの要素の名前には、同じ名前の列の名前の変更を当てない",
+			schemas: []domain.SchemaParams{
+				defs(1, []string{"id", "v"},
+					"CHECK (((XMLELEMENT(NAME v, v) IS NOT NULL) AND (XMLPI(NAME v) IS NOT NULL)))", ""),
+				defs(1, []string{"id", "w"},
+					"CHECK (((XMLELEMENT(NAME v, w) IS NOT NULL) AND (XMLPI(NAME v) IS NOT NULL)))", ""),
+			},
+			want: []string{`column_renamed public.t.w "v" -> "w"`},
+		},
+		{
 			name: "キーワード・照合順序・演算子クラスには、同じ名前の列の名前の変更を当てない",
 			schemas: []domain.SchemaParams{
 				defs(1, []string{"id", "DESC", "C", "text_pattern_ops"}, "",
@@ -784,6 +818,7 @@ func TestSnapshotsDiffsRenamesInDefinitions(t *testing.T) {
 func TestSnapshotsDiffsInheritedColumns(t *testing.T) {
 	t.Parallel()
 
+	id := col(1, "id", "integer")
 	v := col(2, "v", "text")
 	w := col(2, "w", "text")
 	notNull := v
@@ -900,6 +935,120 @@ func TestSnapshotsDiffsInheritedColumns(t *testing.T) {
 				`partition_detached public.p_1_a "public.p_1" -> ""`,
 				`partition_attached public.p_1_a "" -> "public.p_2"`,
 				`table_added public.p_2`,
+			},
+		},
+		{
+			name: "親の名前を入れ替えた版の、親から伝わった変更は子に出さない（ID で合わせた親で引く）",
+			schemas: []domain.SchemaParams{
+				{Tables: []domain.TableParams{
+					member(1, "ev", "", id, v), member(2, "ev_new", "", id, v),
+					member(3, "ev_new_1", "ev_new", inherited(id), inherited(v)),
+				}},
+				{Tables: []domain.TableParams{
+					member(2, "ev", "", id, w), member(3, "ev_new_1", "ev", inherited(id), inherited(w)),
+					member(1, "ev_old", "", id, v),
+				}},
+			},
+			want: []string{
+				`column_dropped public.ev.v`,
+				`column_added public.ev.w`,
+				`table_dropped public.ev_new`,
+				`inheritance_dropped public.ev_new_1 "public.ev_new" -> ""`,
+				`inheritance_added public.ev_new_1 "" -> "public.ev"`,
+				`table_added public.ev_old`,
+			},
+		},
+		{
+			name: "親の名前を玉突きで変えた版の、親から伝わった変更は子に出さない",
+			schemas: []domain.SchemaParams{
+				{Tables: []domain.TableParams{
+					member(1, "a", "", id, v),
+					member(2, "b", "", id, v),
+					member(
+						3,
+						"ca",
+						"a",
+						inherited(id),
+						inherited(v),
+					),
+					member(4, "cb", "b", inherited(id), inherited(v)),
+				}},
+				{Tables: []domain.TableParams{
+					member(1, "b", "", id, w),
+					member(2, "c", "", id, v),
+					member(
+						3,
+						"ca",
+						"b",
+						inherited(id),
+						inherited(w),
+					),
+					member(4, "cb", "c", inherited(id), inherited(v)),
+				}},
+			},
+			want: []string{
+				`table_dropped public.a`,
+				`column_dropped public.b.v`,
+				`column_added public.b.w`,
+				`table_added public.c`,
+				`inheritance_dropped public.ca "public.a" -> ""`,
+				`inheritance_added public.ca "" -> "public.b"`,
+				`inheritance_dropped public.cb "public.b" -> ""`,
+				`inheritance_added public.cb "" -> "public.c"`,
+			},
+		},
+		{
+			name: "親の名前を変えて同じ名前の新しい表を作った版の、子だけで足した列は子に出す",
+			schemas: []domain.SchemaParams{
+				{Tables: []domain.TableParams{member(1, "h", "", id), member(2, "hc", "h", inherited(id))}},
+				{Tables: []domain.TableParams{
+					member(3, "h", "", id, col(2, "n", "integer")),
+					member(2, "hc", "h_old", inherited(id), col(2, "n", "integer")), member(1, "h_old", "", id),
+				}},
+			},
+			want: []string{
+				`column_added public.h.n`,
+				`table_added public.h_old`,
+				`inheritance_dropped public.hc "public.h" -> ""`,
+				`inheritance_added public.hc "" -> "public.h_old"`,
+				`column_added public.hc.n`,
+			},
+		},
+		{
+			name: "NO INHERIT と同じ版で名前を変えた親と子に同じ列を足すと、名前を変えないときと同じく親にだけ出す",
+			schemas: []domain.SchemaParams{
+				{Tables: []domain.TableParams{member(1, "np", "", id), member(2, "nc", "np", inherited(id))}},
+				{Tables: []domain.TableParams{
+					member(2, "nc", "", id, col(2, "n", "integer")), member(1, "np2", "", id, col(2, "n", "integer")),
+				}},
+			},
+			want: []string{
+				`inheritance_dropped public.nc "public.np" -> ""`,
+				`table_dropped public.np`,
+				`table_added public.np2`,
+			},
+		},
+		{
+			name: "親の名前を子の前の名前に変えた版の、その名前の表の変更は、表自身を親とみなさずに出す",
+			schemas: []domain.SchemaParams{
+				{
+					Tables: []domain.TableParams{
+						member(1, "g", "", id, v),
+						member(2, "m", "g", inherited(id), inherited(v)),
+					},
+				},
+				{Tables: []domain.TableParams{
+					member(1, "m", "", id, w, col(3, "n", "integer")),
+					member(2, "m2", "m", inherited(id), inherited(w), inherited(col(3, "n", "integer"))),
+				}},
+			},
+			want: []string{
+				`table_dropped public.g`,
+				`inheritance_dropped public.m "public.g" -> ""`,
+				`column_dropped public.m.v`,
+				`column_added public.m.w`,
+				`column_added public.m.n`,
+				`table_added public.m2`,
 			},
 		},
 		{
@@ -1685,6 +1834,20 @@ func renamedChild(s domain.SchemaParams, name string) domain.SchemaParams {
 	s.Tables[2].Parents[0].Name = name
 
 	return s
+}
+
+// member は、ID が id の表 name を返す。parent が空でなければ、parent を継承する子にする。
+func member(id uint32, name, parent string, columns ...domain.ColumnParams) domain.TableParams {
+	t := diffTable(name, columns...)
+	t.ID = id
+
+	if parent != "" {
+		t.Parents, t.ParentKind = []domain.TableNameParams{
+			{Namespace: "public", Name: parent},
+		}, domain.ParentKindInheritance
+	}
+
+	return t
 }
 
 func inherited(c domain.ColumnParams) domain.ColumnParams {

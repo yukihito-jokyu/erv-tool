@@ -93,6 +93,18 @@ func TestSnapshotsDiffsMySQL(t *testing.T) {
 			want: []string{`column_renamed p.pid "id" -> "pid"`, `column_renamed t.a b "a" -> "a b"`},
 		},
 		{
+			name:   "前置きの長さ（引用符付きの列の名前の後ろの括弧）の列にも、名前の変更を当てる",
+			format: domain.MigrationFormatFlyway,
+			versions: []mysqlVersion{
+				{schema: mysqlSchema(withIndex(mysqlTable("t", "id", "a"), "CREATE INDEX `ix` ON `t` (`a`(10))"))},
+				{
+					schema: mysqlSchema(withIndex(mysqlTable("t", "id", "b"), "CREATE INDEX `ix` ON `t` (`b`(10))")),
+					sql:    "ALTER TABLE t RENAME COLUMN a TO b;",
+				},
+			},
+			want: []string{`column_renamed t.b "a" -> "b"`},
+		},
+		{
 			name:   "版ごとに新しい DB に流す宣言型では、名前の変更を当てない",
 			format: domain.MigrationFormatDeclarative,
 			versions: []mysqlVersion{
@@ -298,6 +310,14 @@ func mysqlTable(name string, columns ...string) domain.TableParams {
 	t := domain.TableParams{Name: name, Kind: domain.TableKindTable}
 	for i, c := range columns {
 		t.Columns = append(t.Columns, col(i+1, c, "int"))
+	}
+
+	return t
+}
+
+func withIndex(t domain.TableParams, definition string) domain.TableParams {
+	t.Indexes = []domain.IndexParams{
+		{Name: "ix", Keys: []domain.IndexKeyParams{{Column: t.Columns[1].Name}}, Definition: definition},
 	}
 
 	return t
