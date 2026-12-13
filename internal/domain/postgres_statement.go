@@ -295,8 +295,8 @@ var namePrefixes = []string{"IF", "NOT", "EXISTS", "CONCURRENTLY", wordOnly}
 // SET・RESET か、スキーマ・拡張を作る・消す・変える文は、All を真にする。テーブル以外の DROP … CASCADE も All を真にする。
 // pg_class に入るものを作る・消す文（括弧で囲んだものも含めて SELECT … INTO を含む）と、その名前かスキーマを変える ALTER
 // （RENAME TO・SET SCHEMA）は、Names にその名前を入れる。名前が読めなければ All を真にする。EXPLAIN ANALYZE は、流す文で見る。
-// DROP TABLE は、パーティションや、CASCADE なら継承の子と頼るビューなど、名前を書いていないものも消すので、Unqualified も
-// 真にする。
+// DROP TABLE と、ALTER … DROP COLUMN … CASCADE などは、パーティションや、CASCADE なら継承の子と頼るビューなど、名前を
+// 書いていないものも消すので、Unqualified も真にする。
 func (s PostgresStatement) NameChange() PostgresNameChange {
 	toks := executedTokens(s.sql, lexPostgres(s.sql))
 	for len(toks) > 0 && toks[0].kind == sqlTokenOpen {
@@ -1187,6 +1187,25 @@ func cascades(toks []sqlToken) bool {
 	return false
 }
 
+// dropsCascade は、ALTER で始まる toks が、括弧の外に、頼るものも消す CASCADE（DROP COLUMN … CASCADE など）を持つかを返す。
+// 外部キーの ON DELETE CASCADE・ON UPDATE CASCADE は、行の消し方なので入れない。
+func dropsCascade(toks []sqlToken) bool {
+	depth := 0
+
+	for i, t := range toks {
+		switch {
+		case t.kind == sqlTokenOpen:
+			depth++
+		case t.kind == sqlTokenClose:
+			depth--
+		case depth == 0 && t.word == "CASCADE" && toks[i-1].word != "DELETE" && toks[i-1].word != wordUpdate:
+			return true
+		}
+	}
+
+	return false
+}
+
 func setsSchema(toks []sqlToken) bool {
 	for i := 1; i < len(toks); i++ {
 		if toks[i].word == wordSchema && toks[i-1].word == wordSet {
@@ -1363,7 +1382,7 @@ func (s PostgresStatement) relationChange(toks []sqlToken) PostgresNameChange {
 	case slices.Contains(allNamesKinds, toks[i].word), verb == wordDrop && toks[i].word != wordTable && cascades(toks):
 		return PostgresNameChange{All: true}
 	case !slices.Contains(relationKinds, toks[i].word), verb == wordAlter && !movesName(toks):
-		return PostgresNameChange{}
+		return PostgresNameChange{Unqualified: dropsUnnamed(verb, toks[i].word, toks)}
 	}
 
 	kind := toks[i].word
@@ -1397,7 +1416,13 @@ func (s PostgresStatement) relationChange(toks []sqlToken) PostgresNameChange {
 		names = append(names, renamed...)
 	}
 
-	return PostgresNameChange{Unqualified: verb == wordDrop && kind == wordTable, Names: names}
+	return PostgresNameChange{Unqualified: dropsUnnamed(verb, kind, toks), Names: names}
+}
+
+// dropsUnnamed は、verb（CREATE・DROP・ALTER）とものの種類の語 kind で始まる toks が、名前を書いていないものも消しうるかを
+// 返す。DROP TABLE はパーティションを消し、ALTER … DROP COLUMN … CASCADE などは頼るビューを消す。
+func dropsUnnamed(verb, kind string, toks []sqlToken) bool {
+	return (verb == wordDrop && kind == wordTable) || (verb == wordAlter && dropsCascade(toks))
 }
 
 // rollbackStep は、ROLLBACK の後ろの字句 rest から、ROLLBACK か ROLLBACK TO <名前> かを返す。
