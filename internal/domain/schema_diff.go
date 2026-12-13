@@ -1144,9 +1144,18 @@ func (d sequenceSide) ownerOnlyHere(q Sequence, other sequenceSide) bool {
 }
 
 func (d sequenceSide) bornOrDiedWithOwner(q Sequence, other sequenceSide) bool {
-	namesake, nameReused := other.sequences[[2]string{q.namespace, q.name}]
+	return d.ownerOnlyHere(q, other) && !d.recreatedWithShownNamesake(q, other)
+}
 
-	return d.ownerOnlyHere(q, other) && (!nameReused || other.ownerOnlyHere(namesake, d))
+func (d sequenceSide) recreatedWithShownNamesake(q Sequence, other sequenceSide) bool {
+	namesake, ok := other.sequences[[2]string{q.namespace, q.name}]
+	if !ok {
+		return false
+	}
+
+	_, continuing := d.find(namesake)
+
+	return !continuing && !other.ownerOnlyHere(namesake, d)
 }
 
 // diffFunctions は、関数の追加・削除と定義の変更を返す。関数はスキーマ・名前・引数の型の組で追う。
