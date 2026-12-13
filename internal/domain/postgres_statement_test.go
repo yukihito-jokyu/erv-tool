@@ -557,6 +557,7 @@ func TestPostgresStatementNestsRowChange(t *testing.T) {
 		{sql: "CREATE TABLE p (update int, set int)", want: false},
 		{sql: "SELECT (" + searchRecursive + " SELECT n delete FROM r ORDER BY n LIMIT 1)", want: false},
 		{sql: "COPY (" + searchRecursive + " SELECT n delete FROM r) TO STDOUT", want: false},
+		{sql: "COPY (" + searchRecursive + " DELETE FROM t USING r RETURNING t.n) TO STDOUT", want: true},
 		{sql: "SELECT array_agg(update ORDER BY id) FROM t", want: false},
 	}
 	for _, tt := range tests {
