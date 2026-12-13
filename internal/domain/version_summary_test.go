@@ -125,6 +125,24 @@ func TestNewVersionSummary(t *testing.T) {
 			wantSchema: domain.SchemaSummaryOthers,
 		},
 		{
+			name:   "serial の列を足した版は N テーブル変更（列とともに生まれたシーケンスは差分に出ない）",
+			before: diagramV21(),
+			after: with(diagramV21(), func(p *domain.SchemaParams) {
+				p.Tables[3].Columns = append(p.Tables[3].Columns, col(9, "seq_no", "bigint"))
+				p.Sequences = []domain.SequenceParams{seqNo()}
+			}),
+			wantSchema: domain.SchemaSummaryTablesChanged,
+			wantTables: 1,
+		},
+		{
+			name:   "シーケンスだけを足した版は関数などの変更",
+			before: diagramV21(),
+			after: with(diagramV21(), func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{seqNo()}
+			}),
+			wantSchema: domain.SchemaSummaryOthers,
+		},
+		{
 			name:       "行を足しただけの版はデータ投入",
 			before:     diagramV21(),
 			after:      diagramV21(),
@@ -158,5 +176,15 @@ func TestNewVersionSummary(t *testing.T) {
 					got.Schema(), got.Tables(), got.Data(), tt.wantSchema, tt.wantTables, tt.wantData)
 			}
 		})
+	}
+}
+
+// seqNo は、orders.seq_no が持つシーケンス（serial の列のもの）。
+func seqNo() domain.SequenceParams {
+	return domain.SequenceParams{
+		Namespace: "public", Name: "orders_seq_no_seq", Definition: "AS bigint START WITH 1",
+		OwnedBy: domain.SequenceOwnerParams{
+			Table: domain.TableNameParams{Namespace: "public", Name: "orders"}, Column: "seq_no",
+		},
 	}
 }
