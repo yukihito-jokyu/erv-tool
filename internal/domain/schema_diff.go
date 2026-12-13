@@ -1016,14 +1016,14 @@ func (r diffRules) diffSequences(before, after Schema) []Change {
 
 	for _, b := range before.sequences {
 		a, ok := to.find(b)
-		if ok && renamedSequence(from, to, b, a) || !ok && !from.ownerOnlyHere(b, to) {
+		if ok && renamedSequence(from, to, b, a) || !ok && !from.bornOrDiedWithOwner(b, to) {
 			changes = append(changes, Change{kind: ChangeSequenceDropped, name: qualify(b.namespace, b.name)})
 		}
 	}
 
 	for _, a := range after.sequences {
 		b, ok := from.find(a)
-		if !ok && !to.ownerOnlyHere(a, from) || ok && renamedSequence(from, to, b, a) {
+		if !ok && !to.bornOrDiedWithOwner(a, from) || ok && renamedSequence(from, to, b, a) {
 			changes = append(changes, Change{kind: ChangeSequenceAdded, name: qualify(a.namespace, a.name)})
 		}
 
@@ -1069,7 +1069,6 @@ func renamedSequence(from, to sequenceSide, b, a Sequence) bool {
 type owner struct {
 	tableID uint32
 	number  int
-	kind    TableKind
 	table   TableName
 	column  string
 }
@@ -1111,7 +1110,7 @@ func (d sequenceSide) owner(q Sequence) owner {
 	case d.byID && q.ownerTableID != 0:
 		return owner{tableID: q.ownerTableID, number: q.ownerNumber}
 	default:
-		return owner{kind: d.tables[q.ownerTable].kind, table: q.ownerTable, column: q.ownerColumn}
+		return owner{table: q.ownerTable, column: q.ownerColumn}
 	}
 }
 
@@ -1124,13 +1123,20 @@ func (d sequenceSide) has(w owner) bool {
 
 	t, ok := d.tables[w.table]
 
-	return ok && t.kind == w.kind && slices.ContainsFunc(t.columns, func(c Column) bool { return c.name == w.column })
+	return ok && slices.ContainsFunc(t.columns, func(c Column) bool { return c.name == w.column })
 }
 
 func (d sequenceSide) ownerOnlyHere(q Sequence, other sequenceSide) bool {
 	w := d.owner(q)
+	sameTableThere := other.has(w) && other.tables[w.table].kind == d.tables[w.table].kind
 
-	return w != (owner{}) && d.has(w) && !other.has(w)
+	return w != (owner{}) && d.has(w) && !sameTableThere
+}
+
+func (d sequenceSide) bornOrDiedWithOwner(q Sequence, other sequenceSide) bool {
+	namesake, nameReused := other.sequences[[2]string{q.namespace, q.name}]
+
+	return d.ownerOnlyHere(q, other) && (!nameReused || other.ownerOnlyHere(namesake, d))
 }
 
 // diffFunctions は、関数の追加・削除と定義の変更を返す。関数はスキーマ・名前・引数の型の組で追う。
