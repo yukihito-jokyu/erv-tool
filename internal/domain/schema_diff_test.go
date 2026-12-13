@@ -1175,6 +1175,42 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 			after:  schema(nil, seq("public", "q", 11, "", "")),
 			want:   []string{`sequence_dropped public.q`, `sequence_added public.q`},
 		},
+		{
+			name:   "持つ列の無いシーケンスを、同じ版で足した列の持つ同じ名前のシーケンスに作り直すと、削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "", "")),
+			after:  schema(tables(tbl("public", "t", 1, id, x)), seq("public", "q", 11, "t", "x")),
+			want:   []string{`column_added public.t.x`, `sequence_dropped public.q`, `sequence_added public.q`},
+		},
+		{
+			name:   "持つ列とともに消えたシーケンスの名前で、持つ列の無いシーケンスを作ると、削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)), seq("public", "q", 10, "t", "x")),
+			after:  schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 11, "", "")),
+			want:   []string{`column_dropped public.t.x`, `sequence_dropped public.q`, `sequence_added public.q`},
+		},
+		{
+			name:   "列を消して同じ名前の serial の列を足すと、シーケンスは列とともに消えて生まれる",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)), seq("public", "t_x_seq", 10, "t", "x")),
+			after: schema(tables(tbl("public", "t", 1, id, col(3, "x", "integer"))),
+				seq("public", "t_x_seq", 11, "t", "x")),
+			want: []string{`column_dropped public.t.x`, `column_added public.t.x`},
+		},
+		{
+			name:   "宣言型では、持つテーブルが外部テーブルになっても、名前が同じなら持ち主の変更にしない",
+			format: domain.MigrationFormatDeclarative,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "t", "id")),
+			after:  schema(nil, foreign(seq("public", "q", 11, "t", "id"), 2, 1)),
+			want:   []string{`table_dropped public.t`},
+		},
+		{
+			name:   "宣言型で、持つテーブルを同じ名前のビューにすると、シーケンスはテーブルとともに消える",
+			format: domain.MigrationFormatDeclarative,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "t", "id")),
+			after:  schema(tables(view("t", "SELECT 1 AS id", id))),
+			want:   []string{`table_dropped public.t`, `table_added public.t`},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
