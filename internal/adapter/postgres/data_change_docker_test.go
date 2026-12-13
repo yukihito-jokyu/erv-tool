@@ -31,7 +31,9 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		inTransaction bool
 		// erv と同じく、client_encoding は変えない（DB の文字コードのまま、UTF-8 のバイトを送る）。
 		encoding string
-		want     []string
+		// query は、接続先の後ろに足す問い合わせ（&client_encoding=... など）。
+		query string
+		want  []string
 	}{
 		{
 			name: "文ごとに分けた版では、文ごとの行数とテーブルを返す",
@@ -383,6 +385,35 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want:     []string{"insert ? 2"},
 		},
 		{
+			name: "EUC_JP の DB に UTF8 で送ると、ASCII の外の文字の名前のセーブポイントと、名前を変える文を分からないものにする",
+			statements: []string{
+				table + `CREATE SCHEMA postgres; CREATE SCHEMA s3; CREATE TABLE "日本" (id int);` +
+					` CREATE TABLE postgres."` + strings.Repeat("é", 21) + `" (id int);` +
+					` CREATE TABLE public."` + strings.Repeat("é", 21) + `" (id int);`,
+				`BEGIN; SAVEPOINT "` + strings.Repeat("é", 21) + `"; INSERT INTO t VALUES (1, 1);` +
+					` SAVEPOINT "` + strings.Repeat("é", 22) + `"; INSERT INTO t VALUES (2, 1), (3, 1);` +
+					` ROLLBACK TO "` + strings.Repeat("é", 21) + `";` +
+					` INSERT INTO t VALUES (4, 1), (5, 1), (6, 1), (7, 1); COMMIT;`,
+				`INSERT INTO "` + strings.Repeat("é", 21) + `" VALUES (1), (2);` +
+					` ALTER TABLE postgres."` + strings.Repeat("é", 22) + `" SET SCHEMA s3;`,
+				`INSERT INTO "日本" VALUES (1);`,
+			},
+			encoding: "EUC_JP", query: "&client_encoding=UTF8",
+			want: []string{"unknown ? ?", "insert public.t 4", "insert ? 2", "insert postgres.日本 1"},
+		},
+		{
+			name: "UTF8 の DB に LATIN1 で送ると、ASCII の外の文字の名前のセーブポイントを分からないものにする",
+			statements: []string{
+				table,
+				`BEGIN; SAVEPOINT "` + strings.Repeat("é", 16) + `"; INSERT INTO t VALUES (1, 1);` +
+					` SAVEPOINT "` + strings.Repeat("é", 17) + `"; INSERT INTO t VALUES (2, 1), (3, 1);` +
+					` ROLLBACK TO "` + strings.Repeat("é", 16) + `";` +
+					` INSERT INTO t VALUES (4, 1), (5, 1), (6, 1), (7, 1); COMMIT;`,
+			},
+			query: "&client_encoding=LATIN1",
+			want:  []string{"unknown ? ?", "insert public.t 4"},
+		},
+		{
 			name:       "引用符で囲んだ ANALYZE の EXPLAIN で行を変える文は unknown にする",
 			statements: []string{table, `EXPLAIN ("analyze") INSERT INTO t VALUES (1, 1);`},
 			want:       []string{"unknown ? ?"},
@@ -398,7 +429,50 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := runDataChanges(t, caseDatabase(t, server, tt.encoding), tt.statements, tt.inTransaction)
+			url := mustURL(t, caseDatabase(t, server, tt.encoding, "C").Reveal()+tt.query)
+
+			got := runDataChanges(t, url, tt.statements, tt.inTransaction)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("changes = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestMigrationRunnerLowersNonASCIINames は、lc_ctype が C でない 1 バイトの文字コードの DB で、PostgreSQL が引用符の無い
+// 名前の ASCII の外のバイトを小文字にする形を確かめる。musl の alpine のイメージでは、そうした DB を作れないので、
+// glibc のイメージで立て、PostgreSQL を起動する前に、イメージに無いロケールを作る。
+func TestMigrationRunnerLowersNonASCIINames(t *testing.T) {
+	t.Parallel()
+
+	tag, _, _ := strings.Cut(domain.DefaultPostgresVersion, "-")
+	server := startServerImage(t, tag,
+		"localedef -i en_US -c -f ISO-8859-1 -A /usr/share/locale/locale.alias "+latin1Locale)
+
+	statements := []string{
+		"CREATE TABLE t (id int PRIMARY KEY, v int);",
+		`BEGIN; SAVEPOINT É; INSERT INTO t VALUES (1, 1); SAVEPOINT "É"; INSERT INTO t VALUES (2, 1), (3, 1);` +
+			` ROLLBACK TO É; INSERT INTO t VALUES (4, 1), (5, 1), (6, 1), (7, 1); COMMIT;`,
+	}
+
+	tests := []struct {
+		name, locale string
+		want         []string
+	}{
+		{
+			name:   "C でないロケールでは、引用符の無い ASCII の外の文字の名前のセーブポイントを、分からないものにする",
+			locale: latin1Locale, want: []string{"unknown ? ?", "insert public.t 4"},
+		},
+		{
+			name:   "C のロケールでは、小文字にしないので、同じ名前のセーブポイントとして数える",
+			locale: "C", want: []string{"insert public.t 1", "insert public.t 4"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := runDataChanges(t, caseDatabase(t, server, "LATIN1", tt.locale), statements, false)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("changes = %q, want %q", got, tt.want)
 			}
@@ -558,7 +632,10 @@ func runDataChanges(t *testing.T, url domain.DatabaseURL, statements []string, i
 	return texts
 }
 
-func caseDatabase(t *testing.T, server domain.DatabaseURL, encoding string) domain.DatabaseURL {
+// latin1Locale は、TestMigrationRunnerDataChanges がサーバーに作る、C でない 1 バイトの文字コードのロケール。
+const latin1Locale = "en_US.ISO-8859-1"
+
+func caseDatabase(t *testing.T, server domain.DatabaseURL, encoding, locale string) domain.DatabaseURL {
 	t.Helper()
 
 	if encoding == "" {
@@ -574,7 +651,7 @@ func caseDatabase(t *testing.T, server domain.DatabaseURL, encoding string) doma
 
 	name := "encoding_" + randomName()
 	execSQL(t, connectT(t, server), "CREATE DATABASE "+name+" ENCODING '"+encoding+
-		"' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0")
+		"' LC_COLLATE '"+locale+"' LC_CTYPE '"+locale+"' TEMPLATE template0")
 
 	return server.WithDatabase(name)
 }
