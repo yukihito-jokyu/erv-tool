@@ -221,6 +221,10 @@ type SequenceParams struct {
 type SequenceOwnerParams struct {
 	Table  TableNameParams
 	Column string
+	// TableID は、持つ列のテーブルの内部の番号（PostgreSQL の oid）。ColumnNumber は、持つ列の内部の番号（attnum）。
+	// 名前を変えても変わらない。erv がテーブルとして読まないテーブル（外部テーブル）の列でも入る。持たない DB では 0。
+	TableID      uint32
+	ColumnNumber int
 }
 
 // ExtensionParams は、拡張 1 つの値。
