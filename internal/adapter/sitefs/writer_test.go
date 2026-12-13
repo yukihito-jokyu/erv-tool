@@ -237,6 +237,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 			{Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"}},
 		},
 		Constraints: 2,
+		Triggers:    []string{"trg_orders_updated_at"},
 		Changes: []usecase.ChangeOutput{
 			{Kind: "column_type_changed", Table: "public.orders", Name: "amount", Before: "integer", After: "bigint"},
 			{Kind: "index_added", Table: "public.orders", Name: "ix_orders_amount"},
@@ -264,7 +265,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`"typeBefore":"integer"}],` +
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
 				`"foreignKeys":[{"columns":["customer_id"],"table":"\"public\".\"customers\"",` +
-				`"referencedColumns":["id"]}],"constraints":2,` +
+				`"referencedColumns":["id"]}],"constraints":2,"triggers":["trg_orders_updated_at"],` +
 				`"changes":[{"kind":"column_type_changed","name":"amount","before":"integer","after":"bigint"},` +
 				`{"kind":"index_added","name":"ix_orders_amount","before":"","after":""}]}]`,
 		},
@@ -273,7 +274,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 			diagram: []usecase.DiagramTableOutput{categories},
 			want: `[{"id":"\"public\".\"categories\"","schema":"public","name":"categories","comment":"",` +
 				`"status":"data","data":"insert","columns":[],"addedIndexes":[],"indexChanged":false,` +
-				`"foreignKeys":[],"constraints":0,"changes":[]}]`,
+				`"foreignKeys":[],"constraints":0,"triggers":[],"changes":[]}]`,
 		},
 		{
 			name: "変わったテーブルが無ければ diagram を省く",

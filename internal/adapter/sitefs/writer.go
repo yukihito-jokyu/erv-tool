@@ -113,6 +113,7 @@ type diagramTable struct {
 	IndexChanged bool            `json:"indexChanged"`
 	ForeignKeys  []foreignKey    `json:"foreignKeys"`
 	Constraints  int             `json:"constraints"`
+	Triggers     []string        `json:"triggers"`
 	Changes      []change        `json:"changes"`
 }
 
@@ -271,6 +272,7 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 			IndexChanged: t.IndexChanged,
 			ForeignKeys:  make([]foreignKey, 0, len(t.ForeignKeys)),
 			Constraints:  t.Constraints,
+			Triggers:     nonNil(t.Triggers),
 			Changes:      changes(t.Changes),
 		}
 

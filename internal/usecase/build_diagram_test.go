@@ -197,7 +197,8 @@ func TestBuildUsecaseBuildDescriptionAndObjectChanges(t *testing.T) {
 
 	users := domain.TableParams{
 		ID: 1, Namespace: "public", Name: "users", Kind: domain.TableKindTable,
-		Columns: []domain.ColumnParams{{Number: 1, Name: "id", Type: "bigint"}},
+		Columns:  []domain.ColumnParams{{Number: 1, Name: "id", Type: "bigint"}},
+		Triggers: []domain.TriggerParams{{Name: "trg_users", Definition: "CREATE TRIGGER trg_users ..."}},
 	}
 	setUpdatedAt := domain.FunctionParams{
 		Namespace: "public", Name: "set_updated_at", Definition: "CREATE FUNCTION public.set_updated_at() ...",
@@ -260,6 +261,10 @@ func TestBuildUsecaseBuildDescriptionAndObjectChanges(t *testing.T) {
 			file:    "V2__fn.sql",
 			objects: []usecase.ChangeOutput{{Kind: "function_added", Name: "public.set_updated_at()"}},
 		},
+	}
+
+	if d := got.Versions[0].Diagram; len(d) != 1 || !reflect.DeepEqual(d[0].Triggers, []string{"trg_users"}) {
+		t.Errorf("versions[0] diagram = %+v, want users with trigger trg_users", d)
 	}
 
 	for i, w := range want {

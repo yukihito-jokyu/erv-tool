@@ -82,6 +82,9 @@ type DiagramTableOutput struct {
 	ForeignKeys []ForeignKeyOutput
 	// Constraints は、テーブルの制約（主キー・UNIQUE・外部キー・CHECK）の数。消したテーブルでは前の版のもの。
 	Constraints int
+	// Triggers は、テーブルのトリガーの名前。消したテーブルでは前の版のもの。足したテーブルと消したテーブルのトリガーは
+	// Changes に出ないので、版の説明のパネルはこれで出す。無ければ nil。
+	Triggers []string
 	// Changes は、版でのテーブルのスキーマの変更。行だけを変えたテーブルと関わるだけのテーブルでは nil。
 	Changes []ChangeOutput
 }
@@ -482,56 +485,65 @@ func diagramOutputs(d domain.DiffDiagram) []DiagramTableOutput {
 	var out []DiagramTableOutput
 
 	for _, dt := range d.Tables() {
-		t := dt.Table()
-		o := DiagramTableOutput{
-			ID:           t.Name().Key(),
-			Schema:       t.Name().Namespace(),
-			Name:         t.Name().Name(),
-			Comment:      t.Comment(),
-			Status:       string(dt.Status()),
-			Data:         string(dt.Data()),
-			IndexChanged: dt.IndexChanged(),
-			Constraints:  len(t.Constraints()),
-		}
-
-		if changes := dt.Changes(); len(changes) > 0 {
-			o.Changes = changeOutputs(changes)
-		}
-
-		for _, c := range dt.Columns() {
-			typeBefore, _ := c.TypeBefore()
-			o.Columns = append(o.Columns, DiagramColumnOutput{
-				Name: c.Column().
-					Name(),
-				Type:       c.Column().Type(),
-				PrimaryKey: c.PrimaryKey(),
-				ForeignKey: c.ForeignKey(),
-				Change:     string(c.Change()),
-				TypeBefore: typeBefore,
-			})
-		}
-
-		for _, ix := range dt.AddedIndexes() {
-			keys := make([]string, 0, len(ix.Keys()))
-			for _, k := range ix.Keys() {
-				keys = append(keys, cmp.Or(k.Column(), k.Expression()))
-			}
-
-			o.AddedIndexes = append(o.AddedIndexes, DiagramIndexOutput{Name: ix.Name(), Keys: keys})
-		}
-
-		for _, c := range t.Constraints() {
-			if c.Kind() == domain.ConstraintKindForeignKey {
-				o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
-					Columns: c.Columns(), Table: c.ReferencedTable().Key(), ReferencedColumns: c.ReferencedColumns(),
-				})
-			}
-		}
-
-		out = append(out, o)
+		out = append(out, diagramTableOutput(dt))
 	}
 
 	return out
+}
+
+// diagramTableOutput は、図に出すテーブル 1 つを版の結果の形にする。
+func diagramTableOutput(dt domain.DiagramTable) DiagramTableOutput {
+	t := dt.Table()
+	o := DiagramTableOutput{
+		ID:           t.Name().Key(),
+		Schema:       t.Name().Namespace(),
+		Name:         t.Name().Name(),
+		Comment:      t.Comment(),
+		Status:       string(dt.Status()),
+		Data:         string(dt.Data()),
+		IndexChanged: dt.IndexChanged(),
+		Constraints:  len(t.Constraints()),
+	}
+
+	for _, tr := range t.Triggers() {
+		o.Triggers = append(o.Triggers, tr.Name())
+	}
+
+	if changes := dt.Changes(); len(changes) > 0 {
+		o.Changes = changeOutputs(changes)
+	}
+
+	for _, c := range dt.Columns() {
+		typeBefore, _ := c.TypeBefore()
+		o.Columns = append(o.Columns, DiagramColumnOutput{
+			Name: c.Column().
+				Name(),
+			Type:       c.Column().Type(),
+			PrimaryKey: c.PrimaryKey(),
+			ForeignKey: c.ForeignKey(),
+			Change:     string(c.Change()),
+			TypeBefore: typeBefore,
+		})
+	}
+
+	for _, ix := range dt.AddedIndexes() {
+		keys := make([]string, 0, len(ix.Keys()))
+		for _, k := range ix.Keys() {
+			keys = append(keys, cmp.Or(k.Column(), k.Expression()))
+		}
+
+		o.AddedIndexes = append(o.AddedIndexes, DiagramIndexOutput{Name: ix.Name(), Keys: keys})
+	}
+
+	for _, c := range t.Constraints() {
+		if c.Kind() == domain.ConstraintKindForeignKey {
+			o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
+				Columns: c.Columns(), Table: c.ReferencedTable().Key(), ReferencedColumns: c.ReferencedColumns(),
+			})
+		}
+	}
+
+	return o
 }
 
 // dataChangeOutputs は、data を版の結果の形にする。無ければ nil を返す。
