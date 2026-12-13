@@ -1,6 +1,7 @@
 // 撮る場面（#25）。名前はパスの <場面> になる。修正前と修正後は、同じ場面を同じ順に撮る。
 // page は書き出したフォルダからのパス。marks は枠を描く所で、①②の順になる。act は撮る前の操作で、video の場面では録る操作になる。
 // 札が見せたい所と重なる場面は、corner で空いている隅（top-left・bottom-right・bottom-left）に移す。
+// 画面の幅を変えて撮る画像の場面は、viewport に { width, height } を書く。省くと capture.mjs の幅で撮る。
 
 const maxBackSteps = 2;
 
@@ -117,6 +118,13 @@ export const scenes = {
       page.getByRole("navigation", { name: "版(古い順)" }),
       page.locator('.version-item[aria-current="page"]'),
     ],
+    corner: "bottom-right",
+  },
+  // 図が一覧の右に収まらず、一覧の下へ回る狭い幅。① は一覧
+  "version-list-narrow": {
+    page: diffVersionPage,
+    viewport: { width: 700, height: 800 },
+    marks: (page) => [page.getByRole("navigation", { name: "版(古い順)" })],
     corner: "bottom-right",
   },
   "version-list-step": {

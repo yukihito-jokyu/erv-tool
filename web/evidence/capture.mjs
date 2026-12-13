@@ -80,7 +80,7 @@ function target(args, ext) {
 }
 
 async function shoot(browser, args, scene) {
-  const context = await browser.newContext({ viewport });
+  const context = await browser.newContext({ viewport: scene.viewport ?? viewport });
   try {
     const page = await context.newPage();
     await open(page, args.site, scene.page);
