@@ -294,7 +294,7 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 	}
 
 	changes = append(changes, diffEnums(before.enums, after.enums)...)
-	changes = append(changes, diffSequences(before.sequences, after.sequences, changes)...)
+	changes = append(changes, r.diffSequences(before, after)...)
 	changes = append(changes, diffFunctions(before.functions, after.functions)...)
 
 	return append(changes, diffExtensions(before.extensions, after.extensions)...)
@@ -492,6 +492,8 @@ func (r diffRules) columnChanges(before map[TableName]Table, after []Table, rena
 
 	return columns
 }
+
+type changeSet map[Change]bool
 
 // own は、テーブルの列の変更のうち、親（前か後の親）に同じ変更（種類・列の名前・前後が同じ）が無いものを返す。親に同じ変更が
 // あるものは、親で変えて子に伝わったもの。受け継いだ列の印ではなく変更で見分けるのは、子だけで変えたもの（受け継いだ列の
@@ -1006,76 +1008,204 @@ func enumValuesText(values []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-func diffSequences(before, after []Sequence, tableChanges []Change) []Change {
-	stated := make(changeSet, len(tableChanges))
-	for _, c := range tableChanges {
-		stated[c] = true
-	}
+func (r diffRules) diffSequences(before, after Schema) []Change {
+	byID := r.tracking == trackByNumber
+	from, to := newSequenceSide(before, byID), newSequenceSide(after, byID)
 
-	withOwner := func(kind, table, column ChangeKind) func(Sequence) Change {
-		return func(q Sequence) Change {
-			if stated.ownerGoes(q, table, column) {
-				return Change{}
-			}
+	var changes []Change
 
-			return Change{kind: kind, name: qualify(q.namespace, q.name)}
+	for _, b := range before.sequences {
+		a, ok := to.find(b, from)
+		if ok && renamedSequence(from, to, b, a) || !ok && !from.bornOrDiedWithOwner(b, to) {
+			changes = append(changes, Change{kind: ChangeSequenceDropped, name: qualify(b.namespace, b.name)})
 		}
 	}
 
-	changes := tracker[Sequence, [2]string]{
-		key:     func(q Sequence) [2]string { return [2]string{q.namespace, q.name} },
-		dropped: withOwner(ChangeSequenceDropped, ChangeTableDropped, ChangeColumnDropped),
-		added:   withOwner(ChangeSequenceAdded, ChangeTableAdded, ChangeColumnAdded),
-		changed: func(b, a Sequence) []Change {
-			name := qualify(a.namespace, a.name)
+	for _, a := range after.sequences {
+		b, ok := from.find(a, to)
+		if !ok && !to.bornOrDiedWithOwner(a, from) || ok && renamedSequence(from, to, b, a) {
+			changes = append(changes, Change{kind: ChangeSequenceAdded, name: qualify(a.namespace, a.name)})
+		}
 
-			var changes []Change
-			if b.definition != a.definition {
-				changes = append(changes, Change{
-					kind: ChangeSequenceChanged, name: name, before: b.definition, after: a.definition,
-				})
-			}
+		if ok {
+			changes = append(changes, changedSequence(from, to, b, a)...)
+		}
+	}
 
-			if b.owner() != a.owner() && !stated.ownerRenamed(b, a) {
-				changes = append(changes, Change{
-					kind: ChangeSequenceOwnerChanged, name: name, before: b.owner(), after: a.owner(),
-				})
-			}
-
-			return changes
-		},
-	}.diff(before, after)
-
-	return slices.DeleteFunc(changes, func(c Change) bool { return c.kind == "" })
+	return changes
 }
 
-type changeSet map[Change]bool
+func changedSequence(from, to sequenceSide, b, a Sequence) []Change {
+	name := qualify(a.namespace, a.name)
 
-func (s changeSet) ownerGoes(q Sequence, table, column ChangeKind) bool {
-	if q.ownerColumn == "" {
+	var changes []Change
+	if b.definition != a.definition {
+		changes = append(changes, Change{
+			kind: ChangeSequenceChanged, name: name, before: b.definition, after: a.definition,
+		})
+	}
+
+	if o, _ := from.counterpart(from.owner(b), to); o != to.owner(a) {
+		changes = append(changes, Change{
+			kind: ChangeSequenceOwnerChanged, name: name, before: b.owner(), after: a.owner(),
+		})
+	}
+
+	return changes
+}
+
+func renamedSequence(from, to sequenceSide, b, a Sequence) bool {
+	sameName := b.namespace == a.namespace && b.name == a.name
+
+	return !sameName && !movedWithOwnerTable(from, to, b, a)
+}
+
+func movedWithOwnerTable(from, to sequenceSide, b, a Sequence) bool {
+	o, ownerTableRead := from.counterpart(from.owner(b), to)
+	inOwnerSchema := b.namespace == b.ownerTable.namespace && a.namespace == a.ownerTable.namespace
+
+	return b.name == a.name && ownerTableRead && o == to.owner(a) && inOwnerSchema
+}
+
+type sequenceOwner struct {
+	byID   columnID
+	byName columnName
+}
+
+type columnName struct {
+	table  TableName
+	column string
+}
+
+type sequenceSide struct {
+	byID        bool
+	sequenceIDs map[uint32]Sequence
+	sequences   map[[2]string]Sequence
+	tableIDs    map[uint32]Table
+	tables      map[TableName]Table
+}
+
+func newSequenceSide(s Schema, byID bool) sequenceSide {
+	return sequenceSide{
+		byID:        byID,
+		sequenceIDs: indexBy(s.sequences, func(q Sequence) uint32 { return q.id }),
+		sequences:   indexBy(s.sequences, func(q Sequence) [2]string { return [2]string{q.namespace, q.name} }),
+		tableIDs:    indexBy(s.tables, func(t Table) uint32 { return t.id }),
+		tables:      indexBy(s.tables, Table.Name),
+	}
+}
+
+// find は、版 other のシーケンス q を、この版から探す。内部の番号で比べる形式では oid で探す。ただし、持つテーブルを同じ
+// 名前で作り直したとき（#11 で同じテーブルとして比べる）に、持つ列とともに同じ名前で作り直したシーケンスは、同じシーケンスに
+// する。
+func (d sequenceSide) find(q Sequence, other sequenceSide) (Sequence, bool) {
+	namesake, named := d.sequences[[2]string{q.namespace, q.name}]
+	if !d.byID || q.id == 0 {
+		return namesake, named
+	}
+
+	if found, ok := d.sequenceIDs[q.id]; ok {
+		return found, true
+	}
+
+	_, continuing := other.sequenceIDs[namesake.id]
+	w := other.owner(q)
+	o, ok := other.counterpart(w, d)
+	recreatedTable := o.byID.table != w.byID.table
+
+	return namesake, named && !continuing && ok && recreatedTable && o == d.owner(namesake)
+}
+
+func (d sequenceSide) owner(q Sequence) sequenceOwner {
+	switch {
+	case q.ownerColumn == "":
+		return sequenceOwner{}
+	case d.byID && q.ownerID.table != 0:
+		return sequenceOwner{byID: q.ownerID}
+	default:
+		return sequenceOwner{byName: columnName{table: q.ownerTable, column: q.ownerColumn}}
+	}
+}
+
+func (d sequenceSide) column(w sequenceOwner) (Table, Column, bool) {
+	t, ok := d.tables[w.byName.table]
+	match := func(c Column) bool { return c.name == w.byName.column }
+
+	if w.byID != (columnID{}) {
+		t, ok = d.tableIDs[w.byID.table]
+		match = func(c Column) bool { return c.number == w.byID.number }
+	}
+
+	i := slices.IndexFunc(t.columns, match)
+	if !ok || i < 0 {
+		return Table{}, Column{}, false
+	}
+
+	return t, t.columns[i], true
+}
+
+// counterpart は、この版の持つ列 w にあたる、版 other の列を返す。内部の番号で比べる形式では、同じ oid のテーブルの同じ
+// 番号の列にあたる。テーブルを消して同じ名前で作り直したとき（前後どちらのテーブルの oid も反対側の版に無い）は、テーブルの
+// 差分（#11）がテーブルを名前で合わせ、作り直したテーブルの列を名前で追うのに合わせ、同じ名前のテーブルの同じ名前の列に
+// あたる。テーブルの種類が変われば、あたる列は無い。
+func (d sequenceSide) counterpart(w sequenceOwner, other sequenceSide) (sequenceOwner, bool) {
+	here, c, ok := d.column(w)
+	if !ok {
+		return w, false
+	}
+
+	there := w
+	if _, kept := other.tableIDs[w.byID.table]; w.byID != (columnID{}) && !kept {
+		there = other.recreatedColumn(here, c, d)
+	}
+
+	t, _, ok := other.column(there)
+	if !ok || t.kind != here.kind {
+		return w, false
+	}
+
+	return there, true
+}
+
+// recreatedColumn は、版 other のテーブル t を消して同じ名前で作り直したこの版のテーブルの、列 c と同じ名前の列を返す。
+func (d sequenceSide) recreatedColumn(t Table, c Column, other sequenceSide) sequenceOwner {
+	r, ok := d.tables[t.name]
+	if _, kept := other.tableIDs[r.id]; !ok || kept {
+		return sequenceOwner{}
+	}
+
+	i := slices.IndexFunc(r.columns, func(rc Column) bool { return rc.name == c.name })
+	if i < 0 {
+		return sequenceOwner{}
+	}
+
+	return sequenceOwner{byID: columnID{table: r.id, number: r.columns[i].number}}
+}
+
+func (d sequenceSide) ownerOnlyHere(q Sequence, other sequenceSide) bool {
+	w := d.owner(q)
+	_, _, inHere := d.column(w)
+	_, inThere := d.counterpart(w, other)
+
+	return inHere && !inThere
+}
+
+func (d sequenceSide) bornOrDiedWithOwner(q Sequence, other sequenceSide) bool {
+	return d.ownerOnlyHere(q, other) && !d.recreatedWithShownNamesake(q, other)
+}
+
+func (d sequenceSide) recreatedWithShownNamesake(q Sequence, other sequenceSide) bool {
+	namesake, ok := other.sequences[[2]string{q.namespace, q.name}]
+	if !ok {
 		return false
 	}
 
-	return s[Change{kind: table, table: q.ownerTable}] ||
-		s[Change{kind: column, table: q.ownerTable, name: q.ownerColumn}]
-}
-
-func (s changeSet) ownerRenamed(b, a Sequence) bool {
-	if b.ownerColumn == "" || a.ownerColumn == "" {
-		return false
+	counterpart, continuing := d.find(namesake, other)
+	if continuing {
+		return renamedSequence(d, other, counterpart, namesake)
 	}
 
-	if s[Change{kind: ChangeTableDropped, table: b.ownerTable}] &&
-		s[Change{kind: ChangeTableAdded, table: a.ownerTable}] {
-		return true
-	}
-
-	renamed := Change{
-		kind: ChangeColumnRenamed, table: a.ownerTable, name: a.ownerColumn,
-		before: b.ownerColumn, after: a.ownerColumn,
-	}
-
-	return b.ownerTable == a.ownerTable && s[renamed]
+	return !other.ownerOnlyHere(namesake, d)
 }
 
 // diffFunctions は、関数の追加・削除と定義の変更を返す。関数はスキーマ・名前・引数の型の組で追う。

@@ -147,21 +147,23 @@ WHERE t.typtype = 'e'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d
                   WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')`
 
-// userSequences はシーケンスを読む。serial と IDENTITY の列のものも、定義を変えられるので読み、持つ列のテーブル（スキーマ
-// 付き）と列の名前を読む（pg_depend で列に、serial と OWNED BY は deptype a、IDENTITY は i でつながる。持つ列は 1 つまで）。
+// userSequences はシーケンスを、内部の番号（oid）とともに読む。serial と IDENTITY の列のものも、定義を変えられるので読み、
+// 持つ列のテーブル（スキーマ付き）と列の名前と内部の番号を読む（pg_depend で列に、serial と OWNED BY は deptype a、
+// IDENTITY は i でつながる。持つ列は 1 つまで）。
 // 定義は ALTER SEQUENCE で変えられるもの（型・開始・増分・最小・最大・キャッシュ・循環）だけにし、今の値（last_value）は
 // INSERT や setval で動くデータなので読まない。拡張が入れたものは除く。
 const userSequences = `
-SELECT n.nspname, c.relname,
+SELECT c.oid, n.nspname, c.relname,
        'AS ' || format_type(s.seqtypid, NULL) || ' START WITH ' || s.seqstart || ' INCREMENT BY ' || s.seqincrement
        || ' MINVALUE ' || s.seqmin || ' MAXVALUE ' || s.seqmax || ' CACHE ' || s.seqcache
        || CASE WHEN s.seqcycle THEN ' CYCLE' ELSE ' NO CYCLE' END,
-       coalesce(o.nspname, ''), coalesce(o.relname, ''), coalesce(o.attname, '')
+       coalesce(o.nspname, ''), coalesce(o.relname, ''), coalesce(o.attname, ''),
+       coalesce(o.refobjid, 0::oid), coalesce(o.refobjsubid, 0)
 FROM pg_sequence s
 JOIN pg_class c ON c.oid = s.seqrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN LATERAL (
-  SELECT rn.nspname, rc.relname, a.attname
+  SELECT rn.nspname, rc.relname, a.attname, d.refobjid, d.refobjsubid
   FROM pg_depend d
   JOIN pg_class rc ON rc.oid = d.refobjid
   JOIN pg_namespace rn ON rn.oid = rc.relnamespace
@@ -492,12 +494,15 @@ func readEnums(ctx context.Context, tx pgx.Tx) ([]domain.EnumParams, error) {
 func readSequences(ctx context.Context, tx pgx.Tx) ([]domain.SequenceParams, error) {
 	return readList(ctx, tx, "sequences", userSequences, func(q *domain.SequenceParams) []any {
 		return []any{
+			&q.ID,
 			&q.Namespace,
 			&q.Name,
 			&q.Definition,
 			&q.OwnedBy.Table.Namespace,
 			&q.OwnedBy.Table.Name,
 			&q.OwnedBy.Column,
+			&q.OwnedBy.TableID,
+			&q.OwnedBy.ColumnNumber,
 		}
 	})
 }

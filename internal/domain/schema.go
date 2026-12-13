@@ -206,6 +206,8 @@ type EnumParams struct {
 
 // SequenceParams は、シーケンス 1 つの値。
 type SequenceParams struct {
+	// ID は、シーケンスの内部の番号（PostgreSQL の oid）。名前を変えても変わらず、消して作り直すと変わる。
+	ID        uint32
 	Namespace string
 	Name      string
 	// Definition は、型・開始・増分・最小・最大・キャッシュ・循環の定義（AS bigint START WITH 1 … など）。
@@ -219,6 +221,10 @@ type SequenceParams struct {
 type SequenceOwnerParams struct {
 	Table  TableNameParams
 	Column string
+	// TableID は、持つ列のテーブルの内部の番号（PostgreSQL の oid）。ColumnNumber は、持つ列の内部の番号（attnum）。
+	// 名前を変えても変わらない。erv がテーブルとして読まないテーブル（外部テーブル）の列でも入る。持たない DB では 0。
+	TableID      uint32
+	ColumnNumber int
 }
 
 // ExtensionParams は、拡張 1 つの値。
@@ -327,11 +333,18 @@ type Enum struct {
 
 // Sequence はシーケンス 1 つ。
 type Sequence struct {
+	id          uint32
 	namespace   string
 	name        string
 	definition  string
 	ownerTable  TableName
 	ownerColumn string
+	ownerID     columnID
+}
+
+type columnID struct {
+	table  uint32
+	number int
 }
 
 // Function は関数 1 つ。
@@ -1361,18 +1374,12 @@ func newSequences(ps []SequenceParams) ([]Sequence, error) {
 			return nil, fmt.Errorf("sequence %s: %w", name, err)
 		}
 
-		q := Sequence{namespace: p.Namespace, name: p.Name, definition: p.Definition}
+		q := Sequence{id: p.ID, namespace: p.Namespace, name: p.Name, definition: p.Definition}
 		if o := p.OwnedBy; o != (SequenceOwnerParams{}) {
-			table, err := newTableName(o.Table.Namespace, o.Table.Name)
-			if err != nil {
-				return nil, fmt.Errorf("sequence %s: owner %w", name, err)
+			var err error
+			if q, err = sequenceOwnedBy(q, o); err != nil {
+				return nil, fmt.Errorf("sequence %s: %w", name, err)
 			}
-
-			if err := validateIdentifier(o.Column); err != nil {
-				return nil, fmt.Errorf("sequence %s: owner column %q: %w", name, o.Column, err)
-			}
-
-			q.ownerTable, q.ownerColumn = table, o.Column
 		}
 
 		sequences = append(sequences, q)
@@ -1381,6 +1388,39 @@ func newSequences(ps []SequenceParams) ([]Sequence, error) {
 	return sortedByQualifiedName("sequence", sequences, func(q Sequence) [2]string {
 		return [2]string{q.namespace, q.name}
 	})
+}
+
+func sequenceOwnedBy(q Sequence, o SequenceOwnerParams) (Sequence, error) {
+	table, err := newTableName(o.Table.Namespace, o.Table.Name)
+	if err != nil {
+		return Sequence{}, fmt.Errorf("owner %w", err)
+	}
+
+	if err = validateIdentifier(o.Column); err != nil {
+		return Sequence{}, fmt.Errorf("owner column %q: %w", o.Column, err)
+	}
+
+	id, err := newColumnID(o.TableID, o.ColumnNumber)
+	if err != nil {
+		return Sequence{}, fmt.Errorf("owner column %q: %w", o.Column, err)
+	}
+
+	q.ownerTable, q.ownerColumn, q.ownerID = table, o.Column, id
+
+	return q, nil
+}
+
+func newColumnID(table uint32, number int) (columnID, error) {
+	id := columnID{table: table, number: number}
+	if id == (columnID{}) {
+		return id, nil
+	}
+
+	if number < 1 || number > maxColumnNumber {
+		return columnID{}, ErrSchemaColumnNumberOutOfRange
+	}
+
+	return id, nil
 }
 
 func sortedByQualifiedName[T any](kind string, items []T, key func(T) [2]string) ([]T, error) {
