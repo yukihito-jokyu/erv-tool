@@ -112,6 +112,15 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 	if !reflect.DeepEqual(got.Versions[1].Diagram, want) {
 		t.Errorf("diagram = %+v, want %+v", got.Versions[1].Diagram, want)
 	}
+
+	// 版の一覧の要約：1 つ目の版は 2 テーブルを足しただけ、2 つ目は orders の型と索引を変えた
+	wantSummaries := [][2]any{{"tablesAdded", 2}, {"tablesChanged", 1}}
+	for i, w := range wantSummaries {
+		v := got.Versions[i]
+		if v.SchemaSummary != w[0] || v.SummaryTables != w[1] {
+			t.Errorf("versions[%d] summary = (%q, %d), want %v", i, v.SchemaSummary, v.SummaryTables, w)
+		}
+	}
 }
 
 func TestBuildUsecaseBuildDiagramKeepsDottedNamesApart(t *testing.T) {
