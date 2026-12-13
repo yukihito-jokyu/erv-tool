@@ -312,6 +312,17 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 2", "insert a.t 3"},
 		},
 		{
+			name: "ON COMMIT DROP の一時表と一緒に消える一時のビューと継承の子に足した行は、テーブルを分からないものにする",
+			statements: []string{
+				"CREATE TABLE v (id int); CREATE TABLE c (id int);",
+				"BEGIN; CREATE TEMP TABLE y (id int) ON COMMIT DROP; CREATE TEMP VIEW v AS SELECT * FROM y;" +
+					" INSERT INTO v VALUES (1), (2); COMMIT;",
+				"BEGIN; CREATE TEMP TABLE y (id int) ON COMMIT DROP; CREATE TEMP TABLE c () INHERITS (y);" +
+					" INSERT INTO c VALUES (1), (2), (3); COMMIT;",
+			},
+			want: []string{"insert ? 2", "insert ? 3"},
+		},
+		{
 			name: "COMMIT・ROLLBACK TO の後ろで、名前の引き方を変える PREPARE した文を EXECUTE する前の文は、テーブルを分からないものにする",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE s1.items (id int);",

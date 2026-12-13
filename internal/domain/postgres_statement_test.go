@@ -676,17 +676,17 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{
 			sql:       "CREATE TEMP TABLE items (id int) ON COMMIT DROP",
 			want:      names("pg_temp.items"),
-			wantAtEnd: names("pg_temp.items"),
+			wantAtEnd: unqualified(names("pg_temp.items")),
 		},
 		{
 			sql:       "CREATE GLOBAL TEMPORARY TABLE IF NOT EXISTS Items ON COMMIT DROP AS SELECT 1",
 			want:      names("pg_temp.items"),
-			wantAtEnd: names("pg_temp.items"),
+			wantAtEnd: unqualified(names("pg_temp.items")),
 		},
 		{
 			sql:       "CREATE TABLE pg_temp.items (id int) ON COMMIT DROP",
 			want:      names("pg_temp.items"),
-			wantAtEnd: names("pg_temp.items"),
+			wantAtEnd: unqualified(names("pg_temp.items")),
 		},
 		{sql: "CREATE TEMP TABLE items (id int) ON COMMIT DELETE ROWS", want: names("pg_temp.items")},
 		{

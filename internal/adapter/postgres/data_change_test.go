@@ -224,7 +224,9 @@ func TestPairStatements(t *testing.T) {
 func TestLookupSafety(t *testing.T) {
 	t.Parallel()
 
-	items := domain.PostgresNameChange{Names: []domain.PostgresRelation{{Schema: "pg_temp", Name: "items"}}}
+	items := domain.PostgresNameChange{
+		Unqualified: true, Names: []domain.PostgresRelation{{Schema: "pg_temp", Name: "items"}},
+	}
 
 	tests := []struct {
 		name      string
@@ -235,11 +237,11 @@ func TestLookupSafety(t *testing.T) {
 		wantAtEnd domain.PostgresNameChange
 	}{
 		{
-			name: "ON COMMIT DROP の一時表に足し、問い合わせの後にトランザクションが終わっていれば引かない",
+			name: "ON COMMIT DROP の一時表を作り、問い合わせの後にトランザクションが終わっていれば、スキーマを書いていない文は引かない",
 			sql: "CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO items VALUES (1);" +
-				" INSERT INTO log VALUES (1)",
+				" INSERT INTO log VALUES (1); INSERT INTO public.log VALUES (1)",
 			idleAfter: true,
-			want:      []bool{false, true},
+			want:      []bool{false, false, true},
 		},
 		{
 			name: "ON COMMIT DROP の一時表に足し、後ろの COMMIT でトランザクションが終わるなら引かない",
@@ -337,7 +339,8 @@ func TestLookupSafety(t *testing.T) {
 				t.Errorf("lookupSafety(%q) = %v, want %v", tt.sql, got, tt.want)
 			}
 
-			if atEnd.All != tt.wantAtEnd.All || !slices.Equal(atEnd.Names, tt.wantAtEnd.Names) {
+			if atEnd.All != tt.wantAtEnd.All || atEnd.Unqualified != tt.wantAtEnd.Unqualified ||
+				!slices.Equal(atEnd.Names, tt.wantAtEnd.Names) {
 				t.Errorf("lookupSafety(%q) atEnd = %+v, want %+v", tt.sql, atEnd, tt.wantAtEnd)
 			}
 		})
