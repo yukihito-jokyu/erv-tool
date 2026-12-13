@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 
 import { chromium } from "playwright-core";
 
-import { drawOverlay, evidencePath, isStage, overlayFor } from "./evidence.ts";
+import { drawOverlay, evidencePath, isStage, overlayFor, parseRound } from "./evidence.ts";
 import { mainScenes, scenes } from "./scenes.mjs";
 
 const viewport = { width: 1280, height: 800 };
@@ -29,7 +29,7 @@ function readArgs() {
       scenes: { type: "string" },
     },
   });
-  if (!values.site || !values.out || !values.stage || !values.round) {
+  if (!values.site || !values.out || !values.stage || values.round === undefined) {
     throw new Error("capture: --site, --out, --stage and --round are required");
   }
   if (!isStage(values.stage)) {
@@ -44,7 +44,7 @@ function readArgs() {
     site: pathToFileURL(`${resolve(values.site)}/`).href,
     out: resolve(values.out),
     stage: values.stage,
-    round: Number(values.round),
+    round: parseRound(values.round),
     names,
   };
 }

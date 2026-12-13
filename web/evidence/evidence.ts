@@ -44,6 +44,14 @@ export function evidencePath(p: { round: number; stage: Stage; seq: number; scen
   return `${p.round}/${p.stage}-${p.seq}-${p.scene}.${p.ext}`;
 }
 
+// 命令の引数の回。Number は空白を 0 と読むため、0 で始まらない 0〜99 の数字だけを受ける
+export function parseRound(text: string): number {
+  if (!/^(?:0|[1-9][0-9]?)$/u.test(text)) {
+    throw new Error(`evidence: round must be an integer from 0 to ${maxRound}: ${JSON.stringify(text)}`);
+  }
+  return Number(text);
+}
+
 // 枠の連番。文で「画像の②」と指せるよう、丸数字にする
 export function circled(n: number): string {
   if (!Number.isInteger(n) || n < 1 || n > maxMark) {
