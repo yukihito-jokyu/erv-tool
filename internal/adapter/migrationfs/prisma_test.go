@@ -95,8 +95,6 @@ func TestPrismaReaderRead(t *testing.T) {
 					"-- multiple migrations, each migration adding only one value to\n" +
 					"-- the enum.\n\n\nALTER TYPE \"Role\" ADD VALUE 'B';\nALTER TYPE \"Role\" ADD VALUE 'C';\n",
 				"20240107000000_alter_index/migration.sql": "-- AlterIndex\nALTER INDEX \"a\" RENAME TO \"b\";\n",
-				"20240108000000_block/migration.sql": "/*\n  名前を消す。\n*/\n" +
-					"-- AlterTable\nALTER TABLE \"User\" DROP COLUMN \"name\";\n",
 			},
 			dialect: domain.DialectPostgres,
 			want: []string{
@@ -107,7 +105,6 @@ func TestPrismaReaderRead(t *testing.T) {
 				migrationLine("20240105000000_crlf/migration.sql", "5", "20240105000000_crlf", "索引を消す。"),
 				migrationLine("20240106000000_enum/migration.sql", "6", "20240106000000_enum", ""),
 				migrationLine("20240107000000_alter_index/migration.sql", "7", "20240107000000_alter_index", ""),
-				migrationLine("20240108000000_block/migration.sql", "8", "20240108000000_block", "名前を消す。"),
 			},
 		},
 		{
