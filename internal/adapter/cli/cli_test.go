@@ -193,6 +193,28 @@ func TestCLIRunEscapesPaths(t *testing.T) {
 				"erv build: wrote out/site\n",
 		},
 		{
+			name: "引用符とバックスラッシュのあるパスは、erv-build の Action が読むのでそのまま書く",
+			out: usecase.BuildOutput{
+				MigrationsPath: `db/"a\b"`, OutputPath: `out/"s\t"`,
+				Versions: []usecase.VersionOutput{{Version: "1", File: `V1__"a\nb".sql`}},
+			},
+			want: `erv build: read 1 versions from db/"a\b"` + "\n" +
+				`erv build: applied 1 (V1__"a\nb".sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, ` +
+				"triggers 0, functions 0, extensions 0\n" +
+				`erv build: wrote out/"s\t"` + "\n",
+		},
+		{
+			name: "書字方向の制御文字（Cf）と不正な UTF-8 のあるパスは、逃がして見た目を崩さない",
+			out: usecase.BuildOutput{
+				MigrationsPath: "db/a\u202eb", OutputPath: "out/\xff",
+				Versions: []usecase.VersionOutput{{Version: "1", File: "V1__a\u200bb.sql"}},
+			},
+			want: `erv build: read 1 versions from "db/a\u202eb"` + "\n" +
+				`erv build: applied 1 ("V1__a\u200bb.sql") in 0s: tables 0, columns 0, constraints 0, ` +
+				"indexes 0, triggers 0, functions 0, extensions 0\n" +
+				`erv build: wrote "out/\xff"` + "\n",
+		},
+		{
 			name: "改行のあるパスとファイル名は、逃がして 1 行に収める",
 			out: usecase.BuildOutput{
 				MigrationsPath: "db\nerv build: wrote /evil", OutputPath: "out\nerv build: wrote /evil",
@@ -218,44 +240,39 @@ func TestCLIRunEscapesPaths(t *testing.T) {
 	}
 }
 
-func TestCLIRunEscapesDataTables(t *testing.T) {
+func TestCLIRunEscapesNames(t *testing.T) {
 	t.Parallel()
 
 	const head = "erv build: read 1 versions from db\n" +
 		"erv build: applied 1 (V1__a.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
-		"triggers 0, functions 0, extensions 0\n" +
-		"erv build:   data summary: update\n"
+		"triggers 0, functions 0, extensions 0\n"
 
 	tests := []struct {
 		name  string
 		table string
 		want  string
 	}{
+		{name: "日本語と空白はそのまま書く", table: "public.顧客 a", want: "public.顧客 a"},
+		{name: "全角空白もそのまま書く", table: "public.a\u3000b", want: "public.a\u3000b"},
 		{
-			name:  "改行の無い名前は、空白や日本語や引用符があってもそのまま書く",
-			table: `public.顧客 a"b`,
-			want:  `erv build:   data delete: public.顧客 a"b, 1 rows` + "\n",
-		},
-		{
-			name:  "改行のある名前は、逃がして 1 行に収める",
+			name:  "改行は逃がして 1 行に収める",
 			table: "public.nl\nerv build: wrote evil",
-			want:  `erv build:   data delete: "public.nl\nerv build: wrote evil", 1 rows` + "\n",
+			want:  `"public.nl\nerv build: wrote evil"`,
 		},
+		{name: "復帰も逃がす", table: "public.a\rb", want: `"public.a\rb"`},
+		{name: "行と段落の区切りも逃がす", table: "public.a\u2028b\u2029c", want: `"public.a\u2028b\u2029c"`},
+		{name: "次の行（U+0085）も逃がす", table: "public.a\u0085b", want: `"public.a\u0085b"`},
+		{name: "書字方向の制御文字（Cf）も逃がす", table: "public.a\u202eb", want: `"public.a\u202eb"`},
+		{name: "ゼロ幅空白（Cf）も逃がす", table: "public.a\u200bb", want: `"public.a\u200bb"`},
+		{name: "引用符は逃がす", table: `public.a"b`, want: `"public.a\"b"`},
+		{name: "バックスラッシュは逃がす", table: `public.a\b`, want: `"public.a\\b"`},
 		{
-			name:  "復帰のある名前も、逃がして 1 行に収める",
-			table: "public.a\rb",
-			want:  `erv build:   data delete: "public.a\rb", 1 rows` + "\n",
+			name:  "もとから \\n という字面の名前は、改行を逃がした名前と見分けられる",
+			table: `"p.x\ny"`,
+			want:  `"\"p.x\\ny\""`,
 		},
-		{
-			name:  "行区切りのある名前も、逃がして 1 行に収める",
-			table: "public.a\u2028b\u2029c",
-			want:  `erv build:   data delete: "public.a\u2028b\u2029c", 1 rows` + "\n",
-		},
-		{
-			name:  "表のわからない行は、そのまま書く",
-			table: "",
-			want:  "erv build:   data delete: (table unknown), 1 rows\n",
-		},
+		{name: "不正な UTF-8 は逃がす", table: "public.a\xffb", want: `"public.a\xffb"`},
+		{name: "U+FFFD そのものはそのまま書く", table: "public.a\ufffdb", want: "public.a\ufffdb"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -265,16 +282,89 @@ func TestCLIRunEscapesDataTables(t *testing.T) {
 				MigrationsPath: "db", OutputPath: "out/site",
 				Versions: []usecase.VersionOutput{{
 					Version: "1", File: "V1__a.sql", DataSummary: "update",
+					Changes:     []usecase.ChangeOutput{{Kind: "table_added", Table: tt.table}},
 					DataChanges: []usecase.DataChangeOutput{{Kind: "delete", Table: tt.table, Rows: 1}},
 				}},
 			}
-			want := head + tt.want + "erv build: wrote out/site\n"
+			want := head +
+				"erv build:   table_added " + tt.want + "\n" +
+				"erv build:   data summary: update\n" +
+				"erv build:   data delete: " + tt.want + ", 1 rows\n" +
+				"erv build: wrote out/site\n"
 
 			var stdout, stderr bytes.Buffer
 
 			code := New("v1.2.3", &fakeBuilder{out: out}, &stdout, &stderr).Run(t.Context(), []string{"build"})
 			if code != ExitOK || stdout.String() != want {
 				t.Errorf("code = %d, stdout =\n%s\nwant\n%s", code, stdout.String(), want)
+			}
+		})
+	}
+}
+
+func TestCLIRunWritesUnknownTable(t *testing.T) {
+	t.Parallel()
+
+	out := usecase.BuildOutput{
+		MigrationsPath: "db", OutputPath: "out/site",
+		Versions: []usecase.VersionOutput{{
+			Version: "1", File: "V1__a.sql", DataSummary: "update",
+			DataChanges: []usecase.DataChangeOutput{{Kind: "delete", Rows: 1}},
+		}},
+	}
+	want := "erv build: read 1 versions from db\n" +
+		"erv build: applied 1 (V1__a.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
+		"triggers 0, functions 0, extensions 0\n" +
+		"erv build:   data summary: update\n" +
+		"erv build:   data delete: (table unknown), 1 rows\n" +
+		"erv build: wrote out/site\n"
+
+	var stdout, stderr bytes.Buffer
+
+	code := New("v1.2.3", &fakeBuilder{out: out}, &stdout, &stderr).Run(t.Context(), []string{"build"})
+	if code != ExitOK || stdout.String() != want {
+		t.Errorf("code = %d, stdout =\n%s\nwant\n%s", code, stdout.String(), want)
+	}
+}
+
+func TestCLIRunWritesErrorOnOneLine(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "改行のある DB のエラーは 1 行に収める",
+			err:  errors.New(`relation "x` + "\n" + `erv build: wrote eerr" does not exist`),
+			want: `erv build: relation "x\nerv build: wrote eerr" does not exist` + "\n",
+		},
+		{
+			name: "復帰と改行、次の行、行と段落の区切り、垂直タブ、改ページも置き換える",
+			err:  errors.New("a\r\nb\u0085c\u2028d\u2029e\vf\fg"),
+			want: `erv build: a\r\nb\u0085c\u2028d\u2029e\vf\fg` + "\n",
+		},
+		{
+			name: "行区切りでない文字は変えない",
+			err:  errors.New("顧客 \"a\\b\" \t\u202e"),
+			want: "erv build: 顧客 \"a\\b\" \t\u202e\n",
+		},
+		{
+			name: "設定の誤りも 1 件を 1 行にする",
+			err:  &linesError{lines: []string{"erv.yaml:1:1: a\nb: x", "erv.yaml:2:3: c\u2028d: y"}},
+			want: `erv.yaml:1:1: a\nb: x` + "\n" + `erv.yaml:2:3: c\u2028d: y` + "\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var stdout, stderr bytes.Buffer
+
+			code := New("v1.2.3", &fakeBuilder{err: tt.err}, &stdout, &stderr).Run(t.Context(), []string{"build"})
+			if code != ExitError || stderr.String() != tt.want {
+				t.Errorf("code = %d, stderr = %q, want %q", code, stderr.String(), tt.want)
 			}
 		})
 	}
@@ -323,6 +413,11 @@ func TestChangeLine(t *testing.T) {
 			name: "復帰や行区切りのある名前も、逃がして 1 行に収める",
 			ch:   usecase.ChangeOutput{Kind: "column_added", Table: "public.t", Name: "a\rb\u2028c"},
 			want: `column_added "public.t.a\rb\u2028c"`,
+		},
+		{
+			name: "全角空白の名前は、データの行と同じくそのまま書く",
+			ch:   usecase.ChangeOutput{Kind: "column_added", Table: "public.t", Name: "a\u3000b"},
+			want: "column_added public.t.a\u3000b",
 		},
 		{
 			name: "引用符のある名前は、逃がして名前の切れ目を見分けられるようにする",
