@@ -1006,23 +1006,28 @@ func statementHead(toks []sqlToken, label, cteBody []bool, tail bool, i int) (bo
 	return head, head
 }
 
-// opensCTEBody は、「(」の toks[i] が、WITH の問い合わせの本体を開くか（AS・AS [NOT] MATERIALIZED の後ろか）を返す。
-// MUST KILL: AS だけ label を見る理由（AS の後ろの MATERIALIZED・NOT は label が真になる）を、label の作り方か名前で自明にする。
+// opensCTEBody は、「(」の toks[i] が、WITH の問い合わせの本体を開くか（キーワードの AS・AS [NOT] MATERIALIZED の
+// 後ろか）を返す。
 func opensCTEBody(toks []sqlToken, label []bool, i int) bool {
+	keyword := func(j int, word string) bool {
+		return j >= 0 && toks[j].word == word && !label[j]
+	}
+
 	j := i - 1
-	if j >= 0 && toks[j].word == "MATERIALIZED" {
+	if keyword(j, "MATERIALIZED") {
 		j--
-		if j >= 0 && toks[j].word == wordNot {
+		if keyword(j, wordNot) {
 			j--
 		}
 	}
 
-	return j >= 0 && toks[j].word == "AS" && !label[j]
+	return keyword(j, "AS")
 }
 
 // labelAt は、toks[i] が、予約語も名前として書ける位置にあるかを返す。
 // そうした位置は、列や項目を選ぶ「.」の後ろ（「1.」のような数の「.」は除く）と、別名を付けるキーワードの AS の後ろと、
-// xmlelement・xmlpi の括弧の頭の NAME の後ろ。
+// xmlelement・xmlpi の括弧の頭の NAME の後ろ。AS の後ろでも、WITH の問い合わせの MATERIALIZED・NOT MATERIALIZED は
+// キーワード。
 func labelAt(toks []sqlToken, label []bool, i int) bool {
 	switch {
 	case i == 0:
@@ -1033,7 +1038,16 @@ func labelAt(toks []sqlToken, label []bool, i int) bool {
 		return (toks[i-3].word == "XMLELEMENT" || toks[i-3].word == "XMLPI") && !label[i-3]
 	}
 
-	return toks[i-1].word == "AS" && !label[i-1]
+	return toks[i-1].word == "AS" && !label[i-1] && !materializes(toks, i)
+}
+
+// materializes は、toks[i] から、「(」の前の MATERIALIZED・NOT MATERIALIZED が読めるかを返す。
+func materializes(toks []sqlToken, i int) bool {
+	if toks[i].word == wordNot {
+		i++
+	}
+
+	return i+1 < len(toks) && toks[i].word == "MATERIALIZED" && toks[i+1].kind == sqlTokenOpen
 }
 
 // intoName は、SELECT … INTO の INTO の後ろ toks[i] から修飾の語を飛ばし、名前の位置と、一時表を作るかを返す。
