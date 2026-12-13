@@ -511,6 +511,41 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want:     []string{"insert ? 1", "insert ? 2", "insert public.t 1"},
 		},
 		{
+			name: "SHIFT_JIS_2004 にした後の ASCII の外のバイトの名前の対象も引かない",
+			statements: []string{
+				table + `CREATE TABLE "ソ" (id int);`,
+				`SET client_encoding = 'SHIFT_JIS_2004';`,
+				"INSERT INTO \x83\x5c VALUES (1);",
+				`INSERT INTO t VALUES (1, 1);`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert ? 1", "insert public.t 1"},
+		},
+		{
+			name: "SQL_ASCII にした後も、ASCII の外の名前の対象とスキーマを引き、版の後の文を流せる",
+			statements: []string{
+				`CREATE SCHEMA "日本"; CREATE TABLE "日本".t (id int); CREATE TABLE "é" (id int);`,
+				`SET search_path = "日本", public;`,
+				`BEGIN; SET LOCAL client_encoding = 'SQL_ASCII';`,
+				`INSERT INTO t VALUES (1);`,
+				`INSERT INTO "é" VALUES (1), (2); COMMIT;`,
+				`INSERT INTO t VALUES (2), (3), (4);`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert 日本.t 1", "insert public.é 2", "insert 日本.t 3"},
+		},
+		{
+			name: "接続の client_encoding がサーバーと違えば、対象はサーバーが直した名前で引き、UTF-8 で返す",
+			statements: []string{
+				`CREATE SCHEMA "é"; CREATE TABLE "é".t (id int); CREATE TABLE "é" (id int); CREATE TABLE U&"\00e9" (id int);`,
+				`INSERT INTO "é" VALUES (1);`,
+				`SET search_path = "é", public;`,
+				`INSERT INTO t VALUES (1), (2);`,
+			},
+			encoding: "UTF8", query: "&client_encoding=LATIN1",
+			want: []string{"insert public.Ã© 1", "insert Ã©.t 2"},
+		},
+		{
 			name:       "引用符で囲んだ ANALYZE の EXPLAIN で行を変える文は unknown にする",
 			statements: []string{table, `EXPLAIN ("analyze") INSERT INTO t VALUES (1, 1);`},
 			want:       []string{"unknown ? ?"},
