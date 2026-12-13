@@ -25,7 +25,7 @@ export function ErFull({
     <div className="diagram-scroll">
       <div className="diagram diagram--full" style={{ width: layout.width, height: layout.height }}>
         {layout.bands.map((band) => (
-          <h2 key={band.name} className="diagram-band" style={{ top: band.y }}>
+          <h2 key={band.name} className="diagram-band" style={{ top: band.y }} title={band.name}>
             {band.name}
           </h2>
         ))}
