@@ -341,7 +341,7 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 				"ALTER EVENT TRIGGER et DISABLE;",
 				"INSERT INTO public.t VALUES (1), (2), (3); DROP TABLE s1.yy;",
 			},
-			want: []string{"insert ? 1", "insert ? 2", "insert public.t 3"},
+			want: []string{"insert ? 1", "insert ? 2", "insert ? 3"},
 		},
 		{
 			name: "同じ問い合わせの中で作って消したイベントトリガーも、動くものとする",
@@ -353,6 +353,39 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 					" DROP TABLE s1.zz; DROP EVENT TRIGGER et;",
 			},
 			want: []string{"insert ? 1"},
+		},
+		{
+			name: "流す前か後にイベントトリガーがあれば、止めたものも、問い合わせの中で止めるか消すものも、動いたものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.a (id int); CREATE TABLE s1.b (id int);" +
+					" CREATE TABLE s1.c (id int); CREATE TABLE s1.d (id int);" +
+					" CREATE FUNCTION mv() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN" +
+					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
+					" CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" PERFORM mv(); ALTER EVENT TRIGGER et DISABLE; END $f$;" +
+					" CREATE FUNCTION on_et() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN" +
+					" ALTER EVENT TRIGGER et ENABLE; END $f$;",
+				"CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION ef();",
+				"INSERT INTO public.t VALUES (1); DROP TABLE s1.a;",
+				"SELECT on_et(); INSERT INTO public.t VALUES (1), (2); DROP TABLE s1.b;",
+				"CREATE OR REPLACE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" PERFORM mv(); DROP EVENT TRIGGER et; END $f$; ALTER EVENT TRIGGER et ENABLE;",
+				"INSERT INTO public.t VALUES (1), (2), (3); DROP TABLE s1.c;",
+				"INSERT INTO public.t VALUES (1), (2), (3), (4); DROP TABLE s1.d;",
+			},
+			want: []string{"insert ? 1", "insert ? 2", "insert ? 3", "insert public.t 4"},
+		},
+		{
+			name: "トランザクションの中で SET TRANSACTION を流す問い合わせは、前にイベントトリガーを引かずに、動いたものとする",
+			statements: []string{
+				"CREATE TABLE t (id int);",
+				"BEGIN;",
+				"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; INSERT INTO t VALUES (1); CREATE TABLE u (id int);",
+				"COMMIT;",
+				"INSERT INTO t VALUES (1), (2); CREATE TABLE w (id int);",
+			},
+			want: []string{"insert ? 1", "insert public.t 2"},
 		},
 		{
 			name: "pg_event_trigger という一時表があっても、カタログのイベントトリガーを引く",
