@@ -121,41 +121,14 @@ func prismaPrimary(r rune) int {
 	return strings.IndexRune(prismaOrder, unicode.ToLower(r))
 }
 
-// prismaWarnings は、Prisma が migration.sql の先頭に書く注意のブロックの書き出し（「/*」の次の行）。
-// 消える列やテーブルの注意を「/*」「  Warnings:」…「*/」のブロックで書く。説明にしないよう、このブロックを除く。
-const prismaWarnings = "Warnings:"
-
 func withoutPrismaGeneratedLines(sql string) string {
-	var (
-		b        strings.Builder
-		pending  string
-		warnings bool
-	)
+	var b strings.Builder
 
 	for line := range strings.Lines(sql) {
-		trimmed := strings.TrimSpace(line)
-
-		switch {
-		case warnings:
-			warnings = !strings.Contains(trimmed, "*/")
-		case pending != "":
-			if trimmed == prismaWarnings {
-				warnings = true
-			} else {
-				b.WriteString(pending)
-				b.WriteString(line)
-			}
-
-			pending = ""
-
-		case trimmed == "/*":
-			pending = line
-		case !prismaGeneratedLines[trimmed]:
+		if !prismaGeneratedLines[strings.TrimSpace(line)] {
 			b.WriteString(line)
 		}
 	}
-
-	b.WriteString(pending)
 
 	return b.String()
 }
