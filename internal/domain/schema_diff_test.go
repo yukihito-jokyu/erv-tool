@@ -1272,6 +1272,20 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 			want: []string{`sequence_changed public.q "AS bigint" -> "AS bigint START WITH 1000"`},
 		},
 		{
+			name:   "同じ名前で作り直したテーブルの別の列に付けて同じ名前で作り直したシーケンスは、削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)), seq("public", "q", 10, "t", "id")),
+			after:  schema(tables(tbl("public", "t", 2, id, x)), seq("public", "q", 11, "t", "x")),
+			want:   []string{`sequence_dropped public.q`, `sequence_added public.q`},
+		},
+		{
+			name:   "同じ名前で作り直したテーブルとともに、持つ列の無いシーケンスに同じ名前で作り直すと、削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "t", "id")),
+			after:  schema(tables(tbl("public", "t", 2, id)), seq("public", "q", 11, "", "")),
+			want:   []string{`sequence_dropped public.q`, `sequence_added public.q`},
+		},
+		{
 			name:   "宣言型では、持つテーブルが外部テーブルになっても、名前が同じなら持ち主の変更にしない",
 			format: domain.MigrationFormatDeclarative,
 			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "t", "id")),
