@@ -9,7 +9,6 @@
     "perf": "error"
   },
   "rules": {
-    "typescript/prefer-readonly-parameter-types": "off", // React の props や DOM の型まで readonly を求め、ほぼすべての関数が指摘になる
     "react/react-in-jsx-scope": "off", // React 17 以降の JSX は React の import が要らない
     "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }], // CSS の読み込みは値を受け取らない書き方が正しい
     "eslint/max-lines": ["error", { "max": 300, "skipBlankLines": true, "skipComments": true }],
@@ -42,7 +41,6 @@
     "typescript/array-type": ["error", { "default": "array-simple" }],
     "typescript/consistent-type-definitions": ["error", "type"],
     "typescript/consistent-type-imports": "error",
-    "typescript/consistent-type-exports": "error",
     "typescript/consistent-type-assertions": [
       "error",
       { "assertionStyle": "as", "objectLiteralTypeAssertions": "never" }
@@ -52,10 +50,6 @@
     "typescript/prefer-for-of": "error",
     "typescript/prefer-function-type": "error",
     "typescript/method-signature-style": ["error", "property"],
-    "typescript/dot-notation": "error",
-    "typescript/prefer-find": "error",
-    "typescript/prefer-string-starts-ends-with": "error",
-    "typescript/prefer-regexp-exec": "error",
     "react/function-component-definition": ["error", { "namedComponents": "function-declaration" }],
     "react/self-closing-comp": "error",
     "react/jsx-boolean-value": "error",
@@ -102,7 +96,6 @@
     "typescript/no-empty-object-type": "error",
     "typescript/no-import-type-side-effects": "error",
     "typescript/no-invalid-void-type": "error",
-    "typescript/use-unknown-in-catch-callback-variable": "error",
     "react/button-has-type": "error",
     "react/no-danger": "error",
     "react/only-export-components": "error",

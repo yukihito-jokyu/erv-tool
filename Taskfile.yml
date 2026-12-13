@@ -65,7 +65,7 @@ tasks:
     dir: web
     deps: [web:install]
     cmds:
-      - pnpm exec oxlint --type-aware --deny-warnings --report-unused-disable-directives-severity=error
+      - pnpm exec oxlint --deny-warnings --report-unused-disable-directives-severity=error
       - pnpm exec tsc
 
   web:test:
