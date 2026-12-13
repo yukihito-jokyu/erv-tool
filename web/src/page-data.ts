@@ -95,7 +95,7 @@ export type ErPageData = {
   versions: VersionItem[];
   // panel は、右の版の説明のパネル。Go は版が無ければ省くので、無ければ null にする。
   panel: Panel | null;
-  // unchanged は、ER 図「全体」に diagram と合わせて出す、版で変わっていないテーブル。Go は空なら省くので、無ければ空にする。
+  // unchanged は、ER 図「全体」に diagram（消したテーブルを除く）と合わせて出す、版で変わっていないテーブル。Go は空なら省くので、無ければ空にする。
   unchanged: DiagramTable[];
   // groups は、ER 図「全体」の帯と枠。Go は空なら省くので、無ければ空にする。
   groups: DiagramGroup[];

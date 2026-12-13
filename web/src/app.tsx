@@ -43,7 +43,8 @@ const titles: Record<OtherPageData["screen"], string> = {
   sqlFlow: "SQL の動き",
 };
 
-// ErMain は、版の ER 図。表示範囲が全体なら全部のテーブルを帯ごとに、差分のみなら変わったテーブルを出す。
+// ErMain は、版の ER 図。表示範囲が全体なら版にある全部のテーブルを帯ごとに、差分のみなら変わったテーブルを出す。
+// 全体には版で消したテーブルを出さず、その枠を空けておく（#16）。
 function ErMain({
   data,
   version,
@@ -68,13 +69,13 @@ function ErMain({
       </main>
     );
   }
-  const tables = [...data.diagram, ...data.unchanged];
+  const tables = [...data.diagram.filter((t) => t.status !== "dropped"), ...data.unchanged];
   return (
     <main className="main">
       <div className="main-head">
         <h1 className="title">
           {version}
-          <span className="title-note">全体・{tables.filter((t) => t.status !== "dropped").length} テーブル</span>
+          <span className="title-note">全体・{tables.length} テーブル</span>
         </h1>
         <div className="column-mode">
           列
