@@ -245,15 +245,27 @@ func (l *rowLog) step(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (bo
 		return false, nil
 	}
 
-	if err := l.apply(step, name); err != nil {
-		return true, err
-	}
-
 	if uncertain {
-		return true, l.addUnknown()
+		return true, l.rollbackUnsure()
 	}
 
-	return true, nil
+	return true, l.apply(step, name)
+}
+
+// rollbackUnsure は、ROLLBACK か、どれかのセーブポイントまでの ROLLBACK TO か分からない取り消しを当てる。
+// トランザクションの始まりまで戻し、取り消しすぎたかもしれない行の代わりに DataChangeUnknown を足す。
+// ROLLBACK TO なら、セーブポイントは残るので、名前を分からないものにして、足した DataChangeUnknown の後ろに置き直す。
+func (l *rowLog) rollbackUnsure() error {
+	l.changes = l.changes[:l.txStart]
+	if err := l.addUnknown(); err != nil {
+		return err
+	}
+
+	for i := range l.savepoints {
+		l.savepoints[i] = savepoint{at: len(l.changes)}
+	}
+
+	return nil
 }
 
 // transactionStep は、tag を返した文 stmt がトランザクションをどう進めたかと、セーブポイントの名前を返す。

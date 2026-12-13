@@ -353,18 +353,29 @@ func TestUnpairedTags(t *testing.T) {
 		t.Errorf("dataChangeOf(COPY 2, nil) = %+v %v, want unknown without rows", p, ok)
 	}
 
-	// 文と組めない ROLLBACK は、ROLLBACK TO かもしれないので、ROLLBACK として当て、取り消しすぎたかもしれないものを足す。
+	// 文と組めない ROLLBACK は、ROLLBACK TO かもしれないので、トランザクションの始まりまで戻し、取り消しすぎたかもしれないものを
+	// 足す。セーブポイントは残し、後でそこまで戻した行は数えない。
 	var l rowLog
 
 	l.startQuery(false)
 	l.add(mustDataChange(t, 1))
 
+	if err := l.apply(domain.PostgresTxSavepoint, "a"); err != nil {
+		t.Fatalf("apply(SAVEPOINT a): %v", err)
+	}
+
 	if stepped, err := l.step(pgconn.NewCommandTag("ROLLBACK"), nil); !stepped || err != nil {
 		t.Fatalf("step(ROLLBACK, nil) = %v %v, want stepped", stepped, err)
 	}
 
+	l.add(mustDataChange(t, 2))
+
+	if err := l.apply(domain.PostgresTxRollbackTo, "a"); err != nil {
+		t.Fatalf("apply(ROLLBACK TO a): %v", err)
+	}
+
 	if got := l.all(); len(got) != 1 || got[0].Kind() != domain.DataChangeUnknown {
-		t.Errorf("after unpaired ROLLBACK = %+v, want one unknown", got)
+		t.Errorf("after unpaired ROLLBACK and ROLLBACK TO a = %+v, want one unknown", got)
 	}
 }
 
