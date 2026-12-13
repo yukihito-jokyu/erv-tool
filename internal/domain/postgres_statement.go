@@ -958,32 +958,23 @@ func (s PostgresStatement) selectInto(toks []sqlToken) PostgresNameChange {
 	return change
 }
 
-// stmtPlace は、字句が、文を始められる位置（文の頭）にあるか。
 type stmtPlace int
 
 const (
-	// notStmtHead は、文の頭でない位置。
 	notStmtHead stmtPlace = iota
 	// stmtHead は、文の頭。「(」の直後、WITH の問い合わせの本体を閉じる「)」の直後、SEARCH … SET 列・
 	// CYCLE … USING 列の直後。
 	stmtHead
-	// maybeStmtHead は、WITH の問い合わせの後ろに SEARCH・CYCLE がある括弧の中で、上のどれでもない位置。
-	// 文の頭か、AS を省いた別名や列の名前かを読み分けない。
 	maybeStmtHead
 )
 
-// tokenPlaces は、文の字句ごとの位置。添え字は字句の添え字。
 type tokenPlaces struct {
-	// label は、予約語も名前として書ける位置か（labelAt）。
 	label []bool
-	// head は、文の頭か。
-	head []stmtPlace
-	// depth は、字句を囲む括弧の数。
+	head  []stmtPlace
 	depth []int
 }
 
 // placeTokens は、toks の字句ごとの位置を返す。WITH の問い合わせの本体は、AS・AS [NOT] MATERIALIZED の後ろの括弧とする。
-// SEARCH・CYCLE があったかは、括弧ごとに持つ。
 func placeTokens(toks []sqlToken) tokenPlaces {
 	places := tokenPlaces{
 		label: make([]bool, len(toks)),
@@ -1015,15 +1006,11 @@ func placeTokens(toks []sqlToken) tokenPlaces {
 	return places
 }
 
-// parenScope は、開いている括弧の 1 つ。括弧の外は、open を -1 にする。
 type parenScope struct {
-	// open は、「(」の添え字。
-	open int
-	// hasSearchCycle は、括弧の中で、WITH の問い合わせの後ろに SEARCH・CYCLE があったか。
+	open           int // MUST KILL: 括弧の外を open == -1 で表す番兵をやめ、型で区別する
 	hasSearchCycle bool
 }
 
-// headAt は、括弧 scope の中の toks[i] が文の頭か（stmtPlace）を返す。
 func headAt(toks []sqlToken, label, cteBody []bool, scope parenScope, i int) stmtPlace {
 	switch {
 	case label[i]:
@@ -1075,7 +1062,6 @@ func labelAt(toks []sqlToken, label []bool, i int) bool {
 	return toks[i-1].word == "AS" && !label[i-1] && !materializes(toks, i)
 }
 
-// materializes は、toks[i] から、「(」の前の MATERIALIZED・NOT MATERIALIZED が読めるかを返す。
 func materializes(toks []sqlToken, i int) bool {
 	if toks[i].word == wordNot {
 		i++
@@ -1209,8 +1195,6 @@ func namesAs(sql string, tok sqlToken, name string) bool {
 	return !ok || got == name
 }
 
-// headsRowChange は、文の字句 toks の、括弧の深さが minDepth 以上の文の頭（placeTokens。読み分けられない位置も）で、
-// 行を変える文が始まりうるか（startsRowChange）を返す。
 func headsRowChange(toks []sqlToken, minDepth int) bool {
 	places := placeTokens(toks)
 
@@ -1244,7 +1228,6 @@ func startsRowChange(toks []sqlToken, i int) bool {
 	return false
 }
 
-// setFollows は、toks[i] から、同じ括弧の中で「,」より前に SET があるかを返す。中の括弧は飛ばす。
 func setFollows(toks []sqlToken, i int) bool {
 	for i < len(toks) {
 		switch {
