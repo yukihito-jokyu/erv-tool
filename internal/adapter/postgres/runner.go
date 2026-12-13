@@ -97,7 +97,7 @@ func (e encodings) nameEncoding() string {
 // erv は文を UTF-8 として区切るので、そうした文字コードの名前を、PostgreSQL と同じ文字の境目で切れるとは限らない。
 func (e encodings) splitsASCII() bool {
 	switch e.client {
-	case "SJIS", "BIG5", "GBK", "UHC", "GB18030", "JOHAB":
+	case "SJIS", "BIG5", "GBK", "UHC", "GB18030", "JOHAB", "SHIFT_JIS_2004":
 		return true
 	default:
 		return false
