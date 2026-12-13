@@ -98,6 +98,27 @@ describe("ER 図「全体」", () => {
     expect(pressed("箱に出す列")).toBe("主キーと変更");
   });
 
+  it("版で消したテーブルの枠は空けておき、ほかの箱は動かさない", () => {
+    render(<App data={data} />);
+    const diff = screen.getByRole("article", { name: /^legacy_bills/u });
+    expect(diff.className).toContain("diagram-table--dropped");
+
+    fireEvent.click(screen.getByRole("button", { name: "全体" }));
+
+    expect(screen.queryByRole("article", { name: /^legacy_bills/u })).toBeNull();
+    const orders = screen.getByRole("article", { name: /^orders/u }).style;
+    const invoices = screen.getByRole("article", { name: /^invoices/u }).style;
+    expect([invoices.left, invoices.top]).toStrictEqual(["560px", orders.top]);
+  });
+
+  it("帯の見出しは 1 行に収め、名前の全体を title で見せる", () => {
+    const name = "受注管理".repeat(25);
+    render(<App data={{ ...data, groups: data.groups.map((g, i) => (i === 0 ? { ...g, name } : g)) }} />);
+    fireEvent.click(screen.getByRole("button", { name: "全体" }));
+
+    expect(screen.getByRole("heading", { level: 2, name }).title).toBe(name);
+  });
+
   it("列を「すべての列」にすると、変わっていない列も出す", () => {
     render(<App data={data} />);
     fireEvent.click(screen.getByRole("button", { name: "全体" }));
