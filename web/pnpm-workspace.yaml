@@ -1,0 +1,5 @@
+# 公開から7日未満の版を取り込まない（出たばかりの乗っ取られた版を避ける。learning-tree と同じ）
+minimumReleaseAge: 10080
+# 依存のビルドスクリプト（postinstall など）は実行しない。esbuild は実行ファイルを OS ごとの optionalDependencies で受け取る
+allowBuilds:
+  esbuild: false

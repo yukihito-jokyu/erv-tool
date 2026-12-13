@@ -63,12 +63,14 @@ func (f *fakeMigrationReader) Read(_ context.Context, src usecase.MigrationSourc
 }
 
 type fakeWriter struct {
-	err      error
-	gotPaths []string
+	err         error
+	gotPaths    []string
+	gotVersions []string
 }
 
-func (f *fakeWriter) Write(_ context.Context, outputPath string) error {
-	f.gotPaths = append(f.gotPaths, outputPath)
+func (f *fakeWriter) Write(_ context.Context, site usecase.Site) error {
+	f.gotPaths = append(f.gotPaths, site.OutputPath)
+	f.gotVersions = append(f.gotVersions, joinVersions(site.Versions))
 
 	return f.err
 }
@@ -411,6 +413,8 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			assertCalls(t, "locates", reader.gotLocates, tt.wantLocates)
 			assertCalls(t, "migration calls", migrationReader.gotCalls, tt.wantMigrationCalls)
 			assertCalls(t, "write paths", writer.gotPaths, tt.wantWriteCalls)
+			assertCalls(t, "written versions", writer.gotVersions,
+				slices.Repeat([]string{joinVersions(twoVersions)}, len(tt.wantWriteCalls)))
 			assertCalls(t, "provide calls", docker.gotCalls, tt.wantProvideCalls)
 
 			assertCount(t, "schema reads", len(db.gotReads), tt.wantSchemaReads)
@@ -963,7 +967,7 @@ type cancelingWriter struct {
 	cancel context.CancelFunc
 }
 
-func (w *cancelingWriter) Write(context.Context, string) error {
+func (w *cancelingWriter) Write(context.Context, usecase.Site) error {
 	w.cancel()
 
 	return nil
@@ -1283,4 +1287,13 @@ func dataByVersion(versions []usecase.VersionOutput) map[string]usecase.VersionO
 	}
 
 	return out
+}
+
+func joinVersions(versions []usecase.VersionOutput) string {
+	names := make([]string, 0, len(versions))
+	for _, v := range versions {
+		names = append(names, v.Version)
+	}
+
+	return strings.Join(names, ",")
 }

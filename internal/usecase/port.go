@@ -13,9 +13,16 @@ type SettingReader interface {
 	Locate(ctx context.Context, path string, err error) error
 }
 
+// Site は、書き出すサイトの中身。
+type Site struct {
+	OutputPath string
+	// Versions は、版ごとに流した結果。版の順に並ぶ。
+	Versions []VersionOutput
+}
+
 // SiteWriter はサイトを書き出す。
 type SiteWriter interface {
-	Write(ctx context.Context, outputPath string) error
+	Write(ctx context.Context, site Site) error
 }
 
 // MigrationSource は、MigrationReader が読むマイグレーションの元。

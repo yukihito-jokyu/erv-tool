@@ -152,7 +152,8 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 
 		versions = summarize(setting, migrations, snapshots, runs)
 
-		if writeErr := u.writer.Write(ctx, setting.OutputPath()); writeErr != nil {
+		site := Site{OutputPath: setting.OutputPath(), Versions: versions}
+		if writeErr := u.writer.Write(ctx, site); writeErr != nil {
 			return fmt.Errorf("write site: %w", writeErr)
 		}
 
