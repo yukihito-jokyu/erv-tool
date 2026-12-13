@@ -588,9 +588,10 @@ func TestPostgresStatementFiresEventTriggers(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		sql         string
-		fires       bool
-		changesEvtT bool
+		sql            string
+		fires          bool
+		changesEvtT    bool
+		callsFunctions bool
 	}{
 		{sql: "DROP TABLE s1.zz", fires: true},
 		{sql: "create index on t (id)", fires: true},
@@ -603,9 +604,28 @@ func TestPostgresStatementFiresEventTriggers(t *testing.T) {
 		{sql: "alter event trigger et disable", fires: true, changesEvtT: true},
 		{sql: "DROP EVENT TRIGGER IF EXISTS et", fires: true, changesEvtT: true},
 		{sql: "INSERT INTO t VALUES (1)", fires: false},
-		{sql: "SELECT * FROM t", fires: false},
+		{sql: "SELECT * FROM t", fires: false, callsFunctions: true},
 		{sql: "TRUNCATE t", fires: false},
 		{sql: "DROP TRIGGER tr ON t", fires: true},
+		{sql: "SELECT * INTO t3 FROM f()", fires: true},
+		{sql: "select mk()", callsFunctions: true},
+		{sql: "(SELECT mk())", callsFunctions: true},
+		{sql: "WITH x AS (SELECT mk()) SELECT * FROM x", callsFunctions: true},
+		{sql: "WITH d AS (SELECT mk()) INSERT INTO t SELECT * FROM d"},
+		{sql: "WITH x (a) AS (SELECT 1), y AS (SELECT 2) UPDATE t SET id = 1"},
+		{sql: "WITH insert AS (SELECT mk()) SELECT * FROM insert", callsFunctions: true},
+		{sql: "VALUES (mk())", callsFunctions: true},
+		{sql: "TABLE v", callsFunctions: true},
+		{sql: "CALL p()", callsFunctions: true},
+		{sql: "EXECUTE q", callsFunctions: true},
+		{sql: "DO $$ BEGIN END $$", callsFunctions: true},
+		{sql: "EXPLAIN SELECT mk()", callsFunctions: true},
+		{sql: "COPY (SELECT mk()) TO STDOUT", callsFunctions: true},
+		{sql: "COPY public.t FROM PROGRAM 'seq 1 5'"},
+		{sql: "FETCH c", callsFunctions: true},
+		{sql: "BEGIN"},
+		{sql: "SET search_path TO s1"},
+		{sql: "LOCK TABLE t"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.sql, func(t *testing.T) {
@@ -618,6 +638,10 @@ func TestPostgresStatementFiresEventTriggers(t *testing.T) {
 
 			if got := st.ChangesEventTriggers(); got != tt.changesEvtT {
 				t.Errorf("ChangesEventTriggers(%q) = %v, want %v", tt.sql, got, tt.changesEvtT)
+			}
+
+			if got := st.CallsFunctions(); got != tt.callsFunctions {
+				t.Errorf("CallsFunctions(%q) = %v, want %v", tt.sql, got, tt.callsFunctions)
 			}
 		})
 	}

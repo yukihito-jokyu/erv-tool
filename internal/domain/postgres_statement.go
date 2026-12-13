@@ -145,7 +145,7 @@ func (s PostgresStatement) NestsRowChange() bool {
 // 始まるか、括弧の中に行を変える文を持てば（NestsRowChange）真。EXPLAIN のタグには、変えた行の数が出ない。
 func (s PostgresStatement) AnalyzesRowChange() bool {
 	toks := lexPostgres(s.sql)
-	if len(toks) < 2 || toks[0].word != "EXPLAIN" {
+	if len(toks) < 2 || toks[0].word != wordExplain {
 		return false
 	}
 
@@ -256,7 +256,7 @@ type PostgresRelation struct {
 }
 
 // allNamesVerbs は、どの名前の引き方も変えうる文の最初の語。DO・CALL・EXECUTE は、中で何をするかが分からない。
-var allNamesVerbs = []string{"DISCARD", "IMPORT", "DO", "CALL", wordExecute}
+var allNamesVerbs = []string{"DISCARD", "IMPORT", "DO", wordCall, wordExecute}
 
 // lookupSettings は、テーブルの名前の引き方を変える設定。role と session_authorization は、search_path の $user と、
 // search_path のうち使えるスキーマを変える。
@@ -365,6 +365,32 @@ func (s PostgresStatement) ChangesEventTriggers() bool {
 	return true
 }
 
+// functionVerbs は、利用者の関数を呼びうる文の最初の語。
+var functionVerbs = []string{
+	wordSelect, wordWith, "VALUES", wordTable, wordCall, wordExecute, "DO", wordExplain, wordFetch, "MOVE", wordCopy,
+}
+
+// CallsFunctions は、文が利用者の関数を呼びうるかを返す。関数は、イベントトリガーを作ってから消しうる。
+// 行を変える文（主の文が行を変える WITH と、COPY … FROM を含む）と、イベントトリガーを動かしうる文（SELECT … INTO を含む）は、
+// 式やトリガーの中で関数を呼んでも偽とする。
+func (s PostgresStatement) CallsFunctions() bool {
+	toks := lexPostgres(s.sql)
+	for len(toks) > 0 && toks[0].kind == sqlTokenOpen {
+		toks = toks[1:]
+	}
+
+	switch {
+	case len(toks) == 0 || !slices.Contains(functionVerbs, toks[0].word) || s.FiresEventTriggers():
+		return false
+	case toks[0].word == wordCopy:
+		return !s.CopiesIn()
+	case toks[0].word == wordWith:
+		return !changesRowsAfterWith(toks)
+	}
+
+	return true
+}
+
 // SetsTransaction は、文が今のトランザクションの特性を決める SET（SET [LOCAL | SESSION] TRANSACTION … と、
 // transaction_isolation などの transaction_ で始まる設定の SET）かを返す。PostgreSQL は、トランザクションの中で問い合わせを
 // 流した後にこれを流すと、分離レベルなどを変えるものを誤りにする。引用符で囲んだ設定の名前は読まずに、真とする。
@@ -401,7 +427,7 @@ func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 	switch {
 	case len(toks) == 0:
 		return PostgresNameChange{}
-	case toks[0].word == "DO", toks[0].word == "CALL", toks[0].word == wordExecute, callsSetConfig(s.sql, toks):
+	case toks[0].word == "DO", toks[0].word == wordCall, toks[0].word == wordExecute, callsSetConfig(s.sql, toks):
 		return PostgresNameChange{All: true}
 	case len(toks) > 1 && toks[0].word == wordSet && toks[1].word == wordLocal:
 		return PostgresNameChange{All: setsLookup(s.sql, toks)}
@@ -458,6 +484,9 @@ const (
 	wordSavepoint = "SAVEPOINT"
 	wordLocal     = "LOCAL"
 	wordSession   = "SESSION"
+	wordExplain   = "EXPLAIN"
+	wordCall      = "CALL"
+	wordFetch     = "FETCH"
 	wordSchema    = "SCHEMA"
 	wordSelect    = "SELECT"
 	wordCreate    = "CREATE"
@@ -962,7 +991,7 @@ func optionValue(sql string, tok sqlToken) string {
 // executedTokens は、文の字句 toks が EXPLAIN なら、流す文の字句を返す。ANALYZE の無い EXPLAIN は流さないので空を返す。
 // EXPLAIN でなければ toks をそのまま返す。
 func executedTokens(sql string, toks []sqlToken) []sqlToken {
-	if len(toks) < 2 || toks[0].word != "EXPLAIN" {
+	if len(toks) < 2 || toks[0].word != wordExplain {
 		return toks
 	}
 
@@ -1099,7 +1128,7 @@ var intoFollowers = []string{
 	"ORDER",
 	"LIMIT",
 	"OFFSET",
-	"FETCH",
+	wordFetch,
 	"FOR",
 }
 
@@ -1247,6 +1276,25 @@ func cascades(toks []sqlToken) bool {
 		case t.kind == sqlTokenClose:
 			depth--
 		case depth == 0 && t.word == "CASCADE":
+			return true
+		}
+	}
+
+	return false
+}
+
+// changesRowsAfterWith は、WITH で始まる toks の主の文が、行を変える文かを返す。括弧の外で、「)」のすぐ後ろに行を変える文の
+// 最初の語があれば真。CTE の名前は「)」のすぐ後ろに来ない。SEARCH・CYCLE の後ろの主の文は読まずに偽とする。
+func changesRowsAfterWith(toks []sqlToken) bool {
+	depth := 0
+
+	for i, t := range toks {
+		switch {
+		case t.kind == sqlTokenOpen:
+			depth++
+		case t.kind == sqlTokenClose:
+			depth--
+		case depth == 0 && i > 0 && toks[i-1].kind == sqlTokenClose && slices.Contains(rowChangeVerbs, t.word):
 			return true
 		}
 	}

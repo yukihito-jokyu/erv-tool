@@ -326,7 +326,8 @@ func lookupSafety(
 const eventTriggersSQL = `SELECT EXISTS (SELECT FROM pg_catalog.pg_event_trigger)`
 
 // eventTriggersBefore は、1 つの問い合わせの文 stmts を流す前に、流す間にイベントトリガーが動くかもしれないかを返す。
-// stmts にイベントトリガーを動かしうる文が無ければ偽を、イベントトリガーを作るか、変えるか、消す文があれば真を、引かずに返す。
+// stmts にイベントトリガーを動かしうる文が無ければ偽を、イベントトリガーを作るか、変えるか、消す文か、利用者の関数を呼びうる文
+// （関数が作って消しうる）があれば真を、引かずに返す。
 // ほかは、今イベントトリガーがあるかを引く。動いたイベントトリガーや問い合わせの中の関数が、それを止めるか消すと、
 // 流した後に引いても分からない。inTx（トランザクションの中にいる）で、stmts が SetsTransaction の文を含めば、
 // 先に引くとその SET が誤りになるので、引かずに真を返す。
@@ -340,6 +341,7 @@ func eventTriggersBefore(
 	case !slices.ContainsFunc(stmts, domain.PostgresStatement.FiresEventTriggers):
 		return false, nil
 	case slices.ContainsFunc(stmts, domain.PostgresStatement.ChangesEventTriggers),
+		slices.ContainsFunc(stmts, domain.PostgresStatement.CallsFunctions),
 		inTx && slices.ContainsFunc(stmts, domain.PostgresStatement.SetsTransaction):
 		return true, nil
 	}
