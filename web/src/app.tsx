@@ -7,7 +7,6 @@ const titles: Record<OtherPageData["screen"], string> = {
   sqlFlow: "SQL の動き",
 };
 
-// App は 1 つの画面を描く。中身（ER 図・一覧など）は後の issue で足す。今はヘッダと題だけ。
 export function App({ data }: { data: PageData }) {
   if (data.screen === "er") {
     return (

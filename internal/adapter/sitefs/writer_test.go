@@ -20,14 +20,12 @@ import (
 
 var (
 	dataPattern = regexp.MustCompile(`(?s)<script id="erv-data" type="application/json">(.*?)</script>`)
-	// refPattern は、HTML の href・src と、CSS の url() で読むもの。
-	refPattern = regexp.MustCompile(`(?:href|src)="([^"]*)"|url\("?([^")]*)"?\)`)
+	refPattern  = regexp.MustCompile(`(?:href|src)="([^"]*)"|url\("?([^")]*)"?\)`)
 )
 
 func TestWriterWritePages(t *testing.T) {
 	t.Parallel()
 
-	// want は、ER 図の HTML ごとの「版 前 次」。
 	tests := []struct {
 		name     string
 		versions []usecase.VersionOutput
@@ -78,8 +76,6 @@ func TestWriterWritePages(t *testing.T) {
 	}
 }
 
-// TestWriterWriteOpensOffline は、書き出したフォルダの中だけで画面が開け、画面どうしのリンクがつながることを確かめる。
-// HTML と CSS が読むもの、画面のデータのリンクが、どれもフォルダの中のファイルを相対パスで指す。
 func TestWriterWriteOpensOffline(t *testing.T) {
 	t.Parallel()
 
@@ -140,11 +136,9 @@ func TestWriterWriteOutputDir(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		// prepare は、out（<一時フォルダ>/a/site）を書き出す前に置くもの。
-		prepare func(t *testing.T, out string)
-		wantErr error
-		// wantKept は、書き出しの後も残っているはずのファイルの中身。
+		name     string
+		prepare  func(t *testing.T, out string)
+		wantErr  error
 		wantKept map[string]string
 	}{
 		{name: "フォルダが無ければ作る", prepare: func(*testing.T, string) {}},
@@ -190,7 +184,6 @@ func TestWriterWriteOutputDir(t *testing.T) {
 	}
 }
 
-// ref は、from（フォルダからのパス）が読む、またはリンクする to。
 type ref struct {
 	from string
 	to   string
@@ -205,7 +198,6 @@ func versions(names ...string) []usecase.VersionOutput {
 	return out
 }
 
-// write は、一時フォルダにサイトを書き出し、そのパスを返す。
 func write(t *testing.T, vs []usecase.VersionOutput) string {
 	t.Helper()
 
@@ -231,7 +223,6 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// assertFiles は、dir の中のファイルの中身が want のとおりかを確かめる。
 func assertFiles(t *testing.T, dir string, want map[string]string) {
 	t.Helper()
 
@@ -242,7 +233,6 @@ func assertFiles(t *testing.T, dir string, want map[string]string) {
 	}
 }
 
-// readPages は、out の HTML ごとに、埋めた画面のデータを読む。どのサイトにもある画面が無ければ誤りにする。
 func readPages(t *testing.T, out string) map[string]pageData {
 	t.Helper()
 
@@ -280,7 +270,7 @@ func parseData(t *testing.T, name string, b []byte) pageData {
 	t.Helper()
 
 	m := dataPattern.FindSubmatch(b)
-	if len(m) != 2 { // 全体と、JSON の 1 つの組
+	if len(m) != 2 {
 		t.Fatalf("%s: no erv-data", name)
 	}
 
@@ -292,7 +282,6 @@ func parseData(t *testing.T, name string, b []byte) pageData {
 	return d
 }
 
-// dataRefs は、HTML に埋めた画面のデータのリンク（ヘッダのリンクと版の前後）を集める。
 func dataRefs(t *testing.T, fsys fs.FS) []ref {
 	t.Helper()
 
@@ -320,7 +309,6 @@ func dataRefs(t *testing.T, fsys fs.FS) []ref {
 	return refs
 }
 
-// fileRefs は、HTML の href・src と、CSS の url() を集める。
 func fileRefs(t *testing.T, fsys fs.FS) []ref {
 	t.Helper()
 

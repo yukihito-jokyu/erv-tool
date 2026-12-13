@@ -52,15 +52,13 @@ type Writer struct{}
 
 // pageData は、1 つの画面の HTML に埋めるデータ。web/src/page-data.ts の PageData と同じ形。
 type pageData struct {
-	Screen string `json:"screen"`
-	// Version・Prev・Next は ER 図の画面だけが持つ。Prev・Next は前と後の版の ER 図のファイル。
+	Screen  string `json:"screen"`
 	Version string `json:"version,omitempty"`
 	Prev    string `json:"prev,omitempty"`
 	Next    string `json:"next,omitempty"`
 	Links   links  `json:"links"`
 }
 
-// links は、画面ごとのファイル。ヘッダのリンクに使う。
 type links struct {
 	ER        string `json:"er"`
 	Relations string `json:"relations"`
@@ -68,14 +66,12 @@ type links struct {
 	SQLFlow   string `json:"sqlFlow"`
 }
 
-// file は、書き出す 1 つの HTML。
 type file struct {
 	name  string
 	title string
 	data  pageData
 }
 
-// siteLinks は、画面ごとのファイル。ER 図は最新の版を index.html にも置き、そこを入口にする。
 var siteLinks = links{
 	ER:        "index.html",
 	Relations: "relations.html",
@@ -113,8 +109,6 @@ func (*Writer) Write(_ context.Context, s usecase.Site) error {
 	return nil
 }
 
-// files は、書き出す HTML を並べる。ER 図は版ごとに er-<版>.html を作り、最新の版を index.html にも置く。
-// 版は数を「.」か「_」で区切ったもの（domain.MigrationVersion）なので、そのままファイルの名前に使える。
 func files(versions []usecase.VersionOutput) []file {
 	erFile := func(i int) string { return "er-" + versions[i].Version + ".html" }
 	erPage := func(i int) pageData {

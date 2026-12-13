@@ -2,7 +2,6 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   // jest・vue・nextjs は使わないので入れない。react-perf は onClick={() => …} のような普通の書き方まで指摘になるので入れない
   "plugins": ["typescript", "unicorn", "oxc", "import", "react", "jsx-a11y", "promise", "node"],
-  // 基本の4つは全部エラーにする。style と restriction は下の rules で1つずつ選ぶ
   "categories": {
     "correctness": "error",
     "suspicious": "error",
@@ -10,118 +9,115 @@
     "perf": "error"
   },
   "rules": {
-    // ---- pedantic の調整 ----
     "typescript/prefer-readonly-parameter-types": "off", // React の props や DOM の型まで readonly を求め、ほぼすべての関数が指摘になる
     "react/react-in-jsx-scope": "off", // React 17 以降の JSX は React の import が要らない
     "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }], // CSS の読み込みは値を受け取らない書き方が正しい
-    "eslint/max-lines": ["error", { "max": 300, "skipBlankLines": true, "skipComments": true }], // 1ファイルの上限
-    "eslint/max-lines-per-function": ["error", { "max": 120, "skipBlankLines": true, "skipComments": true }], // 1関数の上限
-    "eslint/max-depth": ["error", 4], // 入れ子の上限
-    "eslint/max-nested-callbacks": ["error", 3], // コールバックの入れ子の上限
+    "eslint/max-lines": ["error", { "max": 300, "skipBlankLines": true, "skipComments": true }],
+    "eslint/max-lines-per-function": ["error", { "max": 120, "skipBlankLines": true, "skipComments": true }],
+    "eslint/max-depth": ["error", 4],
+    "eslint/max-nested-callbacks": ["error", 3],
 
-    // ---- style から選んで入れる ----
-    "eslint/curly": ["error", "all"], // if などには必ず {} を付ける
-    "eslint/func-style": ["error", "declaration", { "allowArrowFunctions": true }], // 関数は宣言で書く（アロー関数も可）
-    "eslint/max-params": ["error", 4], // 引数の上限。多いときはオブジェクトにまとめる
-    "eslint/no-nested-ternary": "error", // 三項演算子を入れ子にしない
-    "eslint/prefer-const": "error", // 書き換えない変数は const
-    "eslint/object-shorthand": "error", // { a: a } ではなく { a }
-    "eslint/prefer-template": "error", // 文字列の連結はテンプレートリテラル
-    "eslint/no-implicit-coercion": "error", // !!x や +x で暗黙に型を変えない
-    "eslint/default-param-last": "error", // 既定値のある引数は最後に置く
-    "eslint/yoda": "error", // 0 === x ではなく x === 0
-    "eslint/no-return-assign": "error", // return の中で代入しない
-    "eslint/no-multi-assign": "error", // a = b = c と書かない
-    "eslint/no-lone-blocks": "error", // 意味のない {} を置かない
-    "eslint/no-labels": "error", // ラベル付きの break・continue を使わない
-    "eslint/prefer-object-spread": "error", // Object.assign ではなくスプレッド
-    "eslint/prefer-rest-params": "error", // arguments ではなく残余引数
-    "eslint/prefer-spread": "error", // apply ではなくスプレッド
-    "eslint/logical-assignment-operators": "error", // a = a || b ではなく a ||= b
+    "eslint/curly": ["error", "all"],
+    "eslint/func-style": ["error", "declaration", { "allowArrowFunctions": true }],
+    "eslint/max-params": ["error", 4],
+    "eslint/no-nested-ternary": "error",
+    "eslint/prefer-const": "error",
+    "eslint/object-shorthand": "error",
+    "eslint/prefer-template": "error",
+    "eslint/no-implicit-coercion": "error",
+    "eslint/default-param-last": "error",
+    "eslint/yoda": "error",
+    "eslint/no-return-assign": "error",
+    "eslint/no-multi-assign": "error",
+    "eslint/no-lone-blocks": "error",
+    "eslint/no-labels": "error",
+    "eslint/prefer-object-spread": "error",
+    "eslint/prefer-rest-params": "error",
+    "eslint/prefer-spread": "error",
+    "eslint/logical-assignment-operators": "error",
     "eslint/no-magic-numbers": [
       "error",
       { "ignore": [0, 1, -1], "ignoreArrayIndexes": true, "ignoreDefaultValues": true, "enforceConst": true }
-    ], // 0・1・-1 以外の数は名前の付いた定数にする（Go の mnd と同じ）
-    "typescript/array-type": ["error", { "default": "array-simple" }], // 単純な型は T[]、複雑な型は Array<T>
-    "typescript/consistent-type-definitions": ["error", "type"], // 型は interface ではなく type で書く
-    "typescript/consistent-type-imports": "error", // 型だけの import は import type
-    "typescript/consistent-type-exports": "error", // 型だけの export は export type
+    ],
+    "typescript/array-type": ["error", { "default": "array-simple" }],
+    "typescript/consistent-type-definitions": ["error", "type"],
+    "typescript/consistent-type-imports": "error",
+    "typescript/consistent-type-exports": "error",
     "typescript/consistent-type-assertions": [
       "error",
       { "assertionStyle": "as", "objectLiteralTypeAssertions": "never" }
-    ], // 型の決めつけは as だけ。オブジェクトのリテラルには使わない
-    "typescript/consistent-indexed-object-style": ["error", "record"], // { [k: string]: T } ではなく Record
-    "typescript/no-inferrable-types": "error", // 推論できる型を書かない
-    "typescript/prefer-for-of": "error", // 添字の要らないループは for…of
-    "typescript/prefer-function-type": "error", // 呼び出しだけの型は関数型で書く
-    "typescript/method-signature-style": ["error", "property"], // 型のメソッドはプロパティの形で書く
-    "typescript/dot-notation": "error", // obj["a"] ではなく obj.a
-    "typescript/prefer-find": "error", // filter()[0] ではなく find
-    "typescript/prefer-string-starts-ends-with": "error", // startsWith・endsWith を使う
-    "typescript/prefer-regexp-exec": "error", // match ではなく RegExp#exec
-    "react/function-component-definition": ["error", { "namedComponents": "function-declaration" }], // 部品は function 宣言で書く
-    "react/self-closing-comp": "error", // 子のない要素は自分で閉じる
-    "react/jsx-boolean-value": "error", // disabled={true} ではなく disabled
-    "react/jsx-curly-brace-presence": "error", // 要らない {} を付けない
-    "react/jsx-fragments": ["error", "syntax"], // Fragment ではなく <>…</>
-    "react/jsx-pascal-case": "error", // 部品の名前は PascalCase
-    "react/hook-use-state": "error", // const [x, setX] の形にそろえる
-    "unicorn/filename-case": ["error", { "case": "kebabCase" }], // ファイル名は kebab-case
-    "unicorn/throw-new-error": "error", // Error は new で作る
-    "unicorn/switch-case-braces": "error", // case の中身は {} で囲む
-    "unicorn/prefer-global-this": "error", // window・self ではなく globalThis
-    "unicorn/prefer-includes": "error", // indexOf の比較ではなく includes
-    "unicorn/prefer-optional-catch-binding": "error", // 使わない catch の変数を書かない
-    "unicorn/custom-error-definition": "error", // 独自のエラーの型の書き方をそろえる
-    "unicorn/error-message": "error", // Error には説明を付ける
-    "unicorn/catch-error-name": ["error", { "name": "error" }], // catch の変数名は error
-    "unicorn/numeric-separators-style": "error", // 大きな数は 1_000_000 と区切る
-    "unicorn/number-literal-case": "error", // 0xFF などの大文字と小文字をそろえる
-    "unicorn/text-encoding-identifier-case": "error", // 文字コードの名前は utf-8 にそろえる
-    "unicorn/prefer-structured-clone": "error", // 深い写しは structuredClone
-    "import/no-duplicates": "error", // 同じ部品を2回 import しない
-    "import/first": "error", // import はファイルの先頭にまとめる
-    "import/newline-after-import": "error", // import の後に空行を入れる
-    "import/no-mutable-exports": "error", // let を export しない
-    "import/consistent-type-specifier-style": ["error", "prefer-top-level"], // 型の import は import type { … } にまとめる
-    "promise/prefer-await-to-then": "error", // then ではなく await
-    "promise/no-nesting": "error", // Promise を入れ子にしない
-    "promise/param-names": "error", // new Promise の引数は resolve・reject
+    ],
+    "typescript/consistent-indexed-object-style": ["error", "record"],
+    "typescript/no-inferrable-types": "error",
+    "typescript/prefer-for-of": "error",
+    "typescript/prefer-function-type": "error",
+    "typescript/method-signature-style": ["error", "property"],
+    "typescript/dot-notation": "error",
+    "typescript/prefer-find": "error",
+    "typescript/prefer-string-starts-ends-with": "error",
+    "typescript/prefer-regexp-exec": "error",
+    "react/function-component-definition": ["error", { "namedComponents": "function-declaration" }],
+    "react/self-closing-comp": "error",
+    "react/jsx-boolean-value": "error",
+    "react/jsx-curly-brace-presence": "error",
+    "react/jsx-fragments": ["error", "syntax"],
+    "react/jsx-pascal-case": "error",
+    "react/hook-use-state": "error",
+    "unicorn/filename-case": ["error", { "case": "kebabCase" }],
+    "unicorn/throw-new-error": "error",
+    "unicorn/switch-case-braces": "error",
+    "unicorn/prefer-global-this": "error",
+    "unicorn/prefer-includes": "error",
+    "unicorn/prefer-optional-catch-binding": "error",
+    "unicorn/custom-error-definition": "error",
+    "unicorn/error-message": "error",
+    "unicorn/catch-error-name": ["error", { "name": "error" }],
+    "unicorn/numeric-separators-style": "error",
+    "unicorn/number-literal-case": "error",
+    "unicorn/text-encoding-identifier-case": "error",
+    "unicorn/prefer-structured-clone": "error",
+    "import/no-duplicates": "error",
+    "import/first": "error",
+    "import/newline-after-import": "error",
+    "import/no-mutable-exports": "error",
+    "import/consistent-type-specifier-style": ["error", "prefer-top-level"],
+    "promise/prefer-await-to-then": "error",
+    "promise/no-nesting": "error",
+    "promise/param-names": "error",
 
-    // ---- restriction から選んで入れる ----
-    "eslint/no-console": "error", // console を残さない（Go の fmt.Print の禁止と同じ）
-    "eslint/no-param-reassign": ["error", { "props": true }], // 引数とその中身を書き換えない
-    "eslint/no-var": "error", // var を使わない
-    "eslint/no-alert": "error", // alert・confirm を使わない
-    "eslint/no-bitwise": "error", // ビット演算を使わない
-    "eslint/no-empty": "error", // 空のブロックを置かない
-    "eslint/no-empty-function": "error", // 空の関数を置かない
-    "eslint/no-use-before-define": "error", // 定義の前に使わない
-    "eslint/complexity": ["error", 10], // 関数の複雑さの上限（Go の gocognit に当たる）
-    "typescript/no-explicit-any": "error", // any を使わない
-    "typescript/no-non-null-assertion": "error", // ! で null でないと決めつけない
-    "typescript/no-namespace": "error", // namespace を使わない
-    "typescript/no-require-imports": "error", // require を使わない
-    "typescript/no-dynamic-delete": "error", // delete obj[key] を使わない
-    "typescript/no-empty-object-type": "error", // {} 型を使わない
-    "typescript/no-import-type-side-effects": "error", // import { type A } で副作用の import を残さない
-    "typescript/no-invalid-void-type": "error", // void を戻り値以外に使わない
-    "typescript/use-unknown-in-catch-callback-variable": "error", // catch の引数は unknown として扱う
-    "react/button-has-type": "error", // button には type を書く
-    "react/no-danger": "error", // dangerouslySetInnerHTML を使わない
-    "react/only-export-components": "error", // 部品のファイルは部品だけを書き出す（React Refresh のため）
-    "unicorn/no-abusive-eslint-disable": "error", // ルールの名前のない無効化のコメントを書かない
-    "unicorn/no-array-for-each": "error", // forEach ではなく for…of
-    "unicorn/no-array-reduce": "error", // reduce を使わず、読みやすいループで書く
-    "unicorn/prefer-node-protocol": "error", // Node の部品は node: を付けて読む
-    "unicorn/no-process-exit": "error", // process.exit を使わない
-    "import/no-default-export": "error", // 名前付きで書き出す
-    "import/no-cycle": "error", // import を循環させない
-    "oxc/no-barrel-file": "error", // まとめて書き出すだけのファイルを作らない
-    "oxc/no-const-enum": "error", // const enum を使わない
-    "oxc/bad-bitwise-operator": "error", // || の書き間違いの | を見つける
-    "promise/catch-or-return": "error", // Promise は catch するか返す
-    "node/no-process-env": "error" // 環境変数を読む場所を限る（Go の「infra/config でだけ読む」と同じ）
+    "eslint/no-console": "error",
+    "eslint/no-param-reassign": ["error", { "props": true }],
+    "eslint/no-var": "error",
+    "eslint/no-alert": "error",
+    "eslint/no-bitwise": "error",
+    "eslint/no-empty": "error",
+    "eslint/no-empty-function": "error",
+    "eslint/no-use-before-define": "error",
+    "eslint/complexity": ["error", 10],
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-namespace": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-dynamic-delete": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-import-type-side-effects": "error",
+    "typescript/no-invalid-void-type": "error",
+    "typescript/use-unknown-in-catch-callback-variable": "error",
+    "react/button-has-type": "error",
+    "react/no-danger": "error",
+    "react/only-export-components": "error",
+    "unicorn/no-abusive-eslint-disable": "error",
+    "unicorn/no-array-for-each": "error",
+    "unicorn/no-array-reduce": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/no-process-exit": "error",
+    "import/no-default-export": "error",
+    "import/no-cycle": "error",
+    "oxc/no-barrel-file": "error",
+    "oxc/no-const-enum": "error",
+    "oxc/bad-bitwise-operator": "error",
+    "promise/catch-or-return": "error",
+    "node/no-process-env": "error"
   },
   "overrides": [
     {

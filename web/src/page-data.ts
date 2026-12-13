@@ -7,9 +7,7 @@ export type Links = Record<ScreenId, string>;
 
 export type ErPageData = {
   screen: "er";
-  // version は表示する版。版が 1 つも無ければ null。
   version: string | null;
-  // prev・next は前と後の版の ER 図のファイル。無ければ null。
   prev: string | null;
   next: string | null;
   links: Links;

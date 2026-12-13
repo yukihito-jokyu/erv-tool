@@ -63,9 +63,8 @@ func (f *fakeMigrationReader) Read(_ context.Context, src usecase.MigrationSourc
 }
 
 type fakeWriter struct {
-	err      error
-	gotPaths []string
-	// gotVersions は、書き出すたびに受け取った版を「,」でつないだもの。
+	err         error
+	gotPaths    []string
 	gotVersions []string
 }
 
@@ -414,7 +413,6 @@ func TestBuildUsecaseBuild(t *testing.T) {
 			assertCalls(t, "locates", reader.gotLocates, tt.wantLocates)
 			assertCalls(t, "migration calls", migrationReader.gotCalls, tt.wantMigrationCalls)
 			assertCalls(t, "write paths", writer.gotPaths, tt.wantWriteCalls)
-			// 書き出す版は、流した版と同じものを同じ順に渡す
 			assertCalls(t, "written versions", writer.gotVersions,
 				slices.Repeat([]string{joinVersions(twoVersions)}, len(tt.wantWriteCalls)))
 			assertCalls(t, "provide calls", docker.gotCalls, tt.wantProvideCalls)

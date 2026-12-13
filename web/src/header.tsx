@@ -45,7 +45,6 @@ function VersionStep({ href, label, path }: { href: string | null; label: string
   );
 }
 
-// ErHeader は ER 図の画面のヘッダ。erv の印、版の前後、ほかの画面へのリンクを並べる。
 export function ErHeader({ data }: { data: ErPageData }) {
   return (
     <header className="header">
@@ -71,7 +70,6 @@ export function ErHeader({ data }: { data: ErPageData }) {
   );
 }
 
-// SubHeader は ER 図のほかの画面のヘッダ。ER 図へ戻るリンクと erv の名前を並べる。
 export function SubHeader({ links }: { links: Links }) {
   return (
     <header className="header">
