@@ -92,6 +92,8 @@ type TableParams struct {
 	ParentKind ParentKind
 	// Collation は、テーブルの既定の照合順序（MySQL の TABLE_COLLATION）。読まない DB（PostgreSQL）とビューでは空。
 	Collation string
+	// Unlogged は、UNLOGGED のテーブル（PostgreSQL の relpersistence が u）か。テーブルだけが持ち、読まない DB（MySQL）では偽。
+	Unlogged bool
 	// PartitionBy は、MySQL のパーティションの分け方（RANGE (year(`d`)) など。サブパーティションがあれば
 	// SUBPARTITION BY … まで）。パーティションの無いテーブルと、PostgreSQL（子のテーブルを Parents で持つ）では空。
 	PartitionBy string
@@ -253,6 +255,7 @@ type Table struct {
 	parents     []TableName
 	parentKind  ParentKind
 	collation   string
+	unlogged    bool
 	partitionBy string
 	partitions  []Partition
 	columns     []Column
@@ -468,6 +471,11 @@ func (t Table) ParentKind() ParentKind {
 // Collation は、テーブルの既定の照合順序を返す。読まない DB とビューでは空。
 func (t Table) Collation() string {
 	return t.collation
+}
+
+// Unlogged は、UNLOGGED のテーブルかを返す。テーブルでないものと、読まない DB では偽。
+func (t Table) Unlogged() bool {
+	return t.unlogged
 }
 
 // PartitionBy は、MySQL のパーティションの分け方を返す。パーティションの無いテーブルでは空。
@@ -780,7 +788,7 @@ func newTable(p TableParams) (Table, error) {
 func buildTable(name TableName, p TableParams) (Table, error) {
 	t := Table{
 		id: p.ID, name: name, kind: p.Kind, comment: p.Comment, definition: p.Definition,
-		collation: p.Collation, partitionBy: p.PartitionBy,
+		collation: p.Collation, unlogged: p.Unlogged, partitionBy: p.PartitionBy,
 	}
 
 	err := validateUTF8(
@@ -894,6 +902,10 @@ func (t Table) validateKind(constraints, indexes int) error {
 
 		if constraints > 0 || (t.kind == TableKindView && indexes > 0) {
 			return ErrSchemaViewHasKeys
+		}
+
+		if t.unlogged {
+			return ErrSchemaUnloggedNotTable
 		}
 
 	default:

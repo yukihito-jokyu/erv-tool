@@ -526,6 +526,37 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
+			name:   "テーブルの UNLOGGED と LOGGED の変更。作った版と消した版では出さない",
+			format: domain.MigrationFormatFlyway,
+			schemas: func() []domain.SchemaParams {
+				table := func(name string, unlogged bool, columns ...domain.ColumnParams) domain.TableParams {
+					t := diffTable(name, columns...)
+					t.Unlogged = unlogged
+
+					return t
+				}
+				id, n := col(1, "id", "bigint"), col(2, "n", "integer")
+
+				return []domain.SchemaParams{
+					{Tables: []domain.TableParams{table("t", false, id)}},
+					{Tables: []domain.TableParams{table("t", true, id)}},
+					{Tables: []domain.TableParams{table("t", false, id, n)}},
+					{Tables: []domain.TableParams{table("t", false, id, n), table("u", true, id)}},
+					{Tables: []domain.TableParams{table("t", false, id, n)}},
+				}
+			}(),
+			want: [][]string{nil, {
+				`table_persistence_changed public.t "LOGGED" -> "UNLOGGED"`,
+			}, {
+				`table_persistence_changed public.t "UNLOGGED" -> "LOGGED"`,
+				`column_added public.t.n`,
+			}, {
+				`table_added public.u`,
+			}, {
+				`table_dropped public.u`,
+			}},
+		},
+		{
 			name:   "変更は、テーブル・列挙型・シーケンス・関数・拡張の順",
 			format: domain.MigrationFormatFlyway,
 			schemas: []domain.SchemaParams{
