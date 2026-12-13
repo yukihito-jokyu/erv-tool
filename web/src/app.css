@@ -746,6 +746,12 @@ label.change-card-body {
   color: var(--danger);
 }
 
+.panel-badges {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
 /* 札。色はデザインの部品（st-badge の s・w・d と既定）から取った */
 .panel-badge {
   flex: none;

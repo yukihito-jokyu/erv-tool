@@ -69,20 +69,27 @@ function CardChange({ table, change }: { table: DiagramTable; change: Change }) 
   );
 }
 
-function badge(table: DiagramTable): { text: string; tone: string } {
+type Badge = { text: string; tone: string };
+
+const droppedBadge: Badge = { text: "− テーブル削除", tone: "dropped" };
+
+// badges は、カードの見出しの札。同じ名前で種類を変えて（テーブルからビューなど）消して足したテーブルは、足したテーブルの
+// カードに、消したことと足したことの札を並べる。
+function badges(table: DiagramTable): Badge[] {
   switch (table.status) {
     case "added": {
-      return { text: "+ テーブル追加", tone: "added" };
+      const added = { text: "+ テーブル追加", tone: "added" };
+      return table.changes.some((c) => c.kind === "table_dropped") ? [droppedBadge, added] : [added];
     }
     case "dropped": {
-      return { text: "− テーブル削除", tone: "dropped" };
+      return [droppedBadge];
     }
     case "data": {
-      return { text: dataNames[table.data], tone: "data" };
+      return [{ text: dataNames[table.data], tone: "data" }];
     }
     case "changed":
     case "neighbor": {
-      return { text: `~ ${changedGroups(table).join("・")}の変更`, tone: "changed" };
+      return [{ text: `~ ${changedGroups(table).join("・")}の変更`, tone: "changed" }];
     }
   }
 }
@@ -128,7 +135,7 @@ function ChangeCard({
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
-  const { text, tone } = badge(table);
+  const tags = badges(table);
   const selectId = useId();
   return (
     <li className={`change-card change-card--${table.status}${selected ? " change-card--selected" : ""}`}>
@@ -136,14 +143,20 @@ function ChangeCard({
         id={selectId}
         type="button"
         className="change-card-head"
-        aria-label={`${label(table)} ${text}`}
+        aria-label={[label(table), ...tags.map((t) => t.text)].join(" ")}
         aria-pressed={selected}
         onClick={() => {
           onSelect(table.id);
         }}
       >
         <span className="change-card-name">{label(table)}</span>
-        <span className={`panel-badge panel-badge--${tone}`}>{text}</span>
+        <span className="panel-badges">
+          {tags.map(({ text, tone }) => (
+            <span key={text} className={`panel-badge panel-badge--${tone}`}>
+              {text}
+            </span>
+          ))}
+        </span>
       </button>
       <CardBody table={table} selectFor={selectId} />
     </li>
