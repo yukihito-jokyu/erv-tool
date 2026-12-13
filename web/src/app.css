@@ -708,6 +708,10 @@ label.diagram-row {
   font-size: 13px;
 }
 
+label.change-card-body {
+  cursor: pointer;
+}
+
 .change-card-section {
   margin-bottom: 2px;
   font-size: 12px;

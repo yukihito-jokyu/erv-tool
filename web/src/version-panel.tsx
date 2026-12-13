@@ -1,3 +1,5 @@
+import { useId } from "react";
+
 import type { Mark, Place } from "./change-places";
 import { cardSections, changedGroups, hasCard, places, sectionNames, triggerChanges } from "./change-places";
 import type { Change, DiagramTable, Panel } from "./page-data";
@@ -85,12 +87,13 @@ function badge(table: DiagramTable): { text: string; tone: string } {
   }
 }
 
-function CardBody({ table }: { table: DiagramTable }) {
+// CardBody は、カードの見出しの後ろの明細。見出しのボタン selectFor を指す label にし、明細を押しても選べるようにする。
+function CardBody({ table, selectFor }: { table: DiagramTable; selectFor: string }) {
   if (table.status === "added") {
     return (
-      <div className="change-card-body change-card-counts panel-muted">
+      <label className="change-card-body change-card-counts panel-muted" htmlFor={selectFor}>
         列 {table.columns.length}・制約 {table.constraints}・索引 {table.addedIndexes.length}
-      </div>
+      </label>
     );
   }
   if (table.status !== "changed") {
@@ -101,7 +104,7 @@ function CardBody({ table }: { table: DiagramTable }) {
     return null;
   }
   return (
-    <div className="change-card-body">
+    <label className="change-card-body" htmlFor={selectFor}>
       {found.map(({ section, changes }) => (
         <div key={section}>
           <div className="change-card-section">{sectionNames[section]}</div>
@@ -112,7 +115,7 @@ function CardBody({ table }: { table: DiagramTable }) {
           </ul>
         </div>
       ))}
-    </div>
+    </label>
   );
 }
 
@@ -126,11 +129,14 @@ function ChangeCard({
   onSelect: (id: string) => void;
 }) {
   const { text, tone } = badge(table);
+  const selectId = useId();
   return (
     <li className={`change-card change-card--${table.status}${selected ? " change-card--selected" : ""}`}>
       <button
+        id={selectId}
         type="button"
         className="change-card-head"
+        aria-label={`${label(table)} ${text}`}
         aria-pressed={selected}
         onClick={() => {
           onSelect(table.id);
@@ -139,7 +145,7 @@ function ChangeCard({
         <span className="change-card-name">{label(table)}</span>
         <span className={`panel-badge panel-badge--${tone}`}>{text}</span>
       </button>
-      <CardBody table={table} />
+      <CardBody table={table} selectFor={selectId} />
     </li>
   );
 }
