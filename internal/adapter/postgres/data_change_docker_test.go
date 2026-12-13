@@ -377,6 +377,31 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1"},
 		},
 		{
+			name: "問い合わせを流す DDL の中で関数が作って消したイベントトリガーも、動いたものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.a (id int); CREATE TABLE s1.b (id int);" +
+					" CREATE TABLE s1.c (id int); CREATE TABLE s1.d (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
+					" CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION mk() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION public.ef(); RETURN 1; END $f$;" +
+					" CREATE FUNCTION rm() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" DROP EVENT TRIGGER et; RETURN 1; END $f$;" +
+					" CREATE MATERIALIZED VIEW mmk AS SELECT mk() WITH NO DATA;" +
+					" CREATE MATERIALIZED VIEW mrm AS SELECT rm() WITH NO DATA;",
+				"CREATE TABLE x1 AS SELECT mk(); INSERT INTO public.t VALUES (1); DROP TABLE s1.a;" +
+					" CREATE TABLE y1 AS SELECT rm();",
+				"CREATE MATERIALIZED VIEW x2 AS SELECT mk(); INSERT INTO public.t VALUES (1), (2); DROP TABLE s1.b;" +
+					" CREATE MATERIALIZED VIEW y2 AS SELECT rm();",
+				"REFRESH MATERIALIZED VIEW mmk; INSERT INTO public.t VALUES (1), (2), (3); DROP TABLE s1.c;" +
+					" REFRESH MATERIALIZED VIEW mrm;",
+				"SELECT mk() INTO x4; INSERT INTO public.t VALUES (1), (2), (3), (4); DROP TABLE s1.d;" +
+					" SELECT rm() INTO y4;",
+			},
+			want: []string{"insert ? 1", "insert ? 2", "insert ? 3", "insert ? 4"},
+		},
+		{
 			name: "流す前か後にイベントトリガーがあれば、止めたものも、問い合わせの中で止めるか消すものも、動いたものとする",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.a (id int); CREATE TABLE s1.b (id int);" +
