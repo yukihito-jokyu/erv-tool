@@ -364,6 +364,19 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1"},
 		},
 		{
+			name: "同じ問い合わせの中で関数が作って消したイベントトリガーも、動いたものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.zz (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" ALTER TABLE public.t RENAME TO t_old; CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION mk() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN" +
+					" CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION ef(); END $f$;" +
+					" CREATE FUNCTION rm() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN DROP EVENT TRIGGER et; END $f$;",
+				"SELECT mk(); INSERT INTO public.t VALUES (1); DROP TABLE s1.zz; SELECT rm();",
+			},
+			want: []string{"insert ? 1"},
+		},
+		{
 			name: "流す前か後にイベントトリガーがあれば、止めたものも、問い合わせの中で止めるか消すものも、動いたものとする",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.a (id int); CREATE TABLE s1.b (id int);" +
