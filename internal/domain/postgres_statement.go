@@ -371,9 +371,9 @@ var functionVerbs = []string{
 
 // CallsFunctions は、文が利用者の関数を呼びうるかを返す。関数は、イベントトリガーを作ってから消しうる。
 // 問い合わせを流す DDL（SELECT … INTO・CREATE TABLE … AS・CREATE MATERIALIZED VIEW・REFRESH MATERIALIZED VIEW）も真とする。
-// 式を評価する DDL（ALTER と、索引か FOR VALUES の境界を持つ CREATE）は、関数の呼び出しと読める字句があれば真とする
-// （callsInExpression）。ほかの CREATE の式（列の DEFAULT・CHECK など）は、作るときには評価しない。
-// 行を変える文（主の文が行を変える WITH と、COPY … FROM を含む）は、式やトリガーの中で関数を呼んでも偽とする。
+// 式を評価する文（ALTER と、索引か FOR VALUES の境界を持つ CREATE と、行を変える文。主の文が行を変える WITH と、
+// COPY … FROM を含む）は、関数の呼び出しと読める字句か演算子があれば真とする（callsInExpression）。ほかの CREATE の式
+// （列の DEFAULT・CHECK など）は、作るときには評価しない。行トリガーと列の既定値の中の関数は読まない。
 func (s PostgresStatement) CallsFunctions() bool {
 	toks := lexPostgres(s.sql)
 	for len(toks) > 0 && toks[0].kind == sqlTokenOpen {
@@ -385,17 +385,12 @@ func (s PostgresStatement) CallsFunctions() bool {
 		return false
 	case toks[0].word == wordCreate:
 		return createsFromQuery(toks) || (createEvaluates(toks) && callsInExpression(s.sql, toks))
-	case toks[0].word == wordAlter:
+	case toks[0].word == wordAlter, slices.Contains(rowChangeVerbs, toks[0].word),
+		toks[0].word == wordWith && changesRowsAfterWith(toks), s.CopiesIn():
 		return callsInExpression(s.sql, toks)
-	case !slices.Contains(functionVerbs, toks[0].word):
-		return false
-	case toks[0].word == wordCopy:
-		return !s.CopiesIn()
-	case toks[0].word == wordWith:
-		return !changesRowsAfterWith(toks)
 	}
 
-	return true
+	return slices.Contains(functionVerbs, toks[0].word)
 }
 
 // SetsTransaction は、文が今のトランザクションの特性を決める SET（SET [LOCAL | SESSION] TRANSACTION … と、
@@ -1333,21 +1328,116 @@ var clauseParenWords = strings.Fields(`
 // exprWords は、後ろに式が来る語。clauseParenWords の語がこの後ろにあれば、関数の呼び出しとする。
 var exprWords = strings.Fields(`AND BETWEEN CASE DEFAULT ELSE FROM IN IS NOT OR SELECT THEN TO USING WHEN WHERE`)
 
-// signatureWords は、すぐ後ろの名前と「(」が、関数の呼び出しでなく、ものの名前と列の並び（ON t (…)・REFERENCES t (…)）か、
-// 関数の宣言（FUNCTION f(int)）になる語。
-var signatureWords = strings.Fields(`AGGREGATE FUNCTION OF ON ONLY PROCEDURE REFERENCES ROUTINE TABLE VIEW`)
+// signatureWords は、すぐ後ろの名前と「(」が、関数の呼び出しでなく、ものの名前と列の並び（ON t (…)・INSERT INTO t (…)・
+// REFERENCES t (…)・WITH x (…) AS）か、関数の宣言（FUNCTION f(int)）になる語。
+var signatureWords = strings.Fields(`
+	AGGREGATE FUNCTION INTO OF ON ONLY PROCEDURE RECURSIVE REFERENCES ROUTINE TABLE VIEW WITH
+`)
 
-// callsInExpression は、toks に、関数の呼び出しと読める「名前（修飾してもよい）の直後の (」があるかを返す。
+// callsInExpression は、toks の最初の「;」までに、関数の呼び出しと読める「名前（修飾してもよい）の直後の (」か、演算子が
+// あるかを返す。組み込みの関数と演算子も、search_path で前に置いたスキーマの同じ名前のものに替わりうるので数える。
 // syntaxParenWords の語と、句の位置の clauseParenWords の語と、signatureWords の後ろの名前と、アクセスメソッドは、
-// 関数の呼び出しとしない。ほかは、読み分けられなくても関数の呼び出しとする。
+// 関数の呼び出しとしない。SET の後ろの値を入れる「=」（UPDATE … SET c = …・SET (fillfactor = 70) など）と、すべての列を
+// 表す「*」は、演算子としない。
+// ほかは、読み分けられなくても関数の呼び出しか演算子とする。「;」の後ろは、COPY … FROM STDIN のデータ。
 func callsInExpression(sql string, toks []sqlToken) bool {
-	for i := 1; i < len(toks); i++ {
-		if toks[i].kind == sqlTokenOpen && callsAt(sql, toks, i-1) {
+	var sets assignments
+
+	for i, t := range toks {
+		switch {
+		case t.kind == sqlTokenSemicolon:
+			return false
+		case t.kind == sqlTokenOpen && i > 0 && callsAt(sql, toks, i-1):
 			return true
+		case t.kind == sqlTokenOther && strings.Contains(operatorChars, sql[t.start:t.end]):
+			if !sets.assigns(sql, toks, i) && !starAt(sql, toks, i) {
+				return true
+			}
+
+		default:
+			sets.read(toks, i)
 		}
 	}
 
 	return false
+}
+
+// operatorChars は、演算子の名前に使える字。
+const operatorChars = "+-*/<>=~!@#%^&|`?"
+
+// starWords は、すぐ後ろの「*」が、掛け算でなく、すべての列（SELECT *・RETURNING *）になる語。
+var starWords = strings.Fields(`ALL DISTINCT RETURNING SELECT`)
+
+// starAt は、演算子の字 toks[i] が、すべての列を表す「*」かを返す。左に値の無い「*」は、掛け算にならない。
+func starAt(sql string, toks []sqlToken, i int) bool {
+	if sql[toks[i].start:toks[i].end] != "*" || i == 0 {
+		return false
+	}
+
+	prev := toks[i-1]
+
+	return prev.kind == sqlTokenOpen || prev.kind == sqlTokenComma || prev.kind == sqlTokenDot ||
+		slices.Contains(starWords, prev.word)
+}
+
+// setListEnds は、UPDATE … SET の並びの後ろに来る句の最初の語。
+var setListEnds = strings.Fields(`FROM RETURNING WHEN WHERE`)
+
+// assignments は、字句を前から読み、値を入れる並び（SET c = …, d = … と、SET (…)・WITH (…) の設定の並び）を追う。
+// lists は、並びのある括弧の深さごとに、その深さの次の「=」が値を入れるものかを持つ。
+type assignments struct {
+	depth int
+	lists map[int]bool
+}
+
+// read は、演算子でない字句 toks[i] を読む。
+func (a *assignments) read(toks []sqlToken, i int) {
+	t := toks[i]
+
+	switch {
+	case t.kind == sqlTokenOpen:
+		a.depth++
+		if i > 0 && (toks[i-1].word == "SET" || toks[i-1].word == wordWith) {
+			a.arm()
+		}
+
+	case t.kind == sqlTokenClose:
+		delete(a.lists, a.depth)
+
+		a.depth--
+
+	case t.word == "SET":
+		a.arm()
+	case t.kind == sqlTokenComma:
+		if _, ok := a.lists[a.depth]; ok {
+			a.arm()
+		}
+
+	case slices.Contains(setListEnds, t.word):
+		delete(a.lists, a.depth)
+	}
+}
+
+// arm は、今の深さの次の「=」を、値を入れるものとする。
+func (a *assignments) arm() {
+	if a.lists == nil {
+		a.lists = map[int]bool{}
+	}
+
+	a.lists[a.depth] = true
+}
+
+// assigns は、演算子の字 toks[i] が、値を入れる「=」かを返す。そうなら、同じ並びの次の「,」まで、「=」を演算子とする。
+func (a *assignments) assigns(sql string, toks []sqlToken, i int) bool {
+	next, ok := a.lists[a.depth]
+	if !ok || !next || sql[toks[i].start:toks[i].end] != "=" ||
+		(i+1 < len(toks) && toks[i+1].kind == sqlTokenOther && toks[i+1].start == toks[i].end) {
+		return false
+	}
+
+	a.lists[a.depth] = false
+
+	return true
 }
 
 // callsAt は、「(」の直前の字句 toks[n] が、関数の名前と読めるかを返す。
