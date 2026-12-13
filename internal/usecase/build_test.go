@@ -94,6 +94,8 @@ type fakeDB struct {
 	readErr      error
 	// readErrAt があれば、readErr を返すのは、その回数目に読むときだけ。
 	readErrAt int
+	// schemas があれば、n 回目に読むときに schemas[n-1] のスキーマを返す。無ければ、流した文ごとにテーブルを 1 つ持たせる。
+	schemas []domain.SchemaParams
 
 	clock     time.Time
 	executed  map[string][]string
@@ -164,6 +166,10 @@ func (f *fakeDB) Read(_ context.Context, url domain.DatabaseURL) (domain.Schema,
 
 	if f.readErr != nil && (f.readErrAt == 0 || f.readErrAt == len(f.gotReads)) {
 		return domain.Schema{}, f.readErr
+	}
+
+	if f.schemas != nil {
+		return domain.NewSchema(f.schemas[len(f.gotReads)-1])
 	}
 
 	tables := make([]domain.TableParams, 0, len(f.executed[url.String()]))
@@ -241,8 +247,24 @@ func TestBuildUsecaseBuild(t *testing.T) {
 
 	migrations := newMigrations(t, "1", "2")
 	twoVersions := []usecase.VersionOutput{
-		{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1, Changes: tablesAdded("t0")},
-		{Version: "2", File: "V2__x.sql", Elapsed: step, Tables: 2, Columns: 2, Changes: tablesAdded("t1")},
+		{
+			Version: "1",
+			File:    "V1__x.sql",
+			Elapsed: step,
+			Tables:  1,
+			Columns: 1,
+			Changes: tablesAdded("t0"),
+			Diagram: diagramAdded("t0"),
+		},
+		{
+			Version: "2",
+			File:    "V2__x.sql",
+			Elapsed: step,
+			Tables:  2,
+			Columns: 2,
+			Changes: tablesAdded("t1"),
+			Diagram: diagramAdded("t1"),
+		},
 	}
 	withFlow := func(version string) *domain.BuildSetting {
 		t.Helper()
@@ -520,10 +542,18 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 			name:   "前の版に重ねる形式は、1 つの作業用の DB に版の順に流し、1 つ流すごとに読む",
 			format: "flyway",
 			want: []usecase.VersionOutput{
-				{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1, Changes: tablesAdded("t0")},
+				{
+					Version: "1",
+					File:    "V1__x.sql",
+					Elapsed: step,
+					Tables:  1,
+					Columns: 1,
+					Changes: tablesAdded("t0"),
+					Diagram: diagramAdded("t0"),
+				},
 				{
 					Version: "2", File: "V2__x.sql", Elapsed: 2 * step, Tables: 3, Columns: 3,
-					Changes: tablesAdded("t1", "t2"),
+					Changes: tablesAdded("t1", "t2"), Diagram: diagramAdded("t1", "t2"),
 				},
 			},
 			wantServer:   1,
@@ -535,8 +565,24 @@ func TestBuildUsecaseBuildSnapshots(t *testing.T) {
 			name:   "宣言型は、版ごとに新しい作業用の DB に流す",
 			format: "declarative",
 			want: []usecase.VersionOutput{
-				{Version: "1", File: "V1__x.sql", Elapsed: step, Tables: 1, Columns: 1, Changes: tablesAdded("t0")},
-				{Version: "2", File: "V2__x.sql", Elapsed: 2 * step, Tables: 2, Columns: 2, Changes: tablesAdded("t1")},
+				{
+					Version: "1",
+					File:    "V1__x.sql",
+					Elapsed: step,
+					Tables:  1,
+					Columns: 1,
+					Changes: tablesAdded("t0"),
+					Diagram: diagramAdded("t0"),
+				},
+				{
+					Version: "2",
+					File:    "V2__x.sql",
+					Elapsed: 2 * step,
+					Tables:  2,
+					Columns: 2,
+					Changes: tablesAdded("t1"),
+					Diagram: diagramAdded("t1"),
+				},
 			},
 			wantServer: 2,
 			wantExecuted: map[string][]string{
@@ -1214,6 +1260,19 @@ func tablesAdded(names ...string) []usecase.ChangeOutput {
 	}
 
 	return changes
+}
+
+// diagramAdded は、テストの DB が作る列 id だけのテーブル names を、足したテーブルとして図に出したもの。
+func diagramAdded(names ...string) []usecase.DiagramTableOutput {
+	tables := make([]usecase.DiagramTableOutput, 0, len(names))
+	for _, name := range names {
+		tables = append(tables, usecase.DiagramTableOutput{
+			ID: `"public"."` + name + `"`, Schema: "public", Name: name, Status: "added",
+			Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "integer"}},
+		})
+	}
+
+	return tables
 }
 
 func assertOutput(t *testing.T, got, want usecase.BuildOutput) {

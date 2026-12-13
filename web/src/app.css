@@ -159,3 +159,307 @@ button {
   font-size: 26px;
   font-weight: 700;
 }
+
+/* ER 図「差分のみ」。色はデザインの晴天のトークン（成功・注意・危険）から取った */
+:root {
+  --danger: #c21e5a;
+  --danger-soft: #fce9f0;
+  --success: #00786a;
+  --success-soft: #dff5f1;
+  --warning: #8f5b00;
+  --warning-soft: #fff3d6;
+}
+
+.main-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-lg);
+  padding-bottom: 12px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 14px;
+  height: 10px;
+  border: 1.5px solid;
+  border-radius: 3px;
+}
+
+.legend-swatch--added {
+  border-color: var(--success);
+  background: var(--success-soft);
+}
+
+.legend-swatch--changed {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+}
+
+.legend-swatch--data {
+  border-color: var(--link);
+  background: var(--tint);
+}
+
+.legend-swatch--dropped {
+  border: 1.5px dashed var(--danger);
+  background: var(--danger-soft);
+}
+
+.diagram-empty {
+  margin: var(--space-lg) 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.diagram-scroll {
+  overflow: auto;
+}
+
+.diagram {
+  position: relative;
+}
+
+.diagram-table {
+  position: absolute;
+  width: 220px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.diagram-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+  height: 52px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+/* 見出しは 52px の高さに収める。長い名前とコメントは 1 行で省き、全体は title で見られる。札は切らない */
+.diagram-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.diagram-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.diagram-comment {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.diagram-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.diagram-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+}
+
+.diagram-mark {
+  flex: none;
+  width: 22px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.diagram-mark--key {
+  font-size: 11px;
+}
+
+/* 列の名前を先に見せ、長い型（timestamp with time zone など）は右で切って省く。全体は title で見られる */
+.diagram-col-name {
+  flex: 0 1 auto;
+  min-width: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diagram-col-type {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+/* 型の前後は、前の型を先に省く。後の型が欄より長いときは、「→」と型の頭を残して右で省く */
+.diagram-col-type--changed {
+  display: flex;
+  justify-content: flex-end;
+  font-size: 12px;
+  color: var(--warning);
+}
+
+.diagram-type-before {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diagram-type-after {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.diagram-row--more {
+  padding-left: 40px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.diagram-row--added {
+  background: var(--success-soft);
+}
+
+.diagram-row--added .diagram-mark {
+  color: var(--success);
+}
+
+.diagram-row--changed {
+  background: var(--warning-soft);
+}
+
+.diagram-row--changed .diagram-mark {
+  color: var(--warning);
+}
+
+.diagram-row--dropped {
+  background: var(--danger-soft);
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.diagram-row--index {
+  border-top: 1px dashed var(--hairline);
+  background: var(--success-soft);
+  font-size: 12px;
+}
+
+.diagram-row--index .diagram-mark {
+  color: var(--success);
+}
+
+.diagram-table--added {
+  border: 1.5px solid var(--success);
+}
+
+.diagram-table--added .diagram-head {
+  background: var(--success-soft);
+  border-bottom: 0;
+}
+
+.diagram-table--added .diagram-mark {
+  color: var(--success);
+}
+
+.diagram-table--added .diagram-row--same {
+  background: transparent;
+}
+
+.diagram-table--changed {
+  border: 1.5px solid var(--warning);
+}
+
+.diagram-table--changed .diagram-head {
+  background: var(--warning-soft);
+  border-bottom: 0;
+}
+
+.diagram-table--changed .diagram-badge {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border: 1px solid var(--warning);
+}
+
+.diagram-table--data {
+  border: 1.5px solid var(--link);
+}
+
+.diagram-table--data .diagram-head {
+  background: var(--tint);
+  border-bottom: 0;
+}
+
+.diagram-table--data .diagram-badge {
+  background: var(--surface);
+  color: var(--link);
+  border: 1px solid var(--link);
+}
+
+.diagram-table--dropped {
+  border: 1.5px dashed var(--danger);
+}
+
+.diagram-table--dropped .diagram-head {
+  background: var(--danger-soft);
+  border-bottom: 0;
+}
+
+.diagram-table--dropped .diagram-name,
+.diagram-table--dropped .diagram-row {
+  text-decoration: line-through;
+}
+
+.diagram-table--dropped .diagram-row {
+  color: var(--muted);
+}
+
+.diagram-table--dropped .diagram-badge {
+  background: var(--danger);
+  color: var(--surface);
+  text-decoration: none;
+}

@@ -1,0 +1,320 @@
+package domain_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+func TestNewDiffDiagram(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		before domain.SchemaParams
+		after  domain.SchemaParams
+		data   []domain.DataChangeParams
+		// want は、図のテーブルを 1 行ずつ「<状態> <名前> <コメント>」と、その列・索引を字下げして書いたもの。
+		want []string
+	}{
+		{
+			name:   "V1_0_22：追加・変更・削除のテーブルと、それらが指すテーブル",
+			before: diagramV21(),
+			after:  diagramV22(),
+			want: []string{
+				"added public.invoices 請求書",
+				"  PK id bigint",
+				"  invoice_no text",
+				"  FK customer_id bigint",
+				"  IX+ ix_invoices_customer_id (customer_id)",
+				"changed public.orders 注文 index_changed",
+				"  PK id bigint",
+				"  FK customer_id bigint",
+				"  status text",
+				"  changed amount integer -> bigint",
+				"  added invoiced_at timestamp with time zone",
+				"  IX+ ix_orders_invoiced_at (invoiced_at)",
+				"dropped public.legacy_bills 旧請求(廃止)",
+				"  PK id bigint",
+				"  FK customer_id bigint",
+				"  amount integer",
+				"neighbor public.customers 取引先",
+				"  PK id bigint",
+				"  name text",
+				"neighbor public.order_items 注文の明細",
+				"  PK id bigint",
+				"  FK order_id bigint",
+			},
+		},
+		{
+			name:   "変わったテーブルを指すテーブルも出す。どれとも関わらないテーブルは出さない",
+			before: diagramV21(),
+			after: func() domain.SchemaParams {
+				p := diagramV21()
+				p.Tables[3].Columns = append(p.Tables[3].Columns, col(9, "note", "text"))
+
+				return p
+			}(),
+			want: []string{
+				"changed public.orders 注文",
+				"  PK id bigint",
+				"  FK customer_id bigint",
+				"  status text",
+				"  amount integer",
+				"  added note text",
+				"neighbor public.customers 取引先",
+				"  PK id bigint",
+				"  name text",
+				"neighbor public.order_items 注文の明細",
+				"  PK id bigint",
+				"  FK order_id bigint",
+			},
+		},
+		{
+			name:   "消した列は後ろに、名前を変えた列は変更にする",
+			before: diagramV21(),
+			after: func() domain.SchemaParams {
+				p := diagramV21()
+				p.Tables[3].Columns = []domain.ColumnParams{
+					col(1, "id", "bigint"), col(2, "customer_id", "bigint"), col(3, "state", "text"),
+				}
+
+				return p
+			}(),
+			want: []string{
+				"changed public.orders 注文",
+				"  PK id bigint",
+				"  FK customer_id bigint",
+				"  changed state text",
+				"  dropped amount integer",
+				"neighbor public.customers 取引先",
+				"  PK id bigint",
+				"  name text",
+				"neighbor public.order_items 注文の明細",
+				"  PK id bigint",
+				"  FK order_id bigint",
+			},
+		},
+		{
+			name:   "行を足しただけのテーブルはデータ投入、変えたテーブルはデータ更新",
+			before: diagramV21(),
+			after:  diagramV21(),
+			data: []domain.DataChangeParams{
+				{
+					Kind:  domain.DataChangeInsert,
+					Table: domain.TableNameParams{Namespace: "public", Name: "customers"},
+					Rows:  2,
+				},
+				{
+					Kind:  domain.DataChangeUpdate,
+					Table: domain.TableNameParams{Namespace: "public", Name: "order_items"},
+					Rows:  1,
+				},
+				{Kind: domain.DataChangeInsert, Rows: 1},
+			},
+			want: []string{
+				"data:insert public.customers 取引先",
+				"  PK id bigint",
+				"  name text",
+				"data:update public.order_items 注文の明細",
+				"  PK id bigint",
+				"  FK order_id bigint",
+				"neighbor public.legacy_bills 旧請求(廃止)",
+				"  PK id bigint",
+				"  FK customer_id bigint",
+				"  amount integer",
+				"neighbor public.orders 注文",
+				"  PK id bigint",
+				"  FK customer_id bigint",
+				"  status text",
+				"  amount integer",
+			},
+		},
+		{
+			name:   "変更の無い版は空",
+			before: diagramV21(),
+			after:  diagramV21(),
+			want:   nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			before := mustSnapshot(t, "1.0.1", tt.before)
+			after := mustSnapshot(t, "1.0.2", tt.after)
+
+			snapshots, err := domain.NewSnapshots([]domain.Snapshot{before, after})
+			if err != nil {
+				t.Fatalf("NewSnapshots: %v", err)
+			}
+
+			diff := snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres)[1]
+			got := describeDiagram(
+				domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, diagramData(t, tt.data)),
+			)
+
+			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+				t.Errorf("diagram:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
+func describeDiagram(d domain.DiffDiagram) []string {
+	var out []string
+
+	for _, tbl := range d.Tables() {
+		out = append(out, describeTable(tbl))
+
+		for _, c := range tbl.Columns() {
+			out = append(out, "  "+describeColumn(c))
+		}
+
+		for _, ix := range tbl.AddedIndexes() {
+			keys := make([]string, 0, len(ix.Keys()))
+			for _, k := range ix.Keys() {
+				keys = append(keys, k.Column()+k.Expression())
+			}
+
+			out = append(out, fmt.Sprintf("  IX+ %s (%s)", ix.Name(), strings.Join(keys, ", ")))
+		}
+	}
+
+	return out
+}
+
+func describeTable(tbl domain.DiagramTable) string {
+	status := string(tbl.Status())
+	if tbl.Status() == domain.DiagramTableData {
+		status += ":" + string(tbl.Data())
+	}
+
+	line := fmt.Sprintf("%s %s %s", status, tbl.Table().Name(), tbl.Table().Comment())
+	if tbl.IndexChanged() {
+		line += " index_changed"
+	}
+
+	return line
+}
+
+func describeColumn(c domain.DiagramColumn) string {
+	var parts []string
+
+	switch {
+	case c.PrimaryKey():
+		parts = append(parts, "PK")
+	case c.ForeignKey():
+		parts = append(parts, "FK")
+	}
+
+	if c.Change() != domain.DiagramColumnUnchanged {
+		parts = append(parts, string(c.Change()))
+	}
+
+	typ := c.Column().Type()
+	if before, ok := c.TypeBefore(); ok {
+		typ = before + " -> " + typ
+	}
+
+	return strings.Join(append(parts, c.Column().Name(), typ), " ")
+}
+
+func diagramData(t *testing.T, ps []domain.DataChangeParams) domain.DataChanges {
+	t.Helper()
+
+	items := make([]domain.DataChange, 0, len(ps))
+
+	for _, p := range ps {
+		c, err := domain.NewDataChange(p)
+		if err != nil {
+			t.Fatalf("NewDataChange: %v", err)
+		}
+
+		items = append(items, c)
+	}
+
+	changes, err := domain.NewDataChanges(items)
+	if err != nil {
+		t.Fatalf("NewDataChanges: %v", err)
+	}
+
+	return changes
+}
+
+func fkTo(name, column, table string) domain.ConstraintParams {
+	return domain.ConstraintParams{
+		Name: name, Kind: domain.ConstraintKindForeignKey, Columns: []string{column},
+		ReferencedNamespace: "public", ReferencedTable: table, ReferencedColumns: []string{"id"},
+		Definition: "FOREIGN KEY (" + column + ") REFERENCES " + table + "(id)",
+	}
+}
+
+// diagramV21 は、examples の V1_0_21 を流した後を縮めたもの。order_items は orders を、orders と legacy_bills は
+// customers を指す。tenants はどれとも関わらない。
+func diagramV21() domain.SchemaParams {
+	customers := diffTable("customers", col(1, "id", "bigint"), col(2, "name", "text"))
+	customers.Comment = "取引先"
+	customers.Constraints = []domain.ConstraintParams{pk("customers_pkey", "id")}
+
+	orders := diffTable("orders",
+		col(1, "id", "bigint"), col(2, "customer_id", "bigint"), col(3, "status", "text"), col(4, "amount", "integer"))
+	orders.Comment = "注文"
+	orders.Constraints = []domain.ConstraintParams{
+		pk("orders_pkey", "id"), fkTo("fk_orders_customer_id", "customer_id", "customers"),
+	}
+
+	items := diffTable("order_items", col(1, "id", "bigint"), col(2, "order_id", "bigint"))
+	items.Comment = "注文の明細"
+	items.Constraints = []domain.ConstraintParams{
+		pk("order_items_pkey", "id"),
+		fkTo("fk_order_items_order_id", "order_id", "orders"),
+	}
+
+	legacy := diffTable(
+		"legacy_bills",
+		col(1, "id", "bigint"),
+		col(2, "customer_id", "bigint"),
+		col(3, "amount", "integer"),
+	)
+	legacy.Comment = "旧請求(廃止)"
+	legacy.Constraints = []domain.ConstraintParams{
+		pk("legacy_bills_pkey", "id"), fkTo("fk_legacy_bills_customer_id", "customer_id", "customers"),
+	}
+
+	tenants := diffTable("tenants", col(1, "id", "bigint"))
+	tenants.Constraints = []domain.ConstraintParams{pk("tenants_pkey", "id")}
+
+	return domain.SchemaParams{Tables: []domain.TableParams{customers, legacy, items, orders, tenants}}
+}
+
+// diagramV22 は、diagramV21 に examples の V1_0_22 を流した後を縮めたもの。
+func diagramV22() domain.SchemaParams {
+	p := diagramV21()
+	customers, items, orders, tenants := p.Tables[0], p.Tables[2], p.Tables[3], p.Tables[4]
+
+	orders.Columns = []domain.ColumnParams{
+		col(1, "id", "bigint"), col(2, "customer_id", "bigint"), col(3, "status", "text"),
+		col(4, "amount", "bigint"), col(9, "invoiced_at", "timestamp with time zone"),
+	}
+	orders.Indexes = []domain.IndexParams{{
+		Name: "ix_orders_invoiced_at", Keys: []domain.IndexKeyParams{{Column: "invoiced_at"}},
+		Definition: "CREATE INDEX ix_orders_invoiced_at ON public.orders USING btree (invoiced_at)",
+	}}
+
+	invoices := diffTable("invoices",
+		col(1, "id", "bigint"), col(2, "invoice_no", "text"), col(3, "customer_id", "bigint"))
+	invoices.Comment = "請求書"
+	invoices.Constraints = []domain.ConstraintParams{
+		pk("pk_invoices", "id"), fkTo("fk_invoices_customer_id", "customer_id", "customers"),
+	}
+	invoices.Indexes = []domain.IndexParams{{
+		Name: "ix_invoices_customer_id", Keys: []domain.IndexKeyParams{{Column: "customer_id"}},
+		Definition: "CREATE INDEX ix_invoices_customer_id ON public.invoices USING btree (customer_id)",
+	}}
+
+	return domain.SchemaParams{Tables: []domain.TableParams{customers, invoices, items, orders, tenants}}
+}

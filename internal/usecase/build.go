@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -46,6 +47,58 @@ type VersionOutput struct {
 	DataSummary string
 	// DataChanges は、版の文が変えた行を、種類とテーブルの組ごとにまとめたもの。並びは最初に出た順。無ければ nil。
 	DataChanges []DataChangeOutput
+	// Diagram は、ER 図「差分のみ」に出すテーブル。版で足した・変えた・行だけを変えた・消したテーブル、
+	// その後にそれらと外部キーで関わるテーブルの順に並ぶ。変わったテーブルが無ければ nil。
+	Diagram []DiagramTableOutput
+}
+
+// DiagramTableOutput は、ER 図「差分のみ」に出すテーブル 1 つ。
+type DiagramTableOutput struct {
+	// ID は、スキーマと名前を 1 つずつ引用符で囲んで「.」でつないだもの（"<スキーマ>"."<名前>"）。
+	// 名前に「.」があっても別のテーブルと同じにならない。ForeignKeyOutput.Table が指す。
+	ID      string
+	Schema  string
+	Name    string
+	Comment string
+	// Status は "added"・"changed"・"data"（行だけを変えた）・"dropped"・"neighbor"（変わったテーブルと外部キーで関わる）のどれか。
+	Status string
+	// Data は、Status が "data" のときの行の変わり方。"insert"・"update"・"unknown" のどれかで、ほかの状態では空。
+	Data string
+	// Columns は、テーブルの列の順に並び、その後に消した列が続く。消したテーブルでは前の版の列。
+	Columns []DiagramColumnOutput
+	// AddedIndexes は、版で足した索引。
+	AddedIndexes []DiagramIndexOutput
+	// IndexChanged は、版で索引を足したか、消したか、変えたか。
+	IndexChanged bool
+	// ForeignKeys は、テーブルの外部キー。消したテーブルでは前の版のもの。
+	ForeignKeys []ForeignKeyOutput
+}
+
+// DiagramColumnOutput は、図に出すテーブルの列 1 つ。
+type DiagramColumnOutput struct {
+	Name       string
+	Type       string
+	PrimaryKey bool
+	ForeignKey bool
+	// Change は "added"・"changed"・"dropped" のどれかで、変わっていなければ空。
+	Change string
+	// TypeBefore は、型を変えた列の前の型。型を変えていなければ空。
+	TypeBefore string
+}
+
+// DiagramIndexOutput は、索引 1 つ。
+type DiagramIndexOutput struct {
+	Name string
+	// Keys は、キーの列の名前か式。キーの順に並ぶ。
+	Keys []string
+}
+
+// ForeignKeyOutput は、外部キー 1 つ。
+type ForeignKeyOutput struct {
+	Columns []string
+	// Table は、指す先のテーブルの DiagramTableOutput.ID。
+	Table             string
+	ReferencedColumns []string
 }
 
 // DataChangeOutput は、版の文が 1 つのテーブルの行を変えたこと。
@@ -374,7 +427,12 @@ func summarize(
 	diffs := snapshots.Diffs(setting.MigrationsFormat(), setting.Dialect())
 	out := make([]VersionOutput, 0, snapshots.Len())
 
+	var before domain.Schema
+
 	for i, s := range snapshots.All() {
+		diagram := domain.NewDiffDiagram(before, s.Schema(), diffs[i], runs[i].data)
+		before = s.Schema()
+
 		v := VersionOutput{
 			Version:     s.Version().String(),
 			File:        relativeFile(setting.MigrationsPath(), all[i].File()),
@@ -385,6 +443,7 @@ func summarize(
 			Changes:     changeOutputs(diffs[i].Changes()),
 			DataSummary: string(runs[i].data.Summary()),
 			DataChanges: dataChangeOutputs(runs[i].data),
+			Diagram:     diagramOutputs(diagram),
 		}
 
 		for _, t := range s.Schema().Tables() {
@@ -395,6 +454,58 @@ func summarize(
 		}
 
 		out = append(out, v)
+	}
+
+	return out
+}
+
+// diagramOutputs は、図に出すテーブルを版の結果の形にする。無ければ nil を返す。
+func diagramOutputs(d domain.DiffDiagram) []DiagramTableOutput {
+	var out []DiagramTableOutput
+
+	for _, dt := range d.Tables() {
+		t := dt.Table()
+		o := DiagramTableOutput{
+			ID:           t.Name().Key(),
+			Schema:       t.Name().Namespace(),
+			Name:         t.Name().Name(),
+			Comment:      t.Comment(),
+			Status:       string(dt.Status()),
+			Data:         string(dt.Data()),
+			IndexChanged: dt.IndexChanged(),
+		}
+
+		for _, c := range dt.Columns() {
+			typeBefore, _ := c.TypeBefore()
+			o.Columns = append(o.Columns, DiagramColumnOutput{
+				Name: c.Column().
+					Name(),
+				Type:       c.Column().Type(),
+				PrimaryKey: c.PrimaryKey(),
+				ForeignKey: c.ForeignKey(),
+				Change:     string(c.Change()),
+				TypeBefore: typeBefore,
+			})
+		}
+
+		for _, ix := range dt.AddedIndexes() {
+			keys := make([]string, 0, len(ix.Keys()))
+			for _, k := range ix.Keys() {
+				keys = append(keys, cmp.Or(k.Column(), k.Expression()))
+			}
+
+			o.AddedIndexes = append(o.AddedIndexes, DiagramIndexOutput{Name: ix.Name(), Keys: keys})
+		}
+
+		for _, c := range t.Constraints() {
+			if c.Kind() == domain.ConstraintKindForeignKey {
+				o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
+					Columns: c.Columns(), Table: c.ReferencedTable().Key(), ReferencedColumns: c.ReferencedColumns(),
+				})
+			}
+		}
+
+		out = append(out, o)
 	}
 
 	return out
