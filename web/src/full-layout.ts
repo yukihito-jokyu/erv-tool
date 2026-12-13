@@ -51,7 +51,7 @@ export function layoutFull(groups: DiagramGroup[], tables: DiagramTable[], colum
     bands.push({ name: group.name, y });
     let top = y + headToBox;
     for (const row of chunks(group.tables, perRow)) {
-      // 行の高さは、枠の高さ（全部の版の最大）。万一、版の箱の方が高ければ（Go と行の決まりがずれたとき）、重ならないよう箱に合わせる。
+      // MUST KILL: 行の数の決まりが Go の DiagramTable.RowCount と visibleRows に二重にあり、ずれたときに備えて箱の高さで枠を広げている。決まりを 1 か所にする。
       let height = 0;
       for (const [i, slot] of row.entries()) {
         let rows = slotRows(slot, columns);
