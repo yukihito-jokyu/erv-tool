@@ -120,31 +120,17 @@ func (s PostgresStatement) UpdatesOnConflict() bool {
 	return false
 }
 
-// rowChangeVerbs は、行を変える文の最初の語。
-var rowChangeVerbs = []string{wordInsert, wordUpdate, wordDelete, wordMerge}
-
 // NestsRowChange は、文が、括弧の中に行を変える文（データを変える CTE の WITH x AS (UPDATE …) や、
-// WITH x AS (WITH y AS (…) DELETE …)、COPY (DELETE … RETURNING …) TO）を持つかを返す。括弧の中の文の頭（placeTokens）が、
-// 文の始まりとして読める INSERT INTO・DELETE FROM・MERGE INTO・UPDATE <テーブル> SET なら真。文の頭か読み分けられない
-// 位置でも真。INSERT INTO t (update, delete) や SELECT (update) の、列の名前の update などは見ない。
-// その文が変えた行は、外の文のコマンドタグに出ない。
+// WITH x AS (WITH y AS (…) DELETE …)、COPY (DELETE … RETURNING …) TO）を持ちうるかを返す（headsRowChange）。
+// 括弧の中の文が変えた行は、外の文のコマンドタグに出ない。括弧の外（深さ 0）の文の頭で始まる文の行はタグに出るので見ない。
 func (s PostgresStatement) NestsRowChange() bool {
-	toks := lexPostgres(s.sql)
-	places := placeTokens(toks)
-
-	for i := 1; i+1 < len(toks); i++ {
-		if places.depth[i] > 0 && places.head[i] != notStmtHead && startsRowChange(s.sql, toks, i) {
-			return true
-		}
-	}
-
-	return false
+	return headsRowChange(lexPostgres(s.sql), 1)
 }
 
-// AnalyzesRowChange は、文が、行を変える文を流して計画を見る EXPLAIN ANALYZE かを返す。
+// AnalyzesRowChange は、文が、行を変えうる文を流して計画を見る EXPLAIN ANALYZE かを返す。
 // 見るのは、EXPLAIN [ANALYZE] [VERBOSE] <文> と EXPLAIN (<オプション>, …) <文> の形。
-// ANALYZE（英国式の綴りも）に false・off・0 を付けたものは流さないので偽。<文> が INSERT・UPDATE・DELETE・MERGE・EXECUTE で
-// 始まるか、括弧の中に行を変える文を持てば（NestsRowChange）真。EXPLAIN のタグには、変えた行の数が出ない。
+// ANALYZE（英国式の綴りも）に false・off・0 を付けたものは流さないので偽。<文> が EXECUTE か、<文> のどこかの文の頭で
+// 行を変える文が始まりうれば（headsRowChange）真。EXPLAIN のタグには、変えた行の数が出ない。
 func (s PostgresStatement) AnalyzesRowChange() bool {
 	toks := lexPostgres(s.sql)
 	if len(toks) < 2 || toks[0].word != "EXPLAIN" {
@@ -156,7 +142,7 @@ func (s PostgresStatement) AnalyzesRowChange() bool {
 		return false
 	}
 
-	return slices.Contains(rowChangeVerbs, toks[i].word) || toks[i].word == wordExecute || s.NestsRowChange()
+	return toks[i].word == wordExecute || headsRowChange(toks[i:], 0)
 }
 
 // PostgresTransactionStep は、文がトランザクションをどう進めるか。
@@ -1223,42 +1209,57 @@ func namesAs(sql string, tok sqlToken, name string) bool {
 	return !ok || got == name
 }
 
-// startsRowChange は、toks[i] から、行を変える文の始まり（INSERT INTO・DELETE FROM・MERGE INTO・
-// UPDATE [ONLY] <テーブル> [*] [[AS] <別名>] SET）が読めるかを返す。
-func startsRowChange(sql string, toks []sqlToken, i int) bool {
+// headsRowChange は、文の字句 toks の、括弧の深さが minDepth 以上の文の頭（placeTokens。読み分けられない位置も）で、
+// 行を変える文が始まりうるか（startsRowChange）を返す。
+func headsRowChange(toks []sqlToken, minDepth int) bool {
+	places := placeTokens(toks)
+
+	for i := range toks {
+		if places.depth[i] >= minDepth && places.head[i] != notStmtHead && startsRowChange(toks, i) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// startsRowChange は、toks[i] から、行を変える文が始まりうるかを返す。偽を返すのは、文として読めないと言い切れるときだけ。
+// INSERT・MERGE の文は INTO、DELETE の文は FROM がすぐ後ろに要る。UPDATE の文は、同じ括弧の中の後ろに SET が要る
+// （UPDATE [ONLY] <テーブル> [*] [[AS] <別名>] SET）。その前に「,」か括弧の終わりが来れば、INSERT INTO t (update, x) や
+// SELECT (update) の列の名前の update と言い切れる。テーブルと別名の形（ONLY (t)・U&"…" UESCAPE '…' など）は読まない。
+func startsRowChange(toks []sqlToken, i int) bool {
+	if i+1 >= len(toks) {
+		return false
+	}
+
 	switch toks[i].word {
 	case wordInsert, wordMerge:
 		return toks[i+1].word == wordInto
 	case wordDelete:
 		return toks[i+1].word == clauseFrom
 	case wordUpdate:
-	default:
-		return false
+		return setFollows(toks, i+1)
 	}
 
-	j := i + 1
-	if toks[j].word == wordOnly {
-		j++
+	return false
+}
+
+// setFollows は、toks[i] から、同じ括弧の中で「,」より前に SET があるかを返す。中の括弧は飛ばす。
+func setFollows(toks []sqlToken, i int) bool {
+	for i < len(toks) {
+		switch {
+		case toks[i].kind == sqlTokenOpen:
+			i = skipParens(toks, i)
+		case toks[i].kind == sqlTokenClose || toks[i].kind == sqlTokenComma:
+			return false
+		case toks[i].word == wordSet:
+			return true
+		default:
+			i++
+		}
 	}
 
-	k := skipTableName(toks, j)
-	if k == j {
-		return false
-	}
-
-	if k < len(toks) && toks[k].kind == sqlTokenOther && sql[toks[k].start:toks[k].end] == "*" {
-		k++
-	}
-
-	if k < len(toks) && toks[k].word == "AS" {
-		k++
-	}
-
-	if k < len(toks) && isNameToken(toks[k]) && toks[k].word != wordSet {
-		k++
-	}
-
-	return k < len(toks) && toks[k].word == wordSet
+	return false
 }
 
 // skipTableName は、toks[i] から、「.」で区切った名前を飛ばした後ろの位置を返す。名前が無ければ i を返す。
