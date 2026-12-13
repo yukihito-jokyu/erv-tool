@@ -346,7 +346,6 @@ func (s PostgresStatement) FiresEventTriggers() bool {
 	return slices.Contains(eventTriggerVerbs, toks[0].word)
 }
 
-// eventTriggerKind は、CREATE・ALTER・DROP の後ろの、イベントトリガーの種類の語。
 var eventTriggerKind = []string{"EVENT", "TRIGGER"}
 
 // ChangesEventTriggers は、文がイベントトリガーを作るか、変えるか、消すかを返す。
@@ -365,7 +364,6 @@ func (s PostgresStatement) ChangesEventTriggers() bool {
 	return true
 }
 
-// functionVerbs は、利用者の関数を呼びうる文の最初の語。
 var functionVerbs = []string{
 	wordSelect, wordWith, "VALUES", wordTable, wordCall, wordExecute, "DO", wordExplain, wordFetch, "MOVE", wordCopy,
 }
@@ -492,8 +490,7 @@ const (
 	wordCreate    = "CREATE"
 	wordDrop      = "DROP"
 	// maxTransactionTokens は、TransactionStep が読む、文の先頭の字句の数。ROLLBACK WORK TO SAVEPOINT <名前> の 5 つ。
-	maxTransactionTokens = 5
-	// maxSetTransactionTokens は、SetsTransaction が読む、文の先頭の字句の数。SET LOCAL TRANSACTION の 3 つ。
+	maxTransactionTokens    = 5
 	maxSetTransactionTokens = 3
 	wordInsert              = "INSERT"
 	wordUpdate              = "UPDATE"
@@ -1324,7 +1321,6 @@ func dropsCascade(kind string, toks []sqlToken) bool {
 	return false
 }
 
-// endsAction は、toks[i] が ALTER の動作の終わり（文の終わりか、次の動作の前のカンマ）かを返す。
 func endsAction(toks []sqlToken, i int) bool {
 	return i >= len(toks) || toks[i].kind == sqlTokenComma || toks[i].kind == sqlTokenSemicolon
 }
@@ -1334,7 +1330,6 @@ func foreignKeyAction(toks []sqlToken, i int) bool {
 	return i >= 2 && toks[i-2].word == "ON" && (toks[i-1].word == wordDelete || toks[i-1].word == wordUpdate)
 }
 
-// droppedName は、toks[i] の CASCADE が、DROP [COLUMN | CONSTRAINT] [IF EXISTS] の後ろの、消すものの名前かを返す。
 func droppedName(kind string, toks []sqlToken, i int) bool {
 	j := i - 1
 	if j >= 1 && toks[j].word == "EXISTS" && toks[j-1].word == "IF" {
