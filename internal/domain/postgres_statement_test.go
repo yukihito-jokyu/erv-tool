@@ -969,7 +969,7 @@ func TestPostgresStatementOnConnection(t *testing.T) {
 
 	tests := []struct {
 		name, encoding, sql string
-		// client は、接続の client_encoding。空なら encoding と同じ、「-」なら空。
+		// MUST KILL: client の「空なら encoding と同じ、「-」なら空」という独自の約束を、型か別のフィールドで表す。
 		client               string
 		lowersNonASCII       bool
 		wantName, wantTarget string

@@ -31,9 +31,8 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		inTransaction bool
 		// erv と同じく、client_encoding は変えない（DB の文字コードのまま、UTF-8 のバイトを送る）。
 		encoding string
-		// query は、接続先の後ろに足す問い合わせ（&client_encoding=... など）。
-		query string
-		want  []string
+		query    string
+		want     []string
 	}{
 		{
 			name: "文ごとに分けた版では、文ごとの行数とテーブルを返す",
