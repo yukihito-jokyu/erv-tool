@@ -292,10 +292,11 @@ var namePrefixes = []string{"IF", "NOT", "EXISTS", "CONCURRENTLY", wordOnly}
 // NameChange は、文が、テーブルの名前の引き方をどう変えうるかを返す。
 // 1 つの問い合わせの後ろにこういう文があると、流した後に引いた前の文のテーブルは、流したときのものと違うかもしれない。
 // 最初の語が allNamesVerbs のどれかか、set_config を呼ぶか、pg_settings を書き換えるか、lookupSettings の設定を変える
-// SET・RESET か、スキーマ・拡張を作る・消す・変える文は、All を真にする。テーブルを消す DROP TABLE と、DROP … CASCADE も、
-// パーティションや継承の子、頼るビューなど、名前を書いていないものを消しうるので All を真にする。
+// SET・RESET か、スキーマ・拡張を作る・消す・変える文は、All を真にする。テーブル以外の DROP … CASCADE も All を真にする。
 // pg_class に入るものを作る・消す文（括弧で囲んだものも含めて SELECT … INTO を含む）と、その名前かスキーマを変える ALTER
 // （RENAME TO・SET SCHEMA）は、Names にその名前を入れる。名前が読めなければ All を真にする。EXPLAIN ANALYZE は、流す文で見る。
+// DROP TABLE は、パーティションや、CASCADE なら継承の子と頼るビューなど、名前を書いていないものも消すので、Unqualified も
+// 真にする。
 func (s PostgresStatement) NameChange() PostgresNameChange {
 	toks := executedTokens(s.sql, lexPostgres(s.sql))
 	for len(toks) > 0 && toks[0].kind == sqlTokenOpen {
@@ -352,14 +353,18 @@ func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 
 // Covers は、c が、文 st の対象のテーブル（Target）の引き方を変えうるかを返す。名前が同じで、どちらかのスキーマが
 // 分からないか、スキーマも同じなら覆う。一時表のスキーマ（pg_temp と pg_temp_<番号>）は同じとみなす。
+// Unqualified なら、スキーマを書いていない対象も覆う。
 func (c PostgresNameChange) Covers(st PostgresStatement) bool {
 	if c.All {
 		return true
 	}
 
 	target, ok := st.targetRelation()
+	if !ok {
+		return false
+	}
 
-	return ok && slices.ContainsFunc(c.Names, func(r PostgresRelation) bool {
+	return (c.Unqualified && target.Schema == "") || slices.ContainsFunc(c.Names, func(r PostgresRelation) bool {
 		return r.Name == target.Name && (r.Schema == "" || target.Schema == "" || sameSchema(r.Schema, target.Schema))
 	})
 }
@@ -370,7 +375,7 @@ func (c PostgresNameChange) With(o PostgresNameChange) PostgresNameChange {
 		return PostgresNameChange{All: true}
 	}
 
-	return PostgresNameChange{Names: slices.Concat(c.Names, o.Names)}
+	return PostgresNameChange{Unqualified: c.Unqualified || o.Unqualified, Names: slices.Concat(c.Names, o.Names)}
 }
 
 // maxTargetTokens は、Target が読む、文の先頭の字句の数の上限。
@@ -1355,8 +1360,7 @@ func (s PostgresStatement) relationChange(toks []sqlToken) PostgresNameChange {
 	switch {
 	case i >= len(toks):
 		return PostgresNameChange{}
-	case slices.Contains(allNamesKinds, toks[i].word),
-		verb == wordDrop && (toks[i].word == wordTable || cascades(toks)):
+	case slices.Contains(allNamesKinds, toks[i].word), verb == wordDrop && toks[i].word != wordTable && cascades(toks):
 		return PostgresNameChange{All: true}
 	case !slices.Contains(relationKinds, toks[i].word), verb == wordAlter && !movesName(toks):
 		return PostgresNameChange{}
@@ -1393,7 +1397,7 @@ func (s PostgresStatement) relationChange(toks []sqlToken) PostgresNameChange {
 		names = append(names, renamed...)
 	}
 
-	return PostgresNameChange{Names: names}
+	return PostgresNameChange{Unqualified: verb == wordDrop && kind == wordTable, Names: names}
 }
 
 // rollbackStep は、ROLLBACK の後ろの字句 rest から、ROLLBACK か ROLLBACK TO <名前> かを返す。
