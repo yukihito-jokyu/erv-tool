@@ -124,15 +124,6 @@ func lowersNonASCII(ctx context.Context, conn *pgx.Conn) (bool, error) {
 // line は sql が始まるファイルの中の行で、誤りの行をファイルの中で数えるのに使う。
 // 文ごとの結果（コマンドタグ）を読み、文が変えた行を s.rows に足す（record）。
 func (s *migrationSession) exec(ctx context.Context, sql string, line int) error {
-	// COPY … FROM STDIN を送ると、PostgreSQL がデータを待ち、pgx の Exec は返らない。送る前に誤りにする。
-	for _, st := range domain.SplitPostgresSQL(sql) {
-		if n := st.CopyFromStdinLine(); n > 0 {
-			return fmt.Errorf("line %d: %w", line+n-1, ErrCopyFromStdin)
-		}
-	}
-
-	inTx := s.conn.PgConn().TxStatus() != txStatusIdle
-
 	// PostgreSQL は、問い合わせを受け取ったときの client_encoding で、問い合わせ全体を直す。中の SET は次の問い合わせから効く。
 	enc := encodings{
 		server:         s.conn.PgConn().ParameterStatus("server_encoding"),
@@ -140,12 +131,19 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 		lowersNonASCII: s.lowersNonASCII,
 	}
 
+	unsplit := enc.splitsASCII(sql)
+
+	// COPY … FROM STDIN を送ると、PostgreSQL がデータを待ち、pgx の Exec は返らない。送る前に誤りにする。
+	if n := copyFromStdinLine(sql, unsplit); n > 0 {
+		return fmt.Errorf("line %d: %w", line+n-1, ErrCopyFromStdin)
+	}
+
+	inTx := s.conn.PgConn().TxStatus() != txStatusIdle
+
 	tags, err := execTags(ctx, s.conn.PgConn(), sql)
 	if err != nil {
 		return execError(err, sql, line)
 	}
-
-	unsplit := enc.splitsASCII(sql)
 
 	var (
 		stmts  []domain.PostgresStatement
@@ -178,6 +176,26 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 	}
 
 	return s.record(ctx, stmts, tags, lookupSafe, enc)
+}
+
+// copyFromStdinLine は、sql の COPY … FROM STDIN の文が始まる、sql の中の行（1 から）を返す。無ければ 0。
+// 文に区切れない問い合わせ（unsplit）は、どこかに COPY と STDIN の語があれば 1 を返す。
+func copyFromStdinLine(sql string, unsplit bool) int {
+	if unsplit {
+		if mentions(sql, "COPY") && mentions(sql, "STDIN") {
+			return 1
+		}
+
+		return 0
+	}
+
+	for _, st := range domain.SplitPostgresSQL(sql) {
+		if n := st.CopyFromStdinLine(); n > 0 {
+			return n
+		}
+	}
+
+	return 0
 }
 
 // dataChanges は、流した文が変えた行のうち、取り消していないものを、流した順に返す。
