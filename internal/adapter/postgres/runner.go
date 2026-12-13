@@ -56,7 +56,12 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 		return usecase.MigrationSession{}, err
 	}
 
-	s := &migrationSession{conn: conn}
+	lowers, err := lowersNonASCII(ctx, conn)
+	if err != nil {
+		return usecase.MigrationSession{}, errors.Join(err, conn.Close(context.WithoutCancel(ctx)))
+	}
+
+	s := &migrationSession{conn: conn, lowersNonASCII: lowers}
 
 	return usecase.MigrationSession{
 		Exec: s.exec, DataChanges: s.dataChanges, Transaction: s.transaction, Close: s.close,
@@ -64,9 +69,40 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 }
 
 type migrationSession struct {
-	conn  *pgx.Conn
-	atEnd domain.PostgresNameChange
-	rows  rowLog
+	conn           *pgx.Conn
+	atEnd          domain.PostgresNameChange
+	rows           rowLog
+	lowersNonASCII bool
+}
+
+// encodings は、PostgreSQL が文の名前をどのバイトにするかを決める、接続の文字コードとロケール。
+type encodings struct {
+	server, client string
+	// lowersNonASCII は、PostgreSQL が引用符の無い名前の ASCII の外のバイトを、ロケールで小文字にしうること。
+	lowersNonASCII bool
+}
+
+// localeSQL は、DB の lc_ctype と、DB の文字コードの 1 文字の最大のバイト数を返す。
+const localeSQL = `SELECT d.datctype, pg_catalog.pg_encoding_max_length(d.encoding)
+FROM pg_catalog.pg_database d WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()`
+
+// lowersNonASCII は、PostgreSQL が引用符の無い名前の ASCII の外のバイトを小文字にしうるかを返す。PostgreSQL は、
+// 1 バイトの文字コードの DB では、名前のバイトを 1 つずつ lc_ctype の tolower にかける。UTF8 の DB では引かずに偽を返す。
+func lowersNonASCII(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	if conn.PgConn().ParameterStatus("server_encoding") == "UTF8" {
+		return false, nil
+	}
+
+	var (
+		ctype    string
+		maxBytes int
+	)
+
+	if err := conn.QueryRow(ctx, localeSQL).Scan(&ctype, &maxBytes); err != nil {
+		return false, fmt.Errorf("postgres: read lc_ctype: %w", err)
+	}
+
+	return maxBytes == 1 && ctype != "C" && ctype != "POSIX", nil
 }
 
 // exec は、sql を simple query の 1 つの問い合わせとして送る。sql に複数の文があれば、PostgreSQL が 1 つの暗黙の
@@ -83,12 +119,19 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 
 	inTx := s.conn.PgConn().TxStatus() != txStatusIdle
 
+	// PostgreSQL は、問い合わせを受け取ったときの client_encoding で、問い合わせ全体を直す。中の SET は次の問い合わせから効く。
+	enc := encodings{
+		server:         s.conn.PgConn().ParameterStatus("server_encoding"),
+		client:         s.conn.PgConn().ParameterStatus("client_encoding"),
+		lowersNonASCII: s.lowersNonASCII,
+	}
+
 	tags, err := execTags(ctx, s.conn.PgConn(), sql)
 	if err != nil {
 		return execError(err, sql, line)
 	}
 
-	stmts := pairStatements(sql, tags, s.conn.PgConn().ParameterStatus("server_encoding"))
+	stmts := pairStatements(sql, tags, enc)
 
 	if !inTx {
 		s.atEnd = domain.PostgresNameChange{}

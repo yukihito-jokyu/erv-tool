@@ -17,16 +17,27 @@ type PostgresStatement struct {
 	// empty は、文に「;」のほかの字句が無いこと。
 	empty   bool
 	nonUTF8 bool
+	// converted は、サーバーが文を client_encoding から server_encoding に直すこと。
+	converted bool
+	// lowersNonASCII は、サーバーが、引用符の無い名前の ASCII の外のバイトを、ロケールで小文字にしうること。
+	lowersNonASCII bool
 }
 
-// OnServerEncoding は、文を、文字コードが encoding（接続の server_encoding）のサーバーで流すものにして返す。
-// 文字コードが UTF8 でなければ、PostgreSQL がどの名前にするかを erv が SQL から決められない名前（unknownName）を、
-// 分からない名前にする。encoding が空なら UTF8 でないとみなす。
-func (s PostgresStatement) OnServerEncoding(encoding string) PostgresStatement {
-	s.nonUTF8 = encoding != "UTF8"
+// OnConnection は、文を、文字コードが serverEncoding（server_encoding）のサーバーに、clientEncoding（client_encoding）の
+// 接続で流すものにして返す。lowersNonASCII は、サーバーが引用符の無い名前の ASCII の外のバイトを小文字にしうること
+// （1 バイトの文字コードで、lc_ctype が C でない）。erv が SQL から名前のバイトを決められなければ、分からない名前にする
+// （unknownName・changedName）。文字コードが空なら、UTF8 でなく、client_encoding と違うとみなす。
+// どちらかが SQL_ASCII なら、PostgreSQL は文を直さない。
+func (s PostgresStatement) OnConnection(serverEncoding, clientEncoding string, lowersNonASCII bool) PostgresStatement {
+	s.nonUTF8 = serverEncoding != "UTF8"
+	s.converted = serverEncoding == "" || clientEncoding == "" ||
+		(clientEncoding != serverEncoding && clientEncoding != sqlASCII && serverEncoding != sqlASCII)
+	s.lowersNonASCII = lowersNonASCII
 
 	return s
 }
+
+const sqlASCII = "SQL_ASCII"
 
 // SQL は文を返す。分ける前の SQL の一部を、そのまま切り出したもの。
 func (s PostgresStatement) SQL() string {
@@ -413,7 +424,7 @@ var targetLeads = map[string][][]string{
 }
 
 // Target は、行を変える文の対象のテーブルを、文に書いたまま（引用符・スキーマを含めて）返す。読めないか、
-// PostgreSQL がどの名前にするか決められない名前（OnServerEncoding）を含めば空。PostgreSQL が文字の途中で切った名前は、
+// PostgreSQL が文字の途中で切るかもしれない名前（unknownName）を含めば空。PostgreSQL が文字の途中で切った名前は、
 // UTF-8 として読めない。読むのは次の形だけで、WITH で始まる文などは読まない。
 //
 //	INSERT INTO <テーブル>
@@ -1267,11 +1278,26 @@ func relationName(sql string, tok sqlToken) (string, bool) {
 }
 
 func (s PostgresStatement) nameOf(sql string, tok sqlToken) (string, bool) {
-	if s.unknownName(sql, tok) {
+	if s.unknownName(sql, tok) || s.changedName(sql, tok) {
 		return "", false
 	}
 
 	return relationName(sql, tok)
+}
+
+// changedName は、サーバーが、名前の字句 tok の ASCII の外のバイトを、erv の知らない形に変えうるかを返す。
+// Target は、サーバーが文と同じに引くので、これでは分からないものにしない。
+//
+//   - サーバーが文を直す（converted）なら、どの名前も。名前を切る位置が、直した後のバイト数で決まる。
+//   - lowersNonASCII なら、引用符の無い名前。PostgreSQL は、UTF-8 の文字のバイトを 1 バイトずつ小文字にする。
+func (s PostgresStatement) changedName(sql string, tok sqlToken) bool {
+	if !s.converted && (!s.lowersNonASCII || tok.kind != sqlTokenWord) {
+		return false
+	}
+
+	name, _ := fullName(sql, tok)
+
+	return !isASCII(name)
 }
 
 // unknownName は、サーバーの文字コードが UTF8 でなく、文 sql の名前の字句 tok が、PostgreSQL でどの名前になるかを

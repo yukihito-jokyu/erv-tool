@@ -962,13 +962,16 @@ func TestPostgresStatementTransactionStep(t *testing.T) {
 	}
 }
 
-func TestPostgresStatementOnServerEncoding(t *testing.T) {
+func TestPostgresStatementOnConnection(t *testing.T) {
 	t.Parallel()
 
 	e31, e32 := `"`+strings.Repeat("é", 31)+`"`, `"`+strings.Repeat("é", 32)+`"`
 
 	tests := []struct {
-		name, encoding, sql  string
+		name, encoding, sql string
+		// client は、接続の client_encoding。空なら encoding と同じ、「-」なら空。
+		client               string
+		lowersNonASCII       bool
 		wantName, wantTarget string
 		wantAll              bool
 	}{
@@ -993,7 +996,7 @@ func TestPostgresStatementOnServerEncoding(t *testing.T) {
 			sql: "SAVEPOINT " + e32, wantName: strings.Repeat("é", 31),
 		},
 		{name: "SQL_ASCII でも分からない", encoding: "SQL_ASCII", sql: "SAVEPOINT " + e32},
-		{name: "文字コードが分からなければ分からない", sql: "SAVEPOINT " + e32},
+		{name: "文字コードが分からなければ分からない", client: "-", sql: "SAVEPOINT " + e31},
 		{
 			name: "LATIN1 では、分からない名前の対象は読まない", encoding: "LATIN1",
 			sql: "INSERT INTO public." + e32 + " VALUES (1)",
@@ -1030,12 +1033,75 @@ func TestPostgresStatementOnServerEncoding(t *testing.T) {
 			name: "UTF8 では、ASCII の外の文字の U& の名前は分かる", encoding: "UTF8",
 			sql: `SAVEPOINT U&"\00e9"`, wantName: "é",
 		},
+		{
+			name: "ロケールで小文字にする LATIN1 では、引用符の無い ASCII の外の文字の名前は、短くても分からない", encoding: "LATIN1",
+			lowersNonASCII: true, sql: "ROLLBACK TO É",
+		},
+		{
+			name: "ロケールで小文字にする LATIN1 でも、引用符で囲んだ名前は分かる", encoding: "LATIN1",
+			lowersNonASCII: true, sql: `SAVEPOINT "É"`, wantName: "É",
+		},
+		{
+			name: "ロケールで小文字にする LATIN1 でも、引用符の無い ASCII の名前は分かる", encoding: "LATIN1",
+			lowersNonASCII: true, sql: "SAVEPOINT Sa", wantName: "sa",
+		},
+		{
+			name: "ロケールで小文字にしない LATIN1 では、引用符の無い ASCII の外の文字の名前は分かる", encoding: "LATIN1",
+			sql: "SAVEPOINT É", wantName: "É",
+		},
+		{
+			name: "ロケールで小文字にする LATIN1 でも、引用符の無い名前の対象は読む", encoding: "LATIN1",
+			lowersNonASCII: true, sql: "INSERT INTO École VALUES (1)", wantTarget: "École",
+		},
+		{
+			name:     "ロケールで小文字にする LATIN1 では、引用符の無い ASCII の外の文字の名前を作る文は、どの名前の引き方も変えうる",
+			encoding: "LATIN1", lowersNonASCII: true, sql: "CREATE TABLE École (id int)", wantAll: true,
+		},
+		{
+			name: "EUC_JP に UTF8 で送ると、短い ASCII の外の文字の名前も分からない", encoding: "EUC_JP", client: "UTF8",
+			sql: `SAVEPOINT "` + strings.Repeat("é", 21) + `"`,
+		},
+		{
+			name: "UTF8 に LATIN1 で送ると、短い ASCII の外の文字の名前も分からない", encoding: "UTF8", client: "LATIN1",
+			sql: `ROLLBACK TO "` + strings.Repeat("é", 16) + `"`,
+		},
+		{
+			name:     "EUC_JP に UTF8 で送ると、ASCII の外の文字の名前のスキーマを変える文は、どの名前の引き方も変えうる",
+			encoding: "EUC_JP",
+			client:   "UTF8",
+			sql:      `ALTER TABLE postgres."` + strings.Repeat("é", 22) + `" SET SCHEMA s3`,
+			wantAll:  true,
+		},
+		{
+			name: "EUC_JP に UTF8 で送っても、サーバーが文と同じに引く対象は読む", encoding: "EUC_JP", client: "UTF8",
+			sql: `INSERT INTO "日本" VALUES (1)`, wantTarget: `"日本"`,
+		},
+		{
+			name: "EUC_JP に UTF8 で送っても、ASCII だけの名前は分かる", encoding: "EUC_JP", client: "UTF8",
+			sql: "RELEASE " + strings.Repeat("s", 64), wantName: strings.Repeat("s", 63),
+		},
+		{
+			name: "UTF8 に SQL_ASCII で送ると、直さないので分かる", encoding: "UTF8", client: "SQL_ASCII",
+			sql: `SAVEPOINT "` + strings.Repeat("é", 16) + `"`, wantName: strings.Repeat("é", 16),
+		},
+		{
+			name: "SQL_ASCII に UTF8 で送ると、直さないので短い名前は分かる", encoding: "SQL_ASCII", client: "UTF8",
+			sql: `SAVEPOINT "é"`, wantName: "é",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			st := domain.SplitPostgresSQL(tt.sql)[0].OnServerEncoding(tt.encoding)
+			client := tt.client
+			switch client {
+			case "":
+				client = tt.encoding
+			case "-":
+				client = ""
+			}
+
+			st := domain.SplitPostgresSQL(tt.sql)[0].OnConnection(tt.encoding, client, tt.lowersNonASCII)
 			if _, name := st.TransactionStep(); name != tt.wantName {
 				t.Errorf("TransactionStep(%q) name = %q, want %q", tt.sql, name, tt.wantName)
 			}
