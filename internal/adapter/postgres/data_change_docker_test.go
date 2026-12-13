@@ -181,6 +181,17 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert public.log 3", "unknown ? ?", "insert public.t 2", "unknown ? ?"},
 		},
 		{
+			name: "入れ子の WITH の後ろの UPDATE ONLY (t) と、U& の別名を付けた UPDATE も、行を変える文と見て unknown にする",
+			statements: []string{
+				table, "INSERT INTO t VALUES (1, 1), (2, 1);",
+				"COPY (WITH z AS (SELECT 1 AS d) UPDATE ONLY (t) SET v = v + z.d FROM z RETURNING t.id) TO STDOUT;",
+				`COPY (WITH z AS (SELECT 1 AS d) UPDATE t U&"!0061" UESCAPE '!' SET v = v + z.d FROM z` +
+					" RETURNING a.id) TO STDOUT;",
+				"EXPLAIN ANALYZE WITH x AS (SELECT 3 AS id) INSERT INTO t SELECT id, 1 FROM x;",
+			},
+			want: []string{"insert public.t 2", "unknown ? ?", "unknown ? ?", "unknown ? ?"},
+		},
+		{
 			name: "EXPLAIN ANALYZE で行を変える文は unknown にする。ANALYZE の無い EXPLAIN は数えない",
 			statements: []string{
 				table,

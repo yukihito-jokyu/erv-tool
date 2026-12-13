@@ -543,6 +543,16 @@ func TestPostgresStatementNestsRowChange(t *testing.T) {
 		},
 		{sql: "SELECT * FROM (WITH z AS (SELECT 1) SELECT 1 insert FROM z) q", want: false},
 		{sql: "SELECT (WITH z AS (SELECT 1) SELECT (1) update FROM z)", want: false},
+		{sql: "WITH y AS (WITH z AS (SELECT 1) UPDATE ONLY (t) SET v = 1 RETURNING t.id) SELECT 1", want: true},
+		{sql: "COPY (WITH z AS (SELECT 1) UPDATE ONLY (s.t) AS x SET v = 1 RETURNING x.id) TO STDOUT", want: true},
+		{sql: `WITH y AS (WITH z AS (SELECT 1) UPDATE t AS U&"\0061" SET v = 1 RETURNING a.id) SELECT 1`, want: true},
+		{
+			sql:  `COPY (WITH z AS (SELECT 1) UPDATE t U&"!0061" UESCAPE '!' SET v = 1 RETURNING a.id) TO STDOUT`,
+			want: true,
+		},
+		{sql: `WITH u AS (UPDATE t * U&"a" SET v = 1 RETURNING id) SELECT 1`, want: true},
+		{sql: "CREATE TABLE p (update int, set int)", want: false},
+		{sql: "SELECT array_agg(update ORDER BY id) FROM t", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.sql, func(t *testing.T) {
@@ -590,6 +600,9 @@ func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
 		{sql: "EXPLAIN (ANALYZE, U&\"c!006Fsts\" UESCAPE '!'\n'' off) INSERT INTO t VALUES (1)", want: true},
 		{sql: "EXPLAIN (U&\"c!006Fsts\" UESCAPE '!'\n'' off, ANALYZE off) INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN ANALYZE SELECT * FROM t", want: false},
+		{sql: "EXPLAIN ANALYZE WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", want: true},
+		{sql: "EXPLAIN (ANALYZE) WITH x AS (SELECT 1) UPDATE ONLY (t) SET v = 1", want: true},
+		{sql: "EXPLAIN ANALYZE WITH x AS (SELECT 1) SELECT * FROM x", want: false},
 		{sql: "INSERT INTO t VALUES (1)", want: false},
 	}
 	for _, tt := range tests {
