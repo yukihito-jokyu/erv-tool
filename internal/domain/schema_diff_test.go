@@ -1190,6 +1190,15 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 			want:   []string{`column_dropped public.t.x`, `sequence_dropped public.q`, `sequence_added public.q`},
 		},
 		{
+			name:   "持つ列とともに消えたシーケンスの名前へ、持つテーブルの SET SCHEMA で別のシーケンスが動いても、削除を出さない",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "u", 1, id, x), tbl("s2", "t", 2, id)),
+				seq("public", "t_id_seq", 10, "u", "x"), seq("s2", "t_id_seq", 11, "t", "id")),
+			after: schema(tables(tbl("public", "u", 1, id), tbl("public", "t", 2, id)),
+				seq("public", "t_id_seq", 11, "t", "id")),
+			want: []string{`table_added public.t`, `column_dropped public.u.x`, `table_dropped s2.t`},
+		},
+		{
 			name:   "列を消して同じ名前の serial の列を足すと、シーケンスは列とともに消えて生まれる",
 			format: domain.MigrationFormatFlyway,
 			before: schema(tables(tbl("public", "t", 1, id, x)), seq("public", "t_x_seq", 10, "t", "x")),
