@@ -98,10 +98,22 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 			},
 			IndexChanged: true,
 			ForeignKeys:  ordersFK,
+			Constraints:  2,
+			Changes: []usecase.ChangeOutput{
+				{
+					Kind:   "column_type_changed",
+					Table:  "public.orders",
+					Name:   "amount",
+					Before: "integer",
+					After:  "bigint",
+				},
+				{Kind: "index_added", Table: "public.orders", Name: "ix_orders_amount"},
+			},
 		},
 		{
 			ID: `"public"."customers"`, Schema: "public", Name: "customers", Comment: "取引先", Status: "neighbor",
-			Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true}},
+			Columns:     []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true}},
+			Constraints: 1,
 		},
 	}
 
@@ -176,6 +188,84 @@ func TestBuildUsecaseBuildDiagramKeepsDottedNamesApart(t *testing.T) {
 	for _, d := range got.Versions[1].Diagram {
 		if d.Comment == "参照元" && (len(d.ForeignKeys) != 1 || d.ForeignKeys[0].Table != ids["参照先"]) {
 			t.Errorf("foreign keys = %+v, want one to %q", d.ForeignKeys, ids["参照先"])
+		}
+	}
+}
+
+func TestBuildUsecaseBuildDescriptionAndObjectChanges(t *testing.T) {
+	t.Parallel()
+
+	users := domain.TableParams{
+		ID: 1, Namespace: "public", Name: "users", Kind: domain.TableKindTable,
+		Columns: []domain.ColumnParams{{Number: 1, Name: "id", Type: "bigint"}},
+	}
+	setUpdatedAt := domain.FunctionParams{
+		Namespace: "public", Name: "set_updated_at", Definition: "CREATE FUNCTION public.set_updated_at() ...",
+	}
+
+	db := newFakeDB()
+	db.schemas = []domain.SchemaParams{
+		{Tables: []domain.TableParams{users}},
+		{Tables: []domain.TableParams{users}, Functions: []domain.FunctionParams{setUpdatedAt}},
+	}
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "postgres",
+		DatabaseURL: "postgres://erv:" + password + "@db.example.com/app", OutputDir: "out",
+	})
+	if err != nil {
+		t.Fatalf("NewBuildSetting: %v", err)
+	}
+
+	var ms []domain.Migration
+
+	for _, p := range []domain.MigrationParams{
+		{File: "/repo/db/V1__users.sql", Version: "1", Description: "users を作る。", Statements: []string{"SQL 1"}},
+		{File: "/repo/db/V2__fn.sql", Version: "2", Statements: []string{"SQL 2"}},
+	} {
+		m, mErr := domain.NewMigration(p)
+		if mErr != nil {
+			t.Fatalf("NewMigration: %v", mErr)
+		}
+
+		ms = append(ms, m)
+	}
+
+	migrations, err := domain.NewMigrations(ms)
+	if err != nil {
+		t.Fatalf("NewMigrations: %v", err)
+	}
+
+	u := usecase.NewBuildUsecase(
+		&fakeReader{setting: setting},
+		usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: migrations}},
+		usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(&fakeProvider{}, db)},
+		&fakeWriter{},
+		db.now,
+	)
+
+	got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	type version struct {
+		file, description string
+		objects           []usecase.ChangeOutput
+	}
+
+	want := []version{
+		{file: "V1__users.sql", description: "users を作る。"},
+		{
+			file:    "V2__fn.sql",
+			objects: []usecase.ChangeOutput{{Kind: "function_added", Name: "public.set_updated_at()"}},
+		},
+	}
+
+	for i, w := range want {
+		v := got.Versions[i]
+		if v.File != w.file || v.Description != w.description || !reflect.DeepEqual(v.ObjectChanges, w.objects) {
+			t.Errorf("versions[%d] = (%q, %q, %+v), want %+v", i, v.File, v.Description, v.ObjectChanges, w)
 		}
 	}
 }

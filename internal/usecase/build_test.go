@@ -1275,6 +1275,7 @@ func diagramAdded(names ...string) []usecase.DiagramTableOutput {
 		tables = append(tables, usecase.DiagramTableOutput{
 			ID: `"public"."` + name + `"`, Schema: "public", Name: name, Status: "added",
 			Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "integer"}},
+			Changes: tablesAdded(name),
 		})
 	}
 
