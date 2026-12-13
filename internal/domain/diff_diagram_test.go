@@ -28,6 +28,7 @@ func TestNewDiffDiagram(t *testing.T) {
 				"  PK id bigint",
 				"  invoice_no text",
 				"  FK customer_id bigint",
+				"  IX+ ix_invoices_customer_id (customer_id)",
 				"changed public.orders 注文 index_changed",
 				"  PK id bigint",
 				"  FK customer_id bigint",
@@ -310,6 +311,10 @@ func diagramV22() domain.SchemaParams {
 	invoices.Constraints = []domain.ConstraintParams{
 		pk("pk_invoices", "id"), fkTo("fk_invoices_customer_id", "customer_id", "customers"),
 	}
+	invoices.Indexes = []domain.IndexParams{{
+		Name: "ix_invoices_customer_id", Keys: []domain.IndexKeyParams{{Column: "customer_id"}},
+		Definition: "CREATE INDEX ix_invoices_customer_id ON public.invoices USING btree (customer_id)",
+	}}
 
 	return domain.SchemaParams{Tables: []domain.TableParams{customers, invoices, items, orders, tenants}}
 }
