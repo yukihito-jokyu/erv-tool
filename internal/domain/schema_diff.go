@@ -130,7 +130,6 @@ const (
 	nullableText = "NULL"
 )
 
-// persistenceSQL は、テーブルが UNLOGGED かを、SET LOGGED・SET UNLOGGED の書き方にする。
 var persistenceSQL = map[bool]string{false: "LOGGED", true: "UNLOGGED"}
 
 // Change は、隣り合う版のスキーマの変更 1 つ。
