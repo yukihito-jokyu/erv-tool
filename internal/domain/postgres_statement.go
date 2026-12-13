@@ -483,6 +483,9 @@ const (
 	wordSet       = "SET"
 	wordValues    = "VALUES"
 	wordUsing     = "USING"
+	wordBetween   = "BETWEEN"
+	wordDistinct  = "DISTINCT"
+	wordCase      = "CASE"
 	wordAlter     = "ALTER"
 	wordTable     = "TABLE"
 	wordIndex     = "INDEX"
@@ -1473,8 +1476,8 @@ var signatureWords = strings.Fields(`
 	AGGREGATE FUNCTION INTO OF ON ONLY PROCEDURE RECURSIVE REFERENCES ROUTINE TABLE VIEW WITH
 `)
 
-// callsInExpression は、toks の最初の「;」までに、関数の呼び出しと読める「名前（修飾してもよい）の直後の (」か、演算子が
-// あるかを返す。組み込みの関数と演算子も、search_path で前に置いたスキーマの同じ名前のものに替わりうるので数える。
+// callsInExpression は、toks の最初の「;」までに、関数の呼び出しと読める「名前（修飾してもよい）の直後の (」か、演算子か、
+// 演算子を引く語の式（operatorWordAt）があるかを返す。組み込みの関数と演算子も、search_path で前に置いたスキーマの同じ名前のものに替わりうるので数える。
 // syntaxParenWords の語と、句の位置の clauseParenWords の語と、signatureWords の後ろの名前と、アクセスメソッドは、
 // 関数の呼び出しとしない。UPDATE の SET の並びと、SET (…)・WITH (…) の設定の並びで値を入れる「=」（UPDATE … SET c = …・
 // SET (fillfactor = 70) など）と、すべての列を表す「*」は、演算子としない。
@@ -1493,9 +1496,50 @@ func callsInExpression(sql string, toks []sqlToken) bool {
 				return true
 			}
 
-		default:
-			sets.read(toks, i)
+			continue
+
+		case t.kind == sqlTokenWord && operatorWordAt(toks, i, sets.openers):
+			return true
 		}
+
+		sets.read(toks, i)
+	}
+
+	return false
+}
+
+// operatorWordAt は、語 toks[i] が、search_path で演算子を引く式（LIKE・ILIKE・SIMILAR TO・IN・BETWEEN・
+// IS DISTINCT FROM・NULLIF(…)・CASE x WHEN …）の語かを返す。openers は、toks[i] を囲む括弧の直前の語で、外から順。
+// 演算子を引かない文法の語（FOR VALUES IN (…)・IN SCHEMA・position(a IN b)・substring(a SIMILAR b ESCAPE c)・SELECT DISTINCT・
+// CASE WHEN）は偽。
+func operatorWordAt(toks []sqlToken, i int, openers []string) bool {
+	var prev, next sqlToken
+	if i > 0 {
+		prev = toks[i-1]
+	}
+
+	if i+1 < len(toks) {
+		next = toks[i+1]
+	}
+
+	var opener string
+	if len(openers) > 0 {
+		opener = openers[len(openers)-1]
+	}
+
+	switch toks[i].word {
+	case "LIKE", "ILIKE", wordBetween:
+		return true
+	case "SIMILAR":
+		return opener != "SUBSTRING"
+	case "IN":
+		return prev.word != wordValues && next.word != "SCHEMA" && opener != "POSITION"
+	case wordDistinct:
+		return next.word == clauseFrom && (prev.word == "IS" || prev.word == wordNot)
+	case "NULLIF":
+		return next.kind == sqlTokenOpen
+	case wordCase:
+		return next.word != "WHEN"
 	}
 
 	return false
@@ -1524,11 +1568,12 @@ var setListEnds = strings.Fields(`FROM RETURNING WHEN WHERE`)
 
 // assignments は、字句を前から読み、値を入れる並び（UPDATE・ON CONFLICT DO UPDATE・MERGE の UPDATE の SET c = …, d = … と、
 // SET (…)・WITH (…) の設定の並び）を追う。lists は、並びのある括弧の深さごとに、その深さの次の「=」が値を入れるものかを
-// 持つ。updates は、UPDATE の語の後ろで、まだ SET が来ていない括弧の深さ。
+// 持つ。updates は、UPDATE の語の後ろで、まだ SET が来ていない括弧の深さ。openers は、今いる括弧の直前の語で、外から順。
 type assignments struct {
 	depth   int
 	lists   map[int]bool
 	updates map[int]bool
+	openers []string
 }
 
 // read は、演算子でない字句 toks[i] を読む。
@@ -1538,6 +1583,8 @@ func (a *assignments) read(toks []sqlToken, i int) {
 	switch {
 	case t.kind == sqlTokenOpen:
 		a.depth++
+		a.openers = append(a.openers, toks[max(i-1, 0)].word)
+
 		if i > 0 && (toks[i-1].word == wordSet || toks[i-1].word == wordWith) {
 			a.arm()
 		}
@@ -1547,6 +1594,7 @@ func (a *assignments) read(toks []sqlToken, i int) {
 		delete(a.updates, a.depth)
 
 		a.depth--
+		a.openers = a.openers[:max(len(a.openers)-1, 0)]
 
 	case t.word == wordUpdate:
 		if a.updates == nil {
