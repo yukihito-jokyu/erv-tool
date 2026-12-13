@@ -213,7 +213,7 @@ func TestPairStatements(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := pairStatements(tt.sql, tt.tags)
+			got := pairStatements(tt.sql, tt.tags, "UTF8")
 			if (got == nil && tt.want != -1) || (got != nil && len(got) != tt.want) {
 				t.Errorf("pairStatements(%q) = %d statements (nil %v), want %d", tt.sql, len(got), got == nil, tt.want)
 			}

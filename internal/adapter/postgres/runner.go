@@ -88,7 +88,7 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 		return execError(err, sql, line)
 	}
 
-	stmts := pairStatements(sql, tags)
+	stmts := pairStatements(sql, tags, s.conn.PgConn().ParameterStatus("server_encoding"))
 
 	if !inTx {
 		s.atEnd = domain.PostgresNameChange{}
