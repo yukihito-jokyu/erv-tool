@@ -371,7 +371,9 @@ var functionVerbs = []string{
 
 // CallsFunctions は、文が利用者の関数を呼びうるかを返す。関数は、イベントトリガーを作ってから消しうる。
 // 問い合わせを流す DDL（SELECT … INTO・CREATE TABLE … AS・CREATE MATERIALIZED VIEW・REFRESH MATERIALIZED VIEW）も真とする。
-// 行を変える文（主の文が行を変える WITH と、COPY … FROM を含む）と、ほかの DDL は、式やトリガーの中で関数を呼んでも偽とする。
+// 式を評価する DDL（ALTER と、索引か FOR VALUES の境界を持つ CREATE）は、関数の呼び出しと読める字句があれば真とする
+// （callsInExpression）。ほかの CREATE の式（列の DEFAULT・CHECK など）は、作るときには評価しない。
+// 行を変える文（主の文が行を変える WITH と、COPY … FROM を含む）は、式やトリガーの中で関数を呼んでも偽とする。
 func (s PostgresStatement) CallsFunctions() bool {
 	toks := lexPostgres(s.sql)
 	for len(toks) > 0 && toks[0].kind == sqlTokenOpen {
@@ -382,7 +384,9 @@ func (s PostgresStatement) CallsFunctions() bool {
 	case len(toks) == 0:
 		return false
 	case toks[0].word == wordCreate:
-		return createsFromQuery(toks)
+		return createsFromQuery(toks) || (createEvaluates(toks) && callsInExpression(s.sql, toks))
+	case toks[0].word == wordAlter:
+		return callsInExpression(s.sql, toks)
 	case !slices.Contains(functionVerbs, toks[0].word):
 		return false
 	case toks[0].word == wordCopy:
@@ -1299,6 +1303,93 @@ func createsFromQuery(toks []sqlToken) bool {
 	}
 
 	return toks[i].word == wordTable && hasWord(toks[i+1:], "AS")
+}
+
+// createEvaluates は、CREATE で始まる toks が、作るときに式を評価しうるかを返す。索引は式と WHERE を行ごとに評価し、
+// パーティションは FOR VALUES の境界の式を評価する。
+func createEvaluates(toks []sqlToken) bool {
+	i, _ := skipObjectModifiers(toks)
+
+	return (i < len(toks) && toks[i].word == wordIndex) || hasWord(toks, "VALUES")
+}
+
+// syntaxParenWords は、すぐ後ろに「(」を書いても関数の呼び出しにならない語。PostgreSQL の予約語と、関数の名前にできない語
+// （pg_get_keywords の catcode が R か C）のうち、「(」の前に書けるもの。型の修飾子を取る組み込みの型（VARCHAR など）も含む。
+var syntaxParenWords = strings.Fields(`
+	ALL AND ANY ARRAY AS ASC BETWEEN BIT CASE CAST CHAR CHARACTER CHECK COALESCE COLLATE CONSTRAINT DEC
+	DECIMAL DEFAULT DESC DISTINCT DO ELSE EXCEPT EXISTS EXTRACT FLOAT FOR FROM GREATEST GROUP GROUPING
+	HAVING IN INTERSECT INTERVAL INTO LATERAL LEAST LIMIT NCHAR NOT NULLIF NUMERIC OFFSET ON OR ORDER
+	OVERLAY POSITION RETURNING ROW SELECT SOME SUBSTRING TABLE THEN TIME TIMESTAMP TO TREAT TRIM UNION
+	UNIQUE USING VALUES VARCHAR WHEN WHERE WINDOW WITH
+`)
+
+// clauseParenWords は、関数の名前にもできるが、名前か「)」か「::」の後ろでは、句の語（PRIMARY KEY (…)・INCLUDE (…)・
+// SET (…)・PARTITION BY RANGE (…) など）か、型の修飾子を取る型（timestamptz(3) など）になる語。
+var clauseParenWords = strings.Fields(`
+	BPCHAR COLUMNS CONFLICT EXCLUDE FILTER HASH IDENTITY INCLUDE INHERITS KEY LIST OPTIONS OVER RANGE
+	RESET SET TIMESTAMPTZ TIMETZ VARBIT VARYING
+`)
+
+// exprWords は、後ろに式が来る語。clauseParenWords の語がこの後ろにあれば、関数の呼び出しとする。
+var exprWords = strings.Fields(`AND BETWEEN CASE DEFAULT ELSE FROM IN IS NOT OR SELECT THEN TO USING WHEN WHERE`)
+
+// signatureWords は、すぐ後ろの名前と「(」が、関数の呼び出しでなく、ものの名前と列の並び（ON t (…)・REFERENCES t (…)）か、
+// 関数の宣言（FUNCTION f(int)）になる語。
+var signatureWords = strings.Fields(`AGGREGATE FUNCTION OF ON ONLY PROCEDURE REFERENCES ROUTINE TABLE VIEW`)
+
+// callsInExpression は、toks に、関数の呼び出しと読める「名前（修飾してもよい）の直後の (」があるかを返す。
+// syntaxParenWords の語と、句の位置の clauseParenWords の語と、signatureWords の後ろの名前と、アクセスメソッドは、
+// 関数の呼び出しとしない。ほかは、読み分けられなくても関数の呼び出しとする。
+func callsInExpression(sql string, toks []sqlToken) bool {
+	for i := 1; i < len(toks); i++ {
+		if toks[i].kind == sqlTokenOpen && callsAt(sql, toks, i-1) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// callsAt は、「(」の直前の字句 toks[n] が、関数の名前と読めるかを返す。
+func callsAt(sql string, toks []sqlToken, n int) bool {
+	t := toks[n]
+	if t.kind != sqlTokenQuoted && t.kind != sqlTokenUnicodeQuoted &&
+		(t.kind != sqlTokenWord || (t.word[0] >= '0' && t.word[0] <= '9')) {
+		return false
+	}
+
+	qualified := n > 1 && toks[n-1].kind == sqlTokenDot
+	if !qualified && t.kind == sqlTokenWord {
+		switch {
+		case slices.Contains(syntaxParenWords, t.word):
+			return false
+		case slices.Contains(clauseParenWords, t.word) && n > 0 && clausePosition(sql, toks[n-1]):
+			return false
+		}
+	}
+
+	j := n
+	for j > 1 && toks[j-1].kind == sqlTokenDot && isNameToken(toks[j-2]) {
+		j -= 2
+	}
+
+	return j == 0 || !slices.Contains(signatureWords, toks[j-1].word) && !methodAt(toks, j)
+}
+
+// methodAt は、toks[j] の名前が、索引か EXCLUDE の制約のアクセスメソッド（USING btree (…)）かを返す。CREATE の USING の
+// 後ろと、EXCLUDE USING の後ろだけを見る。ALTER の USING の後ろは、型を変えるときの式。
+func methodAt(toks []sqlToken, j int) bool {
+	return toks[j-1].word == "USING" && (toks[0].word == wordCreate || (j > 1 && toks[j-2].word == "EXCLUDE"))
+}
+
+// clausePosition は、clauseParenWords の語の直前の字句 prev から、その語が句の語か型の位置にあるかを返す。
+func clausePosition(sql string, prev sqlToken) bool {
+	if prev.kind == sqlTokenWord {
+		return !slices.Contains(exprWords, prev.word)
+	}
+
+	return prev.kind == sqlTokenClose || prev.kind == sqlTokenQuoted ||
+		(prev.kind == sqlTokenOther && sql[prev.start:prev.end] == ":")
 }
 
 // changesRowsAfterWith は、WITH で始まる toks の主の文が、行を変える文かを返す。括弧の外で、「)」のすぐ後ろに行を変える文の
