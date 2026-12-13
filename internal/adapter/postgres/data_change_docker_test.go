@@ -326,6 +326,33 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 2", "insert ? 3"},
 		},
 		{
+			name: "イベントトリガーが動くなら、後ろで DDL を流す前の文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.zz (id int); CREATE VIEW s1.vv AS SELECT 1;" +
+					" CREATE TABLE s1.yy (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
+					" CREATE TABLE public.t (id int); END $f$;",
+				"CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION ef();",
+				"INSERT INTO public.t VALUES (1); DROP TABLE s1.zz;",
+				"INSERT INTO public.t VALUES (1), (2); DROP VIEW s1.vv;",
+				"ALTER EVENT TRIGGER et DISABLE;",
+				"INSERT INTO public.t VALUES (1), (2), (3); DROP TABLE s1.yy;",
+			},
+			want: []string{"insert ? 1", "insert ? 2", "insert public.t 3"},
+		},
+		{
+			name: "同じ問い合わせの中で作って消したイベントトリガーも、動くものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.zz (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" ALTER TABLE public.t RENAME TO t_old; CREATE TABLE public.t (id int); END $f$;",
+				"CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION ef(); INSERT INTO public.t VALUES (1);" +
+					" DROP TABLE s1.zz; DROP EVENT TRIGGER et;",
+			},
+			want: []string{"insert ? 1"},
+		},
+		{
 			name: "COMMIT・ROLLBACK TO の後ろで、名前の引き方を変える PREPARE した文を EXECUTE する前の文は、テーブルを分からないものにする",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE s1.items (id int);",
