@@ -168,6 +168,32 @@ describe("版の説明のパネル", () => {
   });
 });
 
+describe("同じ見た目の変更が並ぶ版", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // 名前が空で親だけが違う継承と、引用符を外すと同じ名前になる関数（"a.b".c() と a."b.c"()）を、1 つの版に並べる。
+  it("同じ種類と名前の変更が並んでも、React が key の重なりを警告しない", () => {
+    const errors: unknown[][] = [];
+    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      errors.push(args);
+    });
+    renderPanel(
+      { ...panel, objectChanges: [change("function_added", "a.b.c()"), change("function_added", "a.b.c()")] },
+      [
+        table("child", {
+          changes: [change("inheritance_added", "", "", "public.p1"), change("inheritance_added", "", "", "public.p2")],
+        }),
+      ],
+    );
+
+    expect(errors).toStrictEqual([]);
+    const items = within(screen.getByRole("list", { name: "関数・トリガー・拡張の変更" })).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toStrictEqual(["+ 関数 a.b.c()", "+ 関数 a.b.c()"]);
+  });
+});
+
 describe("テーブルのカード", () => {
   it("カードの明細を押しても、そのテーブルを選ぶ", () => {
     const { onSelect } = renderPanel(panel, v1022);
