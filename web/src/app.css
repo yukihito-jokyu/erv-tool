@@ -320,9 +320,23 @@ button {
   color: var(--muted);
 }
 
+/* 型の前後は、前の型を省いてでも後の型を見せる */
 .diagram-col-type--changed {
+  display: flex;
+  justify-content: flex-end;
   font-size: 12px;
   color: var(--warning);
+}
+
+.diagram-type-before {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diagram-type-after {
+  flex: none;
+  white-space: pre;
 }
 
 .diagram-row--more {

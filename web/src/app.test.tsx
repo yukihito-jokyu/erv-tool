@@ -2,7 +2,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { App } from "./app";
-import { table, v1022 } from "./diagram-fixture";
+import { column, table, v1022 } from "./diagram-fixture";
 import type { Links, PageData } from "./page-data";
 
 const links: Links = {
@@ -157,6 +157,25 @@ describe("ER 図「差分のみ」", () => {
       "categories商品の分類データ投入",
     );
     expect(rowsOf(screen.getByRole("article", { name: "tenants（データ更新）" }))[0]).toBe("tenantsデータ更新");
+  });
+
+  it("消して足し直した同じ名前の列は、足した列と消した列の 2 行にする", () => {
+    const diagram = [
+      table("t", {
+        columns: [
+          column("id", "bigint", { primaryKey: true }),
+          column("x", "text", { change: "added" }),
+          column("x", "integer", { change: "dropped" }),
+        ],
+      }),
+    ];
+    render(<App data={{ screen: "er", version: "1", prev: null, next: null, links, diagram }} />);
+
+    expect(rowsOf(screen.getByRole("article", { name: "t（変更）" })).slice(1)).toStrictEqual([
+      "PKidbigint",
+      "+xtext",
+      "−xinteger",
+    ]);
   });
 
   it("public 以外のスキーマのテーブルは、スキーマを付けて出す", () => {

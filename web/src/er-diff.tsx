@@ -57,11 +57,11 @@ function columnMark(table: DiagramTable, column: DiagramColumn): string {
   return changeMarks[column.change];
 }
 
-// rowKey は、箱の中で行を見分ける。列の名前と索引の名前は、それぞれテーブルの中で重ならない。
+// rowKey は、箱の中で行を見分ける。同じ版で消して足し直した列は同じ名前で 2 行になるので、変わり方も含める。
 function rowKey(row: Row): string {
   switch (row.kind) {
     case "column": {
-      return `column:${row.column.name}`;
+      return `column:${row.column.change}:${row.column.name}`;
     }
     case "index": {
       return `index:${row.index.name}`;
@@ -103,7 +103,8 @@ function RowView({ table, row }: { table: DiagramTable; row: Row }) {
               className="diagram-col-type diagram-col-type--changed"
               title={`${column.typeBefore} → ${column.type}`}
             >
-              {column.typeBefore} → {column.type}
+              <span className="diagram-type-before">{column.typeBefore}</span>
+              <span className="diagram-type-after"> → {column.type}</span>
             </span>
           )}
         </div>
