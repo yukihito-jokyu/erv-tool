@@ -53,6 +53,7 @@ type DiagramTable struct {
 	columns      []DiagramColumn
 	addedIndexes []Index
 	indexChanged bool
+	changes      []Change
 }
 
 // DiagramColumn は、図に出すテーブルの列 1 つ。
@@ -132,6 +133,11 @@ func (t DiagramTable) AddedIndexes() []Index {
 // IndexChanged は、版で索引を足したか、消したか、変えたかを返す。
 func (t DiagramTable) IndexChanged() bool {
 	return t.indexChanged
+}
+
+// Changes は、版でのテーブルのスキーマの変更を、違いの順に返す。行だけを変えたテーブルと関わるだけのテーブルでは空。
+func (t DiagramTable) Changes() []Change {
+	return slices.Clone(t.changes)
 }
 
 // Column は、列を返す。消した列では前の版のもの。
@@ -257,7 +263,7 @@ func referencedTables(t Table) []TableName {
 // newDiagramTable は、e のテーブルの変更 changes から、列の変わり方と索引の変更を決める。
 // before は前の版のテーブル（無ければゼロ値）で、消した列を取り出すのに使う。
 func newDiagramTable(e diagramEntry, changes []Change, before Table) DiagramTable {
-	t := DiagramTable{table: e.table, status: e.status, data: e.data}
+	t := DiagramTable{table: e.table, status: e.status, data: e.data, changes: slices.Clone(changes)}
 	t.addedIndexes, t.indexChanged = indexChanges(e.table, changes)
 
 	if e.status == DiagramTableAdded {

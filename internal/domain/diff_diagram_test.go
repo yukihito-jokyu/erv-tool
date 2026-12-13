@@ -164,6 +164,63 @@ func TestNewDiffDiagram(t *testing.T) {
 	}
 }
 
+func TestDiagramTableChanges(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		before, after domain.SchemaParams
+		// want は、図のテーブルごとに「<テーブル>: <種類> <名前> (<前> -> <後>)」を、変更の順に書いたもの。前後が空なら括弧を省く。
+		want []string
+	}{
+		{
+			name:   "V1_0_22：テーブルごとの変更を持ち、関わるだけのテーブルは持たない",
+			before: diagramV21(),
+			after:  diagramV22(),
+			want: []string{
+				"public.invoices: table_added",
+				"public.orders: column_type_changed amount (integer -> bigint)",
+				"public.orders: column_added invoiced_at",
+				"public.orders: index_added ix_orders_invoiced_at",
+				"public.legacy_bills: table_dropped",
+			},
+		},
+		{
+			name:   "名前の変更は前後の名前を持つ",
+			before: diagramV21(),
+			after: func() domain.SchemaParams {
+				p := diagramV21()
+				p.Tables[3].Columns[2] = col(3, "state", "text")
+
+				return p
+			}(),
+			want: []string{"public.orders: column_renamed state (status -> state)"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			before := mustSnapshot(t, "1.0.1", tt.before)
+			after := mustSnapshot(t, "1.0.2", tt.after)
+
+			snapshots, err := domain.NewSnapshots([]domain.Snapshot{before, after})
+			if err != nil {
+				t.Fatalf("NewSnapshots: %v", err)
+			}
+
+			diff := snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres)[1]
+
+			got := describeChanges(domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, domain.DataChanges{}))
+
+			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+				t.Errorf("changes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
 func describeDiagram(d domain.DiffDiagram) []string {
 	var out []string
 
@@ -181,6 +238,23 @@ func describeDiagram(d domain.DiffDiagram) []string {
 			}
 
 			out = append(out, fmt.Sprintf("  IX+ %s (%s)", ix.Name(), strings.Join(keys, ", ")))
+		}
+	}
+
+	return out
+}
+
+func describeChanges(d domain.DiffDiagram) []string {
+	var out []string
+
+	for _, tbl := range d.Tables() {
+		for _, c := range tbl.Changes() {
+			line := strings.TrimSpace(fmt.Sprintf("%s: %s %s", tbl.Table().Name(), c.Kind(), c.Name()))
+			if c.Before()+c.After() != "" {
+				line += fmt.Sprintf(" (%s -> %s)", c.Before(), c.After())
+			}
+
+			out = append(out, line)
 		}
 	}
 
