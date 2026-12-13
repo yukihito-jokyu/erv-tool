@@ -300,6 +300,18 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert public.t 1", "insert ? 2", "insert ? 3", "insert public.t 4"},
 		},
 		{
+			name: "後ろの ALTER … DROP … CASCADE は、頼るビューを消すので、スキーマを書いていない前の文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA a; CREATE TABLE v (id int); CREATE TABLE a.t (id int, c int);" +
+					" CREATE VIEW a.v AS SELECT id, c FROM a.t; CREATE TABLE a.p (id int PRIMARY KEY);" +
+					" CREATE TABLE a.k (id int);",
+				"SET search_path TO a, public;",
+				"INSERT INTO v VALUES (1, 1), (2, 2); ALTER TABLE a.t DROP COLUMN c CASCADE;",
+				"INSERT INTO t VALUES (1), (2), (3); ALTER TABLE k ADD COLUMN r int REFERENCES p ON DELETE CASCADE;",
+			},
+			want: []string{"insert ? 2", "insert a.t 3"},
+		},
+		{
 			name: "COMMIT・ROLLBACK TO の後ろで、名前の引き方を変える PREPARE した文を EXECUTE する前の文は、テーブルを分からないものにする",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE s1.items (id int);",
