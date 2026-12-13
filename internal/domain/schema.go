@@ -206,6 +206,8 @@ type EnumParams struct {
 
 // SequenceParams は、シーケンス 1 つの値。
 type SequenceParams struct {
+	// ID は、シーケンスの内部の番号（PostgreSQL の oid）。名前を変えても変わらず、消して作り直すと変わる。
+	ID        uint32
 	Namespace string
 	Name      string
 	// Definition は、型・開始・増分・最小・最大・キャッシュ・循環の定義（AS bigint START WITH 1 … など）。
