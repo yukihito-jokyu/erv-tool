@@ -80,10 +80,12 @@ var schema = []section{
 	}},
 }
 
+const noInvisible = "must not contain control or invisible characters"
+
 var domainDescriptions = map[error]string{
 	domain.ErrSettingValueRequired:       "is required",
 	domain.ErrSettingPathNotRelative:     "must be a path relative to the setting file",
-	domain.ErrSettingPathHasControlChar:  "must not contain control or invisible characters",
+	domain.ErrSettingPathHasControlChar:  noInvisible,
 	domain.ErrSettingPathsNotDeclarative: "is only used with format declarative",
 	domain.ErrUnsupportedMigrationFormat: "must be flyway, golang-migrate, goose, liquibase, prisma or declarative",
 	domain.ErrUnsupportedDialect:         "must be postgres or mysql",
@@ -96,12 +98,25 @@ var domainDescriptions = map[error]string{
 	domain.ErrSQLFlowVersionNotFound:     "must be the version of a migration in migrations.dir",
 	domain.ErrSQLFlowsTooMany:            "must have at most " + strconv.Itoa(domain.MaxSQLFlows) + " items",
 	domain.ErrSQLFlowNameDuplicate:       "must be unique among sqlFlows",
-	domain.ErrSQLFlowNameHasControlChar:  "must not contain control or invisible characters",
+	domain.ErrSQLFlowNameHasControlChar:  noInvisible,
 	domain.ErrSQLFlowNameTooLong:         "must be at most " + strconv.Itoa(domain.MaxSQLFlowNameLen) + " characters",
 	domain.ErrSQLFlowSQLTooLong:          "must be at most " + strconv.Itoa(domain.MaxSQLFlowSQLBytes) + " bytes",
 	domain.ErrSQLFlowParamsTooMany:       "must have at most " + strconv.Itoa(domain.MaxSQLFlowParams) + " items",
 	domain.ErrSQLFlowParamCount:          "must have one value for each placeholder ($1, $2, ... or ?) in sql",
 	domain.ErrSQLParamTooLong:            "must be at most " + strconv.Itoa(domain.MaxSQLParamBytes) + " bytes",
+	domain.ErrTableGroupsTooMany:         "must have at most " + strconv.Itoa(domain.MaxTableGroups) + " items",
+	domain.ErrTableGroupNameDuplicate:    "must be unique among groups",
+	domain.ErrTableGroupNameReserved: "must not be " + domain.UnclassifiedGroupName +
+		", the group of tables in no group",
+	domain.ErrTableGroupNameHasControlChar: noInvisible,
+	domain.ErrTableGroupNameTooLong: "must be at most " + strconv.Itoa(
+		domain.MaxTableGroupNameLen,
+	) + " characters",
+	domain.ErrTableGroupTablesTooMany:    "must have at most " + strconv.Itoa(domain.MaxTableGroupTables) + " items",
+	domain.ErrTablePatternHasControlChar: noInvisible,
+	domain.ErrTablePatternTooLong: "must be at most " + strconv.Itoa(
+		domain.MaxTablePatternLength,
+	) + " characters",
 }
 
 var syntaxLine = regexp.MustCompile(`^yaml: line (\d+): (.*)$`)
@@ -219,6 +234,7 @@ type walker struct {
 	positions   map[string]position
 	typeErrored map[string]bool
 	sqlFlows    []domain.SQLFlowParams
+	tableGroups []domain.TableGroupParams
 	diagnostics []Diagnostic
 }
 
@@ -257,6 +273,7 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 		DatabaseVersion:  w.values[domain.FieldDatabaseVersion],
 		OutputDir:        w.values[domain.FieldOutputDir],
 		SQLFlows:         w.sqlFlows,
+		TableGroups:      w.tableGroups,
 	})
 	w.addDomainErrorsSkippingTypeErrored(err)
 
@@ -362,8 +379,14 @@ func (w *walker) walkRoot(doc *yaml.Node) {
 
 	if root != nil {
 		w.eachPair(root, rootField, func(key string, k, v *yaml.Node) bool {
-			if key == domain.FieldSQLFlows {
+			switch key {
+			case domain.FieldSQLFlows:
 				w.walkSQLFlows(k, v)
+
+				return true
+
+			case domain.FieldTableGroups:
+				w.walkTableGroups(k, v)
 
 				return true
 			}
@@ -486,30 +509,54 @@ func (w *walker) walkListLeafNullAtKey(l leaf, k, v *yaml.Node) {
 }
 
 // walkSQLFlows は、SQL の動きの列を読む。項目が無いか null なら、SQL の動きは無い。
-// 型の誤りの項目も、後ろの項目の番号をずらさないよう、空の値にして渡す。
 func (w *walker) walkSQLFlows(k, v *yaml.Node) {
-	w.positions[domain.FieldSQLFlows] = position{line: k.Line, column: k.Column}
+	w.walkMappingList(sqlFlowList, k, v, func(n int) {
+		w.sqlFlows = make([]domain.SQLFlowParams, n)
+	}, w.walkSQLFlow)
+}
+
+var sqlFlowList = mappingList{
+	field: domain.FieldSQLFlows,
+	keys:  sqlFlowKeys,
+	item:  domain.FieldSQLFlowItem,
+	key:   domain.FieldSQLFlow,
+}
+
+// mappingList は、項目の並び（name: … など）を並べた列の項目。field が列、item(i) が i 番目、key(i, key) がその中の項目。
+type mappingList struct {
+	field string
+	keys  []string
+	item  func(i int) string
+	key   func(i int, key string) string
+}
+
+// walkMappingList は、l の列を読む。項目が無いか null なら何もしない。列なら、項目の数を start に渡してから、
+// 項目の並びを walkItem で 1 つずつ読む。型の誤りの項目も、後ろの項目の番号をずらさないよう、読まずに空の値のままにする。
+func (w *walker) walkMappingList(
+	l mappingList, k, v *yaml.Node, start func(n int), walkItem func(i int, item *yaml.Node),
+) {
+	w.positions[l.field] = position{line: k.Line, column: k.Column}
 
 	switch {
 	case isNull(v):
 		return
 	case v.Kind == yaml.AliasNode:
-		w.addTypeError(position{line: v.Line, column: v.Column}, domain.FieldSQLFlows, ErrAlias)
+		w.addTypeError(position{line: v.Line, column: v.Column}, l.field, ErrAlias)
 
 		return
 
 	case v.Kind != yaml.SequenceNode:
-		w.addTypeError(position{line: v.Line, column: v.Column}, domain.FieldSQLFlows, ErrNotSequence)
+		w.addTypeError(position{line: v.Line, column: v.Column}, l.field, ErrNotSequence)
 
 		return
 	}
 
-	w.sqlFlows = make([]domain.SQLFlowParams, len(v.Content))
+	start(len(v.Content))
 
 	for i, item := range v.Content {
 		pos := position{line: item.Line, column: item.Column}
-		for _, key := range sqlFlowKeys {
-			w.positions[domain.FieldSQLFlow(i, key)] = pos
+		for _, key := range l.keys {
+			w.positions[l.key(i, key)] = pos
 		}
 
 		if item.Kind != yaml.MappingNode {
@@ -518,16 +565,26 @@ func (w *walker) walkSQLFlows(k, v *yaml.Node) {
 				err = ErrAlias
 			}
 
-			w.add(pos, domain.FieldSQLFlowItem(i), err)
+			w.add(pos, l.item(i), err)
 
-			for _, key := range sqlFlowKeys {
-				w.typeErrored[domain.FieldSQLFlow(i, key)] = true
+			for _, key := range l.keys {
+				w.typeErrored[l.key(i, key)] = true
 			}
 
 			continue
 		}
 
-		w.walkSQLFlow(i, item)
+		walkItem(i, item)
+	}
+}
+
+// skipMergedKeys は、マージキー（<<）で書いたつもりの項目を、本体に書いていなくても、欠けた項目の誤りに重ねないようにする。
+func (w *walker) skipMergedKeys(l mappingList, i int, item *yaml.Node, written map[string]bool) {
+	merged := mergedKeys(item)
+	for _, key := range l.keys {
+		if !written[key] && merged[key] {
+			w.typeErrored[l.key(i, key)] = true
+		}
 	}
 }
 
@@ -553,13 +610,7 @@ func (w *walker) walkSQLFlow(i int, item *yaml.Node) {
 		return true
 	})
 
-	// マージキー（<<）で書いたつもりの項目は、本体に書いていなくても、欠けた項目の誤りを重ねない。
-	merged := mergedKeys(item)
-	for _, key := range sqlFlowKeys {
-		if !written[key] && merged[key] {
-			w.typeErrored[domain.FieldSQLFlow(i, key)] = true
-		}
-	}
+	w.skipMergedKeys(sqlFlowList, i, item, written)
 
 	w.sqlFlows[i].Name = w.values[domain.FieldSQLFlow(i, domain.SQLFlowKeyName)]
 	w.sqlFlows[i].Version = w.values[domain.FieldSQLFlow(i, domain.SQLFlowKeyVersion)]
