@@ -435,7 +435,7 @@ func TestSnapshotsDiffs(t *testing.T) {
 					t := diffTable(table, columns...)
 					t.ID = 1
 
-					return domain.SchemaParams{Tables: []domain.TableParams{t}, Sequences: qs}
+					return withOwnerIDs(domain.SchemaParams{Tables: []domain.TableParams{t}, Sequences: qs})
 				}
 				ux := []domain.ColumnParams{col(1, "id", "integer"), col(2, "x", "integer")}
 				uxn := append(slices.Clone(ux), col(3, "n", "integer"))
@@ -947,7 +947,13 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 		return q
 	}
 	schema := func(tables []domain.TableParams, sequences ...domain.SequenceParams) domain.SchemaParams {
-		return domain.SchemaParams{Tables: tables, Sequences: sequences}
+		return withOwnerIDs(domain.SchemaParams{Tables: tables, Sequences: sequences})
+	}
+	// foreign は、erv がテーブルとして読まない外部テーブル（oid が tableID）の列 number を、シーケンス q の持つ列にする。
+	foreign := func(q domain.SequenceParams, tableID uint32, number int) domain.SequenceParams {
+		q.OwnedBy.TableID, q.OwnedBy.ColumnNumber = tableID, number
+
+		return q
 	}
 	tables := func(ts ...domain.TableParams) []domain.TableParams { return ts }
 	dotted := func(a, ab uint32) []domain.TableParams {
@@ -1148,8 +1154,28 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 			name:   "持つ列のテーブルを読まない（外部テーブルの）シーケンスは、追加",
 			format: domain.MigrationFormatFlyway,
 			before: schema(nil),
-			after:  schema(nil, seq("public", "ft_id_seq", 10, "ft", "id")),
+			after:  schema(nil, foreign(seq("public", "ft_id_seq", 10, "ft", "id"), 50, 1)),
 			want:   []string{`sequence_added public.ft_id_seq`},
+		},
+		{
+			name:   "外部テーブルとその列の名前を変えても、持ち主の変更にしない",
+			format: domain.MigrationFormatFlyway,
+			before: schema(nil, foreign(seq("public", "ft_id_seq", 10, "ft", "id"), 50, 1)),
+			after:  schema(nil, foreign(seq("public", "ft_id_seq", 10, "ft2", "pk"), 50, 1)),
+		},
+		{
+			name:   "外部テーブルの SET SCHEMA で一緒に動いたシーケンスは、言い直す元の行が無いので削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(nil, foreign(seq("public", "ft_id_seq", 10, "ft", "id"), 50, 1)),
+			after:  schema(nil, foreign(seq("s2", "ft_id_seq", 10, "ft", "id"), 50, 1)),
+			want:   []string{`sequence_dropped public.ft_id_seq`, `sequence_added s2.ft_id_seq`},
+		},
+		{
+			name:   "持つ列の無いシーケンスを同じ名前で作り直すと、定義が同じでも削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(nil, seq("public", "q", 10, "", "")),
+			after:  schema(nil, seq("public", "q", 11, "", "")),
+			want:   []string{`sequence_dropped public.q`, `sequence_added public.q`},
 		},
 	}
 	for _, tt := range tests {
@@ -1202,6 +1228,30 @@ func changeString(c domain.Change) string {
 	}
 
 	return s
+}
+
+// withOwnerIDs は、p のシーケンスの持つ列に、p のテーブルから引いたテーブルの oid と列の番号を入れる（PostgreSQL の
+// カタログから読むものと同じ）。テーブルが p に無いか、oid が 0 なら入れない。
+func withOwnerIDs(p domain.SchemaParams) domain.SchemaParams {
+	p.Sequences = slices.Clone(p.Sequences)
+	for i := range p.Sequences {
+		o := &p.Sequences[i].OwnedBy
+
+		t := slices.IndexFunc(p.Tables, func(t domain.TableParams) bool {
+			return t.ID != 0 && t.Namespace == o.Table.Namespace && t.Name == o.Table.Name
+		})
+		if t < 0 || o.Column == "" {
+			continue
+		}
+
+		for _, c := range p.Tables[t].Columns {
+			if c.Name == o.Column {
+				o.TableID, o.ColumnNumber = p.Tables[t].ID, c.Number
+			}
+		}
+	}
+
+	return p
 }
 
 func ownedSeq(name, definition, table, column string) domain.SequenceParams {
