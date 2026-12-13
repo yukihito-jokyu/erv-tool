@@ -44,6 +44,16 @@ export type DiagramTable = {
   foreignKeys: ForeignKey[];
 };
 
+// SchemaSummary は、版の一覧の要約に出す、版のスキーマの変わり方。空はスキーマを変えていないこと。
+// 決まりは Go の domain.NewVersionSummary にある。
+export type SchemaSummary = "" | "tablesAdded" | "tablesDropped" | "indexes" | "types" | "others" | "tablesChanged";
+
+// VersionSummary は、版の要約。tables は、版で足した・消した・変えたテーブルの数。
+export type VersionSummary = { schema: SchemaSummary; tables: number; data: DataSummary };
+
+// VersionItem は、版の一覧の 1 行。href は、その版の ER 図のファイル。
+export type VersionItem = { version: string; href: string; summary: VersionSummary };
+
 export type ErPageData = {
   screen: "er";
   version: string | null;
@@ -52,6 +62,8 @@ export type ErPageData = {
   links: Links;
   // diagram は、ER 図「差分のみ」に出すテーブル。Go は空なら省くので、無ければ空にする。
   diagram: DiagramTable[];
+  // versions は、全部の版を古い順に並べたもの。Go は版が無ければ省くので、無ければ空にする。
+  versions: VersionItem[];
 };
 
 export type OtherPageData = {
@@ -65,6 +77,15 @@ const screenIds: readonly ScreenId[] = ["er", "relations", "history", "sqlFlow"]
 const tableStatuses: readonly TableStatus[] = ["added", "changed", "data", "dropped", "neighbor"];
 const columnChanges: readonly ColumnChange[] = ["", "added", "changed", "dropped"];
 const dataSummaries: readonly DataSummary[] = ["", "insert", "update", "unknown"];
+const schemaSummaries: readonly SchemaSummary[] = [
+  "",
+  "tablesAdded",
+  "tablesDropped",
+  "indexes",
+  "types",
+  "others",
+  "tablesChanged",
+];
 
 export class PageDataError extends Error {
   constructor(message: string) {
@@ -184,6 +205,30 @@ function parseDiagram(value: unknown): DiagramTable[] {
   return records(value, "diagram").map((t) => parseTable(t));
 }
 
+function parseVersions(value: unknown): VersionItem[] {
+  if (value === undefined) {
+    return [];
+  }
+  return records(value, "versions").map((v) => {
+    if (!isRecord(v.summary)) {
+      throw new PageDataError("summary must be an object");
+    }
+    const { tables } = v.summary;
+    if (typeof tables !== "number" || !Number.isInteger(tables) || tables < 0) {
+      throw new PageDataError("summary.tables must be a non-negative integer");
+    }
+    return {
+      version: stringField(v, "version"),
+      href: stringField(v, "href"),
+      summary: {
+        schema: oneOf(schemaSummaries, v.summary.schema, "schema summary"),
+        tables,
+        data: oneOf(dataSummaries, v.summary.data, "data summary"),
+      },
+    };
+  });
+}
+
 // parsePageData は、埋め込まれた JSON の文字列を画面のデータとして読む。形が違えば PageDataError を投げる。
 export function parsePageData(text: string): PageData {
   const value: unknown = JSON.parse(text);
@@ -203,6 +248,7 @@ export function parsePageData(text: string): PageData {
       next: optionalString(value, "next"),
       links,
       diagram: parseDiagram(value.diagram),
+      versions: parseVersions(value.versions),
     };
   }
   return { screen, links };

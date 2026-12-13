@@ -1,6 +1,7 @@
 import type { Box, Row } from "./diff-layout";
 import { layoutDiff } from "./diff-layout";
 import type { DiagramColumn, DiagramTable, TableStatus } from "./page-data";
+import { dataNames } from "./version-summary";
 
 const marks: Record<TableStatus, string> = { added: "+ ", changed: "~ ", data: "", dropped: "− ", neighbor: "" };
 const statusNames: Record<TableStatus, string> = {
@@ -10,7 +11,6 @@ const statusNames: Record<TableStatus, string> = {
   dropped: "削除",
   neighbor: "",
 };
-const dataNames = { "": "", insert: "データ投入", update: "データ更新", unknown: "データの変更" } as const;
 const changeMarks = { "": "", added: "+", changed: "~", dropped: "−" } as const;
 
 // label は、テーブルの名前。PostgreSQL の既定の public と、スキーマの無い DB（MySQL）では、スキーマを付けない。
