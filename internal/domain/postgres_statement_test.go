@@ -968,124 +968,121 @@ func TestPostgresStatementOnConnection(t *testing.T) {
 	e31, e32 := `"`+strings.Repeat("é", 31)+`"`, `"`+strings.Repeat("é", 32)+`"`
 
 	tests := []struct {
-		name, encoding, sql string
-		// MUST KILL: client の「空なら encoding と同じ、「-」なら空」という独自の約束を、型か別のフィールドで表す。
-		client               string
-		lowersNonASCII       bool
+		name, sql            string
+		conn                 connection
 		wantName, wantTarget string
 		wantAll              bool
 	}{
 		{
-			name: "LATIN1 では、64 バイトの ASCII の外の名前のセーブポイントは分からない", encoding: "LATIN1",
+			name: "LATIN1 では、64 バイトの ASCII の外の名前のセーブポイントは分からない", conn: same("LATIN1"),
 			sql: "SAVEPOINT " + e32,
 		},
 		{
-			name: "LATIN1 でも、62 バイトの名前は分かる", encoding: "LATIN1",
+			name: "LATIN1 でも、62 バイトの名前は分かる", conn: same("LATIN1"),
 			sql: "ROLLBACK TO " + e31, wantName: strings.Repeat("é", 31),
 		},
 		{
-			name: "LATIN1 でも、ASCII だけの名前は 63 バイトで切る", encoding: "LATIN1",
+			name: "LATIN1 でも、ASCII だけの名前は 63 バイトで切る", conn: same("LATIN1"),
 			sql: "RELEASE " + strings.Repeat("s", 64), wantName: strings.Repeat("s", 63),
 		},
 		{
-			name: "LATIN1 でも、先頭の 63 バイトが ASCII の名前は 63 バイトで切る", encoding: "LATIN1",
+			name: "LATIN1 でも、先頭の 63 バイトが ASCII の名前は 63 バイトで切る", conn: same("LATIN1"),
 			sql: `SAVEPOINT "` + strings.Repeat("s", 63) + `é"`, wantName: strings.Repeat("s", 63),
 		},
 		{
-			name: "UTF8 では、文字を割らずに切る", encoding: "UTF8",
+			name: "UTF8 では、文字を割らずに切る", conn: same("UTF8"),
 			sql: "SAVEPOINT " + e32, wantName: strings.Repeat("é", 31),
 		},
-		{name: "SQL_ASCII でも分からない", encoding: "SQL_ASCII", sql: "SAVEPOINT " + e32},
-		{name: "文字コードが分からなければ分からない", client: "-", sql: "SAVEPOINT " + e31},
+		{name: "SQL_ASCII でも分からない", conn: same("SQL_ASCII"), sql: "SAVEPOINT " + e32},
+		{name: "文字コードが分からなければ分からない", sql: "SAVEPOINT " + e31},
 		{
-			name: "LATIN1 では、分からない名前の対象は読まない", encoding: "LATIN1",
+			name: "LATIN1 では、分からない名前の対象は読まない", conn: same("LATIN1"),
 			sql: "INSERT INTO public." + e32 + " VALUES (1)",
 		},
 		{
-			name: "LATIN1 では、分からない名前のスキーマの対象も読まない", encoding: "LATIN1",
+			name: "LATIN1 では、分からない名前のスキーマの対象も読まない", conn: same("LATIN1"),
 			sql: "DELETE FROM " + e32 + ".t",
 		},
 		{
-			name: "LATIN1 でも、分かる名前の対象は読む", encoding: "LATIN1",
+			name: "LATIN1 でも、分かる名前の対象は読む", conn: same("LATIN1"),
 			sql: "INSERT INTO public." + e31 + " VALUES (1)", wantTarget: "public." + e31,
 		},
 		{
-			name: "LATIN1 では、分からない名前を作る文は、どの名前の引き方も変えうる", encoding: "LATIN1",
+			name: "LATIN1 では、分からない名前を作る文は、どの名前の引き方も変えうる", conn: same("LATIN1"),
 			sql: "CREATE TABLE " + e32 + " (id int)", wantAll: true,
 		},
 		{
-			name: "LATIN1 では、ASCII の外の文字の U& のセーブポイントは、短くても分からない", encoding: "LATIN1",
+			name: "LATIN1 では、ASCII の外の文字の U& のセーブポイントは、短くても分からない", conn: same("LATIN1"),
 			sql: `SAVEPOINT U&"\00e9"`,
 		},
 		{
-			name: "EUC_JP では、ASCII の外の文字の U& の名前に変える文は、どの名前の引き方も変えうる", encoding: "EUC_JP",
+			name: "EUC_JP では、ASCII の外の文字の U& の名前に変える文は、どの名前の引き方も変えうる", conn: same("EUC_JP"),
 			sql: `ALTER TABLE t RENAME TO U&"\00e9"`, wantAll: true,
 		},
 		{
-			name: "LATIN1 では、ASCII の外の文字の U& の名前を作る文は、どの名前の引き方も変えうる", encoding: "LATIN1",
+			name: "LATIN1 では、ASCII の外の文字の U& の名前を作る文は、どの名前の引き方も変えうる", conn: same("LATIN1"),
 			sql: `CREATE TABLE U&"a\00e9" (id int)`, wantAll: true,
 		},
 		{
-			name: "LATIN1 でも、ASCII だけの U& の名前は分かる", encoding: "LATIN1",
+			name: "LATIN1 でも、ASCII だけの U& の名前は分かる", conn: same("LATIN1"),
 			sql: `ROLLBACK TO U&"s\0061"`, wantName: "sa",
 		},
 		{
-			name: "UTF8 では、ASCII の外の文字の U& の名前は分かる", encoding: "UTF8",
+			name: "UTF8 では、ASCII の外の文字の U& の名前は分かる", conn: same("UTF8"),
 			sql: `SAVEPOINT U&"\00e9"`, wantName: "é",
 		},
 		{
-			name: "ロケールで小文字にする LATIN1 では、引用符の無い ASCII の外の文字の名前は、短くても分からない", encoding: "LATIN1",
-			lowersNonASCII: true, sql: "ROLLBACK TO É",
+			name: "ロケールで小文字にする LATIN1 では、引用符の無い ASCII の外の文字の名前は、短くても分からない", conn: lowering("LATIN1"),
+			sql: "ROLLBACK TO É",
 		},
 		{
-			name: "ロケールで小文字にする LATIN1 でも、引用符で囲んだ名前は分かる", encoding: "LATIN1",
-			lowersNonASCII: true, sql: `SAVEPOINT "É"`, wantName: "É",
+			name: "ロケールで小文字にする LATIN1 でも、引用符で囲んだ名前は分かる", conn: lowering("LATIN1"),
+			sql: `SAVEPOINT "É"`, wantName: "É",
 		},
 		{
-			name: "ロケールで小文字にする LATIN1 でも、引用符の無い ASCII の名前は分かる", encoding: "LATIN1",
-			lowersNonASCII: true, sql: "SAVEPOINT Sa", wantName: "sa",
+			name: "ロケールで小文字にする LATIN1 でも、引用符の無い ASCII の名前は分かる", conn: lowering("LATIN1"),
+			sql: "SAVEPOINT Sa", wantName: "sa",
 		},
 		{
-			name: "ロケールで小文字にしない LATIN1 では、引用符の無い ASCII の外の文字の名前は分かる", encoding: "LATIN1",
+			name: "ロケールで小文字にしない LATIN1 では、引用符の無い ASCII の外の文字の名前は分かる", conn: same("LATIN1"),
 			sql: "SAVEPOINT É", wantName: "É",
 		},
 		{
-			name: "ロケールで小文字にする LATIN1 でも、引用符の無い名前の対象は読む", encoding: "LATIN1",
-			lowersNonASCII: true, sql: "INSERT INTO École VALUES (1)", wantTarget: "École",
+			name: "ロケールで小文字にする LATIN1 でも、引用符の無い名前の対象は読む", conn: lowering("LATIN1"),
+			sql: "INSERT INTO École VALUES (1)", wantTarget: "École",
 		},
 		{
-			name:     "ロケールで小文字にする LATIN1 では、引用符の無い ASCII の外の文字の名前を作る文は、どの名前の引き方も変えうる",
-			encoding: "LATIN1", lowersNonASCII: true, sql: "CREATE TABLE École (id int)", wantAll: true,
+			name: "ロケールで小文字にする LATIN1 では、引用符の無い ASCII の外の文字の名前を作る文は、どの名前の引き方も変えうる",
+			conn: lowering("LATIN1"), sql: "CREATE TABLE École (id int)", wantAll: true,
 		},
 		{
-			name: "EUC_JP に UTF8 で送ると、短い ASCII の外の文字の名前も分からない", encoding: "EUC_JP", client: "UTF8",
+			name: "EUC_JP に UTF8 で送ると、短い ASCII の外の文字の名前も分からない", conn: connection{server: "EUC_JP", client: "UTF8"},
 			sql: `SAVEPOINT "` + strings.Repeat("é", 21) + `"`,
 		},
 		{
-			name: "UTF8 に LATIN1 で送ると、短い ASCII の外の文字の名前も分からない", encoding: "UTF8", client: "LATIN1",
+			name: "UTF8 に LATIN1 で送ると、短い ASCII の外の文字の名前も分からない", conn: connection{server: "UTF8", client: "LATIN1"},
 			sql: `ROLLBACK TO "` + strings.Repeat("é", 16) + `"`,
 		},
 		{
-			name:     "EUC_JP に UTF8 で送ると、ASCII の外の文字の名前のスキーマを変える文は、どの名前の引き方も変えうる",
-			encoding: "EUC_JP",
-			client:   "UTF8",
-			sql:      `ALTER TABLE postgres."` + strings.Repeat("é", 22) + `" SET SCHEMA s3`,
-			wantAll:  true,
+			name:    "EUC_JP に UTF8 で送ると、ASCII の外の文字の名前のスキーマを変える文は、どの名前の引き方も変えうる",
+			conn:    connection{server: "EUC_JP", client: "UTF8"},
+			sql:     `ALTER TABLE postgres."` + strings.Repeat("é", 22) + `" SET SCHEMA s3`,
+			wantAll: true,
 		},
 		{
-			name: "EUC_JP に UTF8 で送っても、サーバーが文と同じに引く対象は読む", encoding: "EUC_JP", client: "UTF8",
+			name: "EUC_JP に UTF8 で送っても、サーバーが文と同じに引く対象は読む", conn: connection{server: "EUC_JP", client: "UTF8"},
 			sql: `INSERT INTO "日本" VALUES (1)`, wantTarget: `"日本"`,
 		},
 		{
-			name: "EUC_JP に UTF8 で送っても、ASCII だけの名前は分かる", encoding: "EUC_JP", client: "UTF8",
+			name: "EUC_JP に UTF8 で送っても、ASCII だけの名前は分かる", conn: connection{server: "EUC_JP", client: "UTF8"},
 			sql: "RELEASE " + strings.Repeat("s", 64), wantName: strings.Repeat("s", 63),
 		},
 		{
-			name: "UTF8 に SQL_ASCII で送ると、直さないので分かる", encoding: "UTF8", client: "SQL_ASCII",
+			name: "UTF8 に SQL_ASCII で送ると、直さないので分かる", conn: connection{server: "UTF8", client: "SQL_ASCII"},
 			sql: `SAVEPOINT "` + strings.Repeat("é", 16) + `"`, wantName: strings.Repeat("é", 16),
 		},
 		{
-			name: "SQL_ASCII に UTF8 で送ると、直さないので短い名前は分かる", encoding: "SQL_ASCII", client: "UTF8",
+			name: "SQL_ASCII に UTF8 で送ると、直さないので短い名前は分かる", conn: connection{server: "SQL_ASCII", client: "UTF8"},
 			sql: `SAVEPOINT "é"`, wantName: "é",
 		},
 	}
@@ -1093,15 +1090,7 @@ func TestPostgresStatementOnConnection(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			client := tt.client
-			switch client {
-			case "":
-				client = tt.encoding
-			case "-":
-				client = ""
-			}
-
-			st := domain.SplitPostgresSQL(tt.sql)[0].OnConnection(tt.encoding, client, tt.lowersNonASCII)
+			st := tt.conn.statement(tt.sql)
 			if _, name := st.TransactionStep(); name != tt.wantName {
 				t.Errorf("TransactionStep(%q) name = %q, want %q", tt.sql, name, tt.wantName)
 			}
@@ -1208,4 +1197,24 @@ func TestSQLLineAt(t *testing.T) {
 
 func sameRelations(a, b []domain.PostgresRelation) bool {
 	return len(a) == len(b) && (len(a) == 0 || slices.Equal(a, b))
+}
+
+// connection は、文を流す接続。零値は、文字コードが分からない接続。
+type connection struct {
+	server, client string
+	lowersNonASCII bool
+}
+
+// same は、文字コードが encoding の DB に、同じ文字コードで送る接続を返す。
+func same(encoding string) connection {
+	return connection{server: encoding, client: encoding}
+}
+
+// lowering は、same と同じ接続で、DB のロケールが、引用符の無い名前の ASCII の外のバイトを小文字にするものを返す。
+func lowering(encoding string) connection {
+	return connection{server: encoding, client: encoding, lowersNonASCII: true}
+}
+
+func (c connection) statement(sql string) domain.PostgresStatement {
+	return domain.SplitPostgresSQL(sql)[0].OnConnection(c.server, c.client, c.lowersNonASCII)
 }
