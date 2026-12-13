@@ -294,7 +294,7 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 	}
 
 	changes = append(changes, diffEnums(before.enums, after.enums)...)
-	changes = append(changes, diffSequences(before.sequences, after.sequences, changes)...)
+	changes = append(changes, r.diffSequences(before, after)...)
 	changes = append(changes, diffFunctions(before.functions, after.functions)...)
 
 	return append(changes, diffExtensions(before.extensions, after.extensions)...)
@@ -492,6 +492,8 @@ func (r diffRules) columnChanges(before map[TableName]Table, after []Table, rena
 
 	return columns
 }
+
+type changeSet map[Change]bool
 
 // own は、テーブルの列の変更のうち、親（前か後の親）に同じ変更（種類・列の名前・前後が同じ）が無いものを返す。親に同じ変更が
 // あるものは、親で変えて子に伝わったもの。受け継いだ列の印ではなく変更で見分けるのは、子だけで変えたもの（受け継いだ列の
@@ -1006,76 +1008,151 @@ func enumValuesText(values []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-func diffSequences(before, after []Sequence, tableChanges []Change) []Change {
-	stated := make(changeSet, len(tableChanges))
-	for _, c := range tableChanges {
-		stated[c] = true
-	}
+// diffSequences は、シーケンスの追加・削除と、定義と持つ列の変更を返す。
+// 列を内部の番号で追うとき（trackByNumber）は、シーケンスを内部の番号（oid）で合わせ、持つ列をテーブルの内部の番号と
+// 列の番号で表す。テーブルと列の名前の変更や入れ替えでは持つ列は変わらず、消して作り直したテーブルの列は別の列になる。
+// そうでなければ、シーケンスを名前で合わせ、持つ列をテーブルと列の名前の組で表す。
+// 持つ列が同じ版で生まれたシーケンスの追加と、持つ列とともに消えたシーケンスの削除は、テーブルか列の追加と削除に含めて
+// 出さない。名前の変わったシーケンスは、削除と追加にする。持つテーブルの SET SCHEMA で一緒に動いただけなら出さない。
+func (r diffRules) diffSequences(before, after Schema) []Change {
+	byID := r.tracking == trackByNumber
+	from, to := newSequenceSide(before, byID), newSequenceSide(after, byID)
 
-	withOwner := func(kind, table, column ChangeKind) func(Sequence) Change {
-		return func(q Sequence) Change {
-			if stated.ownerGoes(q, table, column) {
-				return Change{}
-			}
+	var changes []Change
 
-			return Change{kind: kind, name: qualify(q.namespace, q.name)}
+	for _, b := range before.sequences {
+		a, ok := to.find(b)
+		if ok && renamedSequence(from, to, b, a) || !ok && !from.ownerOnlyHere(b, to) {
+			changes = append(changes, Change{kind: ChangeSequenceDropped, name: qualify(b.namespace, b.name)})
 		}
 	}
 
-	changes := tracker[Sequence, [2]string]{
-		key:     func(q Sequence) [2]string { return [2]string{q.namespace, q.name} },
-		dropped: withOwner(ChangeSequenceDropped, ChangeTableDropped, ChangeColumnDropped),
-		added:   withOwner(ChangeSequenceAdded, ChangeTableAdded, ChangeColumnAdded),
-		changed: func(b, a Sequence) []Change {
-			name := qualify(a.namespace, a.name)
+	for _, a := range after.sequences {
+		b, ok := from.find(a)
+		if !ok && !to.ownerOnlyHere(a, from) || ok && renamedSequence(from, to, b, a) {
+			changes = append(changes, Change{kind: ChangeSequenceAdded, name: qualify(a.namespace, a.name)})
+		}
 
-			var changes []Change
-			if b.definition != a.definition {
-				changes = append(changes, Change{
-					kind: ChangeSequenceChanged, name: name, before: b.definition, after: a.definition,
-				})
-			}
+		if ok {
+			changes = append(changes, changedSequence(from, to, b, a)...)
+		}
+	}
 
-			if b.owner() != a.owner() && !stated.ownerRenamed(b, a) {
-				changes = append(changes, Change{
-					kind: ChangeSequenceOwnerChanged, name: name, before: b.owner(), after: a.owner(),
-				})
-			}
-
-			return changes
-		},
-	}.diff(before, after)
-
-	return slices.DeleteFunc(changes, func(c Change) bool { return c.kind == "" })
+	return changes
 }
 
-type changeSet map[Change]bool
+// changedSequence は、同じシーケンスの定義と持つ列の変更を返す。
+func changedSequence(from, to sequenceSide, b, a Sequence) []Change {
+	name := qualify(a.namespace, a.name)
 
-func (s changeSet) ownerGoes(q Sequence, table, column ChangeKind) bool {
+	var changes []Change
+	if b.definition != a.definition {
+		changes = append(changes, Change{
+			kind: ChangeSequenceChanged, name: name, before: b.definition, after: a.definition,
+		})
+	}
+
+	if from.owner(b) != to.owner(a) {
+		changes = append(changes, Change{
+			kind: ChangeSequenceOwnerChanged, name: name, before: b.owner(), after: a.owner(),
+		})
+	}
+
+	return changes
+}
+
+// renamedSequence は、同じシーケンスの名前が b から a に変わったかを返す。持つテーブルの SET SCHEMA で、持つ列と
+// 一緒に動いただけなら、変わったことにしない。
+func renamedSequence(from, to sequenceSide, b, a Sequence) bool {
+	if b.namespace == a.namespace && b.name == a.name {
+		return false
+	}
+
+	o := from.owner(b)
+	movedWithTable := o != (owner{}) && o == to.owner(a) && b.name == a.name &&
+		b.namespace == b.ownerTable.namespace && a.namespace == a.ownerTable.namespace
+
+	return !movedWithTable
+}
+
+// owner は、シーケンスを持つ列。テーブルの内部の番号と列の番号か、テーブルの種類と名前と列の名前で表す。
+// 持つ列が無ければゼロ値。
+type owner struct {
+	tableID uint32
+	number  int
+	kind    TableKind
+	table   TableName
+	column  string
+}
+
+// sequenceSide は、差分の前か後のスキーマから、シーケンスと、シーケンスを持つ列を引く。
+type sequenceSide struct {
+	// byID は、シーケンスとテーブルを内部の番号で引くか。
+	byID        bool
+	sequenceIDs map[uint32]Sequence
+	sequences   map[[2]string]Sequence
+	tableIDs    map[uint32]Table
+	tables      map[TableName]Table
+}
+
+func newSequenceSide(s Schema, byID bool) sequenceSide {
+	return sequenceSide{
+		byID:        byID,
+		sequenceIDs: indexBy(s.sequences, func(q Sequence) uint32 { return q.id }),
+		sequences:   indexBy(s.sequences, func(q Sequence) [2]string { return [2]string{q.namespace, q.name} }),
+		tableIDs:    indexBy(s.tables, func(t Table) uint32 { return t.id }),
+		tables:      indexBy(s.tables, Table.Name),
+	}
+}
+
+// find は、別の側のシーケンス q と同じシーケンスを返す。内部の番号の無い（0 の）シーケンスは名前で引く。
+func (d sequenceSide) find(q Sequence) (Sequence, bool) {
+	if d.byID && q.id != 0 {
+		found, ok := d.sequenceIDs[q.id]
+
+		return found, ok
+	}
+
+	found, ok := d.sequences[[2]string{q.namespace, q.name}]
+
+	return found, ok
+}
+
+// owner は、このスキーマのシーケンス q を持つ列を返す。テーブルを内部の番号で引けなければ（番号の無いテーブルと、
+// 読まない外部テーブル）、名前で表す。
+func (d sequenceSide) owner(q Sequence) owner {
 	if q.ownerColumn == "" {
-		return false
+		return owner{}
 	}
 
-	return s[Change{kind: table, table: q.ownerTable}] ||
-		s[Change{kind: column, table: q.ownerTable, name: q.ownerColumn}]
+	t, ok := d.tables[q.ownerTable]
+	if ok && d.byID && t.id != 0 {
+		if i := slices.IndexFunc(t.columns, func(c Column) bool { return c.name == q.ownerColumn }); i >= 0 {
+			return owner{tableID: t.id, number: t.columns[i].number}
+		}
+	}
+
+	return owner{kind: t.kind, table: q.ownerTable, column: q.ownerColumn}
 }
 
-func (s changeSet) ownerRenamed(b, a Sequence) bool {
-	if b.ownerColumn == "" || a.ownerColumn == "" {
-		return false
+// has は、このスキーマに持つ列 w があるかを返す。
+func (d sequenceSide) has(w owner) bool {
+	if w.tableID != 0 {
+		t, ok := d.tableIDs[w.tableID]
+
+		return ok && slices.ContainsFunc(t.columns, func(c Column) bool { return c.number == w.number })
 	}
 
-	if s[Change{kind: ChangeTableDropped, table: b.ownerTable}] &&
-		s[Change{kind: ChangeTableAdded, table: a.ownerTable}] {
-		return true
-	}
+	t, ok := d.tables[w.table]
 
-	renamed := Change{
-		kind: ChangeColumnRenamed, table: a.ownerTable, name: a.ownerColumn,
-		before: b.ownerColumn, after: a.ownerColumn,
-	}
+	return ok && t.kind == w.kind && slices.ContainsFunc(t.columns, func(c Column) bool { return c.name == w.column })
+}
 
-	return b.ownerTable == a.ownerTable && s[renamed]
+// ownerOnlyHere は、このスキーマのシーケンス q を持つ列が、このスキーマにあり、other に無いかを返す。
+func (d sequenceSide) ownerOnlyHere(q Sequence, other sequenceSide) bool {
+	w := d.owner(q)
+
+	return w != (owner{}) && d.has(w) && !other.has(w)
 }
 
 // diffFunctions は、関数の追加・削除と定義の変更を返す。関数はスキーマ・名前・引数の型の組で追う。

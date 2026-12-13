@@ -329,6 +329,7 @@ type Enum struct {
 
 // Sequence はシーケンス 1 つ。
 type Sequence struct {
+	id          uint32
 	namespace   string
 	name        string
 	definition  string
@@ -1363,7 +1364,7 @@ func newSequences(ps []SequenceParams) ([]Sequence, error) {
 			return nil, fmt.Errorf("sequence %s: %w", name, err)
 		}
 
-		q := Sequence{namespace: p.Namespace, name: p.Name, definition: p.Definition}
+		q := Sequence{id: p.ID, namespace: p.Namespace, name: p.Name, definition: p.Definition}
 		if o := p.OwnedBy; o != (SequenceOwnerParams{}) {
 			table, err := newTableName(o.Table.Namespace, o.Table.Name)
 			if err != nil {

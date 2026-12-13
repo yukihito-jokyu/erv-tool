@@ -431,10 +431,11 @@ func TestSnapshotsDiffs(t *testing.T) {
 				schema := func(
 					table string, columns []domain.ColumnParams, qs ...domain.SequenceParams,
 				) domain.SchemaParams {
-					return domain.SchemaParams{
-						Tables:    []domain.TableParams{diffTable(table, columns...)},
-						Sequences: qs,
-					}
+					// テーブルの名前を変えても、内部の番号は変わらない。
+					t := diffTable(table, columns...)
+					t.ID = 1
+
+					return domain.SchemaParams{Tables: []domain.TableParams{t}, Sequences: qs}
 				}
 				ux := []domain.ColumnParams{col(1, "id", "integer"), col(2, "x", "integer")}
 				uxn := append(slices.Clone(ux), col(3, "n", "integer"))

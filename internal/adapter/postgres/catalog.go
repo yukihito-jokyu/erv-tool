@@ -147,8 +147,9 @@ WHERE t.typtype = 'e'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d
                   WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')`
 
-// userSequences はシーケンスを、内部の番号（oid）とともに読む。serial と IDENTITY の列のものも、定義を変えられるので読み、持つ列のテーブル（スキーマ
-// 付き）と列の名前を読む（pg_depend で列に、serial と OWNED BY は deptype a、IDENTITY は i でつながる。持つ列は 1 つまで）。
+// userSequences はシーケンスを、内部の番号（oid）とともに読む。serial と IDENTITY の列のものも、定義を変えられるので読み、
+// 持つ列のテーブル（スキーマ付き）と列の名前を読む（pg_depend で列に、serial と OWNED BY は deptype a、IDENTITY は i で
+// つながる。持つ列は 1 つまで）。
 // 定義は ALTER SEQUENCE で変えられるもの（型・開始・増分・最小・最大・キャッシュ・循環）だけにし、今の値（last_value）は
 // INSERT や setval で動くデータなので読まない。拡張が入れたものは除く。
 const userSequences = `
