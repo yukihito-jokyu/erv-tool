@@ -1255,8 +1255,9 @@ func cascades(toks []sqlToken) bool {
 }
 
 // dropsCascade は、ALTER の toks に、動作を終える CASCADE（DROP [COLUMN] … CASCADE・DROP CONSTRAINT … CASCADE など）があるかを
-// 返す。外部キーの ON DELETE CASCADE・ON UPDATE CASCADE（行の消し方）と、cascade という名前は入れない。名前か消し方か
-// 読み分けられなければ、消し方とする。kind は ALTER の後ろのものの種類の語で、ATTRIBUTE は TYPE でだけ語として読む。
+// 返す。外部キーの ON DELETE CASCADE・ON UPDATE CASCADE（行の消し方）と、cascade という名前（消すものの名前と、TO・SET SCHEMA の
+// 後ろの名前）は入れない。名前か消し方か読み分けられなければ、消し方とする。kind は ALTER の後ろのものの種類の語で、
+// ATTRIBUTE は TYPE でだけ語として読む。
 func dropsCascade(kind string, toks []sqlToken) bool {
 	depth := 0
 
@@ -1267,7 +1268,7 @@ func dropsCascade(kind string, toks []sqlToken) bool {
 		case t.kind == sqlTokenClose:
 			depth--
 		case depth == 0 && t.word == "CASCADE" && endsAction(toks, i+1) && !foreignKeyAction(toks, i) &&
-			!droppedName(kind, toks, i):
+			!droppedName(kind, toks, i) && !newName(toks, i):
 			return true
 		}
 	}
@@ -1298,6 +1299,11 @@ func droppedName(kind string, toks []sqlToken, i int) bool {
 	}
 
 	return j >= 0 && toks[j].word == wordDrop
+}
+
+// newName は、toks[i] の CASCADE が、RENAME … TO・OWNER TO・SET SCHEMA の後ろに書く名前かを返す。TO は予約語なので名前ではない。
+func newName(toks []sqlToken, i int) bool {
+	return (i >= 1 && toks[i-1].word == "TO") || (i >= 2 && toks[i-2].word == wordSet && toks[i-1].word == wordSchema)
 }
 
 func setsSchema(toks []sqlToken) bool {
