@@ -3,6 +3,7 @@
 package mysql
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -357,6 +358,80 @@ func TestCatalogReaderReadsShowCreateTableForms(t *testing.T) {
 	}
 
 	checkAttributeSteps(t, steps)
+}
+
+// TestCatalogReaderIgnoresGlobalShowCreateSettings は、マイグレーションが SHOW CREATE の出力の形を変える設定を GLOBAL で
+// 変えても、同じスキーマを読むことを確かめる。
+//
+//nolint:paralleltest // GLOBAL はサーバーで共有なので、並行のテストが動く前に流し、終わりに元へ戻す
+func TestCatalogReaderIgnoresGlobalShowCreateSettings(t *testing.T) {
+	url := workDatabase(t)
+	execAll(t, url,
+		`CREATE TABLE t (id int PRIMARY KEY, a varchar(10), g varchar(20) AS (concat(a, 'x\\y')) VIRTUAL)`+
+			` PARTITION BY KEY ALGORITHM=1 (id) PARTITIONS 2`,
+		"CREATE FUNCTION f(a int) RETURNS int NO SQL RETURN a + 1",
+	)
+
+	mode := queryString(t, server, "SELECT @@GLOBAL.sql_mode")
+	quote := queryString(t, server, "SELECT @@GLOBAL.sql_quote_show_create")
+
+	restore := func(ctx context.Context) {
+		db, err := open(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		defer func() { _ = db.Close() }()
+
+		_, err = db.ExecContext(ctx, "SET GLOBAL sql_mode = ?, GLOBAL sql_quote_show_create = "+quote, mode)
+		if err != nil {
+			t.Fatalf("restore: %v", err)
+		}
+	}
+
+	t.Cleanup(func() { restore(context.WithoutCancel(t.Context())) })
+
+	want := []string{
+		"table t collation=utf8mb4_0900_ai_ci partition by=KEY ALGORITHM = 1 (`id`)",
+		"  column id",
+		"  column a collation=utf8mb4_0900_ai_ci",
+		"  column g collation=utf8mb4_0900_ai_ci generation=GENERATED ALWAYS AS (concat(`a`,_utf8mb4'x\\\\y')) VIRTUAL",
+		"  constraint PRIMARY: PRIMARY KEY (`id`)",
+		"  partition p0 ",
+		"  partition p1 ",
+		"function f CREATE FUNCTION `f`(a int) RETURNS int\n    NO SQL\nRETURN a + 1",
+	}
+
+	for _, set := range []string{
+		"SET GLOBAL sql_mode = 'ANSI_QUOTES,STRICT_TRANS_TABLES'",
+		"SET GLOBAL sql_mode = 'ANSI'",
+		"SET GLOBAL sql_mode = 'NO_BACKSLASH_ESCAPES'",
+		"SET GLOBAL sql_quote_show_create = 0",
+	} {
+		execAll(t, server, set)
+
+		schema, err := NewCatalogReader().Read(t.Context(), url)
+		restore(t.Context())
+
+		if err != nil {
+			t.Errorf("%s: Read: %v", set, err)
+
+			continue
+		}
+
+		var got []string
+		for _, table := range schema.Tables() {
+			got = append(got, describeAttributes(table)...)
+		}
+
+		for _, f := range schema.Functions() {
+			got = append(got, "function "+f.Name()+" "+f.Definition())
+		}
+
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: schema =\n%s\nwant\n%s", set, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
 }
 
 type attributeStep struct {
