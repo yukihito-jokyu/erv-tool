@@ -1191,8 +1191,10 @@ func cascades(toks []sqlToken) bool {
 	return false
 }
 
-// 外部キーの ON DELETE CASCADE・ON UPDATE CASCADE は、行の消し方なので入れない。
-func dropsCascade(toks []sqlToken) bool {
+// dropsCascade は、ALTER の toks に、動作を終える CASCADE（DROP [COLUMN] … CASCADE・DROP CONSTRAINT … CASCADE など）があるかを
+// 返す。外部キーの ON DELETE CASCADE・ON UPDATE CASCADE（行の消し方）と、cascade という名前は入れない。名前か消し方か
+// 読み分けられなければ、消し方とする。kind は ALTER の後ろのものの種類の語で、ATTRIBUTE は TYPE でだけ語として読む。
+func dropsCascade(kind string, toks []sqlToken) bool {
 	depth := 0
 
 	for i, t := range toks {
@@ -1201,12 +1203,38 @@ func dropsCascade(toks []sqlToken) bool {
 			depth++
 		case t.kind == sqlTokenClose:
 			depth--
-		case depth == 0 && t.word == "CASCADE" && toks[i-1].word != "DELETE" && toks[i-1].word != wordUpdate:
+		case depth == 0 && t.word == "CASCADE" && endsAction(toks, i+1) && !foreignKeyAction(toks, i) &&
+			!droppedName(kind, toks, i):
 			return true
 		}
 	}
 
 	return false
+}
+
+// endsAction は、toks[i] が ALTER の動作の終わり（文の終わりか、次の動作の前のカンマ）かを返す。
+func endsAction(toks []sqlToken, i int) bool {
+	return i >= len(toks) || toks[i].kind == sqlTokenComma || toks[i].kind == sqlTokenSemicolon
+}
+
+// foreignKeyAction は、toks[i] の CASCADE が、ON DELETE CASCADE か ON UPDATE CASCADE かを返す。ON は予約語なので名前ではない。
+func foreignKeyAction(toks []sqlToken, i int) bool {
+	return i >= 2 && toks[i-2].word == "ON" && (toks[i-1].word == wordDelete || toks[i-1].word == wordUpdate)
+}
+
+// droppedName は、toks[i] の CASCADE が、DROP [COLUMN | CONSTRAINT] [IF EXISTS] の後ろの、消すものの名前かを返す。
+func droppedName(kind string, toks []sqlToken, i int) bool {
+	j := i - 1
+	if j >= 1 && toks[j].word == "EXISTS" && toks[j-1].word == "IF" {
+		j -= 2
+	}
+
+	if j >= 0 &&
+		(toks[j].word == "COLUMN" || toks[j].word == "CONSTRAINT" || (kind == "TYPE" && toks[j].word == "ATTRIBUTE")) {
+		j--
+	}
+
+	return j >= 0 && toks[j].word == wordDrop
 }
 
 func setsSchema(toks []sqlToken) bool {
@@ -1424,7 +1452,7 @@ func (s PostgresStatement) relationChange(toks []sqlToken) PostgresNameChange {
 
 // DROP TABLE はパーティションを消し、ALTER … DROP COLUMN … CASCADE などは頼るビューを消す。
 func dropsUnnamed(verb, kind string, toks []sqlToken) bool {
-	return (verb == wordDrop && kind == wordTable) || (verb == wordAlter && dropsCascade(toks))
+	return (verb == wordDrop && kind == wordTable) || (verb == wordAlter && dropsCascade(kind, toks))
 }
 
 // rollbackStep は、ROLLBACK の後ろの字句 rest から、ROLLBACK か ROLLBACK TO <名前> かを返す。
