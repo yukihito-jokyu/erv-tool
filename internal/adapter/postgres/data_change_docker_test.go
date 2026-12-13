@@ -572,7 +572,7 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 				table,
 				`SET client_encoding = 'SJIS';`,
 				"WITH x AS (INSERT INTO t VALUES (1, 1) RETURNING id) SELECT id, '\x83\x5c' FROM x;",
-				"EXPLAIN (ANALYZE) INSERT INTO t VALUES (2, 1); SELECT '\x83\x5c';",
+				"EXPLAIN (ANALYZE) INSERT INTO t SELECT 2, length('\x83\x5c');",
 			},
 			encoding: "UTF8",
 			want:     []string{"unknown ? ?", "unknown ? ?"},
