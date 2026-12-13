@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -140,6 +142,16 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 	var lookupSafe []bool
 
 	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, s.conn.PgConn().TxStatus() == txStatusIdle)
+
+	// 問い合わせの中で client_encoding が変わると、後で引く対象は、文を受け取ったときと違う文字コードから直る。
+	// ASCII の外のバイトを書いた対象は、流したときと別の名前になりうるので引かない。
+	if s.conn.PgConn().ParameterStatus("client_encoding") != enc.client {
+		for i, st := range stmts {
+			if strings.ContainsFunc(st.Target(), func(r rune) bool { return r >= utf8.RuneSelf }) {
+				lookupSafe[i] = false
+			}
+		}
+	}
 
 	s.rows.startQuery(inTx)
 

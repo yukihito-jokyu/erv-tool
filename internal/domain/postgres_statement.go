@@ -256,9 +256,9 @@ type PostgresNameChange struct {
 
 // PostgresRelation は、pg_class に入るものの名前。どちらも、PostgreSQL が引くときの形（TargetName と同じ形）にしたもの。
 type PostgresRelation struct {
-	// Schema は、スキーマ。一時表は pg_temp。分からなければ（search_path のどこかなら）空。
+	// Schema は、スキーマ。一時表は pg_temp。分からなければ（search_path のどこかか、対象のバイトが分からなければ）空。
 	Schema string
-	// Name は、スキーマを除いた最後の部分。
+	// Name は、スキーマを除いた最後の部分。行を変える文の対象（TargetName）では、バイトが分からなければ空。
 	Name string
 }
 
@@ -328,7 +328,8 @@ func (s PostgresStatement) NameChange() PostgresNameChange {
 }
 
 // TargetName は、Target のテーブルの名前の最後の部分（スキーマを除いたもの）を、PostgreSQL が引くときの形
-// （引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）で返す。読めなければ空。
+// （引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）で返す。読めないか、erv が名前のバイトを
+// PostgreSQL と同じに作れなければ空。
 func (s PostgresStatement) TargetName() string {
 	target, _ := s.targetRelation()
 
@@ -357,8 +358,9 @@ func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 	return PostgresNameChange{}
 }
 
-// Covers は、c が、文 st の対象のテーブル（Target）の引き方を変えうるかを返す。名前が同じで、どちらかのスキーマが
-// 分からないか、スキーマも同じなら覆う。一時表のスキーマ（pg_temp と pg_temp_<番号>）は同じとみなす。
+// Covers は、c が、文 st の対象のテーブル（Target）の引き方を変えうるかを返す。c の名前が対象の名前と同じか、対象の名前が
+// 分からないもので、どちらかのスキーマが分からないか、スキーマも同じなら覆う。一時表のスキーマ（pg_temp と
+// pg_temp_<番号>）は同じとみなす。
 func (c PostgresNameChange) Covers(st PostgresStatement) bool {
 	if c.All {
 		return true
@@ -367,7 +369,8 @@ func (c PostgresNameChange) Covers(st PostgresStatement) bool {
 	target, ok := st.targetRelation()
 
 	return ok && slices.ContainsFunc(c.Names, func(r PostgresRelation) bool {
-		return r.Name == target.Name && (r.Schema == "" || target.Schema == "" || sameSchema(r.Schema, target.Schema))
+		return (target.Name == "" || r.Name == target.Name) &&
+			(r.Schema == "" || target.Schema == "" || sameSchema(r.Schema, target.Schema))
 	})
 }
 
@@ -458,8 +461,8 @@ func (s PostgresStatement) Target() string {
 	return s.sql[toks[i].start:toks[next-1].end]
 }
 
-// targetRelation は、Target のテーブルのスキーマと名前を、PostgreSQL が引くときの形で返す。スキーマを書いていなければ
-// Schema は空。Target が読めなければ ok は偽。
+// targetRelation は、Target のテーブルのスキーマと名前を、PostgreSQL が引くときの形で返す。スキーマを書いていないか、
+// erv がスキーマや名前のバイトを PostgreSQL と同じに作れなければ（nameOf）、そこは空。Target が読めなければ ok は偽。
 func (s PostgresStatement) targetRelation() (PostgresRelation, bool) {
 	target := s.Target()
 	if target == "" {
@@ -468,10 +471,10 @@ func (s PostgresStatement) targetRelation() (PostgresRelation, bool) {
 
 	toks := lexPostgres(target)
 	r := PostgresRelation{}
-	r.Name, _ = relationName(target, toks[len(toks)-1])
+	r.Name, _ = s.nameOf(target, toks[len(toks)-1])
 
 	if n := len(toks); n > 2 && toks[n-2].kind == sqlTokenDot {
-		r.Schema, _ = relationName(target, toks[n-3])
+		r.Schema, _ = s.nameOf(target, toks[n-3])
 	}
 
 	return r, true
@@ -1286,10 +1289,11 @@ func (s PostgresStatement) nameOf(sql string, tok sqlToken) (string, bool) {
 }
 
 // changedName は、サーバーが、名前の字句 tok の ASCII の外のバイトを、erv の知らない形に変えうるかを返す。
-// Target は、サーバーが文と同じに引くので、これでは分からないものにしない。
+// Target は、サーバーが文と同じに引くので、これでは空にしない。名前の変化と比べるとき（Covers）だけ、分からない名前にする。
 //
-//   - サーバーが文を直す（converted）なら、どの名前も。名前を切る位置が、直した後のバイト数で決まる。
-//   - lowersNonASCII なら、引用符の無い名前。PostgreSQL は、UTF-8 の文字のバイトを 1 バイトずつ小文字にする。
+//   - サーバーが文を直す（converted）なら、どの名前も。直した後のバイトは、erv の書いたバイトと違う。
+//   - lowersNonASCII なら、引用符の無い名前。PostgreSQL は、UTF-8 の文字のバイトを 1 バイトずつロケールで小文字にし、
+//     結果が別の文字の正しい UTF-8 になることもある（KOI8-R の DB で ó が ã になる）。
 func (s PostgresStatement) changedName(sql string, tok sqlToken) bool {
 	if !s.converted && (!s.lowersNonASCII || tok.kind != sqlTokenWord) {
 		return false
