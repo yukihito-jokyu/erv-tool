@@ -1,3 +1,4 @@
+import { ErDiff, Legend } from "./er-diff";
 import { ErHeader, SubHeader } from "./header";
 import type { OtherPageData, PageData } from "./page-data";
 
@@ -13,7 +14,11 @@ export function App({ data }: { data: PageData }) {
       <div className="page">
         <ErHeader data={data} />
         <main className="main">
-          <h1 className="title">{data.version ?? "版がありません"}</h1>
+          <div className="main-head">
+            <h1 className="title">{data.version ?? "版がありません"}</h1>
+            {data.version !== null && <Legend />}
+          </div>
+          {data.version !== null && <ErDiff tables={data.diagram} />}
         </main>
       </div>
     );

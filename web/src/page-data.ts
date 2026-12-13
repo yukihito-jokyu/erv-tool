@@ -5,12 +5,53 @@ export type ScreenId = "er" | "relations" | "history" | "sqlFlow";
 // Links は画面ごとの書き出したファイル。ファイルの名前は Go が決める。
 export type Links = Record<ScreenId, string>;
 
+// TableStatus は、ER 図「差分のみ」に出すテーブルが版でどう変わったか。neighbor は、変わっていないが、
+// 変わったテーブルと外部キーで関わるテーブル。
+export type TableStatus = "added" | "changed" | "data" | "dropped" | "neighbor";
+
+// ColumnChange は、列が版でどう変わったか。空は変わっていない列（足したテーブルと消したテーブルの列も空）。
+export type ColumnChange = "" | "added" | "changed" | "dropped";
+
+// DataSummary は、行だけを変えたテーブルの行の変わり方。ほかの状態では空。
+export type DataSummary = "" | "insert" | "update" | "unknown";
+
+export type DiagramColumn = {
+  name: string;
+  type: string;
+  primaryKey: boolean;
+  foreignKey: boolean;
+  change: ColumnChange;
+  // typeBefore は、型を変えた列の前の型。変えていなければ空。
+  typeBefore: string;
+};
+
+export type DiagramIndex = { name: string; keys: string[] };
+
+// ForeignKey の table は、指す先のテーブルの DiagramTable.id。
+export type ForeignKey = { columns: string[]; table: string; referencedColumns: string[] };
+
+// DiagramTable は、ER 図「差分のみ」に出すテーブル 1 つ。Go の sitefs の diagramTable と同じ形。
+export type DiagramTable = {
+  id: string;
+  schema: string;
+  name: string;
+  comment: string;
+  status: TableStatus;
+  data: DataSummary;
+  columns: DiagramColumn[];
+  addedIndexes: DiagramIndex[];
+  indexChanged: boolean;
+  foreignKeys: ForeignKey[];
+};
+
 export type ErPageData = {
   screen: "er";
   version: string | null;
   prev: string | null;
   next: string | null;
   links: Links;
+  // diagram は、ER 図「差分のみ」に出すテーブル。Go は空なら省くので、無ければ空にする。
+  diagram: DiagramTable[];
 };
 
 export type OtherPageData = {
@@ -21,6 +62,9 @@ export type OtherPageData = {
 export type PageData = ErPageData | OtherPageData;
 
 const screenIds: readonly ScreenId[] = ["er", "relations", "history", "sqlFlow"];
+const tableStatuses: readonly TableStatus[] = ["added", "changed", "data", "dropped", "neighbor"];
+const columnChanges: readonly ColumnChange[] = ["", "added", "changed", "dropped"];
+const dataSummaries: readonly DataSummary[] = ["", "insert", "update", "unknown"];
 
 export class PageDataError extends Error {
   constructor(message: string) {
@@ -62,6 +106,84 @@ function parseLinks(value: unknown): Links {
   return { er: href("er"), relations: href("relations"), history: href("history"), sqlFlow: href("sqlFlow") };
 }
 
+function oneOf<T extends string>(values: readonly T[], value: unknown, key: string): T {
+  const found = values.find((v) => v === value);
+  if (found === undefined) {
+    throw new PageDataError(`unknown ${key}: ${String(value)}`);
+  }
+  return found;
+}
+
+function stringField(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  if (typeof value !== "string") {
+    throw new PageDataError(`${key} must be a string`);
+  }
+  return value;
+}
+
+function boolField(record: Record<string, unknown>, key: string): boolean {
+  const value = record[key];
+  if (typeof value !== "boolean") {
+    throw new PageDataError(`${key} must be a boolean`);
+  }
+  return value;
+}
+
+function records(value: unknown, key: string): Array<Record<string, unknown>> {
+  if (!Array.isArray(value) || !value.every((v) => isRecord(v))) {
+    throw new PageDataError(`${key} must be an array of objects`);
+  }
+  return value;
+}
+
+function texts(value: unknown, key: string): string[] {
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
+    throw new PageDataError(`${key} must be an array of strings`);
+  }
+  return value;
+}
+
+function parseColumn(c: Record<string, unknown>): DiagramColumn {
+  return {
+    name: stringField(c, "name"),
+    type: stringField(c, "type"),
+    primaryKey: boolField(c, "primaryKey"),
+    foreignKey: boolField(c, "foreignKey"),
+    change: oneOf(columnChanges, c.change, "column change"),
+    typeBefore: stringField(c, "typeBefore"),
+  };
+}
+
+function parseTable(t: Record<string, unknown>): DiagramTable {
+  return {
+    id: stringField(t, "id"),
+    schema: stringField(t, "schema"),
+    name: stringField(t, "name"),
+    comment: stringField(t, "comment"),
+    status: oneOf(tableStatuses, t.status, "table status"),
+    data: oneOf(dataSummaries, t.data, "data summary"),
+    columns: records(t.columns, "columns").map((c) => parseColumn(c)),
+    addedIndexes: records(t.addedIndexes, "addedIndexes").map((ix) => ({
+      name: stringField(ix, "name"),
+      keys: texts(ix.keys, "keys"),
+    })),
+    indexChanged: boolField(t, "indexChanged"),
+    foreignKeys: records(t.foreignKeys, "foreignKeys").map((fk) => ({
+      columns: texts(fk.columns, "columns"),
+      table: stringField(fk, "table"),
+      referencedColumns: texts(fk.referencedColumns, "referencedColumns"),
+    })),
+  };
+}
+
+function parseDiagram(value: unknown): DiagramTable[] {
+  if (value === undefined) {
+    return [];
+  }
+  return records(value, "diagram").map((t) => parseTable(t));
+}
+
 // parsePageData は、埋め込まれた JSON の文字列を画面のデータとして読む。形が違えば PageDataError を投げる。
 export function parsePageData(text: string): PageData {
   const value: unknown = JSON.parse(text);
@@ -80,6 +202,7 @@ export function parsePageData(text: string): PageData {
       prev: optionalString(value, "prev"),
       next: optionalString(value, "next"),
       links,
+      diagram: parseDiagram(value.diagram),
     };
   }
   return { screen, links };
