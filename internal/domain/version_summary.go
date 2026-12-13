@@ -38,17 +38,17 @@ type VersionSummary struct {
 //  6. 足しも消しもせず、変えたテーブルの変更が列の型だけ：SchemaSummaryTypes
 //  7. ほか：SchemaSummaryTablesChanged
 //
-// 2 と 3 では、列挙型・関数なども一緒に変えてよい。データの変わり方は、スキーマの変わり方とは別に持つ。
+// 2 では列挙型・関数なども一緒に足してよく、3 では一緒に消してよい。データの変わり方は、スキーマの変わり方とは別に持つ。
 func NewVersionSummary(diff SchemaDiff, data DataChanges) VersionSummary {
 	added := map[TableName]bool{}
 	dropped := map[TableName]bool{}
 	changed := map[TableName]bool{}
-	others := false
+	others := otherChanges{}
 	onlyIndexes, onlyTypes := true, true
 
 	for _, c := range diff.changes {
 		if c.table.isZero() {
-			others = true
+			others.record(c.kind)
 
 			continue
 		}
@@ -79,13 +79,13 @@ func NewVersionSummary(diff SchemaDiff, data DataChanges) VersionSummary {
 	var schema SchemaSummary
 
 	switch {
-	case tables == 0 && !others:
+	case tables == 0 && !others.any():
 		schema = SchemaSummaryNone
-	case len(added) > 0 && len(dropped) == 0 && len(changed) == 0:
+	case len(added) > 0 && len(dropped) == 0 && len(changed) == 0 && !others.dropped && !others.changed:
 		schema = SchemaSummaryTablesAdded
-	case len(dropped) > 0 && len(added) == 0 && len(changed) == 0:
+	case len(dropped) > 0 && len(added) == 0 && len(changed) == 0 && !others.added && !others.changed:
 		schema = SchemaSummaryTablesDropped
-	case others:
+	case others.any():
 		schema = SchemaSummaryOthers
 	case len(added) == 0 && len(dropped) == 0 && onlyIndexes:
 		schema = SchemaSummaryIndexes
@@ -96,6 +96,26 @@ func NewVersionSummary(diff SchemaDiff, data DataChanges) VersionSummary {
 	}
 
 	return VersionSummary{schema: schema, tables: tables, data: data.Summary()}
+}
+
+// otherChanges は、列挙型・シーケンス・関数・拡張の変更の向き。
+type otherChanges struct {
+	added, dropped, changed bool
+}
+
+func (o *otherChanges) record(kind ChangeKind) {
+	switch kind {
+	case ChangeEnumAdded, ChangeSequenceAdded, ChangeFunctionAdded, ChangeExtensionAdded:
+		o.added = true
+	case ChangeEnumDropped, ChangeSequenceDropped, ChangeFunctionDropped, ChangeExtensionDropped:
+		o.dropped = true
+	default:
+		o.changed = true
+	}
+}
+
+func (o *otherChanges) any() bool {
+	return o.added || o.dropped || o.changed
 }
 
 func isIndexChange(kind ChangeKind) bool {
