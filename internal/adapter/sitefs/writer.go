@@ -2,29 +2,369 @@
 package sitefs
 
 import (
+	"bytes"
 	"context"
+	"embed"
+	"errors"
 	"fmt"
+	"html/template"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"regexp"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
 
-const dirPerm = 0o750
+var errVersionFileName = errors.New("sitefs: version is not a safe file name")
+
+var versionPattern = regexp.MustCompile(`^\d+(?:[._]\d+)*$`)
+
+const (
+	dirPerm  = 0o750
+	filePerm = 0o644
+)
+
+// site は、どのサイトにも同じものを置くファイル。assets は web/ を Vite で作ったもの（task web:build）、
+// fonts は PlemolJP の公式の配布物とその使用許諾。
+//
+//go:embed site
+var site embed.FS
+
+// page は、画面の HTML の雛形。画面のデータは JSON で埋め、assets/erv.js が読んで描く。
+// file:// で開けるよう、ES モジュールではなく普通の script で読む（#15）。
+// html/template は application/json の script の中の値を JSON にし、< などを < にするので、値が script を閉じない。
+var page = template.Must(template.New("page").Parse(`<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} | erv</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="assets/erv.css">
+</head>
+<body>
+<div id="root"></div>
+<script id="erv-data" type="application/json">{{.Data}}</script>
+<script src="assets/erv.js"></script>
+</body>
+</html>
+`))
 
 var _ usecase.SiteWriter = (*Writer)(nil)
 
-// Writer はサイトを書き出す。今は出力先のフォルダを作るだけ。
+// Writer はサイトを書き出す。
 type Writer struct{}
+
+// pageData は、1 つの画面の HTML に埋めるデータ。web/src/page-data.ts の PageData と同じ形。
+type pageData struct {
+	Screen  string `json:"screen"`
+	Version string `json:"version,omitempty"`
+	Prev    string `json:"prev,omitempty"`
+	Next    string `json:"next,omitempty"`
+	Links   links  `json:"links"`
+	// Diagram は、ER 図「差分のみ」に出すテーブル。無ければ省く。
+	Diagram []diagramTable `json:"diagram,omitempty"`
+	// Versions は、版の一覧に出す全部の版。古い順に並ぶ。ER 図の画面だけが持ち、版が無ければ省く。
+	Versions []versionItem `json:"versions,omitempty"`
+	// Panel は、右の版の説明のパネルに出すもの。版の ER 図の画面だけが持ち、版が無ければ省く。
+	Panel *panel `json:"panel,omitempty"`
+}
+
+// panel は、web/src/page-data.ts の Panel と同じ形。テーブルごとの変更は diagram の changes にある。
+type panel struct {
+	File        string `json:"file"`
+	Description string `json:"description"`
+	// ObjectChanges は、テーブルに属さないもの（列挙型・シーケンス・関数・拡張）の変更。空でも null にしない。
+	ObjectChanges []change `json:"objectChanges"`
+}
+
+// change は、web/src/page-data.ts の Change と同じ形。
+type change struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+// versionItem は、web/src/page-data.ts の VersionItem と同じ形。
+type versionItem struct {
+	Version string  `json:"version"`
+	Href    string  `json:"href"`
+	Summary summary `json:"summary"`
+}
+
+type summary struct {
+	Schema string `json:"schema"`
+	Tables int    `json:"tables"`
+	Data   string `json:"data"`
+}
+
+// diagramTable は、web/src/page-data.ts の DiagramTable と同じ形。配列は空でも null にしない。
+type diagramTable struct {
+	ID           string          `json:"id"`
+	Schema       string          `json:"schema"`
+	Name         string          `json:"name"`
+	Comment      string          `json:"comment"`
+	Status       string          `json:"status"`
+	Data         string          `json:"data"`
+	Columns      []diagramColumn `json:"columns"`
+	AddedIndexes []diagramIndex  `json:"addedIndexes"`
+	IndexChanged bool            `json:"indexChanged"`
+	ForeignKeys  []foreignKey    `json:"foreignKeys"`
+	Constraints  int             `json:"constraints"`
+	Triggers     []string        `json:"triggers"`
+	Changes      []change        `json:"changes"`
+}
+
+type diagramColumn struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	PrimaryKey bool   `json:"primaryKey"`
+	ForeignKey bool   `json:"foreignKey"`
+	Change     string `json:"change"`
+	TypeBefore string `json:"typeBefore"`
+}
+
+type diagramIndex struct {
+	Name string   `json:"name"`
+	Keys []string `json:"keys"`
+}
+
+type foreignKey struct {
+	Columns           []string `json:"columns"`
+	Table             string   `json:"table"`
+	ReferencedColumns []string `json:"referencedColumns"`
+}
+
+type links struct {
+	ER        string `json:"er"`
+	Relations string `json:"relations"`
+	History   string `json:"history"`
+	SQLFlow   string `json:"sqlFlow"`
+}
+
+type file struct {
+	name  string
+	title string
+	data  pageData
+}
+
+var siteLinks = links{
+	ER:        "index.html",
+	Relations: "relations.html",
+	History:   "history.html",
+	SQLFlow:   "sql-flow.html",
+}
 
 // NewWriter は Writer を作る。
 func NewWriter() *Writer {
 	return &Writer{}
 }
 
-// Write は outputPath のフォルダを作る。既にあれば何もしない。
-func (*Writer) Write(_ context.Context, outputPath string) error {
-	if err := os.MkdirAll(outputPath, dirPerm); err != nil {
+// Write は site.OutputPath に、画面の HTML と、画面が読む JS・CSS・フォントを書き出す。
+// 同じ名前のファイルは上書きし、ほかのファイルには触れない。
+func (*Writer) Write(_ context.Context, s usecase.Site) error {
+	pages, err := files(s.Versions)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(s.OutputPath, dirPerm); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
+	}
+
+	if err := copyStatic(s.OutputPath); err != nil {
+		return err
+	}
+
+	for _, f := range pages {
+		b, err := render(f)
+		if err != nil {
+			return err
+		}
+
+		if err := writeFile(filepath.Join(s.OutputPath, f.name), b); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func erFileName(version string) (string, error) {
+	if !versionPattern.MatchString(version) {
+		return "", fmt.Errorf("%w: %q", errVersionFileName, version)
+	}
+
+	return "er-" + version + ".html", nil
+}
+
+func files(versions []usecase.VersionOutput) ([]file, error) {
+	names := make([]string, len(versions))
+	for i, v := range versions {
+		name, err := erFileName(v.Version)
+		if err != nil {
+			return nil, err
+		}
+
+		names[i] = name
+	}
+
+	list := make([]versionItem, 0, len(versions))
+	for i, v := range versions {
+		list = append(list, versionItem{
+			Version: v.Version, Href: names[i],
+			Summary: summary{Schema: v.SchemaSummary, Tables: v.SummaryTables, Data: v.DataSummary},
+		})
+	}
+
+	erPage := func(i int) pageData {
+		d := pageData{
+			Screen:   "er",
+			Version:  versions[i].Version,
+			Links:    siteLinks,
+			Diagram:  diagram(versions[i].Diagram),
+			Versions: list,
+			Panel: &panel{
+				File:          versions[i].File,
+				Description:   versions[i].Description,
+				ObjectChanges: changes(versions[i].ObjectChanges),
+			},
+		}
+		if i > 0 {
+			d.Prev = names[i-1]
+		}
+
+		if i < len(versions)-1 {
+			d.Next = names[i+1]
+		}
+
+		return d
+	}
+
+	out := make([]file, 0, len(versions))
+	for i, v := range versions {
+		out = append(out, file{name: names[i], title: "ER 図 " + v.Version, data: erPage(i)})
+	}
+
+	index := file{name: siteLinks.ER, title: "ER 図", data: pageData{Screen: "er", Links: siteLinks}}
+	if last := len(versions) - 1; last >= 0 {
+		index = file{name: siteLinks.ER, title: "ER 図 " + versions[last].Version, data: erPage(last)}
+	}
+
+	return append(out,
+		index,
+		file{name: siteLinks.Relations, title: "リレーション定義", data: pageData{Screen: "relations", Links: siteLinks}},
+		file{name: siteLinks.History, title: "変更履歴", data: pageData{Screen: "history", Links: siteLinks}},
+		file{name: siteLinks.SQLFlow, title: "SQL の動き", data: pageData{Screen: "sqlFlow", Links: siteLinks}},
+	), nil
+}
+
+func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
+	out := make([]diagramTable, 0, len(tables))
+
+	for _, t := range tables {
+		d := diagramTable{
+			ID: t.ID, Schema: t.Schema, Name: t.Name, Comment: t.Comment, Status: t.Status, Data: t.Data,
+			Columns:      make([]diagramColumn, 0, len(t.Columns)),
+			AddedIndexes: make([]diagramIndex, 0, len(t.AddedIndexes)),
+			IndexChanged: t.IndexChanged,
+			ForeignKeys:  make([]foreignKey, 0, len(t.ForeignKeys)),
+			Constraints:  t.Constraints,
+			Triggers:     nonNil(t.Triggers),
+			Changes:      changes(t.Changes),
+		}
+
+		for _, c := range t.Columns {
+			d.Columns = append(d.Columns, diagramColumn(c))
+		}
+
+		for _, ix := range t.AddedIndexes {
+			d.AddedIndexes = append(d.AddedIndexes, diagramIndex{Name: ix.Name, Keys: nonNil(ix.Keys)})
+		}
+
+		for _, fk := range t.ForeignKeys {
+			d.ForeignKeys = append(d.ForeignKeys, foreignKey{
+				Columns: nonNil(fk.Columns), Table: fk.Table, ReferencedColumns: nonNil(fk.ReferencedColumns),
+			})
+		}
+
+		out = append(out, d)
+	}
+
+	return out
+}
+
+func changes(cs []usecase.ChangeOutput) []change {
+	out := make([]change, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, change{Kind: c.Kind, Name: c.Name, Before: c.Before, After: c.After})
+	}
+
+	return out
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+
+	return s
+}
+
+// copyStatic は、埋め込んだ site の中身を out に写す。os.CopyFS は既にあるファイルを上書きしないので、自分で写す。
+func copyStatic(out string) error {
+	err := fs.WalkDir(site, "site", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		rel, relErr := filepath.Rel("site", filepath.FromSlash(name))
+		if relErr != nil {
+			return fmt.Errorf("static %s: %w", name, relErr)
+		}
+
+		dst := filepath.Join(out, rel)
+		if d.IsDir() {
+			if mkErr := os.MkdirAll(dst, dirPerm); mkErr != nil {
+				return fmt.Errorf("create %s: %w", dst, mkErr)
+			}
+
+			return nil
+		}
+
+		b, readErr := site.ReadFile(name)
+		if readErr != nil {
+			return fmt.Errorf("static %s: %w", name, readErr)
+		}
+
+		return writeFile(dst, b)
+	})
+	if err != nil {
+		return fmt.Errorf("copy static files: %w", err)
+	}
+
+	return nil
+}
+
+func render(f file) ([]byte, error) {
+	var buf bytes.Buffer
+
+	err := page.Execute(&buf, struct {
+		Title string
+		Data  pageData
+	}{Title: f.title, Data: f.data})
+	if err != nil {
+		return nil, fmt.Errorf("render %s: %w", f.name, err)
+	}
+
+	return buf.Bytes(), nil
+}
+
+func writeFile(name string, b []byte) error {
+	if err := os.WriteFile(name, b, filePerm); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 
 	return nil

@@ -431,10 +431,11 @@ func TestSnapshotsDiffs(t *testing.T) {
 				schema := func(
 					table string, columns []domain.ColumnParams, qs ...domain.SequenceParams,
 				) domain.SchemaParams {
-					return domain.SchemaParams{
-						Tables:    []domain.TableParams{diffTable(table, columns...)},
-						Sequences: qs,
-					}
+					// テーブルの名前を変えても、内部の番号は変わらない。
+					t := diffTable(table, columns...)
+					t.ID = 1
+
+					return withOwnerIDs(domain.SchemaParams{Tables: []domain.TableParams{t}, Sequences: qs})
 				}
 				ux := []domain.ColumnParams{col(1, "id", "integer"), col(2, "x", "integer")}
 				uxn := append(slices.Clone(ux), col(3, "n", "integer"))
@@ -523,6 +524,37 @@ func TestSnapshotsDiffs(t *testing.T) {
 				`trigger_state_changed public.contacts.tg_b "DISABLE" -> "ENABLE ALWAYS"`,
 			}, {
 				`trigger_state_changed public.contacts.tg_a "ENABLE REPLICA" -> "ENABLE"`,
+			}},
+		},
+		{
+			name:   "テーブルの UNLOGGED と LOGGED の変更。作った版と消した版では出さない",
+			format: domain.MigrationFormatFlyway,
+			schemas: func() []domain.SchemaParams {
+				table := func(name string, unlogged bool, columns ...domain.ColumnParams) domain.TableParams {
+					t := diffTable(name, columns...)
+					t.Unlogged = unlogged
+
+					return t
+				}
+				id, n := col(1, "id", "bigint"), col(2, "n", "integer")
+
+				return []domain.SchemaParams{
+					{Tables: []domain.TableParams{table("t", false, id)}},
+					{Tables: []domain.TableParams{table("t", true, id)}},
+					{Tables: []domain.TableParams{table("t", false, id, n)}},
+					{Tables: []domain.TableParams{table("t", false, id, n), table("u", true, id)}},
+					{Tables: []domain.TableParams{table("t", false, id, n)}},
+				}
+			}(),
+			want: [][]string{nil, {
+				`table_persistence_changed public.t "LOGGED" -> "UNLOGGED"`,
+			}, {
+				`table_persistence_changed public.t "UNLOGGED" -> "LOGGED"`,
+				`column_added public.t.n`,
+			}, {
+				`table_added public.u`,
+			}, {
+				`table_dropped public.u`,
 			}},
 		},
 		{
@@ -630,6 +662,40 @@ func TestSnapshotsDiffsRenamesInDefinitions(t *testing.T) {
 				`index_changed public.t.ix "CREATE INDEX ix ON public.t USING btree (lower(v))" -> ` +
 					`"CREATE INDEX ix ON public.t USING btree (upper(v))"`,
 			},
+		},
+		{
+			name: "引用符付きの関数の名前（後ろが括弧）にも、同じ名前の列の名前の変更を当てない",
+			schemas: []domain.SchemaParams{
+				defs(1, []string{"id", "left", "v"}, `CHECK (("left"(v, 1) <> ''::text))`,
+					`CREATE INDEX ix ON public.t USING btree ("left"(v, 2))`),
+				defs(1, []string{"id", "l", "v"}, `CHECK (("left"(v, 1) <> ''::text))`,
+					`CREATE INDEX ix ON public.t USING btree ("left"(v, 2))`),
+			},
+			want: []string{`column_renamed public.t.l "left" -> "l"`},
+		},
+		{
+			name: "列の名前の変更と同じ名前に引用符付きの関数を変えて作り直した索引は、変更",
+			schemas: []domain.SchemaParams{
+				defs(1, []string{"id", "left", "v"}, "",
+					`CREATE INDEX ix ON public.t USING btree ("left"(v, 2))`),
+				defs(1, []string{"id", "right", "v"}, "",
+					`CREATE INDEX ix ON public.t USING btree ("right"(v, 2))`),
+			},
+			want: []string{
+				`column_renamed public.t.right "left" -> "right"`,
+				`index_changed public.t.ix "CREATE INDEX ix ON public.t USING btree (\"left\"(v, 2))" -> ` +
+					`"CREATE INDEX ix ON public.t USING btree (\"right\"(v, 2))"`,
+			},
+		},
+		{
+			name: "XMLELEMENT・XMLPI の NAME の後ろの要素の名前には、同じ名前の列の名前の変更を当てない",
+			schemas: []domain.SchemaParams{
+				defs(1, []string{"id", "v"},
+					"CHECK (((XMLELEMENT(NAME v, v) IS NOT NULL) AND (XMLPI(NAME v) IS NOT NULL)))", ""),
+				defs(1, []string{"id", "w"},
+					"CHECK (((XMLELEMENT(NAME v, w) IS NOT NULL) AND (XMLPI(NAME v) IS NOT NULL)))", ""),
+			},
+			want: []string{`column_renamed public.t.w "v" -> "w"`},
 		},
 		{
 			name: "キーワード・照合順序・演算子クラスには、同じ名前の列の名前の変更を当てない",
@@ -752,6 +818,7 @@ func TestSnapshotsDiffsRenamesInDefinitions(t *testing.T) {
 func TestSnapshotsDiffsInheritedColumns(t *testing.T) {
 	t.Parallel()
 
+	id := col(1, "id", "integer")
 	v := col(2, "v", "text")
 	w := col(2, "w", "text")
 	notNull := v
@@ -871,6 +938,120 @@ func TestSnapshotsDiffsInheritedColumns(t *testing.T) {
 			},
 		},
 		{
+			name: "親の名前を入れ替えた版の、親から伝わった変更は子に出さない（ID で合わせた親で引く）",
+			schemas: []domain.SchemaParams{
+				{Tables: []domain.TableParams{
+					member(1, "ev", "", id, v), member(2, "ev_new", "", id, v),
+					member(3, "ev_new_1", "ev_new", inherited(id), inherited(v)),
+				}},
+				{Tables: []domain.TableParams{
+					member(2, "ev", "", id, w), member(3, "ev_new_1", "ev", inherited(id), inherited(w)),
+					member(1, "ev_old", "", id, v),
+				}},
+			},
+			want: []string{
+				`column_dropped public.ev.v`,
+				`column_added public.ev.w`,
+				`table_dropped public.ev_new`,
+				`inheritance_dropped public.ev_new_1 "public.ev_new" -> ""`,
+				`inheritance_added public.ev_new_1 "" -> "public.ev"`,
+				`table_added public.ev_old`,
+			},
+		},
+		{
+			name: "親の名前を玉突きで変えた版の、親から伝わった変更は子に出さない",
+			schemas: []domain.SchemaParams{
+				{Tables: []domain.TableParams{
+					member(1, "a", "", id, v),
+					member(2, "b", "", id, v),
+					member(
+						3,
+						"ca",
+						"a",
+						inherited(id),
+						inherited(v),
+					),
+					member(4, "cb", "b", inherited(id), inherited(v)),
+				}},
+				{Tables: []domain.TableParams{
+					member(1, "b", "", id, w),
+					member(2, "c", "", id, v),
+					member(
+						3,
+						"ca",
+						"b",
+						inherited(id),
+						inherited(w),
+					),
+					member(4, "cb", "c", inherited(id), inherited(v)),
+				}},
+			},
+			want: []string{
+				`table_dropped public.a`,
+				`column_dropped public.b.v`,
+				`column_added public.b.w`,
+				`table_added public.c`,
+				`inheritance_dropped public.ca "public.a" -> ""`,
+				`inheritance_added public.ca "" -> "public.b"`,
+				`inheritance_dropped public.cb "public.b" -> ""`,
+				`inheritance_added public.cb "" -> "public.c"`,
+			},
+		},
+		{
+			name: "親の名前を変えて同じ名前の新しい表を作った版の、子だけで足した列は子に出す",
+			schemas: []domain.SchemaParams{
+				{Tables: []domain.TableParams{member(1, "h", "", id), member(2, "hc", "h", inherited(id))}},
+				{Tables: []domain.TableParams{
+					member(3, "h", "", id, col(2, "n", "integer")),
+					member(2, "hc", "h_old", inherited(id), col(2, "n", "integer")), member(1, "h_old", "", id),
+				}},
+			},
+			want: []string{
+				`column_added public.h.n`,
+				`table_added public.h_old`,
+				`inheritance_dropped public.hc "public.h" -> ""`,
+				`inheritance_added public.hc "" -> "public.h_old"`,
+				`column_added public.hc.n`,
+			},
+		},
+		{
+			name: "NO INHERIT と同じ版で名前を変えた親と子に同じ列を足すと、名前を変えないときと同じく、親から伝わったものと見分けられないので子に出さない",
+			schemas: []domain.SchemaParams{
+				{Tables: []domain.TableParams{member(1, "np", "", id), member(2, "nc", "np", inherited(id))}},
+				{Tables: []domain.TableParams{
+					member(2, "nc", "", id, col(2, "n", "integer")), member(1, "np2", "", id, col(2, "n", "integer")),
+				}},
+			},
+			want: []string{
+				`inheritance_dropped public.nc "public.np" -> ""`,
+				`table_dropped public.np`,
+				`table_added public.np2`,
+			},
+		},
+		{
+			name: "親の名前を子の前の名前に変えた版の、その名前の表の変更は、表自身を親とみなさずに出す",
+			schemas: []domain.SchemaParams{
+				{
+					Tables: []domain.TableParams{
+						member(1, "g", "", id, v),
+						member(2, "m", "g", inherited(id), inherited(v)),
+					},
+				},
+				{Tables: []domain.TableParams{
+					member(1, "m", "", id, w, col(3, "n", "integer")),
+					member(2, "m2", "m", inherited(id), inherited(w), inherited(col(3, "n", "integer"))),
+				}},
+			},
+			want: []string{
+				`table_dropped public.g`,
+				`inheritance_dropped public.m "public.g" -> ""`,
+				`column_dropped public.m.v`,
+				`column_added public.m.w`,
+				`column_added public.m.n`,
+				`table_added public.m2`,
+			},
+		},
+		{
 			name: "ID の無い（0 の）表は ID で合わせないので、名前を変えた親の変更は子に出る",
 			schemas: []domain.SchemaParams{
 				withIDs(family(domain.ParentKindPartition, v, inherited(v)), 0, "p"),
@@ -890,6 +1071,392 @@ func TestSnapshotsDiffsInheritedColumns(t *testing.T) {
 			t.Parallel()
 
 			diffs := mustSnapshots(t, tt.schemas).Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres)
+			assertDiffs(t, diffs, [][]string{nil, tt.want})
+		})
+	}
+}
+
+func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
+	t.Parallel()
+
+	tbl := func(namespace, name string, id uint32, columns ...domain.ColumnParams) domain.TableParams {
+		return domain.TableParams{
+			ID: id, Namespace: namespace, Name: name, Kind: domain.TableKindTable, Columns: columns,
+		}
+	}
+	seq := func(namespace, name string, id uint32, table, column string) domain.SequenceParams {
+		q := domain.SequenceParams{ID: id, Namespace: namespace, Name: name, Definition: "AS bigint"}
+		if column != "" {
+			q.OwnedBy = domain.SequenceOwnerParams{
+				Table: domain.TableNameParams{Namespace: namespace, Name: table}, Column: column,
+			}
+		}
+
+		return q
+	}
+	schema := func(tables []domain.TableParams, sequences ...domain.SequenceParams) domain.SchemaParams {
+		return withOwnerIDs(domain.SchemaParams{Tables: tables, Sequences: sequences})
+	}
+	foreign := func(q domain.SequenceParams, tableID uint32, number int) domain.SequenceParams {
+		q.OwnedBy.TableID, q.OwnedBy.ColumnNumber = tableID, number
+
+		return q
+	}
+	defined := func(q domain.SequenceParams, definition string) domain.SequenceParams {
+		q.Definition = definition
+
+		return q
+	}
+	tables := func(ts ...domain.TableParams) []domain.TableParams { return ts }
+	dotted := func(a, ab uint32) []domain.TableParams {
+		return tables(tbl("public", "a", a, col(1, "b.c", "integer")), tbl("public", "a.b", ab, col(1, "c", "integer")))
+	}
+	id, x, y := col(1, "id", "integer"), col(2, "x", "integer"), col(3, "y", "integer")
+
+	tests := []struct {
+		name          string
+		format        domain.MigrationFormat
+		before, after domain.SchemaParams
+		want          []string
+	}{
+		{
+			name:   "持ち主をテーブルと列に分けて比べ、\"a\".\"b.c\" から \"a.b\".\"c\" への付け替えを出す",
+			format: domain.MigrationFormatFlyway,
+			before: schema(
+				dotted(1, 2),
+				seq("public", "q", 10, "a", "b.c"),
+			),
+			after: schema(
+				dotted(1, 2),
+				seq("public", "q", 10, "a.b", "c"),
+			),
+			want: []string{`sequence_owner_changed public.q "public.a.b.c" -> "public.a.b.c"`},
+		},
+		{
+			name:   "宣言型でも、持ち主をテーブルと列に分けて比べる",
+			format: domain.MigrationFormatDeclarative,
+			before: schema(
+				dotted(1, 2),
+				seq("public", "q", 10, "a", "b.c"),
+			),
+			after: schema(
+				dotted(3, 4),
+				seq("public", "q", 11, "a.b", "c"),
+			),
+			want: []string{`sequence_owner_changed public.q "public.a.b.c" -> "public.a.b.c"`},
+		},
+		{
+			name:   "テーブルの名前の入れ替えでは、持ち主は変わらない",
+			format: domain.MigrationFormatFlyway,
+			before: schema(
+				tables(tbl("public", "a7", 1, id), tbl("public", "a8", 2, id)),
+				seq("public", "a7_id_seq", 10, "a7", "id"), seq("public", "a8_id_seq", 11, "a8", "id"),
+			),
+			after: schema(
+				tables(tbl("public", "a7", 2, id), tbl("public", "a8", 1, id)),
+				seq("public", "a7_id_seq", 10, "a8", "id"), seq("public", "a8_id_seq", 11, "a7", "id"),
+			),
+		},
+		{
+			name:   "名前を変えたテーブルの空いた名前で作ったテーブルの serial は、テーブルの追加に含める",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "a6", 1, id)), seq("public", "a6_id_seq", 10, "a6", "id")),
+			after: schema(
+				tables(tbl("public", "a6", 2, id), tbl("public", "a6u", 1, id)),
+				seq("public", "a6_id_seq", 10, "a6u", "id"), seq("public", "a6_id_seq1", 11, "a6", "id"),
+			),
+			want: []string{`table_added public.a6u`},
+		},
+		{
+			name:   "同じ名前で作り直したテーブルは同じ表なので、serial を別の列に移すと、シーケンスの削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)), seq("public", "t_id_seq", 10, "t", "id")),
+			after:  schema(tables(tbl("public", "t", 2, id, x)), seq("public", "t_x_seq", 11, "t", "x")),
+			want:   []string{`sequence_dropped public.t_id_seq`, `sequence_added public.t_x_seq`},
+		},
+		{
+			name:   "テーブルの名前の変更と同じ版の ADD IDENTITY は、シーケンスの追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id))),
+			after:  schema(tables(tbl("public", "tr", 1, id)), seq("public", "tr_id_seq", 10, "tr", "id")),
+			want: []string{
+				`table_dropped public.t`,
+				`table_added public.tr`,
+				`sequence_added public.tr_id_seq`,
+			},
+		},
+		{
+			name:   "テーブルの名前の変更と同じ版の DROP IDENTITY は、シーケンスの削除",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "t_id_seq", 10, "t", "id")),
+			after:  schema(tables(tbl("public", "tr", 1, id))),
+			want: []string{
+				`table_dropped public.t`,
+				`table_added public.tr`,
+				`sequence_dropped public.t_id_seq`,
+			},
+		},
+		{
+			name:   "テーブルと持つシーケンスの名前を同じ版で変えると、シーケンスの削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "t_id_seq", 10, "t", "id")),
+			after:  schema(tables(tbl("public", "tr", 1, id)), seq("public", "tr_id_seq", 10, "tr", "id")),
+			want: []string{
+				`table_dropped public.t`,
+				`table_added public.tr`,
+				`sequence_dropped public.t_id_seq`,
+				`sequence_added public.tr_id_seq`,
+			},
+		},
+		{
+			name:   "テーブルの SET SCHEMA で一緒に動いたシーケンスは、テーブルの削除と追加に含める",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "t_id_seq", 10, "t", "id")),
+			after:  schema(tables(tbl("s2", "t", 1, id)), seq("s2", "t_id_seq", 10, "t", "id")),
+			want:   []string{`table_dropped public.t`, `table_added s2.t`},
+		},
+		{
+			name:   "テーブルの SET SCHEMA と同じ版の別の列への付け替えは、シーケンスの削除と追加と持ち主の変更",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)), seq("public", "q", 10, "t", "id")),
+			after:  schema(tables(tbl("s2", "t", 1, id, x)), seq("s2", "q", 10, "t", "x")),
+			want: []string{
+				`table_dropped public.t`,
+				`table_added s2.t`,
+				`sequence_dropped public.q`,
+				`sequence_added s2.q`,
+				`sequence_owner_changed s2.q "public.t.id" -> "s2.t.x"`,
+			},
+		},
+		{
+			name:   "テーブルの名前の変更と同じ版の別の列への付け替えは、持ち主の変更",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t2", 1, id, x, y)), seq("public", "q", 10, "t2", "y")),
+			after:  schema(tables(tbl("public", "t3", 1, id, x, y)), seq("public", "q", 10, "t3", "x")),
+			want: []string{
+				`table_dropped public.t2`,
+				`table_added public.t3`,
+				`sequence_owner_changed public.q "public.t2.y" -> "public.t3.x"`,
+			},
+		},
+		{
+			name:   "新しいテーブルへ付け替えて元のテーブルを消すと、持ち主の変更",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "c5", 1, id)), seq("public", "q", 10, "c5", "id")),
+			after:  schema(tables(tbl("public", "c6", 2, id)), seq("public", "q", 10, "c6", "id")),
+			want: []string{
+				`table_dropped public.c5`,
+				`table_added public.c6`,
+				`sequence_owner_changed public.q "public.c5.id" -> "public.c6.id"`,
+			},
+		},
+		{
+			name:   "列の名前を入れ替えて別の列へ付け替えると、名前が同じでも持ち主の変更",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, col(1, "x", "integer"), col(2, "y", "integer"))),
+				seq("public", "q", 10, "t", "x")),
+			after: schema(tables(tbl("public", "t", 1, col(1, "y", "integer"), col(2, "x", "integer"))),
+				seq("public", "q", 10, "t", "x")),
+			want: []string{
+				`column_renamed public.t.y "x" -> "y"`,
+				`column_renamed public.t.x "y" -> "x"`,
+				`sequence_owner_changed public.q "public.t.x" -> "public.t.x"`,
+			},
+		},
+		{
+			name:   "消して作り直した同じ名前のテーブルの同じ名前の列へ付け直しても、持ち主は変わらない",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "t", "id")),
+			after:  schema(tables(tbl("public", "t", 2, id)), seq("public", "q", 10, "t", "id")),
+		},
+		{
+			name:   "シーケンスの名前を変えて足した列に付けると、シーケンスの削除と追加と持ち主の変更",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "lone", 10, "", "")),
+			after:  schema(tables(tbl("public", "t", 1, id, x)), seq("public", "t_x_seq", 10, "t", "x")),
+			want: []string{
+				`column_added public.t.x`,
+				`sequence_dropped public.lone`,
+				`sequence_added public.t_x_seq`,
+				`sequence_owner_changed public.t_x_seq "" -> "public.t.x"`,
+			},
+		},
+		{
+			name:   "持つ列を外してシーケンスの名前を変え、列を消すと、シーケンスの削除と追加と持ち主の変更",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)), seq("public", "t_x_seq", 10, "t", "x")),
+			after:  schema(tables(tbl("public", "t", 1, id)), seq("public", "lone", 10, "", "")),
+			want: []string{
+				`column_dropped public.t.x`,
+				`sequence_dropped public.t_x_seq`,
+				`sequence_added public.lone`,
+				`sequence_owner_changed public.lone "public.t.x" -> ""`,
+			},
+		},
+		{
+			name:   "同じ名前で作り直したシーケンスは、削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "c1", 1, id), tbl("public", "c2", 2, id)),
+				seq("public", "q", 10, "c2", "id")),
+			after: schema(tables(tbl("public", "c1", 1, id), tbl("public", "c2", 2, id)),
+				seq("public", "q", 11, "c1", "id")),
+			want: []string{`sequence_dropped public.q`, `sequence_added public.q`},
+		},
+		{
+			name:   "持つ列のテーブルを読まない（外部テーブルの）シーケンスは、追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(nil),
+			after:  schema(nil, foreign(seq("public", "ft_id_seq", 10, "ft", "id"), 50, 1)),
+			want:   []string{`sequence_added public.ft_id_seq`},
+		},
+		{
+			name:   "外部テーブルとその列の名前を変えても、持ち主の変更にしない",
+			format: domain.MigrationFormatFlyway,
+			before: schema(nil, foreign(seq("public", "ft_id_seq", 10, "ft", "id"), 50, 1)),
+			after:  schema(nil, foreign(seq("public", "ft_id_seq", 10, "ft2", "pk"), 50, 1)),
+		},
+		{
+			name:   "外部テーブルの SET SCHEMA で一緒に動いたシーケンスは、言い直す元の行が無いので削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(nil, foreign(seq("public", "ft_id_seq", 10, "ft", "id"), 50, 1)),
+			after:  schema(nil, foreign(seq("s2", "ft_id_seq", 10, "ft", "id"), 50, 1)),
+			want:   []string{`sequence_dropped public.ft_id_seq`, `sequence_added s2.ft_id_seq`},
+		},
+		{
+			name:   "持つ列の無いシーケンスを同じ名前で作り直すと、定義が同じでも削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(nil, seq("public", "q", 10, "", "")),
+			after:  schema(nil, seq("public", "q", 11, "", "")),
+			want:   []string{`sequence_dropped public.q`, `sequence_added public.q`},
+		},
+		{
+			name:   "持つ列の無いシーケンスを、同じ版で足した列の持つ同じ名前のシーケンスに作り直すと、削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "", "")),
+			after:  schema(tables(tbl("public", "t", 1, id, x)), seq("public", "q", 11, "t", "x")),
+			want:   []string{`column_added public.t.x`, `sequence_dropped public.q`, `sequence_added public.q`},
+		},
+		{
+			name:   "持つ列とともに消えたシーケンスの名前で、持つ列の無いシーケンスを作ると、削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)), seq("public", "q", 10, "t", "x")),
+			after:  schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 11, "", "")),
+			want:   []string{`column_dropped public.t.x`, `sequence_dropped public.q`, `sequence_added public.q`},
+		},
+		{
+			name:   "持つ列とともに消えたシーケンスの名前へ、持つテーブルの SET SCHEMA で別のシーケンスが動いても、削除を出さない",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "u", 1, id, x), tbl("s2", "t", 2, id)),
+				seq("public", "t_id_seq", 10, "u", "x"), seq("s2", "t_id_seq", 11, "t", "id")),
+			after: schema(tables(tbl("public", "u", 1, id), tbl("public", "t", 2, id)),
+				seq("public", "t_id_seq", 11, "t", "id")),
+			want: []string{`table_added public.t`, `column_dropped public.u.x`, `table_dropped s2.t`},
+		},
+		{
+			name:   "列を消して同じ名前の serial の列を足すと、シーケンスは列とともに消えて生まれる",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)), seq("public", "t_x_seq", 10, "t", "x")),
+			after: schema(tables(tbl("public", "t", 1, id, col(3, "x", "integer"))),
+				seq("public", "t_x_seq", 11, "t", "x")),
+			want: []string{`column_dropped public.t.x`, `column_added public.t.x`},
+		},
+		{
+			name:   "シーケンスの名前を変えて空いた名前に、足した列の serial が入ると、その名前の削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "t_x_seq", 10, "", "")),
+			after: schema(tables(tbl("public", "t", 1, id, x)),
+				seq("public", "legacy_seq", 10, "", ""), seq("public", "t_x_seq", 11, "t", "x")),
+			want: []string{
+				`column_added public.t.x`,
+				`sequence_dropped public.t_x_seq`,
+				`sequence_added public.legacy_seq`,
+				`sequence_added public.t_x_seq`,
+			},
+		},
+		{
+			name:   "serial の列を消し、別のシーケンスの名前をその名前に変えると、その名前の削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)),
+				seq("public", "legacy_seq", 10, "", ""), seq("public", "t_x_seq", 11, "t", "x")),
+			after: schema(tables(tbl("public", "t", 1, id)), seq("public", "t_x_seq", 10, "", "")),
+			want: []string{
+				`column_dropped public.t.x`,
+				`sequence_dropped public.legacy_seq`,
+				`sequence_dropped public.t_x_seq`,
+				`sequence_added public.t_x_seq`,
+			},
+		},
+		{
+			name:   "持つ列とともに消えたシーケンスの名前に別のシーケンスの名前を変え、足した列に付けると、その名前の削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)),
+				seq("public", "s", 10, "", ""), seq("public", "t_x_seq", 11, "t", "x")),
+			after: schema(tables(tbl("public", "t", 1, id, y)), seq("public", "t_x_seq", 10, "t", "y")),
+			want: []string{
+				`column_dropped public.t.x`,
+				`column_added public.t.y`,
+				`sequence_dropped public.s`,
+				`sequence_dropped public.t_x_seq`,
+				`sequence_added public.t_x_seq`,
+				`sequence_owner_changed public.t_x_seq "" -> "public.t.y"`,
+			},
+		},
+		{
+			name:   "同じ名前で作り直したテーブルの IDENTITY のシーケンスは、同じシーケンスとして定義を比べる",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)),
+				defined(seq("public", "t_id_seq", 10, "t", "id"), "AS integer START WITH 1")),
+			after: schema(tables(tbl("public", "t", 2, id)),
+				defined(seq("public", "t_id_seq", 11, "t", "id"), "AS integer START WITH 1000")),
+			want: []string{
+				`sequence_changed public.t_id_seq "AS integer START WITH 1" -> "AS integer START WITH 1000"`,
+			},
+		},
+		{
+			name:   "同じ名前で作り直したテーブルの列に OWNED BY で付けた同じ名前のシーケンスは、同じシーケンスとして定義を比べる",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "t", "id")),
+			after: schema(tables(tbl("public", "t", 2, id)),
+				defined(seq("public", "q", 11, "t", "id"), "AS bigint START WITH 1000")),
+			want: []string{`sequence_changed public.q "AS bigint" -> "AS bigint START WITH 1000"`},
+		},
+		{
+			name:   "同じ名前で作り直したテーブルの別の列に付けて同じ名前で作り直したシーケンスは、削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id, x)), seq("public", "q", 10, "t", "id")),
+			after:  schema(tables(tbl("public", "t", 2, id, x)), seq("public", "q", 11, "t", "x")),
+			want:   []string{`sequence_dropped public.q`, `sequence_added public.q`},
+		},
+		{
+			name:   "同じ名前で作り直したテーブルとともに、持つ列の無いシーケンスに同じ名前で作り直すと、削除と追加",
+			format: domain.MigrationFormatFlyway,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "t", "id")),
+			after:  schema(tables(tbl("public", "t", 2, id)), seq("public", "q", 11, "", "")),
+			want:   []string{`sequence_dropped public.q`, `sequence_added public.q`},
+		},
+		{
+			name:   "宣言型では、持つテーブルが外部テーブルになっても、名前が同じなら持ち主の変更にしない",
+			format: domain.MigrationFormatDeclarative,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "t", "id")),
+			after:  schema(nil, foreign(seq("public", "q", 11, "t", "id"), 2, 1)),
+			want:   []string{`table_dropped public.t`},
+		},
+		{
+			name:   "宣言型で、持つテーブルを同じ名前のビューにすると、シーケンスはテーブルとともに消える",
+			format: domain.MigrationFormatDeclarative,
+			before: schema(tables(tbl("public", "t", 1, id)), seq("public", "q", 10, "t", "id")),
+			after:  schema(tables(view("t", "SELECT 1 AS id", id))),
+			want:   []string{`table_dropped public.t`, `table_added public.t`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			diffs := mustSnapshots(
+				t,
+				[]domain.SchemaParams{tt.before, tt.after},
+			).Diffs(tt.format, domain.DialectPostgres)
 			assertDiffs(t, diffs, [][]string{nil, tt.want})
 		})
 	}
@@ -932,6 +1499,28 @@ func changeString(c domain.Change) string {
 	}
 
 	return s
+}
+
+func withOwnerIDs(p domain.SchemaParams) domain.SchemaParams {
+	p.Sequences = slices.Clone(p.Sequences)
+	for i := range p.Sequences {
+		o := &p.Sequences[i].OwnedBy
+
+		t := slices.IndexFunc(p.Tables, func(t domain.TableParams) bool {
+			return t.ID != 0 && t.Namespace == o.Table.Namespace && t.Name == o.Table.Name
+		})
+		if t < 0 || o.Column == "" {
+			continue
+		}
+
+		for _, c := range p.Tables[t].Columns {
+			if c.Name == o.Column {
+				o.TableID, o.ColumnNumber = p.Tables[t].ID, c.Number
+			}
+		}
+	}
+
+	return p
 }
 
 func ownedSeq(name, definition, table, column string) domain.SequenceParams {
@@ -1245,6 +1834,20 @@ func renamedChild(s domain.SchemaParams, name string) domain.SchemaParams {
 	s.Tables[2].Parents[0].Name = name
 
 	return s
+}
+
+// member は、ID が id の表 name を返す。parent が空でなければ、parent を継承する子にする。
+func member(id uint32, name, parent string, columns ...domain.ColumnParams) domain.TableParams {
+	t := diffTable(name, columns...)
+	t.ID = id
+
+	if parent != "" {
+		t.Parents, t.ParentKind = []domain.TableNameParams{
+			{Namespace: "public", Name: parent},
+		}, domain.ParentKindInheritance
+	}
+
+	return t
 }
 
 func inherited(c domain.ColumnParams) domain.ColumnParams {

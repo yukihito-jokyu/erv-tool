@@ -28,7 +28,8 @@ WHERE c.relkind IN ('r', 'p', 'v', 'm')
 const userRelations = `
 SELECT c.oid, n.nspname, c.relname, c.relkind::text,
        coalesce(obj_description(c.oid, 'pg_class'), ''),
-       CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) ELSE '' END` + relationFilter
+       CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) ELSE '' END,
+       c.relpersistence = 'u'` + relationFilter
 
 const relationOids = `SELECT c.oid` + relationFilter
 
@@ -146,21 +147,23 @@ WHERE t.typtype = 'e'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d
                   WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')`
 
-// userSequences はシーケンスを読む。serial と IDENTITY の列のものも、定義を変えられるので読み、持つ列のテーブル（スキーマ
-// 付き）と列の名前を読む（pg_depend で列に、serial と OWNED BY は deptype a、IDENTITY は i でつながる。持つ列は 1 つまで）。
+// userSequences はシーケンスを、内部の番号（oid）とともに読む。serial と IDENTITY の列のものも、定義を変えられるので読み、
+// 持つ列のテーブル（スキーマ付き）と列の名前と内部の番号を読む（pg_depend で列に、serial と OWNED BY は deptype a、
+// IDENTITY は i でつながる。持つ列は 1 つまで）。
 // 定義は ALTER SEQUENCE で変えられるもの（型・開始・増分・最小・最大・キャッシュ・循環）だけにし、今の値（last_value）は
 // INSERT や setval で動くデータなので読まない。拡張が入れたものは除く。
 const userSequences = `
-SELECT n.nspname, c.relname,
+SELECT c.oid, n.nspname, c.relname,
        'AS ' || format_type(s.seqtypid, NULL) || ' START WITH ' || s.seqstart || ' INCREMENT BY ' || s.seqincrement
        || ' MINVALUE ' || s.seqmin || ' MAXVALUE ' || s.seqmax || ' CACHE ' || s.seqcache
        || CASE WHEN s.seqcycle THEN ' CYCLE' ELSE ' NO CYCLE' END,
-       coalesce(o.nspname, ''), coalesce(o.relname, ''), coalesce(o.attname, '')
+       coalesce(o.nspname, ''), coalesce(o.relname, ''), coalesce(o.attname, ''),
+       coalesce(o.refobjid, 0::oid), coalesce(o.refobjsubid, 0)
 FROM pg_sequence s
 JOIN pg_class c ON c.oid = s.seqrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN LATERAL (
-  SELECT rn.nspname, rc.relname, a.attname
+  SELECT rn.nspname, rc.relname, a.attname, d.refobjid, d.refobjsubid
   FROM pg_depend d
   JOIN pg_class rc ON rc.oid = d.refobjid
   JOIN pg_namespace rn ON rn.oid = rc.relnamespace
@@ -261,13 +264,16 @@ func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.
 	return schema, nil
 }
 
+// sqlASCII は、サーバーもクライアントも、バイトを直さずに受け渡す文字コード。
+const sqlASCII = "SQL_ASCII"
+
 // readEncoding は、カタログを読む間の client_encoding を、DB の文字コード（server_encoding）から決める。
 // SQL_ASCII と MULE_INTERNAL は、サーバーが UTF-8 に変換しない（SQL_ASCII は UTF-8 として検証して断り、MULE_INTERNAL は
 // 変換できない）ので、DB の文字コードのまま変換せずに読み、UTF-8 かは domain.NewSchema が確かめる。ほかは UTF8 にして、
 // サーバーに変換させる。接続先に client_encoding を書いても、読み方が変わらないよう、どの DB でも決めて設定する。
 func readEncoding(serverEncoding string) string {
 	switch serverEncoding {
-	case "SQL_ASCII", "MULE_INTERNAL":
+	case sqlASCII, "MULE_INTERNAL":
 		return serverEncoding
 	default:
 		return "UTF8"
@@ -324,7 +330,11 @@ func readTables(ctx context.Context, tx pgx.Tx) (map[uint32]*domain.TableParams,
 		t    domain.TableParams
 	)
 
-	err := forEach(ctx, tx, userRelations, []any{&oid, &t.Namespace, &t.Name, &kind, &t.Comment, &t.Definition},
+	err := forEach(
+		ctx,
+		tx,
+		userRelations,
+		[]any{&oid, &t.Namespace, &t.Name, &kind, &t.Comment, &t.Definition, &t.Unlogged},
 		func() error {
 			t.Kind = tableKind(kind)
 			tables[oid] = &domain.TableParams{
@@ -334,11 +344,13 @@ func readTables(ctx context.Context, tx pgx.Tx) (map[uint32]*domain.TableParams,
 				Kind:       t.Kind,
 				Comment:    t.Comment,
 				Definition: t.Definition,
+				Unlogged:   t.Unlogged,
 			}
 			oids = append(oids, oid)
 
 			return nil
-		})
+		},
+	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("tables: %w", err)
 	}
@@ -485,12 +497,15 @@ func readEnums(ctx context.Context, tx pgx.Tx) ([]domain.EnumParams, error) {
 func readSequences(ctx context.Context, tx pgx.Tx) ([]domain.SequenceParams, error) {
 	return readList(ctx, tx, "sequences", userSequences, func(q *domain.SequenceParams) []any {
 		return []any{
+			&q.ID,
 			&q.Namespace,
 			&q.Name,
 			&q.Definition,
 			&q.OwnedBy.Table.Namespace,
 			&q.OwnedBy.Table.Name,
 			&q.OwnedBy.Column,
+			&q.OwnedBy.TableID,
+			&q.OwnedBy.ColumnNumber,
 		}
 	})
 }

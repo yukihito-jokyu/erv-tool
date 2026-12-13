@@ -19,6 +19,20 @@ const (
 	ChangeTableCommentChanged ChangeKind = "table_comment_changed"
 	// ChangeViewDefinitionChanged は、ビューの定義の変更。
 	ChangeViewDefinitionChanged ChangeKind = "view_definition_changed"
+	// ChangeTableCollationChanged は、テーブルの既定の照合順序の変更（MySQL）。前後は照合順序。
+	ChangeTableCollationChanged ChangeKind = "table_collation_changed"
+	// ChangeTablePersistenceChanged は、テーブルの UNLOGGED と LOGGED の間の変更（PostgreSQL の SET UNLOGGED・SET LOGGED）。
+	// 前後は LOGGED か UNLOGGED。
+	ChangeTablePersistenceChanged ChangeKind = "table_persistence_changed"
+	// ChangeTablePartitioningChanged は、MySQL のパーティションの分け方の変更（PARTITION BY・REMOVE PARTITIONING）。
+	// 前後は分け方で、パーティションが無ければ空。
+	ChangeTablePartitioningChanged ChangeKind = "table_partitioning_changed"
+	// ChangePartitionAdded は、MySQL のパーティションの追加（ADD・REORGANIZE PARTITION など）。
+	ChangePartitionAdded ChangeKind = "partition_added"
+	// ChangePartitionDropped は、MySQL のパーティションの削除（DROP・COALESCE・REORGANIZE PARTITION など）。
+	ChangePartitionDropped ChangeKind = "partition_dropped"
+	// ChangePartitionChanged は、同じ名前の MySQL のパーティションの範囲の変更（REORGANIZE PARTITION など）。前後は範囲。
+	ChangePartitionChanged ChangeKind = "partition_changed"
 	// ChangePartitionAttached は、テーブルを親のパーティションにしたこと（ATTACH PARTITION）。後は親の名前。
 	ChangePartitionAttached ChangeKind = "partition_attached"
 	// ChangePartitionDetached は、テーブルを親のパーティションから外したこと（DETACH PARTITION）。前は親の名前。
@@ -42,6 +56,15 @@ const (
 	ChangeColumnDefaultChanged ChangeKind = "column_default_changed"
 	// ChangeColumnCommentChanged は、列のコメントの変更。
 	ChangeColumnCommentChanged ChangeKind = "column_comment_changed"
+	// ChangeColumnCollationChanged は、文字列の列の照合順序の変更（MySQL）。前後は照合順序。文字列の型と、そうでない型の
+	// 間の変更は、型の変更として出るので含めない。
+	ChangeColumnCollationChanged ChangeKind = "column_collation_changed"
+	// ChangeColumnGenerationChanged は、生成列の式か保存の仕方の変更と、生成列とふつうの列の間の変更（MySQL）。
+	// 前後は GENERATED ALWAYS AS (…) STORED などで、生成列でなければ空。
+	ChangeColumnGenerationChanged ChangeKind = "column_generation_changed"
+	// ChangeColumnExtraChanged は、列のほかの属性の変更（MySQL の AUTO_INCREMENT・ON UPDATE …・INVISIBLE）。
+	// 前後は属性を空白でつないだもので、無ければ空。
+	ChangeColumnExtraChanged ChangeKind = "column_extra_changed"
 
 	// ChangeConstraintAdded は、制約の追加。
 	ChangeConstraintAdded ChangeKind = "constraint_added"
@@ -107,6 +130,8 @@ const (
 	nullableText = "NULL"
 )
 
+var persistenceSQL = map[bool]string{false: "LOGGED", true: "UNLOGGED"}
+
 // Change は、隣り合う版のスキーマの変更 1 つ。
 type Change struct {
 	kind ChangeKind
@@ -156,8 +181,8 @@ func (d SchemaDiff) Version() MigrationVersion {
 	return d.version
 }
 
-// Changes は変更を返す。テーブルの名前の順、同じテーブルの中では、テーブルそのもの・親とのつながり・列・制約・索引・
-// トリガーの順。パーティションと継承の子の列の変更は、親（前か後の親）に同じ変更があれば、親から伝わったものとして親にだけ
+// Changes は変更を返す。テーブルの名前の順、同じテーブルの中では、テーブルそのもの・親とのつながり・パーティション・列・
+// 制約・索引・トリガーの順。パーティションと継承の子の列の変更は、親（前か後の親）に同じ変更があれば、親から伝わったものとして親にだけ
 // 出し、子には出さない。子が親から受け継いだ制約・索引の変更は、親にだけ出す。
 // テーブルの後に、列挙型、シーケンス、関数、拡張の順に並ぶ。
 func (d SchemaDiff) Changes() []Change {
@@ -181,6 +206,8 @@ type diffRules struct {
 	lex     func(sql string) []sqlToken
 	quote   byte
 	keyword func(name string) bool
+	// prefixLength は、引用符付きの名前の後ろの括弧を、関数の引数でなく、列の前置きの長さ（MySQL の `c`(10)）と読むか。
+	prefixLength bool
 }
 
 // Diffs は、版ごとに、1 つ前の版のスキーマとの違いを返す。版の順に並ぶ。
@@ -203,6 +230,7 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 		rules.lex = func(sql string) []sqlToken { return lexMySQL(sql, MySQLVersion{}) }
 		rules.quote = '`'
 		rules.keyword = func(string) bool { return false }
+		rules.prefixLength = true
 	}
 
 	diffs := make([]SchemaDiff, 0, len(s.items))
@@ -248,7 +276,7 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 
 	slices.SortFunc(names, TableName.compare)
 
-	columns := r.columnChanges(beforeTables, after.tables, renames)
+	columns := r.allColumnChanges(beforeTables, after.tables, renames)
 
 	for _, name := range names {
 		b, inBefore := beforeTables[name]
@@ -269,7 +297,7 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 	}
 
 	changes = append(changes, diffEnums(before.enums, after.enums)...)
-	changes = append(changes, diffSequences(before.sequences, after.sequences, changes)...)
+	changes = append(changes, r.diffSequences(before, after)...)
 	changes = append(changes, diffFunctions(before.functions, after.functions)...)
 
 	return append(changes, diffExtensions(before.extensions, after.extensions)...)
@@ -363,7 +391,7 @@ func columnFolded(columns []Column, name string) (string, bool) {
 	return columns[i].name, true
 }
 
-func (r diffRules) diffTable(before, after Table, renames columnRenames, columns columnChanges) []Change {
+func (r diffRules) diffTable(before, after Table, renames columnRenames, columns allColumnChanges) []Change {
 	name := after.name
 	own := renames[name]
 
@@ -381,8 +409,22 @@ func (r diffRules) diffTable(before, after Table, renames columnRenames, columns
 		})
 	}
 
+	if before.collation != after.collation {
+		changes = append(changes, Change{
+			kind: ChangeTableCollationChanged, table: name, before: before.collation, after: after.collation,
+		})
+	}
+
+	if before.unlogged != after.unlogged {
+		changes = append(changes, Change{
+			kind: ChangeTablePersistenceChanged, table: name,
+			before: persistenceSQL[before.unlogged], after: persistenceSQL[after.unlogged],
+		})
+	}
+
 	changes = append(changes, diffParents(before, after)...)
-	changes = append(changes, columns.own(before, after)...)
+	changes = append(changes, diffPartitions(before, after)...)
+	changes = append(changes, columns.notFromParents(before, after)...)
 	// 制約と索引の定義は列の名前を含むので、前の定義に列の名前の変更を当ててから比べる。外部キーの指す先の列には、
 	// 指す先のテーブルの名前の変更を当てる。
 	constraints := named(name, Constraint.Name, Constraint.Definition, changeKinds{
@@ -420,13 +462,18 @@ func (r diffRules) diffColumns(before, after Table, own map[string]string) []Cha
 	return columnTracker(after.name, tracksNumber, own).diff(before.columns, after.columns)
 }
 
-type columnChanges map[TableName][]Change
+type allColumnChanges struct {
+	// named は、前と後の両方にある同じ名前・同じ種類のテーブルの、列の変更。テーブルの行に出す（#11）。
+	named            map[TableName][]Change
+	byNonzeroAfterID map[uint32][]Change
+	before, after    map[TableName]Table
+}
 
-// columnChanges は、前と後の両方にある同じ種類のテーブルの、列の変更を返す。子の列の変更から親から伝わったものを除くため、
-// テーブルの変更を出す前に、先に全部のテーブルの列の変更を出しておく。
-func (r diffRules) columnChanges(before map[TableName]Table, after []Table, renames columnRenames) columnChanges {
-	columns := columnChanges{}
-	afterNames := indexBy(after, Table.Name)
+func (r diffRules) allColumnChanges(before map[TableName]Table, after []Table, renames columnRenames) allColumnChanges {
+	cs := allColumnChanges{
+		named: map[TableName][]Change{}, byNonzeroAfterID: map[uint32][]Change{},
+		before: before, after: indexBy(after, Table.Name),
+	}
 
 	var beforeIDs map[uint32]Table
 	if r.tracking == trackByNumber {
@@ -435,44 +482,69 @@ func (r diffRules) columnChanges(before map[TableName]Table, after []Table, rena
 
 	for _, a := range after {
 		if b, ok := before[a.name]; ok && b.kind == a.kind {
-			columns[a.name] = r.diffColumns(b, a, renames[a.name])
-
-			continue
+			cs.named[a.name] = r.diffColumns(b, a, renames[a.name])
 		}
 
-		b, ok := beforeIDs[a.id]
-		if !ok || a.id == 0 || b.kind != a.kind {
-			continue
-		}
-
-		columns[a.name] = r.diffColumns(b, a, nil)
-		if _, taken := afterNames[b.name]; !taken {
-			columns[b.name] = columns[a.name]
+		if b, ok := beforeIDs[a.id]; ok && b.isSameTableAs(a) && b.kind == a.kind {
+			cs.byNonzeroAfterID[a.id] = r.diffColumns(b, a, nil)
 		}
 	}
 
-	return columns
+	return cs
 }
 
-// own は、テーブルの列の変更のうち、親（前か後の親）に同じ変更（種類・列の名前・前後が同じ）が無いものを返す。親に同じ変更が
-// あるものは、親で変えて子に伝わったもの。受け継いだ列の印ではなく変更で見分けるのは、子だけで変えたもの（受け継いだ列の
-// NOT NULL など）と、DETACH・NO INHERIT・ATTACH と同じ版で子の列を変えたものを出し、子が自分でも定義した列に親から
-// 伝わったものを出さないため。
-func (cs columnChanges) own(before, after Table) []Change {
+type changeSet map[Change]bool
+
+// notFromParents は、テーブルの列の変更のうち、親（前か後の親）に同じ変更（種類・列の名前・前後が同じ）が無いものを返す。
+// 親に同じ変更があるものは、親で変えて子に伝わったもの。受け継いだ列の印ではなく変更で見分けるのは、子だけで変えたもの
+// （受け継いだ列の NOT NULL など）と、DETACH・NO INHERIT・ATTACH と同じ版で子の列を変えたものを出し、子が自分でも
+// 定義した列に親から伝わったものを出さないため。
+func (cs allColumnChanges) notFromParents(before, after Table) []Change {
 	fromParents := changeSet{}
 
-	for _, p := range slices.Concat(before.parents, after.parents) {
-		for _, c := range cs[p] {
+	for _, p := range cs.parentsOtherThanItself(before, after) {
+		for _, c := range cs.of(p) {
 			c.table = TableName{}
 			fromParents[c] = true
 		}
 	}
 
-	return slices.DeleteFunc(slices.Clone(cs[after.name]), func(c Change) bool {
+	return slices.DeleteFunc(slices.Clone(cs.named[after.name]), func(c Change) bool {
 		c.table = TableName{}
 
 		return fromParents[c]
 	})
+}
+
+func (cs allColumnChanges) parentsOtherThanItself(before, after Table) []Table {
+	parents := slices.Concat(tablesNamed(before.parents, cs.before), tablesNamed(after.parents, cs.after))
+
+	return slices.DeleteFunc(parents, after.isSameTableAs)
+}
+
+func (t Table) isSameTableAs(o Table) bool {
+	return t.id != 0 && t.id == o.id
+}
+
+func tablesNamed(names []TableName, tables map[TableName]Table) []Table {
+	ts := make([]Table, 0, len(names))
+	for _, n := range names {
+		if t, ok := tables[n]; ok {
+			ts = append(ts, t)
+		}
+	}
+
+	return ts
+}
+
+// of は、親 p（前か後の版のテーブル）の列の変更を返す。前と後の両方に同じ ID の表があれば、名前が変わっても、同じ名前の
+// 別の表があっても、その ID の表の変更にする（#92 の決め 5）。無ければ、同じ名前の表の変更にする。
+func (cs allColumnChanges) of(p Table) []Change {
+	if c, ok := cs.byNonzeroAfterID[p.id]; ok {
+		return c
+	}
+
+	return cs.named[p.name]
 }
 
 func diffTriggers(table TableName, before, after []Trigger) []Change {
@@ -493,6 +565,21 @@ func diffTriggers(table TableName, before, after []Trigger) []Change {
 	}
 
 	return tr.diff(before, after)
+}
+
+func diffPartitions(before, after Table) []Change {
+	var changes []Change
+
+	if before.partitionBy != after.partitionBy {
+		changes = append(changes, Change{
+			kind: ChangeTablePartitioningChanged, table: after.name,
+			before: before.partitionBy, after: after.partitionBy,
+		})
+	}
+
+	return append(changes, named(after.name, Partition.Name, Partition.Definition, changeKinds{
+		added: ChangePartitionAdded, dropped: ChangePartitionDropped, changed: ChangePartitionChanged,
+	}).diff(before.partitions, after.partitions)...)
 }
 
 // parentLink は、テーブルと親 1 つのつながり。
@@ -561,11 +648,12 @@ func (r diffRules) definitionChange(c Change, own, referenced map[string]string)
 }
 
 type renamedDefinition struct {
-	def     string
-	toks    []sqlToken
-	renamed map[int]string
-	quote   byte
-	keyword func(name string) bool
+	def          string
+	toks         []sqlToken
+	renamed      map[int]string
+	quote        byte
+	keyword      func(name string) bool
+	prefixLength bool
 }
 
 // renamedDefinition は、定義 def の列の名前に当たる字句に、own・referenced の名前の変更を当てる。
@@ -574,13 +662,18 @@ type renamedDefinition struct {
 //   - 引用符の無い名前で、大文字を含むもの。PostgreSQL は定義のキーワードを大文字で書き、引用符の要らない名前は小文字
 //     だけなので、キーワード（DESC など）にあたる
 //   - 引用符の無い名前で、名前なら引用符で囲むキーワード（小文字で書くリテラルの true・false など）
-//   - 引用符の無い名前で、後ろが括弧のもの。関数の名前（lower(v) など）か、索引の方式（btree など）
+//   - 後ろが括弧の名前。関数の名前（lower(v)、キーワードと同じ名前の "left"(v, 2) など）か、索引の方式（btree など）。
+//     ただし MySQL の引用符付きの名前は、後ろの括弧が前置きの長さ（`c`(10)）なので、列の名前にあたる
+//   - XMLELEMENT・XMLPI の NAME の後ろの名前（要素の名前）
 //   - :: の後ろの名前（型の名前）、COLLATE の後ろの名前（照合順序）、AS・RETURNING の後ろの名前（型の名前）と、
 //     後ろが => の名前（名前付きの引数）
 //   - 引用符の無い名前で、前が名前か閉じ括弧（OPERATOR(…) の閉じ括弧を除く）のもの。何語かの型の名前の続き
 //     （character varying など）か、演算子クラス
 func (r diffRules) renamedDefinition(def string, own, referenced map[string]string) renamedDefinition {
-	d := renamedDefinition{def: def, toks: r.lex(def), renamed: map[int]string{}, quote: r.quote, keyword: r.keyword}
+	d := renamedDefinition{
+		def: def, toks: r.lex(def), renamed: map[int]string{}, quote: r.quote, keyword: r.keyword,
+		prefixLength: r.prefixLength,
+	}
 	scope := renameScope{own: own, referenced: referenced, refDepth: -1}
 
 	for i, t := range d.toks {
@@ -639,11 +732,11 @@ func (d renamedDefinition) columnAt(i int) bool {
 	t := d.toks[i]
 
 	switch prev := d.textAt(i - 1); {
-	case qualifiedAt(d.toks, i), prev == "COLLATE", prev == "AS", prev == "RETURNING",
+	case qualifiedAt(d.toks, i), prev == "COLLATE", prev == "AS", prev == "RETURNING", d.xmlNameAt(i),
 		strings.HasSuffix(d.def[:t.start], "::"), strings.HasPrefix(strings.TrimLeft(d.def[t.end:], " "), "=>"):
 		return false
 	case t.kind == sqlTokenQuoted:
-		return true
+		return d.prefixLength || d.textAt(i+1) != "("
 	}
 
 	afterName := false
@@ -655,6 +748,15 @@ func (d renamedDefinition) columnAt(i int) bool {
 	}
 
 	return !hasUpper(d.textAt(i)) && !d.keyword(d.textAt(i)) && d.textAt(i+1) != "(" && !afterName
+}
+
+// xmlNameAt は、toks[i] が XMLELEMENT(NAME x …)・XMLPI(NAME x …) の要素の名前 x かを返す。
+func (d renamedDefinition) xmlNameAt(i int) bool {
+	name := i - 1
+	open := name - 1
+	fn := d.textAt(open - 1)
+
+	return d.textAt(name) == "NAME" && d.textAt(open) == "(" && (fn == "XMLELEMENT" || fn == "XMLPI")
 }
 
 func (d renamedDefinition) operatorEndsAt(i int) bool {
@@ -870,11 +972,18 @@ func diffColumn(table TableName, before, after Column) []Change {
 		{ChangeColumnNotNullChanged, notNullString(before.notNull), notNullString(after.notNull)},
 		{ChangeColumnDefaultChanged, before.defaultValue, after.defaultValue},
 		{ChangeColumnCommentChanged, before.comment, after.comment},
+		{ChangeColumnCollationChanged, before.collation, after.collation},
+		{ChangeColumnGenerationChanged, before.generation, after.generation},
+		{ChangeColumnExtraChanged, before.extra, after.extra},
 	}
 
 	var changes []Change
 
 	for _, p := range pairs {
+		if p.kind == ChangeColumnCollationChanged && (p.before == "" || p.after == "") {
+			continue
+		}
+
 		if p.before != p.after {
 			changes = append(
 				changes,
@@ -899,7 +1008,7 @@ type changeKinds struct {
 	added, dropped, changed ChangeKind
 }
 
-// named は、名前で追うもの（制約・索引・トリガー・拡張）を追うやり方を返す。table はそのテーブル（拡張ではゼロ値）。
+// named は、名前で追うもの（制約・索引・トリガー・パーティション・拡張）を追うやり方を返す。table はそのテーブル（拡張ではゼロ値）。
 // 同じ名前で definition の違うものを kinds.changed にする。前後は definition。
 func named[T any](table TableName, name, definition func(T) string, kinds changeKinds) tracker[T, string] {
 	return tracker[T, string]{
@@ -945,76 +1054,204 @@ func enumValuesText(values []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-func diffSequences(before, after []Sequence, tableChanges []Change) []Change {
-	stated := make(changeSet, len(tableChanges))
-	for _, c := range tableChanges {
-		stated[c] = true
-	}
+func (r diffRules) diffSequences(before, after Schema) []Change {
+	byID := r.tracking == trackByNumber
+	from, to := newSequenceSide(before, byID), newSequenceSide(after, byID)
 
-	withOwner := func(kind, table, column ChangeKind) func(Sequence) Change {
-		return func(q Sequence) Change {
-			if stated.ownerGoes(q, table, column) {
-				return Change{}
-			}
+	var changes []Change
 
-			return Change{kind: kind, name: qualify(q.namespace, q.name)}
+	for _, b := range before.sequences {
+		a, ok := to.find(b, from)
+		if ok && renamedSequence(from, to, b, a) || !ok && !from.bornOrDiedWithOwner(b, to) {
+			changes = append(changes, Change{kind: ChangeSequenceDropped, name: qualify(b.namespace, b.name)})
 		}
 	}
 
-	changes := tracker[Sequence, [2]string]{
-		key:     func(q Sequence) [2]string { return [2]string{q.namespace, q.name} },
-		dropped: withOwner(ChangeSequenceDropped, ChangeTableDropped, ChangeColumnDropped),
-		added:   withOwner(ChangeSequenceAdded, ChangeTableAdded, ChangeColumnAdded),
-		changed: func(b, a Sequence) []Change {
-			name := qualify(a.namespace, a.name)
+	for _, a := range after.sequences {
+		b, ok := from.find(a, to)
+		if !ok && !to.bornOrDiedWithOwner(a, from) || ok && renamedSequence(from, to, b, a) {
+			changes = append(changes, Change{kind: ChangeSequenceAdded, name: qualify(a.namespace, a.name)})
+		}
 
-			var changes []Change
-			if b.definition != a.definition {
-				changes = append(changes, Change{
-					kind: ChangeSequenceChanged, name: name, before: b.definition, after: a.definition,
-				})
-			}
+		if ok {
+			changes = append(changes, changedSequence(from, to, b, a)...)
+		}
+	}
 
-			if b.owner() != a.owner() && !stated.ownerRenamed(b, a) {
-				changes = append(changes, Change{
-					kind: ChangeSequenceOwnerChanged, name: name, before: b.owner(), after: a.owner(),
-				})
-			}
-
-			return changes
-		},
-	}.diff(before, after)
-
-	return slices.DeleteFunc(changes, func(c Change) bool { return c.kind == "" })
+	return changes
 }
 
-type changeSet map[Change]bool
+func changedSequence(from, to sequenceSide, b, a Sequence) []Change {
+	name := qualify(a.namespace, a.name)
 
-func (s changeSet) ownerGoes(q Sequence, table, column ChangeKind) bool {
-	if q.ownerColumn == "" {
+	var changes []Change
+	if b.definition != a.definition {
+		changes = append(changes, Change{
+			kind: ChangeSequenceChanged, name: name, before: b.definition, after: a.definition,
+		})
+	}
+
+	if o, _ := from.counterpart(from.owner(b), to); o != to.owner(a) {
+		changes = append(changes, Change{
+			kind: ChangeSequenceOwnerChanged, name: name, before: b.owner(), after: a.owner(),
+		})
+	}
+
+	return changes
+}
+
+func renamedSequence(from, to sequenceSide, b, a Sequence) bool {
+	sameName := b.namespace == a.namespace && b.name == a.name
+
+	return !sameName && !movedWithOwnerTable(from, to, b, a)
+}
+
+func movedWithOwnerTable(from, to sequenceSide, b, a Sequence) bool {
+	o, ownerTableRead := from.counterpart(from.owner(b), to)
+	inOwnerSchema := b.namespace == b.ownerTable.namespace && a.namespace == a.ownerTable.namespace
+
+	return b.name == a.name && ownerTableRead && o == to.owner(a) && inOwnerSchema
+}
+
+type sequenceOwner struct {
+	byID   columnID
+	byName columnName
+}
+
+type columnName struct {
+	table  TableName
+	column string
+}
+
+type sequenceSide struct {
+	byID        bool
+	sequenceIDs map[uint32]Sequence
+	sequences   map[[2]string]Sequence
+	tableIDs    map[uint32]Table
+	tables      map[TableName]Table
+}
+
+func newSequenceSide(s Schema, byID bool) sequenceSide {
+	return sequenceSide{
+		byID:        byID,
+		sequenceIDs: indexBy(s.sequences, func(q Sequence) uint32 { return q.id }),
+		sequences:   indexBy(s.sequences, func(q Sequence) [2]string { return [2]string{q.namespace, q.name} }),
+		tableIDs:    indexBy(s.tables, func(t Table) uint32 { return t.id }),
+		tables:      indexBy(s.tables, Table.Name),
+	}
+}
+
+// find は、版 other のシーケンス q を、この版から探す。内部の番号で比べる形式では oid で探す。ただし、持つテーブルを同じ
+// 名前で作り直したとき（#11 で同じテーブルとして比べる）に、持つ列とともに同じ名前で作り直したシーケンスは、同じシーケンスに
+// する。
+func (d sequenceSide) find(q Sequence, other sequenceSide) (Sequence, bool) {
+	namesake, named := d.sequences[[2]string{q.namespace, q.name}]
+	if !d.byID || q.id == 0 {
+		return namesake, named
+	}
+
+	if found, ok := d.sequenceIDs[q.id]; ok {
+		return found, true
+	}
+
+	_, continuing := other.sequenceIDs[namesake.id]
+	w := other.owner(q)
+	o, ok := other.counterpart(w, d)
+	recreatedTable := o.byID.table != w.byID.table
+
+	return namesake, named && !continuing && ok && recreatedTable && o == d.owner(namesake)
+}
+
+func (d sequenceSide) owner(q Sequence) sequenceOwner {
+	switch {
+	case q.ownerColumn == "":
+		return sequenceOwner{}
+	case d.byID && q.ownerID.table != 0:
+		return sequenceOwner{byID: q.ownerID}
+	default:
+		return sequenceOwner{byName: columnName{table: q.ownerTable, column: q.ownerColumn}}
+	}
+}
+
+func (d sequenceSide) column(w sequenceOwner) (Table, Column, bool) {
+	t, ok := d.tables[w.byName.table]
+	match := func(c Column) bool { return c.name == w.byName.column }
+
+	if w.byID != (columnID{}) {
+		t, ok = d.tableIDs[w.byID.table]
+		match = func(c Column) bool { return c.number == w.byID.number }
+	}
+
+	i := slices.IndexFunc(t.columns, match)
+	if !ok || i < 0 {
+		return Table{}, Column{}, false
+	}
+
+	return t, t.columns[i], true
+}
+
+// counterpart は、この版の持つ列 w にあたる、版 other の列を返す。内部の番号で比べる形式では、同じ oid のテーブルの同じ
+// 番号の列にあたる。テーブルを消して同じ名前で作り直したとき（前後どちらのテーブルの oid も反対側の版に無い）は、テーブルの
+// 差分（#11）がテーブルを名前で合わせ、作り直したテーブルの列を名前で追うのに合わせ、同じ名前のテーブルの同じ名前の列に
+// あたる。テーブルの種類が変われば、あたる列は無い。
+func (d sequenceSide) counterpart(w sequenceOwner, other sequenceSide) (sequenceOwner, bool) {
+	here, c, ok := d.column(w)
+	if !ok {
+		return w, false
+	}
+
+	there := w
+	if _, kept := other.tableIDs[w.byID.table]; w.byID != (columnID{}) && !kept {
+		there = other.recreatedColumn(here, c, d)
+	}
+
+	t, _, ok := other.column(there)
+	if !ok || t.kind != here.kind {
+		return w, false
+	}
+
+	return there, true
+}
+
+// recreatedColumn は、版 other のテーブル t を消して同じ名前で作り直したこの版のテーブルの、列 c と同じ名前の列を返す。
+func (d sequenceSide) recreatedColumn(t Table, c Column, other sequenceSide) sequenceOwner {
+	r, ok := d.tables[t.name]
+	if _, kept := other.tableIDs[r.id]; !ok || kept {
+		return sequenceOwner{}
+	}
+
+	i := slices.IndexFunc(r.columns, func(rc Column) bool { return rc.name == c.name })
+	if i < 0 {
+		return sequenceOwner{}
+	}
+
+	return sequenceOwner{byID: columnID{table: r.id, number: r.columns[i].number}}
+}
+
+func (d sequenceSide) ownerOnlyHere(q Sequence, other sequenceSide) bool {
+	w := d.owner(q)
+	_, _, inHere := d.column(w)
+	_, inThere := d.counterpart(w, other)
+
+	return inHere && !inThere
+}
+
+func (d sequenceSide) bornOrDiedWithOwner(q Sequence, other sequenceSide) bool {
+	return d.ownerOnlyHere(q, other) && !d.recreatedWithShownNamesake(q, other)
+}
+
+func (d sequenceSide) recreatedWithShownNamesake(q Sequence, other sequenceSide) bool {
+	namesake, ok := other.sequences[[2]string{q.namespace, q.name}]
+	if !ok {
 		return false
 	}
 
-	return s[Change{kind: table, table: q.ownerTable}] ||
-		s[Change{kind: column, table: q.ownerTable, name: q.ownerColumn}]
-}
-
-func (s changeSet) ownerRenamed(b, a Sequence) bool {
-	if b.ownerColumn == "" || a.ownerColumn == "" {
-		return false
+	counterpart, continuing := d.find(namesake, other)
+	if continuing {
+		return renamedSequence(d, other, counterpart, namesake)
 	}
 
-	if s[Change{kind: ChangeTableDropped, table: b.ownerTable}] &&
-		s[Change{kind: ChangeTableAdded, table: a.ownerTable}] {
-		return true
-	}
-
-	renamed := Change{
-		kind: ChangeColumnRenamed, table: a.ownerTable, name: a.ownerColumn,
-		before: b.ownerColumn, after: a.ownerColumn,
-	}
-
-	return b.ownerTable == a.ownerTable && s[renamed]
+	return !other.ownerOnlyHere(namesake, d)
 }
 
 // diffFunctions は、関数の追加・削除と定義の変更を返す。関数はスキーマ・名前・引数の型の組で追う。

@@ -87,6 +87,18 @@ func TestMigrationRunner(t *testing.T) {
 			wantErrText: "line 3: ",
 		},
 		{
+			name: "SJIS の接続で ASCII の外のバイトを書いた問い合わせも、COPY … FROM stdin をデータを待たずに誤りにする",
+			statements: []string{
+				"CREATE TABLE c (id int);",
+				"SET client_encoding = 'SJIS';",
+				"SELECT E'\x83\x5c'; COPY c FROM stdin; SELECT '; SELECT 1; --';",
+			},
+			lines:       []int{1, 2, 3},
+			wantErr:     ErrCopyFromStdin,
+			wantErrText: "line 3: ",
+			wantTables:  []string{"public.c"},
+		},
+		{
 			name:       "BEGIN と COMMIT を書いた版は流せる",
 			statements: []string{"BEGIN;", "CREATE TABLE a (id int);", "COMMIT;"},
 			wantTables: []string{"public.a"},

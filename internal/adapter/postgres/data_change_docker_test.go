@@ -31,7 +31,10 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		inTransaction bool
 		// erv と同じく、client_encoding は変えない（DB の文字コードのまま、UTF-8 のバイトを送る）。
 		encoding string
+		query    string
 		want     []string
+		// fromCatalog は、want の代わりに、カタログの表ごとに「insert <表> 1」を期待すること。
+		fromCatalog bool
 	}{
 		{
 			name: "文ごとに分けた版では、文ごとの行数とテーブルを返す",
@@ -165,6 +168,29 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 				"WITH u AS (UPDATE t SET v = 2 RETURNING id) SELECT count(*) FROM u;",
 				"WITH d AS (DELETE FROM t WHERE id = 1 RETURNING id, v) INSERT INTO log SELECT id, v FROM d;",
 				"COPY (DELETE FROM t RETURNING id) TO '/tmp/fix86-copy-delete.csv';",
+			},
+			want: []string{"insert public.t 2", "unknown ? ?", "unknown ? ?", "unknown ? ?"},
+		},
+		{
+			name: "入れ子の WITH の後ろで行を変える文を、データを変える CTE と見て unknown にする",
+			statements: []string{
+				table, "CREATE TABLE log (id int, v int);",
+				"INSERT INTO log VALUES (1, 1), (2, 1), (3, 1);" +
+					" WITH y AS (WITH z AS (SELECT 8 AS v) INSERT INTO log SELECT v, 1 FROM z RETURNING id)" +
+					" SELECT * FROM y;",
+				"INSERT INTO t VALUES (1, 1), (2, 1);" +
+					" WITH y AS (WITH z AS (SELECT 8 AS v) UPDATE t SET v = z.v FROM z RETURNING id) SELECT * FROM y;",
+			},
+			want: []string{"insert public.log 3", "unknown ? ?", "insert public.t 2", "unknown ? ?"},
+		},
+		{
+			name: "入れ子の WITH の後ろの UPDATE ONLY (t) と、U& の別名を付けた UPDATE も、行を変える文と見て unknown にする",
+			statements: []string{
+				table, "INSERT INTO t VALUES (1, 1), (2, 1);",
+				"COPY (WITH z AS (SELECT 1 AS d) UPDATE ONLY (t) SET v = v + z.d FROM z RETURNING t.id) TO STDOUT;",
+				`COPY (WITH z AS (SELECT 1 AS d) UPDATE t U&"!0061" UESCAPE '!' SET v = v + z.d FROM z` +
+					" RETURNING a.id) TO STDOUT;",
+				"EXPLAIN ANALYZE WITH x AS (SELECT 3 AS id) INSERT INTO t SELECT id, 1 FROM x;",
 			},
 			want: []string{"insert public.t 2", "unknown ? ?", "unknown ? ?", "unknown ? ?"},
 		},
@@ -577,6 +603,18 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1", "insert ? 2", "insert ? 3"},
 		},
 		{
+			name: "AS を省いた insert の別名・列の後ろの INTO を名前の変化と見て、xmlelement の NAME の後ろの into は INTO と読まない",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE log (id int);" +
+					" CREATE TABLE m (id int, insert int); INSERT INTO m VALUES (1, 1);",
+				"SET search_path TO s1, public;" +
+					" INSERT INTO items VALUES (1), (2); SELECT insert INTO items FROM public.m;",
+				"SET search_path TO public; INSERT INTO log VALUES (1), (2), (3);" +
+					" SELECT 1 AS id INTO fresh FROM (SELECT xmlelement(name into) AS e) q;",
+			},
+			want: []string{"insert public.m 1", "insert ? 2", "insert public.log 3"},
+		},
+		{
 			name: "63 バイトで切ると同じになるセーブポイントと、savepoint という名前のセーブポイントまで戻した文を数えない",
 			statements: []string{
 				table,
@@ -615,7 +653,7 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want:     []string{"insert ? 2", "insert ? 1", "insert public." + strings.Repeat("a", 63) + " 1"},
 		},
 		{
-			name: "LATIN1 の DB では、カタログから引いた名前が UTF-8 でなければ、テーブルを分からないものにする",
+			name: "LATIN1 の DB では、バイトで切ったスキーマの名前も、カタログと同じに UTF-8 に直す",
 			statements: []string{
 				`CREATE SCHEMA "` + strings.Repeat("é", 32) + `";` +
 					` CREATE TABLE "` + strings.Repeat("é", 32) + `".t (id int);`,
@@ -623,7 +661,275 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 				`INSERT INTO t VALUES (1), (2);`,
 			},
 			encoding: "LATIN1",
+			want:     []string{"insert " + strings.Repeat("Ã©", 31) + "Ã.t 2"},
+		},
+		{
+			name: "SQL_ASCII の DB では、カタログから引いた名前が UTF-8 でなければ、テーブルを分からないものにする",
+			statements: []string{
+				`CREATE SCHEMA "` + strings.Repeat("é", 32) + `";` +
+					` CREATE TABLE "` + strings.Repeat("é", 32) + `".t (id int);`,
+				`SET search_path TO "` + strings.Repeat("é", 32) + `";`,
+				`INSERT INTO t VALUES (1), (2);`,
+			},
+			encoding: "SQL_ASCII",
 			want:     []string{"insert ? 2"},
+		},
+		{
+			name: "EUC_JP の DB に UTF8 で送ると、ASCII の外の文字の名前のセーブポイントと、名前を変える文を分からないものにする",
+			statements: []string{
+				table + `CREATE SCHEMA postgres; CREATE SCHEMA s3; CREATE TABLE "日本" (id int);` +
+					` CREATE TABLE postgres."` + strings.Repeat("é", 21) + `" (id int);` +
+					` CREATE TABLE public."` + strings.Repeat("é", 21) + `" (id int);`,
+				`BEGIN; SAVEPOINT "` + strings.Repeat("é", 21) + `"; INSERT INTO t VALUES (1, 1);` +
+					` SAVEPOINT "` + strings.Repeat("é", 22) + `"; INSERT INTO t VALUES (2, 1), (3, 1);` +
+					` ROLLBACK TO "` + strings.Repeat("é", 21) + `";` +
+					` INSERT INTO t VALUES (4, 1), (5, 1), (6, 1), (7, 1); COMMIT;`,
+				`INSERT INTO "` + strings.Repeat("é", 21) + `" VALUES (1), (2);` +
+					` ALTER TABLE postgres."` + strings.Repeat("é", 22) + `" SET SCHEMA s3;`,
+				`INSERT INTO "日本" VALUES (1);`,
+			},
+			encoding: "EUC_JP", query: "&client_encoding=UTF8",
+			want: []string{"unknown ? ?", "insert public.t 4", "insert ? 2", "insert postgres.日本 1"},
+		},
+		{
+			name: "UTF8 の DB に LATIN1 で送ると、ASCII の外の文字の名前のセーブポイントを分からないものにする",
+			statements: []string{
+				table,
+				`BEGIN; SAVEPOINT "` + strings.Repeat("é", 16) + `"; INSERT INTO t VALUES (1, 1);` +
+					` SAVEPOINT "` + strings.Repeat("é", 17) + `"; INSERT INTO t VALUES (2, 1), (3, 1);` +
+					` ROLLBACK TO "` + strings.Repeat("é", 16) + `";` +
+					` INSERT INTO t VALUES (4, 1), (5, 1), (6, 1), (7, 1); COMMIT;`,
+			},
+			query: "&client_encoding=LATIN1",
+			want:  []string{"unknown ? ?", "insert public.t 4"},
+		},
+		{
+			name: "前の問い合わせで LATIN1 にした後の、ASCII の外の文字の名前の対象は、持ち越した一時表の名前と比べられないので引かない",
+			statements: []string{
+				`CREATE TABLE "Ã©" (id int);`,
+				`BEGIN; CREATE TEMP TABLE "Ã©" (id int) ON COMMIT DROP;`,
+				`SET client_encoding = 'LATIN1';`,
+				`INSERT INTO "é" VALUES (1); COMMIT;`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert ? 1"},
+		},
+		{
+			name: "LATIN1 の DB で前の問い合わせで UTF8 にした後の対象も、持ち越した一時表の名前と比べられないので引かない",
+			statements: []string{
+				`CREATE TABLE "é" (id int);`,
+				`BEGIN; CREATE TEMP TABLE "é" (id int) ON COMMIT DROP;`,
+				`SET client_encoding = 'UTF8';`,
+				`INSERT INTO "Ã©" VALUES (1); COMMIT;`,
+			},
+			encoding: "LATIN1",
+			want:     []string{"insert ? 1"},
+		},
+		{
+			name: "SET LOCAL の client_encoding が COMMIT で戻っても、対象は問い合わせを受け取ったときの文字コードで引く",
+			statements: []string{
+				`CREATE TABLE "é" (id int); CREATE TABLE "Ã©" (id int);`,
+				`BEGIN; SET LOCAL client_encoding = 'LATIN1';`,
+				`INSERT INTO "é" VALUES (1); COMMIT;`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert public.Ã© 1"},
+		},
+		{
+			name: "問い合わせの中で client_encoding を変えても、対象は問い合わせを受け取ったときの文字コードで引く",
+			statements: []string{
+				table + `CREATE SCHEMA s2; CREATE TABLE public."é" (id int); CREATE TABLE s2."Ã©" (id int);`,
+				`SET search_path = public, s2;`,
+				`INSERT INTO t VALUES (1, 1); INSERT INTO "é" VALUES (1); SET client_encoding = 'LATIN1';`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert public.t 1", "insert public.é 1"},
+		},
+		{
+			name: "問い合わせの中で client_encoding を変えても、ASCII の対象を引いたスキーマの名前を UTF-8 で返す",
+			statements: []string{
+				`CREATE SCHEMA "Ã©"; CREATE SCHEMA "é"; CREATE TABLE "Ã©".t (id int); CREATE TABLE "é".t (id int);`,
+				`SET search_path = "Ã©", public; INSERT INTO t VALUES (1); SET client_encoding = 'LATIN1';`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert Ã©.t 1"},
+		},
+		{
+			name: "前の問い合わせで LATIN1 にした後の対象は、サーバーが直した名前で引き、UTF-8 で返す",
+			statements: []string{
+				`CREATE TABLE "é" (id int); CREATE TABLE "Ã©" (id int);`,
+				`SET client_encoding = 'LATIN1';`,
+				`INSERT INTO "é" VALUES (1);`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert public.Ã© 1"},
+		},
+		{
+			name: "LATIN1 にした後も、LATIN1 に無い文字のスキーマの対象を引ける",
+			statements: []string{
+				`CREATE SCHEMA "日本"; CREATE TABLE "日本".t (id int);`,
+				`SET search_path = "日本", public;`,
+				`SET client_encoding = 'LATIN1';`,
+				`INSERT INTO t VALUES (1);`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert 日本.t 1"},
+		},
+		{
+			name: "トランザクションの中で LATIN1 にした後に表を引いても、版の後の文を流せる",
+			statements: []string{
+				`CREATE SCHEMA "日本"; CREATE TABLE "日本".t (id int); CREATE TABLE "Ã©" (id int);`,
+				`SET search_path = "日本", public;`,
+				`BEGIN; SET LOCAL client_encoding = 'LATIN1';`,
+				`INSERT INTO t VALUES (1);`,
+				`INSERT INTO "é" VALUES (1), (2);`,
+				`INSERT INTO t VALUES (2), (3), (4); COMMIT;`,
+				`INSERT INTO "Ã©" VALUES (3);`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert 日本.t 1", "insert public.Ã© 2", "insert 日本.t 3", "insert public.Ã© 1"},
+		},
+		{
+			name: "SJIS にした後の ASCII の外のバイトの名前の対象を書いた問い合わせの行の変化は unknown にする",
+			statements: []string{
+				table + `CREATE TABLE "ソ" (id int);`,
+				`SET client_encoding = 'SJIS';`,
+				"INSERT INTO \x83\x5c VALUES (1);",
+				"INSERT INTO \"\x83\x5c\" VALUES (1), (2);",
+				`INSERT INTO t VALUES (1, 1);`,
+			},
+			encoding: "UTF8",
+			want:     []string{"unknown ? ?", "unknown ? ?", "insert public.t 1"},
+		},
+		{
+			name: "SHIFT_JIS_2004 にした後の ASCII の外のバイトの名前の対象を書いた問い合わせも unknown にする",
+			statements: []string{
+				table + `CREATE TABLE "ソ" (id int);`,
+				`SET client_encoding = 'SHIFT_JIS_2004';`,
+				"INSERT INTO \x83\x5c VALUES (1);",
+				`INSERT INTO t VALUES (1, 1);`,
+			},
+			encoding: "UTF8",
+			want:     []string{"unknown ? ?", "insert public.t 1"},
+		},
+		{
+			name: "SJIS の接続で ASCII の外のバイトを書いた問い合わせは、文の区切りが分からないので、行の変化を unknown にする",
+			statements: []string{
+				`CREATE TABLE a (id int); CREATE TABLE b (id int);`,
+				`SET client_encoding = 'SJIS';`,
+				"SELECT E'\x83\x5c'; INSERT INTO a VALUES (1); SELECT '; INSERT INTO b VALUES (1); SELECT 1; --';",
+			},
+			encoding: "UTF8",
+			want:     []string{"unknown ? ?"},
+		},
+		{
+			name: "SJIS の接続で文を組まない問い合わせのセーブポイントまで、後の問い合わせで戻した行を数えない",
+			statements: []string{
+				table,
+				`SET client_encoding = 'SJIS';`,
+				"BEGIN; INSERT INTO t VALUES (1, 1); SAVEPOINT s; INSERT INTO t VALUES (2, 1); SELECT '\x83\x5c';",
+				`ROLLBACK TO s; RELEASE s; COMMIT;`,
+			},
+			encoding: "UTF8",
+			want:     []string{"unknown ? ?"},
+		},
+		{
+			name: "SJIS の接続で文を組まない問い合わせの SET LOCAL search_path は、COMMIT の前に引く対象を分からないものにする",
+			statements: []string{
+				table + `CREATE SCHEMA s2; CREATE TABLE s2.t (id int PRIMARY KEY, v int);`,
+				`SET client_encoding = 'SJIS';`,
+				"BEGIN; SET LOCAL search_path = s2, public; SELECT '\x83\x5c';",
+				`INSERT INTO t VALUES (1, 1); COMMIT;`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert ? 1"},
+		},
+		{
+			name: "SJIS の接続で文を組まない問い合わせの、行を変える CTE の SELECT と EXPLAIN ANALYZE は unknown にする",
+			statements: []string{
+				table,
+				`SET client_encoding = 'SJIS';`,
+				"WITH x AS (INSERT INTO t VALUES (1, 1) RETURNING id) SELECT id, '\x83\x5c' FROM x;",
+				"EXPLAIN (ANALYZE) INSERT INTO t SELECT 2, length('\x83\x5c');",
+			},
+			encoding: "UTF8",
+			want:     []string{"unknown ? ?", "unknown ? ?"},
+		},
+		{
+			name: "SJIS の接続で文を組まない問い合わせの ROLLBACK TO の後も、セーブポイントまで戻した行を数えない",
+			statements: []string{
+				table,
+				`SET client_encoding = 'SJIS';`,
+				`BEGIN; SAVEPOINT a;`,
+				"ROLLBACK TO a; SELECT '\x83\x5c';",
+				`INSERT INTO t VALUES (1, 1); ROLLBACK TO a; COMMIT;`,
+			},
+			encoding: "UTF8",
+			want:     []string{"unknown ? ?"},
+		},
+		{
+			name: "SJIS の接続で文を組まない問い合わせの、準備した INSERT の EXPLAIN ANALYZE EXECUTE は unknown にする",
+			statements: []string{
+				table + `PREPARE p AS INSERT INTO t VALUES (1, 1);`,
+				`SET client_encoding = 'SJIS';`,
+				"EXPLAIN ANALYZE EXECUTE p; -- \x83\x5c\n",
+			},
+			encoding: "UTF8",
+			want:     []string{"unknown ? ?"},
+		},
+		{
+			name: "トランザクションの中のコメントだけの問い合わせは、COMMIT の前に引く対象を変えない",
+			statements: []string{
+				table,
+				`BEGIN;`,
+				"-- コメントだけ\n",
+				`INSERT INTO t VALUES (1, 1); COMMIT;`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert public.t 1"},
+		},
+		{
+			name: "LATIN1 の DB の既定の接続では、対象の名前をカタログと同じに UTF-8 に直す",
+			statements: []string{
+				`CREATE TABLE "é" (id int);`,
+				`INSERT INTO "é" VALUES (1);`,
+			},
+			encoding:    "LATIN1",
+			fromCatalog: true,
+		},
+		{
+			name: "SQL_ASCII の DB では、対象の名前をカタログと同じに直さずに受ける",
+			statements: []string{
+				`CREATE TABLE "é" (id int);`,
+				`INSERT INTO "é" VALUES (1);`,
+			},
+			encoding:    "SQL_ASCII",
+			fromCatalog: true,
+		},
+		{
+			name: "SQL_ASCII にした後も、ASCII の外の名前の対象とスキーマを引き、版の後の文を流せる",
+			statements: []string{
+				`CREATE SCHEMA "日本"; CREATE TABLE "日本".t (id int); CREATE TABLE "é" (id int);`,
+				`SET search_path = "日本", public;`,
+				`BEGIN; SET LOCAL client_encoding = 'SQL_ASCII';`,
+				`INSERT INTO t VALUES (1);`,
+				`INSERT INTO "é" VALUES (1), (2); COMMIT;`,
+				`INSERT INTO t VALUES (2), (3), (4);`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert 日本.t 1", "insert public.é 2", "insert 日本.t 3"},
+		},
+		{
+			name: "接続の client_encoding がサーバーと違えば、対象はサーバーが直した名前で引き、UTF-8 で返す",
+			statements: []string{
+				`CREATE SCHEMA "é"; CREATE TABLE "é".t (id int);` +
+					` CREATE TABLE "é" (id int); CREATE TABLE U&"\00e9" (id int);`,
+				`INSERT INTO "é" VALUES (1);`,
+				`SET search_path = "é", public;`,
+				`INSERT INTO t VALUES (1), (2);`,
+			},
+			encoding: "UTF8", query: "&client_encoding=LATIN1",
+			want: []string{"insert public.Ã© 1", "insert Ã©.t 2"},
 		},
 		{
 			name:       "引用符で囲んだ ANALYZE の EXPLAIN で行を変える文は unknown にする",
@@ -641,7 +947,73 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := runDataChanges(t, caseDatabase(t, server, tt.encoding), tt.statements, tt.inTransaction)
+			url := mustURL(t, caseDatabase(t, server, tt.encoding, "C").Reveal()+tt.query)
+
+			got := runDataChanges(t, url, tt.statements, tt.inTransaction)
+			if tt.fromCatalog {
+				tt.want = catalogInserts(t, url)
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("changes = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestMigrationRunnerLowersNonASCIINames は、lc_ctype が C でない 1 バイトの文字コードの DB で、PostgreSQL が引用符の無い
+// 名前の ASCII の外のバイトを小文字にする形を確かめる。musl の alpine のイメージでは、そうした DB を作れないので、
+// glibc のイメージで立て、PostgreSQL を起動する前に、イメージに無いロケールを作る。
+func TestMigrationRunnerLowersNonASCIINames(t *testing.T) {
+	t.Parallel()
+
+	tag, _, _ := strings.Cut(domain.DefaultPostgresVersion, "-")
+	server := startServerImage(t, tag,
+		"localedef -i en_US -c -f ISO-8859-1 -A /usr/share/locale/locale.alias "+latin1Locale+
+			" && localedef -i ru_RU -c -f KOI8-R -A /usr/share/locale/locale.alias "+koi8rLocale)
+
+	savepoints := []string{
+		"CREATE TABLE t (id int PRIMARY KEY, v int);",
+		`BEGIN; SAVEPOINT É; INSERT INTO t VALUES (1, 1); SAVEPOINT "É"; INSERT INTO t VALUES (2, 1), (3, 1);` +
+			` ROLLBACK TO É; INSERT INTO t VALUES (4, 1), (5, 1), (6, 1), (7, 1); COMMIT;`,
+	}
+
+	tests := []struct {
+		name, encoding, locale string
+		statements             []string
+		want                   []string
+	}{
+		{
+			name:     "C でないロケールでは、引用符の無い ASCII の外の文字の名前のセーブポイントを、分からないものにする",
+			encoding: "LATIN1", locale: latin1Locale, statements: savepoints,
+			want: []string{"unknown ? ?", "insert public.t 4"},
+		},
+		{
+			name:     "C のロケールでは、小文字にしないので、同じ名前のセーブポイントとして数える",
+			encoding: "LATIN1", locale: "C", statements: savepoints,
+			want: []string{"insert public.t 1", "insert public.t 4"},
+		},
+		{
+			name:     "KOI8-R のロケールで、引用符の無い ASCII の外の文字の名前の対象は、後ろの文の名前の変化と比べられないので引かない",
+			encoding: "KOI8R", locale: koi8rLocale,
+			statements: []string{
+				"CREATE TABLE ó (id int); CREATE TABLE other (id int);",
+				`INSERT INTO ó VALUES (1); ALTER TABLE "ã" RENAME TO gone; ALTER TABLE other RENAME TO "ã";`,
+			},
+			want: []string{"insert ? 1"},
+		},
+		{
+			name:     "KOI8-R のロケールでも、名前の変化が無ければ、引用符の無い ASCII の外の文字の名前の対象を引く",
+			encoding: "KOI8R", locale: koi8rLocale,
+			statements: []string{"CREATE TABLE ó (id int);", "INSERT INTO ó VALUES (1);"},
+			want:       []string{"insert public.цё 1"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := runDataChanges(t, caseDatabase(t, server, tt.encoding, tt.locale), tt.statements, false)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("changes = %q, want %q", got, tt.want)
 			}
@@ -801,7 +1173,30 @@ func runDataChanges(t *testing.T, url domain.DatabaseURL, statements []string, i
 	return texts
 }
 
-func caseDatabase(t *testing.T, server domain.DatabaseURL, encoding string) domain.DatabaseURL {
+func catalogInserts(t *testing.T, url domain.DatabaseURL) []string {
+	t.Helper()
+
+	schema, err := NewCatalogReader().Read(t.Context(), url)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+
+	var want []string
+	for _, table := range schema.Tables() {
+		want = append(want, "insert "+table.Name().String()+" 1")
+	}
+
+	return want
+}
+
+// latin1Locale と koi8rLocale は、TestMigrationRunnerLowersNonASCIINames がサーバーに作る、C でない 1 バイトの
+// 文字コードのロケール。
+const (
+	latin1Locale = "en_US.ISO-8859-1"
+	koi8rLocale  = "ru_RU.KOI8-R"
+)
+
+func caseDatabase(t *testing.T, server domain.DatabaseURL, encoding, locale string) domain.DatabaseURL {
 	t.Helper()
 
 	if encoding == "" {
@@ -817,7 +1212,7 @@ func caseDatabase(t *testing.T, server domain.DatabaseURL, encoding string) doma
 
 	name := "encoding_" + randomName()
 	execSQL(t, connectT(t, server), "CREATE DATABASE "+name+" ENCODING '"+encoding+
-		"' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0")
+		"' LC_COLLATE '"+locale+"' LC_CTYPE '"+locale+"' TEMPLATE template0")
 
 	return server.WithDatabase(name)
 }

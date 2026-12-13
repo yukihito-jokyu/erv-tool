@@ -1,0 +1,355 @@
+// Go（internal/adapter/sitefs）が HTML の <script id="erv-data"> に埋める、1 つの画面のデータ。
+
+export type ScreenId = "er" | "relations" | "history" | "sqlFlow";
+
+// Links は画面ごとの書き出したファイル。ファイルの名前は Go が決める。
+export type Links = Record<ScreenId, string>;
+
+// TableStatus は、ER 図「差分のみ」に出すテーブルが版でどう変わったか。neighbor は、変わっていないが、
+// 変わったテーブルと外部キーで関わるテーブル。
+export type TableStatus = "added" | "changed" | "data" | "dropped" | "neighbor";
+
+// ColumnChange は、列が版でどう変わったか。空は変わっていない列（足したテーブルと消したテーブルの列も空）。
+export type ColumnChange = "" | "added" | "changed" | "dropped";
+
+// DataSummary は、行だけを変えたテーブルの行の変わり方。ほかの状態では空。
+export type DataSummary = "" | "insert" | "update" | "unknown";
+
+export type DiagramColumn = {
+  name: string;
+  type: string;
+  primaryKey: boolean;
+  foreignKey: boolean;
+  change: ColumnChange;
+  // typeBefore は、型を変えた列の前の型。変えていなければ空。
+  typeBefore: string;
+};
+
+export type DiagramIndex = { name: string; keys: string[] };
+
+// ForeignKey の table は、指す先のテーブルの DiagramTable.id。
+export type ForeignKey = { columns: string[]; table: string; referencedColumns: string[] };
+
+// changeKinds は、スキーマの変更の種類。Go の domain.ChangeKind と同じ値。
+export const changeKinds = [
+  "table_added",
+  "table_dropped",
+  "table_comment_changed",
+  "view_definition_changed",
+  "table_collation_changed",
+  "table_persistence_changed",
+  "table_partitioning_changed",
+  "partition_added",
+  "partition_dropped",
+  "partition_changed",
+  "partition_attached",
+  "partition_detached",
+  "inheritance_added",
+  "inheritance_dropped",
+  "column_added",
+  "column_dropped",
+  "column_renamed",
+  "column_type_changed",
+  "column_not_null_changed",
+  "column_default_changed",
+  "column_comment_changed",
+  "column_collation_changed",
+  "column_generation_changed",
+  "column_extra_changed",
+  "constraint_added",
+  "constraint_dropped",
+  "constraint_changed",
+  "index_added",
+  "index_dropped",
+  "index_changed",
+  "trigger_added",
+  "trigger_dropped",
+  "trigger_changed",
+  "trigger_state_changed",
+  "enum_added",
+  "enum_dropped",
+  "enum_values_changed",
+  "sequence_added",
+  "sequence_dropped",
+  "sequence_changed",
+  "sequence_owner_changed",
+  "function_added",
+  "function_dropped",
+  "function_changed",
+  "extension_added",
+  "extension_dropped",
+  "extension_changed",
+  "extension_schema_changed",
+] as const;
+
+export type ChangeKind = (typeof changeKinds)[number];
+
+// Change は、スキーマの変更 1 つ。name は変わったものの名前で、テーブルそのものの変更では空。before・after は変わる前と後の値
+// （名前・型・定義・版など）で、追加と削除では空。Go の sitefs の change と同じ形。
+export type Change = { kind: ChangeKind; name: string; before: string; after: string };
+
+// DiagramTable は、ER 図「差分のみ」に出すテーブル 1 つ。Go の sitefs の diagramTable と同じ形。
+// constraints は制約（主キー・UNIQUE・外部キー・CHECK）の数。triggers はトリガーの名前（消したテーブルでは前の版のもの）。changes は版でのスキーマの変更で、行だけを変えたテーブルと
+// 関わるだけのテーブルでは空。
+export type DiagramTable = {
+  id: string;
+  schema: string;
+  name: string;
+  comment: string;
+  status: TableStatus;
+  data: DataSummary;
+  columns: DiagramColumn[];
+  addedIndexes: DiagramIndex[];
+  indexChanged: boolean;
+  foreignKeys: ForeignKey[];
+  constraints: number;
+  triggers: string[];
+  changes: Change[];
+};
+
+// Panel は、右の版の説明のパネルに出すもの。file はマイグレーションのフォルダからのパス、description は先頭のコメント
+// （無ければ空）、objectChanges はテーブルに属さないもの（列挙型・シーケンス・関数・拡張）の変更。
+export type Panel = { file: string; description: string; objectChanges: Change[] };
+
+// SchemaSummary は、版の一覧の要約に出す、版のスキーマの変わり方。空はスキーマを変えていないこと。
+// 決まりは Go の domain.NewVersionSummary にある。
+export type SchemaSummary = "" | "tablesAdded" | "tablesDropped" | "indexes" | "types" | "others" | "tablesChanged";
+
+// VersionSummary は、版の要約。tables は、版で足した・消した・変えたテーブルの数。
+export type VersionSummary = { schema: SchemaSummary; tables: number; data: DataSummary };
+
+// VersionItem は、版の一覧の 1 行。href は、その版の ER 図のファイル。
+export type VersionItem = { version: string; href: string; summary: VersionSummary };
+
+export type ErPageData = {
+  screen: "er";
+  version: string | null;
+  prev: string | null;
+  next: string | null;
+  links: Links;
+  // diagram は、ER 図「差分のみ」に出すテーブル。Go は空なら省くので、無ければ空にする。
+  diagram: DiagramTable[];
+  // versions は、全部の版を古い順に並べたもの。Go は版が無ければ省くので、無ければ空にする。
+  versions: VersionItem[];
+  // panel は、右の版の説明のパネル。Go は版が無ければ省くので、無ければ null にする。
+  panel: Panel | null;
+};
+
+export type OtherPageData = {
+  screen: Exclude<ScreenId, "er">;
+  links: Links;
+};
+
+export type PageData = ErPageData | OtherPageData;
+
+const screenIds: readonly ScreenId[] = ["er", "relations", "history", "sqlFlow"];
+const tableStatuses: readonly TableStatus[] = ["added", "changed", "data", "dropped", "neighbor"];
+const columnChanges: readonly ColumnChange[] = ["", "added", "changed", "dropped"];
+const dataSummaries: readonly DataSummary[] = ["", "insert", "update", "unknown"];
+const schemaSummaries: readonly SchemaSummary[] = [
+  "",
+  "tablesAdded",
+  "tablesDropped",
+  "indexes",
+  "types",
+  "others",
+  "tablesChanged",
+];
+
+export class PageDataError extends Error {
+  constructor(message: string) {
+    super(`erv-data: ${message}`);
+    this.name = "PageDataError";
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isScreenId(value: unknown): value is ScreenId {
+  return screenIds.some((id) => id === value);
+}
+
+function optionalString(record: Record<string, unknown>, key: string): string | null {
+  const value = record[key];
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== "string") {
+    throw new PageDataError(`${key} must be a string`);
+  }
+  return value;
+}
+
+function parseLinks(value: unknown): Links {
+  if (!isRecord(value)) {
+    throw new PageDataError("links must be an object");
+  }
+  const href = (id: ScreenId): string => {
+    const link = value[id];
+    if (typeof link !== "string" || link === "") {
+      throw new PageDataError(`links.${id} must be a non-empty string`);
+    }
+    return link;
+  };
+  return { er: href("er"), relations: href("relations"), history: href("history"), sqlFlow: href("sqlFlow") };
+}
+
+function oneOf<T extends string>(values: readonly T[], value: unknown, key: string): T {
+  const found = values.find((v) => v === value);
+  if (found === undefined) {
+    throw new PageDataError(`unknown ${key}: ${String(value)}`);
+  }
+  return found;
+}
+
+function stringField(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  if (typeof value !== "string") {
+    throw new PageDataError(`${key} must be a string`);
+  }
+  return value;
+}
+
+function boolField(record: Record<string, unknown>, key: string): boolean {
+  const value = record[key];
+  if (typeof value !== "boolean") {
+    throw new PageDataError(`${key} must be a boolean`);
+  }
+  return value;
+}
+
+function records(value: unknown, key: string): Array<Record<string, unknown>> {
+  if (!Array.isArray(value) || !value.every((v) => isRecord(v))) {
+    throw new PageDataError(`${key} must be an array of objects`);
+  }
+  return value;
+}
+
+function texts(value: unknown, key: string): string[] {
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
+    throw new PageDataError(`${key} must be an array of strings`);
+  }
+  return value;
+}
+
+function parseColumn(c: Record<string, unknown>): DiagramColumn {
+  return {
+    name: stringField(c, "name"),
+    type: stringField(c, "type"),
+    primaryKey: boolField(c, "primaryKey"),
+    foreignKey: boolField(c, "foreignKey"),
+    change: oneOf(columnChanges, c.change, "column change"),
+    typeBefore: stringField(c, "typeBefore"),
+  };
+}
+
+function parseChanges(value: unknown, key: string): Change[] {
+  return records(value, key).map((c) => ({
+    kind: oneOf(changeKinds, c.kind, "change kind"),
+    name: stringField(c, "name"),
+    before: stringField(c, "before"),
+    after: stringField(c, "after"),
+  }));
+}
+
+function count(value: unknown, key: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new PageDataError(`${key} must be a non-negative integer`);
+  }
+  return value;
+}
+
+function parseTable(t: Record<string, unknown>): DiagramTable {
+  return {
+    id: stringField(t, "id"),
+    schema: stringField(t, "schema"),
+    name: stringField(t, "name"),
+    comment: stringField(t, "comment"),
+    status: oneOf(tableStatuses, t.status, "table status"),
+    data: oneOf(dataSummaries, t.data, "data summary"),
+    columns: records(t.columns, "columns").map((c) => parseColumn(c)),
+    addedIndexes: records(t.addedIndexes, "addedIndexes").map((ix) => ({
+      name: stringField(ix, "name"),
+      keys: texts(ix.keys, "keys"),
+    })),
+    indexChanged: boolField(t, "indexChanged"),
+    foreignKeys: records(t.foreignKeys, "foreignKeys").map((fk) => ({
+      columns: texts(fk.columns, "columns"),
+      table: stringField(fk, "table"),
+      referencedColumns: texts(fk.referencedColumns, "referencedColumns"),
+    })),
+    constraints: count(t.constraints, "constraints"),
+    triggers: texts(t.triggers, "triggers"),
+    changes: parseChanges(t.changes, "changes"),
+  };
+}
+
+function parsePanel(value: unknown): Panel | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    throw new PageDataError("panel must be an object");
+  }
+  return {
+    file: stringField(value, "file"),
+    description: stringField(value, "description"),
+    objectChanges: parseChanges(value.objectChanges, "objectChanges"),
+  };
+}
+
+function parseDiagram(value: unknown): DiagramTable[] {
+  if (value === undefined) {
+    return [];
+  }
+  return records(value, "diagram").map((t) => parseTable(t));
+}
+
+function parseVersions(value: unknown): VersionItem[] {
+  if (value === undefined) {
+    return [];
+  }
+  return records(value, "versions").map((v) => {
+    if (!isRecord(v.summary)) {
+      throw new PageDataError("summary must be an object");
+    }
+    const tables = count(v.summary.tables, "summary.tables");
+    return {
+      version: stringField(v, "version"),
+      href: stringField(v, "href"),
+      summary: {
+        schema: oneOf(schemaSummaries, v.summary.schema, "schema summary"),
+        tables,
+        data: oneOf(dataSummaries, v.summary.data, "data summary"),
+      },
+    };
+  });
+}
+
+// parsePageData は、埋め込まれた JSON の文字列を画面のデータとして読む。形が違えば PageDataError を投げる。
+export function parsePageData(text: string): PageData {
+  const value: unknown = JSON.parse(text);
+  if (!isRecord(value)) {
+    throw new PageDataError("must be an object");
+  }
+  const { screen } = value;
+  if (!isScreenId(screen)) {
+    throw new PageDataError(`unknown screen: ${String(screen)}`);
+  }
+  const links = parseLinks(value.links);
+  if (screen === "er") {
+    return {
+      screen,
+      version: optionalString(value, "version"),
+      prev: optionalString(value, "prev"),
+      next: optionalString(value, "next"),
+      links,
+      diagram: parseDiagram(value.diagram),
+      versions: parseVersions(value.versions),
+      panel: parsePanel(value.panel),
+    };
+  }
+  return { screen, links };
+}

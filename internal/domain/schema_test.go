@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -126,6 +127,64 @@ func TestNewSchemaKeepsEnumsSequencesAndTriggerStates(t *testing.T) {
 
 	if got := s.Tables()[1].Triggers()[0].State(); got != domain.TriggerStateDisabled {
 		t.Errorf("trigger state = %q, want %q", got, domain.TriggerStateDisabled)
+	}
+}
+
+func TestNewSchemaKeepsUnlogged(t *testing.T) {
+	t.Parallel()
+
+	tables := validTables()
+	tables[1].Unlogged = true
+
+	s, err := domain.NewSchema(domain.SchemaParams{Tables: tables})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	got := map[string]bool{}
+	for _, tb := range s.Tables() {
+		got[tb.Name().String()] = tb.Unlogged()
+	}
+
+	if want := map[string]bool{"public.customers": true, "public.orders": false}; !maps.Equal(got, want) {
+		t.Errorf("unlogged = %v, want %v", got, want)
+	}
+}
+
+func TestNewSchemaKeepsMySQLAttributes(t *testing.T) {
+	t.Parallel()
+
+	tables := validTables()
+	tables[1].Collation = "utf8mb4_bin"
+	tables[1].Columns = append(tables[1].Columns,
+		domain.ColumnParams{
+			Number: 3, Name: "code", Type: "varchar(5)", Collation: "utf8mb4_bin", Extra: "INVISIBLE",
+			Generation: "GENERATED ALWAYS AS (upper(`id`)) VIRTUAL",
+		},
+	)
+	tables[1].PartitionBy = "RANGE (`id`)"
+	tables[1].Partitions = []domain.PartitionParams{
+		{Name: "z", Definition: "VALUES LESS THAN (10)"}, {Name: "a", Definition: "VALUES LESS THAN MAXVALUE"},
+	}
+
+	s, err := domain.NewSchema(domain.SchemaParams{Tables: tables})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	got := s.Tables()[0]
+
+	c := got.Columns()[2]
+	if c.Collation() != "utf8mb4_bin" || c.Extra() != "INVISIBLE" ||
+		c.Generation() != "GENERATED ALWAYS AS (upper(`id`)) VIRTUAL" {
+		t.Errorf("column = %q %q %q", c.Collation(), c.Extra(), c.Generation())
+	}
+
+	partitions := names(got.Partitions(), func(p domain.Partition) string { return p.Name() + " " + p.Definition() })
+	want := []string{"z VALUES LESS THAN (10)", "a VALUES LESS THAN MAXVALUE"}
+
+	if got.Collation() != "utf8mb4_bin" || got.PartitionBy() != "RANGE (`id`)" || !slices.Equal(partitions, want) {
+		t.Errorf("table = %q %q %q, want partitions %q", got.Collation(), got.PartitionBy(), partitions, want)
 	}
 }
 
@@ -266,9 +325,10 @@ func TestNewSchemaRejects(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name   string
-		modify func(p *domain.SchemaParams)
-		want   error
+		name    string
+		modify  func(p *domain.SchemaParams)
+		want    error
+		message string
 	}{
 		{
 			name:   "テーブルの名前が空",
@@ -665,6 +725,32 @@ func TestNewSchemaRejects(t *testing.T) {
 			want: domain.ErrSchemaNotUTF8,
 		},
 		{
+			name: "シーケンスを持つ列の内部の番号が 0",
+			modify: func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{{
+					Namespace: "public", Name: "s", Definition: "AS bigint",
+					OwnedBy: domain.SequenceOwnerParams{
+						Table: domain.TableNameParams{Namespace: "public", Name: "t"}, Column: "id", TableID: 16384,
+					},
+				}}
+			},
+			want: domain.ErrSchemaColumnNumberOutOfRange,
+		},
+		{
+			name: "シーケンスを持つ列の内部の番号が 32767 を超える",
+			modify: func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{{
+					Namespace: "public", Name: "s", Definition: "AS bigint",
+					OwnedBy: domain.SequenceOwnerParams{
+						Table:   domain.TableNameParams{Namespace: "public", Name: "t"},
+						Column:  "id",
+						TableID: 16384, ColumnNumber: 32768,
+					},
+				}}
+			},
+			want: domain.ErrSchemaColumnNumberOutOfRange,
+		},
+		{
 			name: "関数の定義が無い",
 			modify: func(p *domain.SchemaParams) {
 				p.Functions = []domain.FunctionParams{{Namespace: "public", Name: "f"}}
@@ -687,6 +773,62 @@ func TestNewSchemaRejects(t *testing.T) {
 			want: domain.ErrSchemaExtensionVersionRequired,
 		},
 		{
+			name: "生成列に既定値がある",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Columns[1].Generation = "GENERATED ALWAYS AS (1) STORED"
+			},
+			want:    domain.ErrSchemaColumnGeneratedWithDefault,
+			message: "generated column has a default",
+		},
+		{
+			name:   "パーティションの分け方があるのにパーティションが無い",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].PartitionBy = "HASH (`id`)" },
+			want:   domain.ErrSchemaPartitionsInvalid,
+		},
+		{
+			name:   "パーティションの分け方が無いのにパーティションがある",
+			modify: func(p *domain.SchemaParams) { p.Tables[1].Partitions = []domain.PartitionParams{{Name: "p0"}} },
+			want:   domain.ErrSchemaPartitionsInvalid,
+		},
+		{
+			name: "ビューが UNLOGGED",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Kind, p.Tables[1].Definition, p.Tables[1].Unlogged = domain.TableKindView, "SELECT 1", true
+			},
+			want: domain.ErrSchemaUnloggedNotTable,
+		},
+		{
+			name: "マテリアライズドビューが UNLOGGED",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Kind, p.Tables[1].Definition = domain.TableKindMaterializedView, "SELECT 1"
+				p.Tables[1].Unlogged = true
+			},
+			want: domain.ErrSchemaUnloggedNotTable,
+		},
+		{
+			name: "ビューにパーティションがある",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].Kind, p.Tables[1].Definition = domain.TableKindView, "SELECT 1"
+				p.Tables[1].PartitionBy, p.Tables[1].Partitions = "HASH (`id`)", []domain.PartitionParams{{Name: "p0"}}
+			},
+			want: domain.ErrSchemaPartitionsInvalid,
+		},
+		{
+			name: "パーティションの名前が空",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].PartitionBy, p.Tables[1].Partitions = "HASH (`id`)", []domain.PartitionParams{{}}
+			},
+			want: domain.ErrSchemaNameRequired,
+		},
+		{
+			name: "同じ名前のパーティション",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[1].PartitionBy = "HASH (`id`)"
+				p.Tables[1].Partitions = []domain.PartitionParams{{Name: "p0"}, {Name: "p0"}}
+			},
+			want: domain.ErrSchemaNameDuplicate,
+		},
+		{
 			name: "同じ名前の拡張",
 			modify: func(p *domain.SchemaParams) {
 				e := domain.ExtensionParams{Name: "pgcrypto", Version: "1.3", Namespace: "public"}
@@ -705,6 +847,10 @@ func TestNewSchemaRejects(t *testing.T) {
 			_, err := domain.NewSchema(p)
 			if !errors.Is(err, tt.want) {
 				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+
+			if err != nil && !strings.Contains(err.Error(), tt.message) {
+				t.Errorf("err = %q, want it to contain %q", err.Error(), tt.message)
 			}
 		})
 	}
@@ -771,6 +917,41 @@ func TestNewSchemaRejectsNonUTF8(t *testing.T) {
 			name:   "列のコメント",
 			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Comment = latin1 },
 			where:  "table public.orders: column status: comment",
+		},
+		{
+			name:   "列の照合順序",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Collation = latin1 },
+			where:  "table public.orders: column status: collation",
+		},
+		{
+			name:   "生成列の式",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Generation = latin1 },
+			where:  "table public.orders: column status: generation",
+		},
+		{
+			name:   "列のほかの属性",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Columns[0].Extra = latin1 },
+			where:  "table public.orders: column status: extra",
+		},
+		{
+			name:   "テーブルの照合順序",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Collation = latin1 },
+			where:  "table public.orders: collation",
+		},
+		{
+			name: "パーティションの分け方",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].PartitionBy, p.Tables[0].Partitions = latin1, []domain.PartitionParams{{Name: "p0"}}
+			},
+			where: "table public.orders: partition by",
+		},
+		{
+			name: "パーティションの範囲",
+			modify: func(p *domain.SchemaParams) {
+				p.Tables[0].PartitionBy = "LIST (`id`)"
+				p.Tables[0].Partitions = []domain.PartitionParams{{Name: "p0", Definition: latin1}}
+			},
+			where: `table public.orders: partition "p0": definition`,
 		},
 		{
 			name:   "制約の名前",
@@ -984,6 +1165,50 @@ func TestNewSchemaAcceptsViews(t *testing.T) {
 	}
 }
 
+func TestTableNameKey(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		a, b       domain.TableNameParams
+		sameString bool
+	}{
+		{
+			name:       "名前の「.」で、スキーマとの切れ目を取り違えない",
+			a:          domain.TableNameParams{Namespace: "a", Name: "b.c"},
+			b:          domain.TableNameParams{Namespace: "a.b", Name: "c"},
+			sameString: true,
+		},
+		{
+			name:       "スキーマの無い名前と、スキーマのある名前を取り違えない",
+			a:          domain.TableNameParams{Name: "a.b"},
+			b:          domain.TableNameParams{Namespace: "a", Name: "b"},
+			sameString: true,
+		},
+		{
+			name: "名前の「\"」で、切れ目を取り違えない",
+			a:    domain.TableNameParams{Namespace: `a"."b`, Name: "c"},
+			b:    domain.TableNameParams{Namespace: "a", Name: `b"."c`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			a, b := tableNameOf(t, tt.a), tableNameOf(t, tt.b)
+
+			if a.Key() == b.Key() {
+				t.Errorf("Key() = %q for both %+v and %+v", a.Key(), tt.a, tt.b)
+			}
+
+			if (a.String() == b.String()) != tt.sameString {
+				t.Errorf("String() = %q, %q; want same = %v", a.String(), b.String(), tt.sameString)
+			}
+		})
+	}
+}
+
 // validTables は、customers と、customers を指す orders の 2 つのテーブル。テストごとに作り直して書き換える。
 func validTables() []domain.TableParams {
 	return []domain.TableParams{
@@ -1060,4 +1285,19 @@ func names[T any](items []T, name func(T) string) []string {
 	}
 
 	return out
+}
+
+// tableNameOf は、p の名前のテーブルを 1 つ持つスキーマから、その名前を取り出す。
+func tableNameOf(t *testing.T, p domain.TableNameParams) domain.TableName {
+	t.Helper()
+
+	s, err := domain.NewSchema(domain.SchemaParams{Tables: []domain.TableParams{{
+		ID: 1, Namespace: p.Namespace, Name: p.Name, Kind: domain.TableKindTable,
+		Columns: []domain.ColumnParams{{Number: 1, Name: "id", Type: "bigint"}},
+	}}})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	return s.Tables()[0].Name()
 }

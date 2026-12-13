@@ -201,6 +201,7 @@ func TestPairStatements(t *testing.T) {
 			tags: tags("INSERT 0 1", "UPDATE 2"),
 			want: 2,
 		},
+		{name: "コメントだけの問い合わせは、0 個の文と組む", sql: "-- コメントだけ\n", want: 0},
 		{name: "数が合わなければ組まない", sql: "INSERT INTO t VALUES (1); SELECT 1;", tags: tags("INSERT 0 1"), want: -1},
 		{
 			name: "行を変えたタグの語が文と違えば組まない",
@@ -213,9 +214,9 @@ func TestPairStatements(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := pairStatements(tt.sql, tt.tags, "UTF8")
-			if (got == nil && tt.want != -1) || (got != nil && len(got) != tt.want) {
-				t.Errorf("pairStatements(%q) = %d statements (nil %v), want %d", tt.sql, len(got), got == nil, tt.want)
+			got, ok := pairStatements(tt.sql, tt.tags, encodings{server: "UTF8", client: "UTF8"})
+			if (!ok && tt.want != -1) || (ok && len(got) != tt.want) {
+				t.Errorf("pairStatements(%q) = %d statements (ok %v), want %d", tt.sql, len(got), ok, tt.want)
 			}
 		})
 	}
@@ -384,18 +385,29 @@ func TestUnpairedTags(t *testing.T) {
 		t.Errorf("dataChangeOf(COPY 2, nil) = %+v %v, want unknown without rows", p, ok)
 	}
 
-	// 文と組めない ROLLBACK は、ROLLBACK TO かもしれないので、ROLLBACK として当て、取り消しすぎたかもしれないものを足す。
+	// 文と組めない ROLLBACK は、ROLLBACK TO かもしれないので、トランザクションの始まりまで戻し、取り消しすぎたかもしれないものを
+	// 足す。セーブポイントは残し、後でそこまで戻した行は数えない。
 	var l rowLog
 
 	l.startQuery(false)
 	l.add(mustDataChange(t, 1))
 
+	if err := l.apply(domain.PostgresTxSavepoint, "a"); err != nil {
+		t.Fatalf("apply(SAVEPOINT a): %v", err)
+	}
+
 	if stepped, err := l.step(pgconn.NewCommandTag("ROLLBACK"), nil); !stepped || err != nil {
 		t.Fatalf("step(ROLLBACK, nil) = %v %v, want stepped", stepped, err)
 	}
 
+	l.add(mustDataChange(t, 2))
+
+	if err := l.apply(domain.PostgresTxRollbackTo, "a"); err != nil {
+		t.Fatalf("apply(ROLLBACK TO a): %v", err)
+	}
+
 	if got := l.all(); len(got) != 1 || got[0].Kind() != domain.DataChangeUnknown {
-		t.Errorf("after unpaired ROLLBACK = %+v, want one unknown", got)
+		t.Errorf("after unpaired ROLLBACK and ROLLBACK TO a = %+v, want one unknown", got)
 	}
 }
 
