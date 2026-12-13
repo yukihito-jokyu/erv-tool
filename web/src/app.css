@@ -260,17 +260,30 @@ button {
   border-bottom: 1px solid var(--hairline);
 }
 
+/* 見出しは 52px の高さに収める。長い名前とコメントは 1 行で省き、全体は title で見られる。札は切らない */
+.diagram-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .diagram-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 14px;
   font-weight: 700;
 }
 
 .diagram-comment {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   color: var(--muted);
 }
 
 .diagram-badge {
+  flex: none;
   display: inline-flex;
   align-items: center;
   height: 20px;

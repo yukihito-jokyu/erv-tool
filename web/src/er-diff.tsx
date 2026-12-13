@@ -122,12 +122,16 @@ function TableBox({ box }: { box: Box }) {
       style={{ left: box.x, top: box.y }}
     >
       <div className="diagram-head">
-        <div>
-          <div className="diagram-name">
+        <div className="diagram-title">
+          <div className="diagram-name" title={label(table)}>
             {marks[table.status]}
             {label(table)}
           </div>
-          {table.comment !== "" && <div className="diagram-comment">{table.comment}</div>}
+          {table.comment !== "" && (
+            <div className="diagram-comment" title={table.comment}>
+              {table.comment}
+            </div>
+          )}
         </div>
         {tag !== "" && <span className="diagram-badge">{tag}</span>}
       </div>
