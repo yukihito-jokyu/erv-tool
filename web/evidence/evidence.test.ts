@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Extension, Stage } from "./evidence";
-import { circled, drawOverlay, evidencePath, overlayFor } from "./evidence";
+import { circled, drawOverlay, evidencePath, overlayFor, parseRound } from "./evidence";
 
 describe("evidencePath", () => {
   it.each([
@@ -34,6 +34,31 @@ describe("evidencePath", () => {
     { name: "知らない拡張子", p: { ...ok, ext: "webm" as Extension } },
   ])("$name なら投げる", ({ p }) => {
     expect(() => evidencePath(p)).toThrow(/^evidence: /u);
+  });
+});
+
+describe("parseRound", () => {
+  it.each([
+    { text: "0", want: 0 },
+    { text: "7", want: 7 },
+    { text: "99", want: 99 },
+  ])("$text は $want", ({ text, want }) => {
+    expect(parseRound(text)).toBe(want);
+  });
+
+  it.each([
+    { name: "空", text: "" },
+    { name: "空白だけ", text: " " },
+    { name: "前後に空白", text: " 1 " },
+    { name: "100", text: "100" },
+    { name: "負", text: "-1" },
+    { name: "小数", text: "1.5" },
+    { name: "指数", text: "1e1" },
+    { name: "16 進", text: "0x1" },
+    { name: "0 で始まる", text: "01" },
+    { name: "全角の数字", text: "１" },
+  ])("$name なら投げる", ({ text }) => {
+    expect(() => parseRound(text)).toThrow(/^evidence: /u);
   });
 });
 
@@ -96,6 +121,20 @@ describe("drawOverlay", () => {
     document.body.append(header);
     drawOverlay(overlayFor("impl", "top-right", []));
     expect(badge()?.style.top).toBe("76px");
+  });
+
+  it.each([
+    { corner: "top-right", want: { top: "12px" } },
+    { corner: "bottom-left", want: { bottom: "12px" } },
+  ] as const)("下へスクロールしてヘッダが画面の上へ出ていても、$corner の札を画面の中に置く", ({ corner, want }) => {
+    const header = document.createElement("header");
+    header.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: -136, width: 1280, height: 64 });
+    document.body.append(header);
+    drawOverlay(overlayFor("impl", corner, []));
+    const s = badge()?.style;
+    for (const [k, v] of Object.entries(want)) {
+      expect(s?.getPropertyValue(k)).toBe(v);
+    }
   });
 
   it("枠を順に①②と番号を振って描く", () => {
