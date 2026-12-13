@@ -236,6 +236,11 @@ func TestWriterWriteDiagram(t *testing.T) {
 		ForeignKeys: []usecase.ForeignKeyOutput{
 			{Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"}},
 		},
+		Constraints: 2,
+		Changes: []usecase.ChangeOutput{
+			{Kind: "column_type_changed", Table: "public.orders", Name: "amount", Before: "integer", After: "bigint"},
+			{Kind: "index_added", Table: "public.orders", Name: "ix_orders_amount"},
+		},
 	}
 	categories := usecase.DiagramTableOutput{
 		ID: `"public"."categories"`, Schema: "public", Name: "categories", Status: "data", Data: "insert",
@@ -259,14 +264,16 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`"typeBefore":"integer"}],` +
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
 				`"foreignKeys":[{"columns":["customer_id"],"table":"\"public\".\"customers\"",` +
-				`"referencedColumns":["id"]}]}]`,
+				`"referencedColumns":["id"]}],"constraints":2,` +
+				`"changes":[{"kind":"column_type_changed","name":"amount","before":"integer","after":"bigint"},` +
+				`{"kind":"index_added","name":"ix_orders_amount","before":"","after":""}]}]`,
 		},
 		{
 			name:    "無い列・索引・外部キーは空の配列にする",
 			diagram: []usecase.DiagramTableOutput{categories},
 			want: `[{"id":"\"public\".\"categories\"","schema":"public","name":"categories","comment":"",` +
 				`"status":"data","data":"insert","columns":[],"addedIndexes":[],"indexChanged":false,` +
-				`"foreignKeys":[]}]`,
+				`"foreignKeys":[],"constraints":0,"changes":[]}]`,
 		},
 		{
 			name: "変わったテーブルが無ければ diagram を省く",
@@ -327,6 +334,57 @@ func TestWriterWriteVersionList(t *testing.T) {
 			for name, w := range tt.want {
 				if got := rawField(t, filepath.Join(out, name), "versions"); got != w {
 					t.Errorf("%s: versions = %s, want %s", name, got, w)
+				}
+			}
+		})
+	}
+}
+
+func TestWriterWritePanel(t *testing.T) {
+	t.Parallel()
+
+	vs := []usecase.VersionOutput{
+		{
+			Version: "1", File: "V1__create_functions.sql", Description: "関数を足す。\n2 行目",
+			ObjectChanges: []usecase.ChangeOutput{
+				{Kind: "function_added", Name: "public.set_updated_at()"},
+				{Kind: "extension_changed", Name: "pgcrypto", Before: "1.3", After: "1.4"},
+			},
+		},
+		{Version: "2", File: "V2__no_comment.sql"},
+	}
+	first := `{"file":"V1__create_functions.sql","description":"関数を足す。\n2 行目","objectChanges":[` +
+		`{"kind":"function_added","name":"public.set_updated_at()","before":"","after":""},` +
+		`{"kind":"extension_changed","name":"pgcrypto","before":"1.3","after":"1.4"}]}`
+	second := `{"file":"V2__no_comment.sql","description":"","objectChanges":[]}`
+
+	tests := []struct {
+		name     string
+		versions []usecase.VersionOutput
+		want     map[string]string
+	}{
+		{
+			name:     "版の ER 図の画面は、その版のファイル・説明・テーブルに属さない変更を持つ",
+			versions: vs,
+			want: map[string]string{
+				"er-1.html": first, "er-2.html": second, "index.html": second,
+				"relations.html": "", "history.html": "", "sql-flow.html": "",
+			},
+		},
+		{
+			name: "版が無ければパネルを省く",
+			want: map[string]string{"index.html": ""},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			out := write(t, tt.versions)
+
+			for name, w := range tt.want {
+				if got := rawField(t, filepath.Join(out, name), "panel"); got != w {
+					t.Errorf("%s: panel = %s, want %s", name, got, w)
 				}
 			}
 		})
