@@ -537,7 +537,8 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 		{
 			name: "接続の client_encoding がサーバーと違えば、対象はサーバーが直した名前で引き、UTF-8 で返す",
 			statements: []string{
-				`CREATE SCHEMA "é"; CREATE TABLE "é".t (id int); CREATE TABLE "é" (id int); CREATE TABLE U&"\00e9" (id int);`,
+				`CREATE SCHEMA "é"; CREATE TABLE "é".t (id int);` +
+					` CREATE TABLE "é" (id int); CREATE TABLE U&"\00e9" (id int);`,
 				`INSERT INTO "é" VALUES (1);`,
 				`SET search_path = "é", public;`,
 				`INSERT INTO t VALUES (1), (2);`,
