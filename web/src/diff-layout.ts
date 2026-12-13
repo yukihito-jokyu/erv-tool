@@ -48,6 +48,7 @@ function rowCenter(box: Box, name: string): number | undefined {
 }
 
 // depths は、変わったテーブルどうしの外部キーをたどり、指す側ほど大きい深さを返す。自分を指す外部キーと輪は数えない。
+// 輪を閉じる外部キーは、たどり中のテーブルに -1 を返して +1 を打ち消す。深さ d のテーブルには深さ d-1 の指す先が必ずあり、空の列ができない。
 function depths(center: DiagramTable[]): Map<string, number> {
   const byId = new Map(center.map((t) => [t.id, t]));
   const out = new Map<string, number>();
@@ -59,7 +60,7 @@ function depths(center: DiagramTable[]): Map<string, number> {
       return known;
     }
     if (visiting.has(t.id)) {
-      return 0;
+      return -1;
     }
     visiting.add(t.id);
     let d = 0;
