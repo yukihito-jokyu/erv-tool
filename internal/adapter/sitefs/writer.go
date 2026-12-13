@@ -65,6 +65,22 @@ type pageData struct {
 	Links   links  `json:"links"`
 	// Diagram は、ER 図「差分のみ」に出すテーブル。無ければ省く。
 	Diagram []diagramTable `json:"diagram,omitempty"`
+	// Versions は、版の一覧に出す全部の版。古い順に並ぶ。ER 図の画面だけが持ち、版が無ければ省く。
+	Versions []versionItem `json:"versions,omitempty"`
+}
+
+// versionItem は、web/src/page-data.ts の VersionItem と同じ形。
+type versionItem struct {
+	Version string  `json:"version"`
+	Href    string  `json:"href"`
+	Summary summary `json:"summary"`
+}
+
+// summary は、版の要約。文にするのは web/src/version-list.tsx の summaryText。
+type summary struct {
+	Schema string `json:"schema"`
+	Tables int    `json:"tables"`
+	Data   string `json:"data"`
 }
 
 // diagramTable は、web/src/page-data.ts の DiagramTable と同じ形。配列は空でも null にしない。
@@ -175,12 +191,21 @@ func files(versions []usecase.VersionOutput) ([]file, error) {
 		names[i] = name
 	}
 
+	list := make([]versionItem, 0, len(versions))
+	for i, v := range versions {
+		list = append(list, versionItem{
+			Version: v.Version, Href: names[i],
+			Summary: summary{Schema: v.SchemaSummary, Tables: v.SummaryTables, Data: v.DataSummary},
+		})
+	}
+
 	erPage := func(i int) pageData {
 		d := pageData{
-			Screen:  "er",
-			Version: versions[i].Version,
-			Links:   siteLinks,
-			Diagram: diagram(versions[i].Diagram),
+			Screen:   "er",
+			Version:  versions[i].Version,
+			Links:    siteLinks,
+			Diagram:  diagram(versions[i].Diagram),
+			Versions: list,
 		}
 		if i > 0 {
 			d.Prev = names[i-1]
