@@ -413,6 +413,38 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want:  []string{"unknown ? ?", "insert public.t 4"},
 		},
 		{
+			name: "前の問い合わせで LATIN1 にした後の、ASCII の外の文字の名前の対象は、持ち越した一時表の名前と比べられないので引かない",
+			statements: []string{
+				`CREATE TABLE "Ã©" (id int);`,
+				`BEGIN; CREATE TEMP TABLE "Ã©" (id int) ON COMMIT DROP;`,
+				`SET client_encoding = 'LATIN1';`,
+				`INSERT INTO "é" VALUES (1); COMMIT;`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert ? 1"},
+		},
+		{
+			name: "LATIN1 の DB で前の問い合わせで UTF8 にした後の対象も、持ち越した一時表の名前と比べられないので引かない",
+			statements: []string{
+				`CREATE TABLE "é" (id int);`,
+				`BEGIN; CREATE TEMP TABLE "é" (id int) ON COMMIT DROP;`,
+				`SET client_encoding = 'UTF8';`,
+				`INSERT INTO "Ã©" VALUES (1); COMMIT;`,
+			},
+			encoding: "LATIN1",
+			want:     []string{"insert ? 1"},
+		},
+		{
+			name: "問い合わせの中で client_encoding を変えれば、ASCII の外の文字の名前の対象は引かず、ASCII の名前の対象は引く",
+			statements: []string{
+				table + `CREATE SCHEMA s2; CREATE TABLE public."é" (id int); CREATE TABLE s2."Ã©" (id int);`,
+				`SET search_path = public, s2;`,
+				`INSERT INTO t VALUES (1, 1); INSERT INTO "é" VALUES (1); SET client_encoding = 'LATIN1';`,
+			},
+			encoding: "UTF8",
+			want:     []string{"insert public.t 1", "insert ? 1"},
+		},
+		{
 			name:       "引用符で囲んだ ANALYZE の EXPLAIN で行を変える文は unknown にする",
 			statements: []string{table, `EXPLAIN ("analyze") INSERT INTO t VALUES (1, 1);`},
 			want:       []string{"unknown ? ?"},
@@ -446,32 +478,51 @@ func TestMigrationRunnerLowersNonASCIINames(t *testing.T) {
 
 	tag, _, _ := strings.Cut(domain.DefaultPostgresVersion, "-")
 	server := startServerImage(t, tag,
-		"localedef -i en_US -c -f ISO-8859-1 -A /usr/share/locale/locale.alias "+latin1Locale)
+		"localedef -i en_US -c -f ISO-8859-1 -A /usr/share/locale/locale.alias "+latin1Locale+
+			" && localedef -i ru_RU -c -f KOI8-R -A /usr/share/locale/locale.alias "+koi8rLocale)
 
-	statements := []string{
+	savepoints := []string{
 		"CREATE TABLE t (id int PRIMARY KEY, v int);",
 		`BEGIN; SAVEPOINT É; INSERT INTO t VALUES (1, 1); SAVEPOINT "É"; INSERT INTO t VALUES (2, 1), (3, 1);` +
 			` ROLLBACK TO É; INSERT INTO t VALUES (4, 1), (5, 1), (6, 1), (7, 1); COMMIT;`,
 	}
 
 	tests := []struct {
-		name, locale string
-		want         []string
+		name, encoding, locale string
+		statements             []string
+		want                   []string
 	}{
 		{
-			name:   "C でないロケールでは、引用符の無い ASCII の外の文字の名前のセーブポイントを、分からないものにする",
-			locale: latin1Locale, want: []string{"unknown ? ?", "insert public.t 4"},
+			name:     "C でないロケールでは、引用符の無い ASCII の外の文字の名前のセーブポイントを、分からないものにする",
+			encoding: "LATIN1", locale: latin1Locale, statements: savepoints,
+			want: []string{"unknown ? ?", "insert public.t 4"},
 		},
 		{
-			name:   "C のロケールでは、小文字にしないので、同じ名前のセーブポイントとして数える",
-			locale: "C", want: []string{"insert public.t 1", "insert public.t 4"},
+			name:     "C のロケールでは、小文字にしないので、同じ名前のセーブポイントとして数える",
+			encoding: "LATIN1", locale: "C", statements: savepoints,
+			want: []string{"insert public.t 1", "insert public.t 4"},
+		},
+		{
+			name:     "KOI8-R のロケールで、引用符の無い ASCII の外の文字の名前の対象は、後ろの文の名前の変化と比べられないので引かない",
+			encoding: "KOI8R", locale: koi8rLocale,
+			statements: []string{
+				"CREATE TABLE ó (id int); CREATE TABLE other (id int);",
+				`INSERT INTO ó VALUES (1); ALTER TABLE "ã" RENAME TO gone; ALTER TABLE other RENAME TO "ã";`,
+			},
+			want: []string{"insert ? 1"},
+		},
+		{
+			name:     "KOI8-R のロケールでも、名前の変化が無ければ、引用符の無い ASCII の外の文字の名前の対象を引く",
+			encoding: "KOI8R", locale: koi8rLocale,
+			statements: []string{"CREATE TABLE ó (id int);", "INSERT INTO ó VALUES (1);"},
+			want:       []string{"insert public.ã 1"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := runDataChanges(t, caseDatabase(t, server, "LATIN1", tt.locale), statements, false)
+			got := runDataChanges(t, caseDatabase(t, server, tt.encoding, tt.locale), tt.statements, false)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("changes = %q, want %q", got, tt.want)
 			}
@@ -631,8 +682,12 @@ func runDataChanges(t *testing.T, url domain.DatabaseURL, statements []string, i
 	return texts
 }
 
-// latin1Locale は、TestMigrationRunnerDataChanges がサーバーに作る、C でない 1 バイトの文字コードのロケール。
-const latin1Locale = "en_US.ISO-8859-1"
+// latin1Locale と koi8rLocale は、TestMigrationRunnerLowersNonASCIINames がサーバーに作る、C でない 1 バイトの
+// 文字コードのロケール。
+const (
+	latin1Locale = "en_US.ISO-8859-1"
+	koi8rLocale  = "ru_RU.KOI8-R"
+)
 
 func caseDatabase(t *testing.T, server domain.DatabaseURL, encoding, locale string) domain.DatabaseURL {
 	t.Helper()

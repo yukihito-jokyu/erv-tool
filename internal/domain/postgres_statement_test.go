@@ -866,6 +866,79 @@ func TestPostgresNameChangeCovers(t *testing.T) {
 	}
 }
 
+func TestPostgresNameChangeCoversOnConnection(t *testing.T) {
+	t.Parallel()
+
+	names := func(rs ...domain.PostgresRelation) domain.PostgresNameChange {
+		return domain.PostgresNameChange{Names: rs}
+	}
+	utf8FromLatin1 := connection{server: "UTF8", client: "LATIN1"}
+	latin1FromUTF8 := connection{server: "LATIN1", client: "UTF8"}
+	eucJPFromUTF8 := connection{server: "EUC_JP", client: "UTF8"}
+
+	tests := []struct {
+		name   string
+		conn   connection
+		change domain.PostgresNameChange
+		sql    string
+		want   bool
+	}{
+		{
+			name: "UTF8 の DB に LATIN1 で送る対象は、ASCII の外の文字の名前なら、どの名前の変化にも覆われうる",
+			conn: utf8FromLatin1, change: names(domain.PostgresRelation{Schema: "pg_temp", Name: "Ã©"}),
+			sql: `INSERT INTO "é" VALUES (1)`, want: true,
+		},
+		{
+			name: "LATIN1 の DB に UTF8 で送る対象も、ASCII の外の文字の名前なら、どの名前の変化にも覆われうる",
+			conn: latin1FromUTF8, change: names(domain.PostgresRelation{Schema: "pg_temp", Name: "é"}),
+			sql: `INSERT INTO "Ã©" VALUES (1)`, want: true,
+		},
+		{
+			name: "ロケールで小文字にする DB の、引用符の無い ASCII の外の文字の対象は、どの名前の変化にも覆われうる",
+			conn: lowering("KOI8R"), change: names(domain.PostgresRelation{Name: "ã"}),
+			sql: "INSERT INTO ó VALUES (1)", want: true,
+		},
+		{
+			name: "ロケールで小文字にする DB でも、引用符で囲んだ対象は、違う名前の変化に覆われない",
+			conn: lowering("KOI8R"), change: names(domain.PostgresRelation{Name: "ã"}),
+			sql: `INSERT INTO "ó" VALUES (1)`, want: false,
+		},
+		{
+			name: "文を直す接続でも、ASCII の名前の対象は、違う名前の変化に覆われない",
+			conn: utf8FromLatin1, change: names(domain.PostgresRelation{Name: "é"}),
+			sql: "INSERT INTO t VALUES (1)", want: false,
+		},
+		{
+			name: "文を直す接続でも、名前の分からない対象は、ほかのスキーマの名前の変化に覆われない",
+			conn: eucJPFromUTF8, change: names(domain.PostgresRelation{Schema: "pg_temp", Name: "日本"}),
+			sql: `INSERT INTO public."日本" VALUES (1)`, want: false,
+		},
+		{
+			name: "文を直す接続でも、名前の変化が無ければ覆われない",
+			conn: eucJPFromUTF8, sql: `INSERT INTO "日本" VALUES (1)`, want: false,
+		},
+		{
+			name: "スキーマの分からない対象は、どのスキーマの同じ名前の変化にも覆われる",
+			conn: eucJPFromUTF8, change: names(domain.PostgresRelation{Schema: "s", Name: "t"}),
+			sql: `INSERT INTO "日本".t VALUES (1)`, want: true,
+		},
+		{
+			name: "スキーマの分からない対象も、違う名前の変化には覆われない",
+			conn: eucJPFromUTF8, change: names(domain.PostgresRelation{Schema: "s", Name: "u"}),
+			sql: `INSERT INTO "日本".t VALUES (1)`, want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.change.Covers(tt.conn.statement(tt.sql)); got != tt.want {
+				t.Errorf("%+v.Covers(%q) on %+v = %v, want %v", tt.change, tt.sql, tt.conn, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementTargetName(t *testing.T) {
 	t.Parallel()
 
