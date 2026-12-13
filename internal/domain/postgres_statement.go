@@ -1476,8 +1476,8 @@ var signatureWords = strings.Fields(`
 // callsInExpression は、toks の最初の「;」までに、関数の呼び出しと読める「名前（修飾してもよい）の直後の (」か、演算子が
 // あるかを返す。組み込みの関数と演算子も、search_path で前に置いたスキーマの同じ名前のものに替わりうるので数える。
 // syntaxParenWords の語と、句の位置の clauseParenWords の語と、signatureWords の後ろの名前と、アクセスメソッドは、
-// 関数の呼び出しとしない。SET の後ろの値を入れる「=」（UPDATE … SET c = …・SET (fillfactor = 70) など）と、すべての列を
-// 表す「*」は、演算子としない。
+// 関数の呼び出しとしない。UPDATE の SET の並びと、SET (…)・WITH (…) の設定の並びで値を入れる「=」（UPDATE … SET c = …・
+// SET (fillfactor = 70) など）と、すべての列を表す「*」は、演算子としない。
 // ほかは、読み分けられなくても関数の呼び出しか演算子とする。「;」の後ろは、COPY … FROM STDIN のデータ。
 func callsInExpression(sql string, toks []sqlToken) bool {
 	var sets assignments
@@ -1522,11 +1522,13 @@ func starAt(sql string, toks []sqlToken, i int) bool {
 // setListEnds は、UPDATE … SET の並びの後ろに来る句の最初の語。
 var setListEnds = strings.Fields(`FROM RETURNING WHEN WHERE`)
 
-// assignments は、字句を前から読み、値を入れる並び（SET c = …, d = … と、SET (…)・WITH (…) の設定の並び）を追う。
-// lists は、並びのある括弧の深さごとに、その深さの次の「=」が値を入れるものかを持つ。
+// assignments は、字句を前から読み、値を入れる並び（UPDATE・ON CONFLICT DO UPDATE・MERGE の UPDATE の SET c = …, d = … と、
+// SET (…)・WITH (…) の設定の並び）を追う。lists は、並びのある括弧の深さごとに、その深さの次の「=」が値を入れるものかを
+// 持つ。updates は、UPDATE の語の後ろで、まだ SET が来ていない括弧の深さ。
 type assignments struct {
-	depth int
-	lists map[int]bool
+	depth   int
+	lists   map[int]bool
+	updates map[int]bool
 }
 
 // read は、演算子でない字句 toks[i] を読む。
@@ -1542,10 +1544,19 @@ func (a *assignments) read(toks []sqlToken, i int) {
 
 	case t.kind == sqlTokenClose:
 		delete(a.lists, a.depth)
+		delete(a.updates, a.depth)
 
 		a.depth--
 
-	case t.word == wordSet:
+	case t.word == wordUpdate:
+		if a.updates == nil {
+			a.updates = map[int]bool{}
+		}
+
+		a.updates[a.depth] = true
+
+	case t.word == wordSet && a.updates[a.depth]:
+		delete(a.updates, a.depth)
 		a.arm()
 	case t.kind == sqlTokenComma:
 		if _, ok := a.lists[a.depth]; ok {
