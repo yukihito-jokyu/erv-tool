@@ -168,6 +168,24 @@ describe("版の説明のパネル", () => {
   });
 });
 
+describe("テーブルのカード", () => {
+  it("カードの明細を押しても、そのテーブルを選ぶ", () => {
+    const { onSelect } = renderPanel(panel, v1022);
+
+    fireEvent.click(screen.getByText("型を変えた列"));
+    fireEvent.click(screen.getByText("列 6・制約 3・索引 0"));
+    expect(onSelect.mock.calls).toStrictEqual([["public.orders"], ["public.invoices"]]);
+  });
+
+  it("同じ名前のビューに置き換えたテーブルは、消したことと足したことを両方出す", () => {
+    renderPanel(panel, [
+      table("reports", { status: "added", constraints: 0, changes: [change("table_dropped"), change("table_added")] }),
+    ]);
+
+    expect(cardTexts()).toStrictEqual([["reports− テーブル削除+ テーブル追加", "列 1・制約 0・索引 0"]]);
+  });
+});
+
 describe("変更の出し先", () => {
   it.each(changeKinds)("%s の出し先がある", (kind) => {
     expect(places[kind]).toBeDefined();

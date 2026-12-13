@@ -72,6 +72,17 @@ describe("ER 図の画面で選んだテーブル", () => {
     expect(selectedBoxes()).toStrictEqual(["invoices 請求書（追加）"]);
   });
 
+  it("カードの明細を押しても選べる。もう一度押すと外す", () => {
+    renderV1022();
+
+    fireEvent.click(screen.getByText("ix_orders_invoiced_at"));
+    expect(selectedBoxes()).toStrictEqual(["orders 注文（変更）"]);
+    expect(pressedCards()).toStrictEqual(["orders"]);
+
+    fireEvent.click(screen.getByText("ix_orders_invoiced_at"));
+    expect(selectedBoxes()).toStrictEqual([]);
+  });
+
   it("関わるだけのテーブルはカードが無いので選べない", () => {
     renderV1022();
 
