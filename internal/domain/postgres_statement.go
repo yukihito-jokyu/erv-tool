@@ -1191,7 +1191,6 @@ func cascades(toks []sqlToken) bool {
 	return false
 }
 
-// dropsCascade は、ALTER で始まる toks が、括弧の外に、頼るものも消す CASCADE（DROP COLUMN … CASCADE など）を持つかを返す。
 // 外部キーの ON DELETE CASCADE・ON UPDATE CASCADE は、行の消し方なので入れない。
 func dropsCascade(toks []sqlToken) bool {
 	depth := 0
@@ -1423,8 +1422,7 @@ func (s PostgresStatement) relationChange(toks []sqlToken) PostgresNameChange {
 	return PostgresNameChange{Unqualified: dropsUnnamed(verb, kind, toks), Names: names}
 }
 
-// dropsUnnamed は、verb（CREATE・DROP・ALTER）とものの種類の語 kind で始まる toks が、名前を書いていないものも消しうるかを
-// 返す。DROP TABLE はパーティションを消し、ALTER … DROP COLUMN … CASCADE などは頼るビューを消す。
+// DROP TABLE はパーティションを消し、ALTER … DROP COLUMN … CASCADE などは頼るビューを消す。
 func dropsUnnamed(verb, kind string, toks []sqlToken) bool {
 	return (verb == wordDrop && kind == wordTable) || (verb == wordAlter && dropsCascade(toks))
 }
