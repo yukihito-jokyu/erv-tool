@@ -935,40 +935,104 @@ func setsLookup(sql string, toks []sqlToken) bool {
 
 // selectInto は、SELECT・WITH で始まる toks が、INTO で作るテーブル（SELECT … INTO）の名前を返す。
 // WITH の後ろの括弧で囲んだ SELECT … INTO もテーブルを作る。PostgreSQL は、副問い合わせと WITH の中の SELECT … INTO を
-// 誤りにするので、括弧の中の INTO も見る。INSERT INTO・MERGE INTO の INTO は見ない。
+// 誤りにするので、括弧の中の INTO も見る。文の頭の INSERT INTO・MERGE INTO の INTO は見ない。
+// INSERT・MERGE は AS を省いた別名や列の名前にも書けるので、文の頭は、「(」の直後と、WITH の問い合わせの本体を閉じる「)」の
+// 直後に限る。WITH の問い合わせの後ろに SEARCH・CYCLE があれば、その SET 列・USING 列の直後も文の頭とし、ほかは文の頭か
+// 別名かを読み分けられないので All にする。
 func (s PostgresStatement) selectInto(toks []sqlToken) PostgresNameChange {
-	var change PostgresNameChange
+	var (
+		change PostgresNameChange
+		opens  []int
+		tail   bool
+	)
 
 	label := make([]bool, len(toks))
+	// cteBody は、toks[i] が、WITH の問い合わせの本体を囲む「(」か「)」かを持つ。
+	cteBody := make([]bool, len(toks))
+
 	for i, t := range toks {
 		label[i] = labelAt(toks, label, i)
 
 		switch {
-		case t.word != wordInto || i == 0 || label[i]:
-		case (toks[i-1].word == wordInsert || toks[i-1].word == wordMerge) && !label[i-1]:
-		default:
-			j, temp := intoName(toks, i+1)
-
-			names, ok := s.relationNames(toks, j, false, temp)
-			if !ok {
-				return PostgresNameChange{All: true}
-			}
-
-			change.Names = append(change.Names, names...)
+		case t.kind == sqlTokenOpen:
+			cteBody[i] = opensCTEBody(toks, label, i)
+			opens = append(opens, i)
+		case t.kind == sqlTokenClose && len(opens) > 0:
+			cteBody[i] = cteBody[opens[len(opens)-1]]
+			opens = opens[:len(opens)-1]
+		case (t.word == "SEARCH" || t.word == "CYCLE") && i > 0 && !label[i] && cteBody[i-1]:
+			tail = true
 		}
+
+		if t.word != wordInto || i == 0 || label[i] {
+			continue
+		}
+
+		head, ok := statementHead(toks, label, cteBody, tail, i-1)
+		if !ok {
+			return PostgresNameChange{All: true}
+		}
+
+		if head {
+			continue
+		}
+
+		j, temp := intoName(toks, i+1)
+
+		names, ok := s.relationNames(toks, j, false, temp)
+		if !ok {
+			return PostgresNameChange{All: true}
+		}
+
+		change.Names = append(change.Names, names...)
 	}
 
 	return change
 }
 
+// statementHead は、toks[i] が、文の頭の INSERT・MERGE かを返す。tail は、WITH の問い合わせの後ろに SEARCH・CYCLE があるか。
+// 2 つめの戻り値は、文の頭か、別名や列の名前かを読み分けられたか。
+func statementHead(toks []sqlToken, label, cteBody []bool, tail bool, i int) (bool, bool) {
+	switch {
+	case toks[i].word != wordInsert && toks[i].word != wordMerge || label[i]:
+		return false, true
+	case i >= 1 && (toks[i-1].kind == sqlTokenOpen || cteBody[i-1]):
+		return true, true
+	case !tail:
+		return false, true
+	}
+
+	// SEARCH … SET 列・CYCLE … USING 列の後ろは文の頭。
+	head := i >= 2 && isNameToken(toks[i-1]) && (toks[i-2].word == wordSet || toks[i-2].word == "USING")
+
+	return head, head
+}
+
+// opensCTEBody は、「(」の toks[i] が、WITH の問い合わせの本体を開くか（AS・AS [NOT] MATERIALIZED の後ろか）を返す。
+// AS の後ろの MATERIALIZED・NOT は label が真になるので、AS だけ label を見る。
+func opensCTEBody(toks []sqlToken, label []bool, i int) bool {
+	j := i - 1
+	if j >= 0 && toks[j].word == "MATERIALIZED" {
+		j--
+		if j >= 0 && toks[j].word == wordNot {
+			j--
+		}
+	}
+
+	return j >= 0 && toks[j].word == "AS" && !label[j]
+}
+
 // labelAt は、toks[i] が、予約語も名前として書ける位置にあるかを返す。
-// そうした位置は、列や項目を選ぶ「.」の後ろ（「1.」のような数の「.」は除く）と、別名を付けるキーワードの AS の後ろ。
+// そうした位置は、列や項目を選ぶ「.」の後ろ（「1.」のような数の「.」は除く）と、別名を付けるキーワードの AS の後ろと、
+// xmlelement・xmlpi の括弧の頭の NAME の後ろ。
 func labelAt(toks []sqlToken, label []bool, i int) bool {
 	switch {
 	case i == 0:
 		return false
 	case toks[i-1].kind == sqlTokenDot:
 		return i < 2 || toks[i-2].kind != sqlTokenWord || !isDigitByte(toks[i-2].word[0])
+	case toks[i-1].word == "NAME" && i >= 3 && toks[i-2].kind == sqlTokenOpen:
+		return (toks[i-3].word == "XMLELEMENT" || toks[i-3].word == "XMLPI") && !label[i-3]
 	}
 
 	return toks[i-1].word == "AS" && !label[i-1]
