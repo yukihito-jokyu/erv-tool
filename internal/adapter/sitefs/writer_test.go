@@ -184,6 +184,37 @@ func TestWriterWriteOutputDir(t *testing.T) {
 	}
 }
 
+func TestWriterWriteRejectsUnsafeVersion(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		version string
+	}{
+		{name: "空", version: ""},
+		{name: "上のフォルダを指す", version: "../1"},
+		{name: "フォルダの区切りを含む", version: "1/2"},
+		{name: "区切りが続く", version: "1..2"},
+		{name: "数でない", version: "v1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			out := filepath.Join(t.TempDir(), "site")
+
+			err := NewWriter().Write(t.Context(), usecase.Site{OutputPath: out, Versions: versions("1", tt.version)})
+			if !errors.Is(err, errVersionFileName) {
+				t.Fatalf("err = %v, want %v", err, errVersionFileName)
+			}
+
+			if _, statErr := os.Stat(out); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Errorf("output dir: stat err = %v, want not exist", statErr)
+			}
+		})
+	}
+}
+
 type ref struct {
 	from string
 	to   string

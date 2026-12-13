@@ -5,14 +5,20 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
 )
+
+var errVersionFileName = errors.New("sitefs: version is not a safe file name")
+
+var versionPattern = regexp.MustCompile(`^\d+(?:[._]\d+)*$`)
 
 const (
 	dirPerm  = 0o750
@@ -87,6 +93,11 @@ func NewWriter() *Writer {
 // Write は site.OutputPath に、画面の HTML と、画面が読む JS・CSS・フォントを書き出す。
 // 同じ名前のファイルは上書きし、ほかのファイルには触れない。
 func (*Writer) Write(_ context.Context, s usecase.Site) error {
+	pages, err := files(s.Versions)
+	if err != nil {
+		return err
+	}
+
 	if err := os.MkdirAll(s.OutputPath, dirPerm); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
@@ -95,7 +106,7 @@ func (*Writer) Write(_ context.Context, s usecase.Site) error {
 		return err
 	}
 
-	for _, f := range files(s.Versions) {
+	for _, f := range pages {
 		b, err := render(f)
 		if err != nil {
 			return err
@@ -109,16 +120,33 @@ func (*Writer) Write(_ context.Context, s usecase.Site) error {
 	return nil
 }
 
-func files(versions []usecase.VersionOutput) []file {
-	erFile := func(i int) string { return "er-" + versions[i].Version + ".html" }
+func erFileName(version string) (string, error) {
+	if !versionPattern.MatchString(version) {
+		return "", fmt.Errorf("%w: %q", errVersionFileName, version)
+	}
+
+	return "er-" + version + ".html", nil
+}
+
+func files(versions []usecase.VersionOutput) ([]file, error) {
+	names := make([]string, len(versions))
+	for i, v := range versions {
+		name, err := erFileName(v.Version)
+		if err != nil {
+			return nil, err
+		}
+
+		names[i] = name
+	}
+
 	erPage := func(i int) pageData {
 		d := pageData{Screen: "er", Version: versions[i].Version, Links: siteLinks}
 		if i > 0 {
-			d.Prev = erFile(i - 1)
+			d.Prev = names[i-1]
 		}
 
 		if i < len(versions)-1 {
-			d.Next = erFile(i + 1)
+			d.Next = names[i+1]
 		}
 
 		return d
@@ -126,7 +154,7 @@ func files(versions []usecase.VersionOutput) []file {
 
 	out := make([]file, 0, len(versions))
 	for i, v := range versions {
-		out = append(out, file{name: erFile(i), title: "ER 図 " + v.Version, data: erPage(i)})
+		out = append(out, file{name: names[i], title: "ER 図 " + v.Version, data: erPage(i)})
 	}
 
 	index := file{name: siteLinks.ER, title: "ER 図", data: pageData{Screen: "er", Links: siteLinks}}
@@ -139,7 +167,7 @@ func files(versions []usecase.VersionOutput) []file {
 		file{name: siteLinks.Relations, title: "リレーション定義", data: pageData{Screen: "relations", Links: siteLinks}},
 		file{name: siteLinks.History, title: "変更履歴", data: pageData{Screen: "history", Links: siteLinks}},
 		file{name: siteLinks.SQLFlow, title: "SQL の動き", data: pageData{Screen: "sqlFlow", Links: siteLinks}},
-	)
+	), nil
 }
 
 // copyStatic は、埋め込んだ site の中身を out に写す。os.CopyFS は既にあるファイルを上書きしないので、自分で写す。
