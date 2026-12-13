@@ -1015,7 +1015,7 @@ func TestSnapshotsDiffsInheritedColumns(t *testing.T) {
 			},
 		},
 		{
-			name: "NO INHERIT と同じ版で名前を変えた親と子に同じ列を足すと、名前を変えないときと同じく親にだけ出す",
+			name: "NO INHERIT と同じ版で名前を変えた親と子に同じ列を足すと、名前を変えないときと同じく、親から伝わったものと見分けられないので子に出さない",
 			schemas: []domain.SchemaParams{
 				{Tables: []domain.TableParams{member(1, "np", "", id), member(2, "nc", "np", inherited(id))}},
 				{Tables: []domain.TableParams{

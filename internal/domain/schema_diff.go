@@ -462,13 +462,22 @@ func (r diffRules) diffColumns(before, after Table, own map[string]string) []Cha
 	return columnTracker(after.name, tracksNumber, own).diff(before.columns, after.columns)
 }
 
-type columnChanges map[TableName][]Change
+// columnChanges は、テーブルの列の変更。子の列の変更から親から伝わったものを除くため、テーブルの変更を出す前に、先に全部の
+// テーブルの列の変更を出しておく。
+type columnChanges struct {
+	// named は、前と後の両方にある同じ名前・同じ種類のテーブルの、列の変更。テーブルの行に出す（#11）。
+	named map[TableName][]Change
+	// byID は、前と後の両方にある同じ ID・同じ種類のテーブルの、列の変更（後の ID ごと）。名前を変えた親や、同じ名前の別の
+	// 表がある親の変更を引くのに使う。列を内部の番号で追う形式で、ID のある（0 でない）表だけ。
+	byID          map[uint32][]Change
+	before, after map[TableName]Table
+}
 
-// columnChanges は、前と後の両方にある同じ種類のテーブルの、列の変更を返す。子の列の変更から親から伝わったものを除くため、
-// テーブルの変更を出す前に、先に全部のテーブルの列の変更を出しておく。
 func (r diffRules) columnChanges(before map[TableName]Table, after []Table, renames columnRenames) columnChanges {
-	columns := columnChanges{}
-	afterNames := indexBy(after, Table.Name)
+	cs := columnChanges{
+		named: map[TableName][]Change{}, byID: map[uint32][]Change{},
+		before: before, after: indexBy(after, Table.Name),
+	}
 
 	var beforeIDs map[uint32]Table
 	if r.tracking == trackByNumber {
@@ -477,23 +486,15 @@ func (r diffRules) columnChanges(before map[TableName]Table, after []Table, rena
 
 	for _, a := range after {
 		if b, ok := before[a.name]; ok && b.kind == a.kind {
-			columns[a.name] = r.diffColumns(b, a, renames[a.name])
-
-			continue
+			cs.named[a.name] = r.diffColumns(b, a, renames[a.name])
 		}
 
-		b, ok := beforeIDs[a.id]
-		if !ok || a.id == 0 || b.kind != a.kind {
-			continue
-		}
-
-		columns[a.name] = r.diffColumns(b, a, nil)
-		if _, taken := afterNames[b.name]; !taken {
-			columns[b.name] = columns[a.name]
+		if b, ok := beforeIDs[a.id]; ok && a.id != 0 && b.kind == a.kind {
+			cs.byID[a.id] = r.diffColumns(b, a, nil)
 		}
 	}
 
-	return columns
+	return cs
 }
 
 type changeSet map[Change]bool
@@ -505,18 +506,44 @@ type changeSet map[Change]bool
 func (cs columnChanges) own(before, after Table) []Change {
 	fromParents := changeSet{}
 
-	for _, p := range slices.Concat(before.parents, after.parents) {
-		for _, c := range cs[p] {
+	for _, p := range slices.Concat(tablesNamed(before.parents, cs.before), tablesNamed(after.parents, cs.after)) {
+		// 親の名前を子の前の名前に変えた版では、前の親が後の表自身になる。表は自分の親にならない。
+		if p.id != 0 && p.id == after.id {
+			continue
+		}
+
+		for _, c := range cs.of(p) {
 			c.table = TableName{}
 			fromParents[c] = true
 		}
 	}
 
-	return slices.DeleteFunc(slices.Clone(cs[after.name]), func(c Change) bool {
+	return slices.DeleteFunc(slices.Clone(cs.named[after.name]), func(c Change) bool {
 		c.table = TableName{}
 
 		return fromParents[c]
 	})
+}
+
+func tablesNamed(names []TableName, tables map[TableName]Table) []Table {
+	ts := make([]Table, 0, len(names))
+	for _, n := range names {
+		if t, ok := tables[n]; ok {
+			ts = append(ts, t)
+		}
+	}
+
+	return ts
+}
+
+// of は、親 p（前か後の版のテーブル）の列の変更を返す。前と後の両方に同じ ID の表があれば、名前が変わっても、同じ名前の
+// 別の表があっても、その ID の表の変更にする（#92 の決め 5）。無ければ、同じ名前の表の変更にする。
+func (cs columnChanges) of(p Table) []Change {
+	if c, ok := cs.byID[p.id]; ok {
+		return c
+	}
+
+	return cs.named[p.name]
 }
 
 func diffTriggers(table TableName, before, after []Trigger) []Change {
