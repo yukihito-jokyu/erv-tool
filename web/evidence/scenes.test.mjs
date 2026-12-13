@@ -82,3 +82,38 @@ describe("version-list-step", () => {
     await expect(scenes["version-list-step"].act(page, pause)).rejects.toThrow(/^capture: version-list-step /u);
   });
 });
+
+function panelPage() {
+  const pressed = [];
+  const button = (name) => ({
+    click: () => {
+      pressed.push(name);
+      return Promise.resolve();
+    },
+  });
+  const page = {
+    getByRole: (role, { name }) =>
+      role === "complementary" ? { getByRole: (_, opts) => button(`card:${opts.name.source}`) } : button(name),
+    keyboard: {
+      press: (key) => {
+        pressed.push(key);
+        return Promise.resolve();
+      },
+    },
+  };
+  return { page, pressed };
+}
+
+describe("version-panel-select-step", () => {
+  it("箱を押して選び、もう一度押して外し、カードを押して選び、Esc で外す", async () => {
+    const { page, pressed } = panelPage();
+    await scenes["version-panel-select-step"].act(page, pause);
+    expect(pressed).toStrictEqual([
+      "orders を選ぶ",
+      "invoices を選ぶ",
+      "invoices を選ぶ",
+      "card:^legacy_bills",
+      "Escape",
+    ]);
+  });
+});

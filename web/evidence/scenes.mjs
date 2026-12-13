@@ -58,6 +58,30 @@ async function pickFromList(page, pause) {
   }
 }
 
+const panelName = "版の説明";
+
+// panelCard は、パネルの、name のテーブルのカードの見出し（#20）
+function panelCard(page, name) {
+  return page
+    .getByRole("complementary", { name: panelName })
+    .getByRole("button", { name: new RegExp(`^${name}`, "u") });
+}
+
+// selectAndRelease は、図の箱とパネルのカードを押して選び、もう一度押して外し、最後に Esc で外す（#20）
+async function selectAndRelease(page, pause) {
+  await pause();
+  for (const name of ["orders", "invoices", "invoices"]) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 箱を順に押す
+    await page.getByRole("button", { name: `${name} を選ぶ` }).click();
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 箱を順に押す
+    await pause();
+  }
+  await panelCard(page, "legacy_bills").click();
+  await pause();
+  await page.keyboard.press("Escape");
+  await pause();
+}
+
 export const scenes = {
   er: {
     page: "index.html",
@@ -131,6 +155,35 @@ export const scenes = {
     page: "index.html",
     video: true,
     act: (page, pause) => pickFromList(page, pause),
+  },
+  // 右の版の説明のパネル（#20）。① はパネル、② は orders のカード
+  "version-panel": {
+    page: diffVersionPage,
+    marks: (page) => [page.getByRole("complementary", { name: panelName }), panelCard(page, "orders").locator("..")],
+    corner: "bottom-left",
+  },
+  // 図の orders の箱を押して選んだところ。① は選んだ箱、② は強調したカード
+  "version-panel-select": {
+    page: diffVersionPage,
+    act: (page) => page.getByRole("button", { name: "orders を選ぶ" }).click(),
+    marks: (page) => [
+      page.getByRole("article", { name: "orders 注文（変更）" }),
+      panelCard(page, "orders").locator(".."),
+    ],
+    corner: "bottom-left",
+  },
+  // 一覧・図・パネルが 1 行に収まらない幅では、パネルを図の下に全幅で置く。① はパネル
+  "version-panel-narrow": {
+    page: diffVersionPage,
+    viewport: { width: 1000, height: 1500 },
+    marks: (page) => [page.getByRole("complementary", { name: panelName })],
+    corner: "bottom-right",
+  },
+  "version-panel-select-step": {
+    page: diffVersionPage,
+    video: true,
+    act: (page, pause) => selectAndRelease(page, pause),
+    corner: "bottom-left",
   },
   relations: {
     page: "relations.html",
