@@ -264,13 +264,16 @@ func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.
 	return schema, nil
 }
 
+// sqlASCII は、サーバーもクライアントも、バイトを直さずに受け渡す文字コード。
+const sqlASCII = "SQL_ASCII"
+
 // readEncoding は、カタログを読む間の client_encoding を、DB の文字コード（server_encoding）から決める。
 // SQL_ASCII と MULE_INTERNAL は、サーバーが UTF-8 に変換しない（SQL_ASCII は UTF-8 として検証して断り、MULE_INTERNAL は
 // 変換できない）ので、DB の文字コードのまま変換せずに読み、UTF-8 かは domain.NewSchema が確かめる。ほかは UTF8 にして、
 // サーバーに変換させる。接続先に client_encoding を書いても、読み方が変わらないよう、どの DB でも決めて設定する。
 func readEncoding(serverEncoding string) string {
 	switch serverEncoding {
-	case "SQL_ASCII", "MULE_INTERNAL":
+	case sqlASCII, "MULE_INTERNAL":
 		return serverEncoding
 	default:
 		return "UTF8"

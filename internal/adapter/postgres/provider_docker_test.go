@@ -369,11 +369,41 @@ func provide(t *testing.T, server domain.DatabaseURL) usecase.Database {
 func startServer(t *testing.T) domain.DatabaseURL {
 	t.Helper()
 
+	return startServerImage(t, domain.DefaultPostgresVersion, "")
+}
+
+// startServerImage は、startServer と同じに、postgres:<tag> のコンテナを立てる。setup が空でなければ、PostgreSQL を
+// 起動する前に、コンテナの中の bash で流す。
+func startServerImage(t *testing.T, tag, setup string) domain.DatabaseURL {
+	t.Helper()
+
 	name := "erv-it-server-" + strings.ToLower(rand.Text())
 	serverPassword := strings.ToLower(rand.Text())
 
-	out, err := exec.Command("docker", "run", "--detach", "--name", name, "--publish", "127.0.0.1::5432",
-		"--env", "POSTGRES_PASSWORD="+serverPassword, "postgres:"+domain.DefaultPostgresVersion).CombinedOutput()
+	args := []string{
+		"run",
+		"--detach",
+		"--name",
+		name,
+		"--publish",
+		"127.0.0.1::5432",
+		"--env",
+		"POSTGRES_PASSWORD=" + serverPassword,
+	}
+	if setup != "" {
+		args = append(
+			args,
+			"--entrypoint",
+			"bash",
+			"postgres:"+tag,
+			"-c",
+			setup+" && exec docker-entrypoint.sh postgres",
+		)
+	} else {
+		args = append(args, "postgres:"+tag)
+	}
+
+	out, err := exec.Command("docker", args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("docker run: %v: %s", err, out)
 	}

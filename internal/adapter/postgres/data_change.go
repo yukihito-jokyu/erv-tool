@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,11 +20,15 @@ import (
 // 変わるので、どの接続でも同じ pg_temp と書く。
 // 行を変えられるもの（テーブル・パーティションを持つテーブル・ビュー・外部テーブル）だけを引く。行を変えた後に、同じ名前の
 // 索引やシーケンスを引いたなら、名前の引き方が変わったので、テーブルを分からないものにする。
+// 名前は 16 進の文字で送り受けし、接続の今の client_encoding に左右されないようにする。$1 は書いた名前のバイト、
+// $2 は文を受け取ったときの client_encoding で、サーバーが文を直したのと同じに直す。$3 は返す名前の文字コード。
 const resolveTableSQL = `SELECT
-  CASE WHEN n.oid = pg_catalog.pg_my_temp_schema() THEN 'pg_temp' ELSE n.nspname END,
-  c.relname
+  pg_catalog.encode(pg_catalog.convert_to(
+    CASE WHEN n.oid = pg_catalog.pg_my_temp_schema() THEN 'pg_temp' ELSE n.nspname::text END, $3), 'hex'),
+  pg_catalog.encode(pg_catalog.convert_to(c.relname::text, $3), 'hex')
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE c.oid = pg_catalog.to_regclass($1) AND c.relkind IN ('r', 'p', 'v', 'f')`
+WHERE c.oid = pg_catalog.to_regclass(pg_catalog.convert_from(pg_catalog.decode($1, 'hex'), $2))
+  AND c.relkind IN ('r', 'p', 'v', 'f')`
 
 // rowLog は、1 本の接続で流した文が変えた行を、流した順に持つ。取り消した文の分は除く。
 type rowLog struct {
@@ -160,8 +165,9 @@ func (l *rowLog) savepointIndex(name string) (int, bool) {
 // record は、1 つの問い合わせを流した結果のコマンドタグ tags（空の結果を除いたもの）から、文が変えた行を s.rows に
 // 足し、トランザクションを進める文（BEGIN・COMMIT・ROLLBACK・SAVEPOINT など）を s.rows に当てる。
 // stmts は、tags と組んだ文（pairStatements）。組めなければ nil。lookupSafe は lookupSafety の結果。
+// enc は、問い合わせを受け取ったときの接続の文字コード。
 func (s *migrationSession) record(
-	ctx context.Context, stmts []domain.PostgresStatement, tags []pgconn.CommandTag, lookupSafe []bool,
+	ctx context.Context, stmts []domain.PostgresStatement, tags []pgconn.CommandTag, lookupSafe []bool, enc encodings,
 ) error {
 	for i, tag := range tags {
 		var stmt *domain.PostgresStatement
@@ -178,7 +184,7 @@ func (s *migrationSession) record(
 			continue
 		}
 
-		c, ok, err := dataChange(ctx, s.conn, tag, stmt, stmt != nil && lookupSafe[i])
+		c, ok, err := s.dataChange(ctx, tag, stmt, stmt != nil && lookupSafe[i], enc)
 		if err != nil {
 			return err
 		}
@@ -191,28 +197,82 @@ func (s *migrationSession) record(
 	return nil
 }
 
+// recordUnsplit は、文に区切れない問い合わせ sql の結果のコマンドタグ tags を s.rows に当てる。トランザクションを進める
+// 文はタグから読み、行を変えたかもしれない文は、テーブルも種類も行数も分からない DataChangeUnknown にする。
+func (s *migrationSession) recordUnsplit(tags []pgconn.CommandTag, sql string) error {
+	hides := hidesRowChange(sql)
+
+	for _, tag := range tags {
+		stepped, err := s.rows.step(tag, nil)
+		if err != nil {
+			return err
+		}
+
+		if stepped {
+			continue
+		}
+
+		_, changed := dataChangeOf(tag, nil)
+		if !changed && (!hides || (!tag.Select() && tag.String() != "EXPLAIN")) {
+			continue
+		}
+
+		if err = s.rows.addUnknown(); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// hidesRowChange は、文に区切れない問い合わせ sql の SELECT と EXPLAIN が、行を変えたかもしれないかを返す。文を読めないので、
+// データを変える CTE と EXPLAIN ANALYZE（準備した文の EXECUTE を含む）に要る語が、sql のどこかにあるかで決める。
+func hidesRowChange(sql string) bool {
+	// ANALY は、EXPLAIN の ANALYZE と、PostgreSQL が同じに読む英国式の綴りの両方に当たる。
+	return mentions(sql, "WITH", "ANALY") && mentions(sql, "INSERT", "UPDATE", "DELETE", "MERGE", "EXECUTE")
+}
+
+// mentions は、sql のどこかに、words のどれかが、大文字と小文字を区別せずにあるかを返す。
+func mentions(sql string, words ...string) bool {
+	upper := strings.ToUpper(sql)
+
+	return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(upper, w) })
+}
+
 // step は、tag を返した文 stmt（分からなければ nil）がトランザクションを進める文なら、それを当てて stepped を真にする。
-// 取り消したのが ROLLBACK か ROLLBACK TO か分からなければ、取り消しすぎたかもしれないので、DataChangeUnknown を足す。
+// 取り消したのが ROLLBACK か ROLLBACK TO か分からなければ、rollbackUnsure で当てる。
 func (l *rowLog) step(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (bool, error) {
 	step, name, uncertain := transactionStep(tag, stmt)
 	if step == domain.PostgresTxNone {
 		return false, nil
 	}
 
-	if err := l.apply(step, name); err != nil {
-		return true, err
-	}
-
 	if uncertain {
-		return true, l.addUnknown()
+		return true, l.rollbackUnsure()
 	}
 
-	return true, nil
+	return true, l.apply(step, name)
+}
+
+// rollbackUnsure は、ROLLBACK か、どれかのセーブポイントまでの ROLLBACK TO か分からない取り消しを当てる。
+// トランザクションの始まりまで戻し、取り消しすぎたかもしれない行の代わりに DataChangeUnknown を足す。
+// ROLLBACK TO なら、セーブポイントは残るので、名前を分からないものにして、足した DataChangeUnknown の後ろに置き直す。
+func (l *rowLog) rollbackUnsure() error {
+	l.changes = l.changes[:l.txStart]
+	if err := l.addUnknown(); err != nil {
+		return err
+	}
+
+	for i := range l.savepoints {
+		l.savepoints[i] = savepoint{at: len(l.changes)}
+	}
+
+	return nil
 }
 
 // transactionStep は、tag を返した文 stmt がトランザクションをどう進めたかと、セーブポイントの名前を返す。
 // stmt が分からなければ tag から読む。tag の ROLLBACK は ROLLBACK TO とも読めるので、ROLLBACK として uncertain を真にする。
-// tag の SAVEPOINT・RELEASE は名前が分からないので、進めないとする。
+// tag の SAVEPOINT・RELEASE は、名前の分からないセーブポイントを置く・外すとする。
 func transactionStep(
 	tag pgconn.CommandTag, stmt *domain.PostgresStatement,
 ) (domain.PostgresTransactionStep, string, bool) {
@@ -233,6 +293,10 @@ func transactionStep(
 		return domain.PostgresTxCommit, "", false
 	case "ROLLBACK":
 		return domain.PostgresTxRollback, "", true
+	case "SAVEPOINT":
+		return domain.PostgresTxSavepoint, "", false
+	case "RELEASE":
+		return domain.PostgresTxRelease, "", false
 	}
 
 	return domain.PostgresTxNone, "", false
@@ -240,14 +304,14 @@ func transactionStep(
 
 // dataChange は、tag を返した文 stmt（分からなければ nil）が変えた行を返す。行を変えていなければ ok は偽。
 // 行数は、PostgreSQL が返すコマンドタグ（INSERT 0 4・UPDATE 4 など）から取る。
-// テーブルは、文の先頭に書いた対象（INSERT INTO <テーブル> など）を、流した後に同じ接続で pg_class から引く。
+// テーブルは、文の先頭に書いた対象（INSERT INTO <テーブル> など）を、流した後に同じ接続で pg_class から引く（resolveTable）。
 // 対象が読めない文（WITH … INSERT など）と、流した後に引くと違うかもしれない文（lookupSafe が偽）は、
 // テーブルを分からないものにする。
 // 行数を返さない TRUNCATE は行数を分からないものに、中で行を変えたかを返さない DO・CALL と、
 // 足したか直したかを返さない INSERT … ON CONFLICT DO UPDATE は DataChangeUnknown にする。
 // 0 行の文と、行を変えない文（SELECT など）は ok を偽にする。
-func dataChange(
-	ctx context.Context, conn *pgx.Conn, tag pgconn.CommandTag, stmt *domain.PostgresStatement, lookupSafe bool,
+func (s *migrationSession) dataChange(
+	ctx context.Context, tag pgconn.CommandTag, stmt *domain.PostgresStatement, lookupSafe bool, enc encodings,
 ) (domain.DataChange, bool, error) {
 	p, ok := dataChangeOf(tag, stmt)
 	if !ok {
@@ -255,7 +319,7 @@ func dataChange(
 	}
 
 	if lookupSafe && stmt.Target() != "" {
-		table, err := resolveTable(ctx, conn, stmt.Target())
+		table, err := resolveTable(ctx, s.conn, stmt.Target(), enc)
 		if err != nil {
 			return domain.DataChange{}, false, err
 		}
@@ -376,18 +440,18 @@ var rowTagVerbs = []string{"INSERT", "UPDATE", "DELETE", "MERGE", "COPY"}
 // pairStatements は、sql を分けた文のうち空でないものを、同じ順に tags（空の結果を除いたもの）と組んで返す。
 // 空の文（「;;」の後ろ）には、PostgreSQL は結果を返さない。
 // 数が合わないか、行を変えたタグ（rowTagVerbs）の語が、組んだ文の最初の語とも WITH・EXECUTE とも違えば、
-// 組めないとして nil を返す。
-func pairStatements(sql string, tags []pgconn.CommandTag, serverEncoding string) []domain.PostgresStatement {
+// 組めないとして ok を偽にする。
+func pairStatements(sql string, tags []pgconn.CommandTag, enc encodings) ([]domain.PostgresStatement, bool) {
 	var stmts []domain.PostgresStatement
 
 	for _, st := range domain.SplitPostgresSQL(sql) {
 		if !st.Empty() {
-			stmts = append(stmts, st.OnServerEncoding(serverEncoding))
+			stmts = append(stmts, st.OnConnection(enc.server, enc.client, enc.lowersNonASCII))
 		}
 	}
 
 	if len(stmts) != len(tags) {
-		return nil
+		return nil, false
 	}
 
 	for i, tag := range tags {
@@ -397,11 +461,11 @@ func pairStatements(sql string, tags []pgconn.CommandTag, serverEncoding string)
 
 		verb, _, _ := strings.Cut(tag.String(), " ")
 		if v := stmts[i].Verb(); v != verb && v != "WITH" && v != "EXECUTE" {
-			return nil
+			return nil, false
 		}
 	}
 
-	return stmts
+	return stmts, true
 }
 
 // isRowTag は、tag が行を変えたことを返すタグ（rowTagVerbs で始まる）かを返す。
@@ -469,12 +533,16 @@ func dataChangeOf(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (domain
 }
 
 // resolveTable は、文に書いたテーブルの名前 name を、スキーマと名前に直す。テーブルが無ければゼロ値を返す。
+// enc は、問い合わせを受け取ったときの接続の文字コード。サーバーは、問い合わせ全体をそのときの client_encoding から直すので、
+// 名前も同じに直して引く。問い合わせの中や後で client_encoding を変えても、引き方は変わらない。
+// 返す名前は、カタログを読むときと同じ readEncoding（ふつうは UTF8）に直して受け、ER 図の表の名前と同じにする。
 // 引いた名前が UTF-8 でなければ、ゼロ値（分からないテーブル）を返す。UTF8 でないサーバーは、UTF-8 で送った長い名前を
 // 文字の途中で切ることがある。そうした名前は、search_path から修飾なしで引いたときも返る。
-func resolveTable(ctx context.Context, conn *pgx.Conn, name string) (domain.TableNameParams, error) {
-	var p domain.TableNameParams
+func resolveTable(ctx context.Context, conn *pgx.Conn, name string, enc encodings) (domain.TableNameParams, error) {
+	var namespace, table string
 
-	err := conn.QueryRow(ctx, resolveTableSQL, pgx.QueryExecModeExec, name).Scan(&p.Namespace, &p.Name)
+	err := conn.QueryRow(ctx, resolveTableSQL, pgx.QueryExecModeExec,
+		hex.EncodeToString([]byte(name)), enc.client, readEncoding(enc.server)).Scan(&namespace, &table)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.TableNameParams{}, nil
 	}
@@ -483,6 +551,14 @@ func resolveTable(ctx context.Context, conn *pgx.Conn, name string) (domain.Tabl
 		return domain.TableNameParams{}, fmt.Errorf("postgres: resolve table %s: %w", name, err)
 	}
 
+	nsBytes, nsErr := hex.DecodeString(namespace)
+	tableBytes, tableErr := hex.DecodeString(table)
+
+	if err = errors.Join(nsErr, tableErr); err != nil {
+		return domain.TableNameParams{}, fmt.Errorf("postgres: resolve table %s: %w", name, err)
+	}
+
+	p := domain.TableNameParams{Namespace: string(nsBytes), Name: string(tableBytes)}
 	if !utf8.ValidString(p.Namespace) || !utf8.ValidString(p.Name) {
 		return domain.TableNameParams{}, nil
 	}

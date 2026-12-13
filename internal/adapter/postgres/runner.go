@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -56,7 +58,12 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 		return usecase.MigrationSession{}, err
 	}
 
-	s := &migrationSession{conn: conn}
+	lowers, err := lowersNonASCII(ctx, conn)
+	if err != nil {
+		return usecase.MigrationSession{}, errors.Join(err, conn.Close(context.WithoutCancel(ctx)))
+	}
+
+	s := &migrationSession{conn: conn, lowersNonASCII: lowers}
 
 	return usecase.MigrationSession{
 		Exec: s.exec, DataChanges: s.dataChanges, Transaction: s.transaction, Close: s.close,
@@ -64,9 +71,52 @@ func (*MigrationRunner) Connect(ctx context.Context, url domain.DatabaseURL) (us
 }
 
 type migrationSession struct {
-	conn  *pgx.Conn
-	atEnd domain.PostgresNameChange
-	rows  rowLog
+	conn           *pgx.Conn
+	atEnd          domain.PostgresNameChange
+	rows           rowLog
+	lowersNonASCII bool
+}
+
+// encodings は、PostgreSQL が文の名前をどのバイトにするかを決める、接続の文字コードとロケール。
+type encodings struct {
+	server, client string
+	// lowersNonASCII は、PostgreSQL が引用符の無い名前の ASCII の外のバイトを、ロケールで小文字にしうること。
+	lowersNonASCII bool
+}
+
+// splitsASCII は、client_encoding が、2 バイト目に ASCII のバイトを使いうる、クライアントにだけ使える文字コードで、
+// sql に ASCII の外のバイトがあること。erv は文を UTF-8 として区切るので、そうした問い合わせを、PostgreSQL と同じ位置で
+// 文に区切れるとは限らない（「ソ」の 2 バイト目の \ を、E 文字列の中で引用符を逃がす印と読むなど）。
+func (e encodings) splitsASCII(sql string) bool {
+	switch e.client {
+	case "SJIS", "BIG5", "GBK", "UHC", "GB18030", "JOHAB", "SHIFT_JIS_2004":
+		return strings.ContainsFunc(sql, func(r rune) bool { return r >= utf8.RuneSelf })
+	default:
+		return false
+	}
+}
+
+// localeSQL は、DB の lc_ctype と、DB の文字コードの 1 文字の最大のバイト数を返す。
+const localeSQL = `SELECT d.datctype, pg_catalog.pg_encoding_max_length(d.encoding)
+FROM pg_catalog.pg_database d WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()`
+
+// lowersNonASCII は、PostgreSQL が引用符の無い名前の ASCII の外のバイトを小文字にしうるかを返す。PostgreSQL は、
+// 1 バイトの文字コードの DB では、名前のバイトを 1 つずつ lc_ctype の tolower にかける。UTF8 の DB では引かずに偽を返す。
+func lowersNonASCII(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	if conn.PgConn().ParameterStatus("server_encoding") == "UTF8" {
+		return false, nil
+	}
+
+	var (
+		ctype    string
+		maxBytes int
+	)
+
+	if err := conn.QueryRow(ctx, localeSQL).Scan(&ctype, &maxBytes); err != nil {
+		return false, fmt.Errorf("postgres: read lc_ctype: %w", err)
+	}
+
+	return maxBytes == 1 && ctype != "C" && ctype != "POSIX", nil
 }
 
 // exec は、sql を simple query の 1 つの問い合わせとして送る。sql に複数の文があれば、PostgreSQL が 1 つの暗黙の
@@ -74,11 +124,18 @@ type migrationSession struct {
 // line は sql が始まるファイルの中の行で、誤りの行をファイルの中で数えるのに使う。
 // 文ごとの結果（コマンドタグ）を読み、文が変えた行を s.rows に足す（record）。
 func (s *migrationSession) exec(ctx context.Context, sql string, line int) error {
+	// PostgreSQL は、問い合わせを受け取ったときの client_encoding で、問い合わせ全体を直す。中の SET は次の問い合わせから効く。
+	enc := encodings{
+		server:         s.conn.PgConn().ParameterStatus("server_encoding"),
+		client:         s.conn.PgConn().ParameterStatus("client_encoding"),
+		lowersNonASCII: s.lowersNonASCII,
+	}
+
+	unsplit := enc.splitsASCII(sql)
+
 	// COPY … FROM STDIN を送ると、PostgreSQL がデータを待ち、pgx の Exec は返らない。送る前に誤りにする。
-	for _, st := range domain.SplitPostgresSQL(sql) {
-		if n := st.CopyFromStdinLine(); n > 0 {
-			return fmt.Errorf("line %d: %w", line+n-1, ErrCopyFromStdin)
-		}
+	if n := copyFromStdinLine(sql, unsplit); n > 0 {
+		return fmt.Errorf("line %d: %w", line+n-1, ErrCopyFromStdin)
 	}
 
 	inTx := s.conn.PgConn().TxStatus() != txStatusIdle
@@ -88,19 +145,57 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 		return execError(err, sql, line)
 	}
 
-	stmts := pairStatements(sql, tags, s.conn.PgConn().ParameterStatus("server_encoding"))
+	var (
+		stmts  []domain.PostgresStatement
+		paired bool
+	)
+
+	if !unsplit {
+		stmts, paired = pairStatements(sql, tags, enc)
+	}
 
 	if !inTx {
 		s.atEnd = domain.PostgresNameChange{}
 	}
 
+	idleAfter := s.conn.PgConn().TxStatus() == txStatusIdle
+
 	var lookupSafe []bool
 
-	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, s.conn.PgConn().TxStatus() == txStatusIdle)
+	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, idleAfter)
+
+	// 組めない問い合わせが、トランザクションが終わるときに名前の引き方を変える文（SET LOCAL など）を流したかは分からない。
+	if !paired && !idleAfter {
+		s.atEnd = domain.PostgresNameChange{All: true}
+	}
 
 	s.rows.startQuery(inTx)
 
-	return s.record(ctx, stmts, tags, lookupSafe)
+	if unsplit {
+		return s.recordUnsplit(tags, sql)
+	}
+
+	return s.record(ctx, stmts, tags, lookupSafe, enc)
+}
+
+// copyFromStdinLine は、sql の COPY … FROM STDIN の文が始まる、sql の中の行（1 から）を返す。無ければ 0。
+// 文に区切れない問い合わせ（unsplit）は、どこかに COPY と STDIN の語があれば 1 を返す。
+func copyFromStdinLine(sql string, unsplit bool) int {
+	if unsplit {
+		if mentions(sql, "COPY") && mentions(sql, "STDIN") {
+			return 1
+		}
+
+		return 0
+	}
+
+	for _, st := range domain.SplitPostgresSQL(sql) {
+		if n := st.CopyFromStdinLine(); n > 0 {
+			return n
+		}
+	}
+
+	return 0
 }
 
 // dataChanges は、流した文が変えた行のうち、取り消していないものを、流した順に返す。
