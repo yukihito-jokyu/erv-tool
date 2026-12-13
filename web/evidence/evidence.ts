@@ -70,7 +70,8 @@ export function overlayFor(stage: Stage, corner: Corner, rects: Rect[]): Overlay
   };
 }
 
-// 札と枠を、画面の上に固定した層として描く。上の隅は、ページのヘッダがあればその下に置く（ヘッダのボタンを隠さない）
+// 札と枠を、画面の上に固定した層として描く。上の隅は、ページのヘッダが見えていればその下に置く（ヘッダのボタンを隠さない）。
+// ヘッダは通常のフローなので、下へスクロールすると下端が負になる。そのときは画面の上端から測る
 export function drawOverlay(o: Overlay): void {
   const id = "erv-evidence-overlay";
   const gap = 12;
@@ -94,7 +95,7 @@ export function drawOverlay(o: Overlay): void {
   const badge = document.createElement("div");
   badge.dataset.evidenceBadge = "";
   badge.textContent = o.label;
-  const header = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+  const header = Math.max(0, document.querySelector("header")?.getBoundingClientRect().bottom ?? 0);
   const [vertical, horizontal] = o.corner.split("-");
   const v = vertical === "top" ? `top:${header + gap}px` : `bottom:${gap}px`;
   const h = horizontal === "right" ? `right:${gap}px` : `left:${gap}px`;
