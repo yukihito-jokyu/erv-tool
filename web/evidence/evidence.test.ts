@@ -51,6 +51,10 @@ describe("circled", () => {
   });
 });
 
+function px(v: string | undefined) {
+  return Number(v?.replace(/px$/u, ""));
+}
+
 function badge() {
   return document.querySelector<HTMLElement>("[data-evidence-badge]");
 }
@@ -104,6 +108,24 @@ describe("drawOverlay", () => {
     expect(document.body.textContent).toContain("①");
     expect(document.body.textContent).toContain("②");
     expect(document.body.textContent).not.toContain("③");
+  });
+
+  const edge = 4;
+  it.each([
+    {
+      name: "右下の隅",
+      rect: { x: window.innerWidth - edge, y: window.innerHeight - edge, width: edge, height: edge },
+    },
+    { name: "左上の隅", rect: { x: 0, y: 0, width: edge, height: edge } },
+  ])("$name の枠でも、番号の丸を画面の中に収める", ({ rect }) => {
+    drawOverlay(overlayFor("before", "top-right", [rect]));
+    const s = [...document.querySelectorAll<HTMLElement>("#erv-evidence-overlay span")].find(
+      (e) => e.textContent === "①",
+    )?.style;
+    expect(px(s?.left)).toBeGreaterThanOrEqual(0);
+    expect(px(s?.top)).toBeGreaterThanOrEqual(0);
+    expect(px(s?.left) + px(s?.width)).toBeLessThanOrEqual(window.innerWidth);
+    expect(px(s?.top) + px(s?.height)).toBeLessThanOrEqual(window.innerHeight);
   });
 
   it("描き直すと前の札と枠を消す", () => {
