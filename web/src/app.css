@@ -596,8 +596,8 @@ label.diagram-row {
   background: var(--surface);
 }
 
-/* 一覧・図・パネルが 1 行に収まらない幅（232 + 560 + 360 px 未満）では、パネルを図の下に全幅で置く */
-@container er-body (width < 1152px) {
+/* 一覧の 232px、図の 560px に左右の余白 48px を足した幅、パネルの 360px が 1 行に収まらず、パネルが下へ回る幅では、パネルを全幅にする */
+@container er-body (width < 1200px) {
   .version-panel {
     flex-basis: 100%;
     border-left: 0;
