@@ -124,14 +124,16 @@ func (s PostgresStatement) UpdatesOnConflict() bool {
 var rowChangeVerbs = []string{wordInsert, wordUpdate, wordDelete, wordMerge}
 
 // NestsRowChange は、文が、括弧の中に行を変える文（データを変える CTE の WITH x AS (UPDATE …) や、
-// COPY (DELETE … RETURNING …) TO）を持つかを返す。「(」のすぐ後ろが、文の始まりとして読める
-// INSERT INTO・DELETE FROM・MERGE INTO・UPDATE <テーブル> SET なら真。INSERT INTO t (update, delete) や
-// SELECT (update) の、列の名前の update などは見ない。その文が変えた行は、外の文のコマンドタグに出ない。
+// WITH x AS (WITH y AS (…) DELETE …)、COPY (DELETE … RETURNING …) TO）を持つかを返す。括弧の中の文の頭（placeTokens）が、
+// 文の始まりとして読める INSERT INTO・DELETE FROM・MERGE INTO・UPDATE <テーブル> SET なら真。文の頭か読み分けられない
+// 位置でも真。INSERT INTO t (update, delete) や SELECT (update) の、列の名前の update などは見ない。
+// その文が変えた行は、外の文のコマンドタグに出ない。
 func (s PostgresStatement) NestsRowChange() bool {
 	toks := lexPostgres(s.sql)
+	places := placeTokens(toks)
 
 	for i := 1; i+1 < len(toks); i++ {
-		if toks[i-1].kind == sqlTokenOpen && startsRowChange(s.sql, toks, i) {
+		if places.depth[i] > 0 && places.head[i] != notStmtHead && startsRowChange(s.sql, toks, i) {
 			return true
 		}
 	}
@@ -935,45 +937,26 @@ func setsLookup(sql string, toks []sqlToken) bool {
 
 // selectInto は、SELECT・WITH で始まる toks が、INTO で作るテーブル（SELECT … INTO）の名前を返す。
 // WITH の後ろの括弧で囲んだ SELECT … INTO もテーブルを作る。PostgreSQL は、副問い合わせと WITH の中の SELECT … INTO を
-// 誤りにするので、括弧の中の INTO も見る。文の頭の INSERT INTO・MERGE INTO の INTO は見ない。
-// INSERT・MERGE は AS を省いた別名や列の名前にも書けるので、文の頭は、「(」の直後と、WITH の問い合わせの本体を閉じる「)」の
-// 直後に限る。WITH の問い合わせの後ろに SEARCH・CYCLE があれば、その SET 列・USING 列の直後も文の頭とし、ほかは文の頭か
-// 別名かを読み分けられないので All にする。
+// 誤りにするので、括弧の中の INTO も見る。文の頭（placeTokens）の INSERT INTO・MERGE INTO の INTO は見ない。
+// ほかの位置の INSERT・MERGE は、AS を省いた別名や列の名前と読む。文の頭か読み分けられなければ All にする。
 func (s PostgresStatement) selectInto(toks []sqlToken) PostgresNameChange {
-	var (
-		change PostgresNameChange
-		opens  []int
-		tail   bool
-	)
+	var change PostgresNameChange
 
-	label := make([]bool, len(toks))
-	cteBody := make([]bool, len(toks))
+	places := placeTokens(toks)
 
 	for i, t := range toks {
-		label[i] = labelAt(toks, label, i)
-
-		switch {
-		case t.kind == sqlTokenOpen:
-			cteBody[i] = opensCTEBody(toks, label, i)
-			opens = append(opens, i)
-		case t.kind == sqlTokenClose && len(opens) > 0:
-			cteBody[i] = cteBody[opens[len(opens)-1]]
-			opens = opens[:len(opens)-1]
-		case (t.word == "SEARCH" || t.word == "CYCLE") && i > 0 && !label[i] && cteBody[i-1]:
-			tail = true
-		}
-
-		if t.word != wordInto || i == 0 || label[i] {
+		if t.word != wordInto || i == 0 || places.label[i] {
 			continue
 		}
 
-		head, ok := statementHead(toks, label, cteBody, tail, i-1)
-		if !ok {
-			return PostgresNameChange{All: true}
-		}
-
-		if head {
-			continue
+		if verb := toks[i-1].word; verb == wordInsert || verb == wordMerge {
+			switch places.head[i-1] {
+			case stmtHead:
+				continue
+			case maybeStmtHead:
+				return PostgresNameChange{All: true}
+			case notStmtHead:
+			}
 		}
 
 		j, temp := intoName(toks, i+1)
@@ -989,21 +972,88 @@ func (s PostgresStatement) selectInto(toks []sqlToken) PostgresNameChange {
 	return change
 }
 
-// MUST KILL: 意味の分からない (bool, bool) の戻り値と tail の引数を、名前の付いた型か名前付きの戻り値で表す。
-func statementHead(toks []sqlToken, label, cteBody []bool, tail bool, i int) (bool, bool) {
-	switch {
-	case toks[i].word != wordInsert && toks[i].word != wordMerge || label[i]:
-		return false, true
-	case i >= 1 && (toks[i-1].kind == sqlTokenOpen || cteBody[i-1]):
-		return true, true
-	case !tail:
-		return false, true
+// stmtPlace は、字句が、文を始められる位置（文の頭）にあるか。
+type stmtPlace int
+
+const (
+	// notStmtHead は、文の頭でない位置。
+	notStmtHead stmtPlace = iota
+	// stmtHead は、文の頭。「(」の直後、WITH の問い合わせの本体を閉じる「)」の直後、SEARCH … SET 列・
+	// CYCLE … USING 列の直後。
+	stmtHead
+	// maybeStmtHead は、WITH の問い合わせの後ろに SEARCH・CYCLE がある括弧の中で、上のどれでもない位置。
+	// 文の頭か、AS を省いた別名や列の名前かを読み分けない。
+	maybeStmtHead
+)
+
+// tokenPlaces は、文の字句ごとの位置。添え字は字句の添え字。
+type tokenPlaces struct {
+	// label は、予約語も名前として書ける位置か（labelAt）。
+	label []bool
+	// head は、文の頭か。
+	head []stmtPlace
+	// depth は、字句を囲む括弧の数。
+	depth []int
+}
+
+// placeTokens は、toks の字句ごとの位置を返す。WITH の問い合わせの本体は、AS・AS [NOT] MATERIALIZED の後ろの括弧とする。
+// SEARCH・CYCLE があったかは、括弧ごとに持つ。
+func placeTokens(toks []sqlToken) tokenPlaces {
+	places := tokenPlaces{
+		label: make([]bool, len(toks)),
+		head:  make([]stmtPlace, len(toks)),
+		depth: make([]int, len(toks)),
 	}
 
-	// SEARCH … SET 列・CYCLE … USING 列の後ろは文の頭。
-	head := i >= 2 && isNameToken(toks[i-1]) && (toks[i-2].word == wordSet || toks[i-2].word == "USING")
+	// cteBody は、toks[i] が、WITH の問い合わせの本体を囲む「(」か「)」か。
+	cteBody := make([]bool, len(toks))
 
-	return head, head
+	// levels は、開いている括弧ごとの、「(」の添え字と、その中で WITH の問い合わせの後ろに SEARCH・CYCLE があったか。
+	// levels[0] は括弧の外。
+	type level struct {
+		open     int
+		searched bool
+	}
+
+	levels := []level{{open: -1}}
+
+	for i, t := range toks {
+		top := len(levels) - 1
+		places.label[i] = labelAt(toks, places.label, i)
+		places.depth[i] = top
+		places.head[i] = headAt(toks, places.label, cteBody, levels[top].searched, i)
+
+		switch {
+		case t.kind == sqlTokenOpen:
+			cteBody[i] = opensCTEBody(toks, places.label, i)
+			levels = append(levels, level{open: i})
+		case t.kind == sqlTokenClose && top > 0:
+			cteBody[i] = cteBody[levels[top].open]
+			levels = levels[:top]
+		case (t.word == "SEARCH" || t.word == "CYCLE") && i > 0 && !places.label[i] && cteBody[i-1]:
+			levels[top].searched = true
+		}
+	}
+
+	return places
+}
+
+// headAt は、toks[i] が文の頭か（stmtPlace）を返す。searched は、toks[i] を囲む括弧の中で、WITH の問い合わせの後ろに
+// SEARCH・CYCLE があったか。
+func headAt(toks []sqlToken, label, cteBody []bool, searched bool, i int) stmtPlace {
+	switch {
+	case label[i]:
+		return notStmtHead
+	case i == 0 || toks[i-1].kind == sqlTokenOpen || cteBody[i-1]:
+		return stmtHead
+	case !searched:
+		return notStmtHead
+	case i >= 2 && (isNameToken(toks[i-1]) || toks[i-1].kind == sqlTokenUnicodeQuoted) &&
+		(toks[i-2].word == wordSet || toks[i-2].word == "USING"):
+		return stmtHead
+	}
+
+	return maybeStmtHead
 }
 
 // opensCTEBody は、「(」の toks[i] が、WITH の問い合わせの本体を開くか（キーワードの AS・AS [NOT] MATERIALIZED の
