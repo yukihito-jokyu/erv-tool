@@ -125,7 +125,6 @@ function align(tables: DiagramTable[], x: number, anchors: (t: DiagramTable) => 
   return placed;
 }
 
-// pairs は、外部キーの列と指す先の列の組を返す。
 function pairs(columns: string[], referenced: string[]): Array<[string, string]> {
   return columns.flatMap((c, i) => {
     const r = referenced[i];

@@ -211,7 +211,6 @@ func files(versions []usecase.VersionOutput) ([]file, error) {
 	), nil
 }
 
-// diagram は、版の図のテーブルを画面のデータの形にする。
 func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 	out := make([]diagramTable, 0, len(tables))
 

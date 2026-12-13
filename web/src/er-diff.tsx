@@ -18,7 +18,6 @@ function label(table: DiagramTable): string {
   return table.schema === "" || table.schema === "public" ? table.name : `${table.schema}.${table.name}`;
 }
 
-// badge は、見出しの右の札。
 function badge(table: DiagramTable): string {
   switch (table.status) {
     case "dropped": {

@@ -22,7 +22,6 @@ const (
 	DiagramTableNeighbor DiagramTableStatus = "neighbor"
 )
 
-// diagramStatusOrder は、図のテーブルを並べる順。
 var diagramStatusOrder = []DiagramTableStatus{
 	DiagramTableAdded, DiagramTableChanged, DiagramTableData, DiagramTableDropped, DiagramTableNeighbor,
 }
@@ -160,7 +159,6 @@ func (c DiagramColumn) TypeBefore() (string, bool) {
 	return c.typeBefore, c.typeBefore != ""
 }
 
-// diagramEntry は、図に出すと決めたテーブルと、その状態。
 type diagramEntry struct {
 	table  Table
 	status DiagramTableStatus
@@ -244,7 +242,6 @@ func neighbors(shown map[TableName]diagramEntry, after []Table) []TableName {
 	return slices.Collect(maps.Keys(found))
 }
 
-// referencedTables は、t の外部キーが指すテーブルを返す。
 func referencedTables(t Table) []TableName {
 	var out []TableName
 
