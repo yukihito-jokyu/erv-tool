@@ -206,6 +206,8 @@ type diffRules struct {
 	lex     func(sql string) []sqlToken
 	quote   byte
 	keyword func(name string) bool
+	// prefixLength は、引用符付きの名前の後ろの括弧を、関数の引数でなく、列の前置きの長さ（MySQL の `c`(10)）と読むか。
+	prefixLength bool
 }
 
 // Diffs は、版ごとに、1 つ前の版のスキーマとの違いを返す。版の順に並ぶ。
@@ -228,6 +230,7 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 		rules.lex = func(sql string) []sqlToken { return lexMySQL(sql, MySQLVersion{}) }
 		rules.quote = '`'
 		rules.keyword = func(string) bool { return false }
+		rules.prefixLength = true
 	}
 
 	diffs := make([]SchemaDiff, 0, len(s.items))
@@ -273,7 +276,7 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 
 	slices.SortFunc(names, TableName.compare)
 
-	columns := r.columnChanges(beforeTables, after.tables, renames)
+	columns := r.allColumnChanges(beforeTables, after.tables, renames)
 
 	for _, name := range names {
 		b, inBefore := beforeTables[name]
@@ -388,7 +391,7 @@ func columnFolded(columns []Column, name string) (string, bool) {
 	return columns[i].name, true
 }
 
-func (r diffRules) diffTable(before, after Table, renames columnRenames, columns columnChanges) []Change {
+func (r diffRules) diffTable(before, after Table, renames columnRenames, columns allColumnChanges) []Change {
 	name := after.name
 	own := renames[name]
 
@@ -421,7 +424,7 @@ func (r diffRules) diffTable(before, after Table, renames columnRenames, columns
 
 	changes = append(changes, diffParents(before, after)...)
 	changes = append(changes, diffPartitions(before, after)...)
-	changes = append(changes, columns.own(before, after)...)
+	changes = append(changes, columns.notFromParents(before, after)...)
 	// 制約と索引の定義は列の名前を含むので、前の定義に列の名前の変更を当ててから比べる。外部キーの指す先の列には、
 	// 指す先のテーブルの名前の変更を当てる。
 	constraints := named(name, Constraint.Name, Constraint.Definition, changeKinds{
@@ -459,13 +462,18 @@ func (r diffRules) diffColumns(before, after Table, own map[string]string) []Cha
 	return columnTracker(after.name, tracksNumber, own).diff(before.columns, after.columns)
 }
 
-type columnChanges map[TableName][]Change
+type allColumnChanges struct {
+	// named は、前と後の両方にある同じ名前・同じ種類のテーブルの、列の変更。テーブルの行に出す（#11）。
+	named            map[TableName][]Change
+	byNonzeroAfterID map[uint32][]Change
+	before, after    map[TableName]Table
+}
 
-// columnChanges は、前と後の両方にある同じ種類のテーブルの、列の変更を返す。子の列の変更から親から伝わったものを除くため、
-// テーブルの変更を出す前に、先に全部のテーブルの列の変更を出しておく。
-func (r diffRules) columnChanges(before map[TableName]Table, after []Table, renames columnRenames) columnChanges {
-	columns := columnChanges{}
-	afterNames := indexBy(after, Table.Name)
+func (r diffRules) allColumnChanges(before map[TableName]Table, after []Table, renames columnRenames) allColumnChanges {
+	cs := allColumnChanges{
+		named: map[TableName][]Change{}, byNonzeroAfterID: map[uint32][]Change{},
+		before: before, after: indexBy(after, Table.Name),
+	}
 
 	var beforeIDs map[uint32]Table
 	if r.tracking == trackByNumber {
@@ -474,46 +482,69 @@ func (r diffRules) columnChanges(before map[TableName]Table, after []Table, rena
 
 	for _, a := range after {
 		if b, ok := before[a.name]; ok && b.kind == a.kind {
-			columns[a.name] = r.diffColumns(b, a, renames[a.name])
-
-			continue
+			cs.named[a.name] = r.diffColumns(b, a, renames[a.name])
 		}
 
-		b, ok := beforeIDs[a.id]
-		if !ok || a.id == 0 || b.kind != a.kind {
-			continue
-		}
-
-		columns[a.name] = r.diffColumns(b, a, nil)
-		if _, taken := afterNames[b.name]; !taken {
-			columns[b.name] = columns[a.name]
+		if b, ok := beforeIDs[a.id]; ok && b.isSameTableAs(a) && b.kind == a.kind {
+			cs.byNonzeroAfterID[a.id] = r.diffColumns(b, a, nil)
 		}
 	}
 
-	return columns
+	return cs
 }
 
 type changeSet map[Change]bool
 
-// own は、テーブルの列の変更のうち、親（前か後の親）に同じ変更（種類・列の名前・前後が同じ）が無いものを返す。親に同じ変更が
-// あるものは、親で変えて子に伝わったもの。受け継いだ列の印ではなく変更で見分けるのは、子だけで変えたもの（受け継いだ列の
-// NOT NULL など）と、DETACH・NO INHERIT・ATTACH と同じ版で子の列を変えたものを出し、子が自分でも定義した列に親から
-// 伝わったものを出さないため。
-func (cs columnChanges) own(before, after Table) []Change {
+// notFromParents は、テーブルの列の変更のうち、親（前か後の親）に同じ変更（種類・列の名前・前後が同じ）が無いものを返す。
+// 親に同じ変更があるものは、親で変えて子に伝わったもの。受け継いだ列の印ではなく変更で見分けるのは、子だけで変えたもの
+// （受け継いだ列の NOT NULL など）と、DETACH・NO INHERIT・ATTACH と同じ版で子の列を変えたものを出し、子が自分でも
+// 定義した列に親から伝わったものを出さないため。
+func (cs allColumnChanges) notFromParents(before, after Table) []Change {
 	fromParents := changeSet{}
 
-	for _, p := range slices.Concat(before.parents, after.parents) {
-		for _, c := range cs[p] {
+	for _, p := range cs.parentsOtherThanItself(before, after) {
+		for _, c := range cs.of(p) {
 			c.table = TableName{}
 			fromParents[c] = true
 		}
 	}
 
-	return slices.DeleteFunc(slices.Clone(cs[after.name]), func(c Change) bool {
+	return slices.DeleteFunc(slices.Clone(cs.named[after.name]), func(c Change) bool {
 		c.table = TableName{}
 
 		return fromParents[c]
 	})
+}
+
+func (cs allColumnChanges) parentsOtherThanItself(before, after Table) []Table {
+	parents := slices.Concat(tablesNamed(before.parents, cs.before), tablesNamed(after.parents, cs.after))
+
+	return slices.DeleteFunc(parents, after.isSameTableAs)
+}
+
+func (t Table) isSameTableAs(o Table) bool {
+	return t.id != 0 && t.id == o.id
+}
+
+func tablesNamed(names []TableName, tables map[TableName]Table) []Table {
+	ts := make([]Table, 0, len(names))
+	for _, n := range names {
+		if t, ok := tables[n]; ok {
+			ts = append(ts, t)
+		}
+	}
+
+	return ts
+}
+
+// of は、親 p（前か後の版のテーブル）の列の変更を返す。前と後の両方に同じ ID の表があれば、名前が変わっても、同じ名前の
+// 別の表があっても、その ID の表の変更にする（#92 の決め 5）。無ければ、同じ名前の表の変更にする。
+func (cs allColumnChanges) of(p Table) []Change {
+	if c, ok := cs.byNonzeroAfterID[p.id]; ok {
+		return c
+	}
+
+	return cs.named[p.name]
 }
 
 func diffTriggers(table TableName, before, after []Trigger) []Change {
@@ -617,11 +648,12 @@ func (r diffRules) definitionChange(c Change, own, referenced map[string]string)
 }
 
 type renamedDefinition struct {
-	def     string
-	toks    []sqlToken
-	renamed map[int]string
-	quote   byte
-	keyword func(name string) bool
+	def          string
+	toks         []sqlToken
+	renamed      map[int]string
+	quote        byte
+	keyword      func(name string) bool
+	prefixLength bool
 }
 
 // renamedDefinition は、定義 def の列の名前に当たる字句に、own・referenced の名前の変更を当てる。
@@ -630,13 +662,18 @@ type renamedDefinition struct {
 //   - 引用符の無い名前で、大文字を含むもの。PostgreSQL は定義のキーワードを大文字で書き、引用符の要らない名前は小文字
 //     だけなので、キーワード（DESC など）にあたる
 //   - 引用符の無い名前で、名前なら引用符で囲むキーワード（小文字で書くリテラルの true・false など）
-//   - 引用符の無い名前で、後ろが括弧のもの。関数の名前（lower(v) など）か、索引の方式（btree など）
+//   - 後ろが括弧の名前。関数の名前（lower(v)、キーワードと同じ名前の "left"(v, 2) など）か、索引の方式（btree など）。
+//     ただし MySQL の引用符付きの名前は、後ろの括弧が前置きの長さ（`c`(10)）なので、列の名前にあたる
+//   - XMLELEMENT・XMLPI の NAME の後ろの名前（要素の名前）
 //   - :: の後ろの名前（型の名前）、COLLATE の後ろの名前（照合順序）、AS・RETURNING の後ろの名前（型の名前）と、
 //     後ろが => の名前（名前付きの引数）
 //   - 引用符の無い名前で、前が名前か閉じ括弧（OPERATOR(…) の閉じ括弧を除く）のもの。何語かの型の名前の続き
 //     （character varying など）か、演算子クラス
 func (r diffRules) renamedDefinition(def string, own, referenced map[string]string) renamedDefinition {
-	d := renamedDefinition{def: def, toks: r.lex(def), renamed: map[int]string{}, quote: r.quote, keyword: r.keyword}
+	d := renamedDefinition{
+		def: def, toks: r.lex(def), renamed: map[int]string{}, quote: r.quote, keyword: r.keyword,
+		prefixLength: r.prefixLength,
+	}
 	scope := renameScope{own: own, referenced: referenced, refDepth: -1}
 
 	for i, t := range d.toks {
@@ -695,11 +732,11 @@ func (d renamedDefinition) columnAt(i int) bool {
 	t := d.toks[i]
 
 	switch prev := d.textAt(i - 1); {
-	case qualifiedAt(d.toks, i), prev == "COLLATE", prev == "AS", prev == "RETURNING",
+	case qualifiedAt(d.toks, i), prev == "COLLATE", prev == "AS", prev == "RETURNING", d.xmlNameAt(i),
 		strings.HasSuffix(d.def[:t.start], "::"), strings.HasPrefix(strings.TrimLeft(d.def[t.end:], " "), "=>"):
 		return false
 	case t.kind == sqlTokenQuoted:
-		return true
+		return d.prefixLength || d.textAt(i+1) != "("
 	}
 
 	afterName := false
@@ -711,6 +748,15 @@ func (d renamedDefinition) columnAt(i int) bool {
 	}
 
 	return !hasUpper(d.textAt(i)) && !d.keyword(d.textAt(i)) && d.textAt(i+1) != "(" && !afterName
+}
+
+// xmlNameAt は、toks[i] が XMLELEMENT(NAME x …)・XMLPI(NAME x …) の要素の名前 x かを返す。
+func (d renamedDefinition) xmlNameAt(i int) bool {
+	name := i - 1
+	open := name - 1
+	fn := d.textAt(open - 1)
+
+	return d.textAt(name) == "NAME" && d.textAt(open) == "(" && (fn == "XMLELEMENT" || fn == "XMLPI")
 }
 
 func (d renamedDefinition) operatorEndsAt(i int) bool {
