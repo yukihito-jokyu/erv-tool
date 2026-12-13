@@ -276,7 +276,7 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 
 	slices.SortFunc(names, TableName.compare)
 
-	columns := r.columnChanges(beforeTables, after.tables, renames)
+	columns := r.allColumnChanges(beforeTables, after.tables, renames)
 
 	for _, name := range names {
 		b, inBefore := beforeTables[name]
@@ -391,7 +391,7 @@ func columnFolded(columns []Column, name string) (string, bool) {
 	return columns[i].name, true
 }
 
-func (r diffRules) diffTable(before, after Table, renames columnRenames, columns columnChanges) []Change {
+func (r diffRules) diffTable(before, after Table, renames columnRenames, columns allColumnChanges) []Change {
 	name := after.name
 	own := renames[name]
 
@@ -424,7 +424,7 @@ func (r diffRules) diffTable(before, after Table, renames columnRenames, columns
 
 	changes = append(changes, diffParents(before, after)...)
 	changes = append(changes, diffPartitions(before, after)...)
-	changes = append(changes, columns.own(before, after)...)
+	changes = append(changes, columns.notFromParents(before, after)...)
 	// 制約と索引の定義は列の名前を含むので、前の定義に列の名前の変更を当ててから比べる。外部キーの指す先の列には、
 	// 指す先のテーブルの名前の変更を当てる。
 	constraints := named(name, Constraint.Name, Constraint.Definition, changeKinds{
@@ -462,18 +462,16 @@ func (r diffRules) diffColumns(before, after Table, own map[string]string) []Cha
 	return columnTracker(after.name, tracksNumber, own).diff(before.columns, after.columns)
 }
 
-// MUST KILL: 全部のテーブルの列の変更を先に出す順序の理由が、型にも呼び出しの形にも表れていない。
-type columnChanges struct {
+type allColumnChanges struct {
 	// named は、前と後の両方にある同じ名前・同じ種類のテーブルの、列の変更。テーブルの行に出す（#11）。
-	named map[TableName][]Change
-	// MUST KILL: 名前の byID だけでは、ID が 0 の表を含まないことも、後の版の ID が鍵であることも分からない。
-	byID          map[uint32][]Change
-	before, after map[TableName]Table
+	named            map[TableName][]Change
+	byNonzeroAfterID map[uint32][]Change
+	before, after    map[TableName]Table
 }
 
-func (r diffRules) columnChanges(before map[TableName]Table, after []Table, renames columnRenames) columnChanges {
-	cs := columnChanges{
-		named: map[TableName][]Change{}, byID: map[uint32][]Change{},
+func (r diffRules) allColumnChanges(before map[TableName]Table, after []Table, renames columnRenames) allColumnChanges {
+	cs := allColumnChanges{
+		named: map[TableName][]Change{}, byNonzeroAfterID: map[uint32][]Change{},
 		before: before, after: indexBy(after, Table.Name),
 	}
 
@@ -487,8 +485,8 @@ func (r diffRules) columnChanges(before map[TableName]Table, after []Table, rena
 			cs.named[a.name] = r.diffColumns(b, a, renames[a.name])
 		}
 
-		if b, ok := beforeIDs[a.id]; ok && a.id != 0 && b.kind == a.kind {
-			cs.byID[a.id] = r.diffColumns(b, a, nil)
+		if b, ok := beforeIDs[a.id]; ok && b.isSameTableAs(a) && b.kind == a.kind {
+			cs.byNonzeroAfterID[a.id] = r.diffColumns(b, a, nil)
 		}
 	}
 
@@ -497,19 +495,14 @@ func (r diffRules) columnChanges(before map[TableName]Table, after []Table, rena
 
 type changeSet map[Change]bool
 
-// own は、テーブルの列の変更のうち、親（前か後の親）に同じ変更（種類・列の名前・前後が同じ）が無いものを返す。親に同じ変更が
-// あるものは、親で変えて子に伝わったもの。受け継いだ列の印ではなく変更で見分けるのは、子だけで変えたもの（受け継いだ列の
-// NOT NULL など）と、DETACH・NO INHERIT・ATTACH と同じ版で子の列を変えたものを出し、子が自分でも定義した列に親から
-// 伝わったものを出さないため。
-func (cs columnChanges) own(before, after Table) []Change {
+// notFromParents は、テーブルの列の変更のうち、親（前か後の親）に同じ変更（種類・列の名前・前後が同じ）が無いものを返す。
+// 親に同じ変更があるものは、親で変えて子に伝わったもの。受け継いだ列の印ではなく変更で見分けるのは、子だけで変えたもの
+// （受け継いだ列の NOT NULL など）と、DETACH・NO INHERIT・ATTACH と同じ版で子の列を変えたものを出し、子が自分でも
+// 定義した列に親から伝わったものを出さないため。
+func (cs allColumnChanges) notFromParents(before, after Table) []Change {
 	fromParents := changeSet{}
 
-	for _, p := range slices.Concat(tablesNamed(before.parents, cs.before), tablesNamed(after.parents, cs.after)) {
-		// MUST KILL: 自分自身を親から外す条件が、名前の無い裸の比較になっている。
-		if p.id != 0 && p.id == after.id {
-			continue
-		}
-
+	for _, p := range cs.parentsOtherThanItself(before, after) {
 		for _, c := range cs.of(p) {
 			c.table = TableName{}
 			fromParents[c] = true
@@ -521,6 +514,16 @@ func (cs columnChanges) own(before, after Table) []Change {
 
 		return fromParents[c]
 	})
+}
+
+func (cs allColumnChanges) parentsOtherThanItself(before, after Table) []Table {
+	parents := slices.Concat(tablesNamed(before.parents, cs.before), tablesNamed(after.parents, cs.after))
+
+	return slices.DeleteFunc(parents, after.isSameTableAs)
+}
+
+func (t Table) isSameTableAs(o Table) bool {
+	return t.id != 0 && t.id == o.id
 }
 
 func tablesNamed(names []TableName, tables map[TableName]Table) []Table {
@@ -536,8 +539,8 @@ func tablesNamed(names []TableName, tables map[TableName]Table) []Table {
 
 // of は、親 p（前か後の版のテーブル）の列の変更を返す。前と後の両方に同じ ID の表があれば、名前が変わっても、同じ名前の
 // 別の表があっても、その ID の表の変更にする（#92 の決め 5）。無ければ、同じ名前の表の変更にする。
-func (cs columnChanges) of(p Table) []Change {
-	if c, ok := cs.byID[p.id]; ok {
+func (cs allColumnChanges) of(p Table) []Change {
+	if c, ok := cs.byNonzeroAfterID[p.id]; ok {
 		return c
 	}
 
