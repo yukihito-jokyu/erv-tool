@@ -464,7 +464,8 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 					" CREATE FUNCTION opmk(int, int) RETURNS bool LANGUAGE sql AS 'SELECT mk() > 0';" +
 					" CREATE FUNCTION oprm(int, int) RETURNS bool LANGUAGE sql AS 'SELECT rm() > 0';" +
 					" CREATE OPERATOR ##> (LEFTARG = int, RIGHTARG = int, FUNCTION = opmk);" +
-					" CREATE OPERATOR ##< (LEFTARG = int, RIGHTARG = int, FUNCTION = oprm); CREATE TABLE s1.d (id int);" +
+					" CREATE OPERATOR ##< (LEFTARG = int, RIGHTARG = int, FUNCTION = oprm);" +
+					" CREATE TABLE s1.d (id int);" +
 					" CREATE FUNCTION s1.lkmk(text, text) RETURNS bool LANGUAGE sql AS 'SELECT public.mk() > 0';" +
 					" CREATE FUNCTION s1.lkrm(text, text) RETURNS bool LANGUAGE sql AS 'SELECT public.rm() > 0';" +
 					" CREATE OPERATOR s1.~~ (LEFTARG = text, RIGHTARG = text, FUNCTION = s1.lkmk);" +
@@ -477,7 +478,8 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 				"UPDATE s1.r SET id = 2 WHERE id ##> 0; INSERT INTO public.t VALUES (1), (2), (3); DROP TABLE s1.c;" +
 					" UPDATE s1.r SET id = 3 WHERE id ##< 0;",
 				"SET search_path TO s1, pg_catalog, public; UPDATE s1.r SET id = 4 WHERE id::text LIKE 'x';" +
-					" INSERT INTO public.t VALUES (1); DROP TABLE s1.d; UPDATE s1.r SET id = 5 WHERE id::text ILIKE 'x';",
+					" INSERT INTO public.t VALUES (1); DROP TABLE s1.d;" +
+					" UPDATE s1.r SET id = 5 WHERE id::text ILIKE 'x';",
 			},
 			want: []string{
 				"insert s1.q 1", "insert s1.r 1",
