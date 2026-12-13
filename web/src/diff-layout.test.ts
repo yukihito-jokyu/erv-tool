@@ -113,6 +113,21 @@ describe("layoutDiff", () => {
     ]);
   });
 
+  it("変わったテーブルどうしが輪になって指し合っても、空の列を作らない", () => {
+    const a = table("a", {
+      status: "added",
+      columns: [column("id", "bigint", { primaryKey: true }), column("b_id", "bigint", { foreignKey: true })],
+      foreignKeys: [{ columns: ["b_id"], table: "public.b", referencedColumns: ["id"] }],
+    });
+    const b = table("b", {
+      status: "added",
+      columns: [column("id", "bigint", { primaryKey: true }), column("a_id", "bigint", { foreignKey: true })],
+      foreignKeys: [{ columns: ["a_id"], table: "public.a", referencedColumns: ["id"] }],
+    });
+
+    expect(positions([a, b])).toStrictEqual(["a x=24 y=40 h=108", "b x=314 y=40 h=108", "size 558x188"]);
+  });
+
   it("右に置く箱が重なるときは、下へずらす", () => {
     const a = table("a", { status: "neighbor" });
     const b = table("b", { status: "neighbor" });

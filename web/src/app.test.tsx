@@ -185,6 +185,22 @@ describe("ER 図「差分のみ」", () => {
     expect(screen.getByRole("article", { name: "audit.events（追加）" })).toBeDefined();
   });
 
+  it("見出しの名前とコメントは、省いたときも全体を title で見せる", () => {
+    const diagram = [
+      table("invoice_line_items", {
+        id: "billing.invoice_line_items",
+        schema: "billing",
+        comment: "請求書の明細",
+        indexChanged: true,
+      }),
+    ];
+    render(<App data={{ screen: "er", version: "1", prev: null, next: null, links, diagram }} />);
+
+    const box = screen.getByRole("article", { name: "billing.invoice_line_items 請求書の明細（変更）" });
+    expect(within(box).getByTitle("billing.invoice_line_items").textContent).toBe("~ billing.invoice_line_items");
+    expect(within(box).getByTitle("請求書の明細").textContent).toBe("請求書の明細");
+  });
+
   it("変わったテーブルが無い版は、そう書く", () => {
     render(<App data={{ screen: "er", version: "1_0_24", prev: null, next: null, links, diagram: [] }} />);
 
