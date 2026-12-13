@@ -133,13 +133,11 @@ func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.
 }
 
 type catalog struct {
-	conn     *sql.Conn
-	database string
-	tables   map[string]*domain.TableParams
-	names    []string
-	// generated は、テーブルごとの生成列の名前。生成列の定義は readCreateTables が SHOW CREATE TABLE から読む。
-	generated map[string][]string
-	// partitionings は、テーブルごとのパーティション。readCreateTables が KEY の ALGORITHM を足して、テーブルに移す。
+	conn          *sql.Conn
+	database      string
+	tables        map[string]*domain.TableParams
+	names         []string
+	generated     map[string][]string
 	partitionings map[string]*partitioning
 }
 
@@ -493,7 +491,6 @@ func (c *catalog) readChecks(ctx context.Context) error {
 	})
 }
 
-// partitioning は、テーブルのパーティションを、information_schema.PARTITIONS から読んだままの形で持つ。
 type partitioning struct {
 	method, expression, subMethod, subExpression string
 	partitions                                   []partition
@@ -504,10 +501,6 @@ type partition struct {
 	subpartitions []string
 }
 
-// params は、分け方とパーティションを、SHOW CREATE TABLE と同じ形にする。分け方は「<方式> (<式>)」で、サブパーティションが
-// あれば「SUBPARTITION BY <方式> (<式>)」を続ける。KEY の ALGORITHM = 1 は方式の後ろに書き、既定の 2 は書かない。
-// KEY の式（列の並び）が空なら、主キーで分ける。パーティションの定義は範囲（VALUES LESS THAN・VALUES IN）で、
-// サブパーティションがあれば、その名前を後ろに並べる。
 func (p *partitioning) params(ct createTable) (string, []domain.PartitionParams) {
 	by := p.method + keyAlgorithmClause(ct.keyAlgorithm1) + " (" + p.expression + ")"
 	if p.subMethod != "" {
@@ -546,7 +539,6 @@ func keyAlgorithmClause(algorithm1 bool) string {
 	return ""
 }
 
-// readPartitions は、パーティションを、テーブルの中の順に読む。サブパーティションがあれば、その数だけ行がある。
 func (c *catalog) readPartitions(ctx context.Context) error {
 	var table, name, sub, method, expr, subMethod, subExpr, description string
 
@@ -701,8 +693,6 @@ func (c *catalog) readRoutines(ctx context.Context) ([]domain.FunctionParams, er
 	return functions, nil
 }
 
-// showCreate は、SHOW CREATE TABLE・FUNCTION・PROCEDURE の定義を返す。
-// 結果の列の数は種類で違うので、列の名前で選ぶ。
 func (c *catalog) showCreate(ctx context.Context, kind, name string) (string, error) {
 	rows, err := c.conn.QueryContext(ctx, "SHOW CREATE "+kind+" "+quoteIdentifier(name))
 	if err != nil {

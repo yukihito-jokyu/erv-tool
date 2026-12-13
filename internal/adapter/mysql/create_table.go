@@ -5,9 +5,7 @@ import (
 	"strings"
 )
 
-// createTable は、SHOW CREATE TABLE の文から読むもの。information_schema が SHOW CREATE TABLE と違う形で返すものだけを読む。
 type createTable struct {
-	// generations は、生成列の名前ごとの定義（GENERATED ALWAYS AS (…) VIRTUAL・STORED）。
 	generations map[string]string
 	// keyAlgorithm1・subKeyAlgorithm1 は、PARTITION BY・SUBPARTITION BY の KEY が ALGORITHM = 1 であること。
 	// 既定の ALGORITHM = 2 は、SHOW CREATE TABLE に出ない。
@@ -20,8 +18,6 @@ const generatedAs = "GENERATED ALWAYS AS ("
 // 「PARTITION BY KEY */ /*!50611 ALGORITHM = 1 */ /*!50100 (`id`)」と書く。
 var keyAlgorithm = regexp.MustCompile(`^(SUB)?PARTITION BY (?:LINEAR )?KEY(?: \*/ /\*!\d+)? ALGORITHM = 1\b`)
 
-// parseCreateTable は、SHOW CREATE TABLE の文を読む。列の定義はテーブルの名前の後ろの括弧の中に、カンマで区切って並び、
-// パーティションはその括弧の後ろにある。引用符（'・"・`）の中は読まない。
 func parseCreateTable(ddl string) createTable {
 	ct := createTable{generations: map[string]string{}}
 
@@ -64,7 +60,6 @@ func parseCreateTable(ddl string) createTable {
 	return ct
 }
 
-// columnGeneration は、列の定義（`名前` 型 …）から、名前と、生成列の定義を返す。生成列でなければ、定義は空。
 func columnGeneration(item string) (string, string) {
 	if !strings.HasPrefix(item, "`") {
 		return "", ""
@@ -98,7 +93,6 @@ func columnGeneration(item string) (string, string) {
 	return name, generation
 }
 
-// splitTopLevel は、s を、引用符と括弧の外のカンマで区切る。
 func splitTopLevel(s string) []string {
 	var items []string
 
@@ -116,7 +110,6 @@ func splitTopLevel(s string) []string {
 	return append(items, s[start:])
 }
 
-// closing は、s の open の位置の ( に対応する ) の位置を返す。無ければ len(s)。
 func closing(s string, open int) int {
 	end := len(s)
 
@@ -133,8 +126,6 @@ func closing(s string, open int) int {
 	return end
 }
 
-// eachTopLevel は、s の、引用符の外で括弧の深さが 0 の位置ごとに fn を呼ぶ。fn が false を返すと止まる。
-// 深さが 0 の ) でも fn を呼ぶ（closing が使う）。
 func eachTopLevel(s string, fn func(i int) bool) {
 	depth := 0
 
@@ -163,8 +154,6 @@ func eachTopLevel(s string, fn func(i int) bool) {
 	}
 }
 
-// skipQuoted は、s の i の位置で始まる引用符の、閉じる引用符の次の位置を返す。引用符を 2 つ重ねたものは、閉じない。
-// 文字列（'・"）の中では、\ が次の 1 文字を逃がす。
 func skipQuoted(s string, i int) int {
 	q := s[i]
 

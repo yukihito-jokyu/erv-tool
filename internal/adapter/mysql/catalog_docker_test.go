@@ -260,9 +260,6 @@ func TestCatalogReaderReadsAttributes(t *testing.T) {
 	checkAttributeSteps(t, steps)
 }
 
-// TestCatalogReaderReadsShowCreateTableForms は、information_schema が SHOW CREATE TABLE と違う形で返すものを、
-// SHOW CREATE TABLE と同じ形で読む。生成列の式（日本語・文字コードの混ざった式・N'…'）、RANGE COLUMNS の MAXVALUE、
-// サブパーティションのある LIST の値、KEY の ALGORITHM。
 func TestCatalogReaderReadsShowCreateTableForms(t *testing.T) {
 	t.Parallel()
 
@@ -368,7 +365,6 @@ type attributeStep struct {
 	want []string
 }
 
-// checkAttributeSteps は、作業用の DB に版の SQL を順に流し、版ごとに読んだスキーマを want と比べる。
 func checkAttributeSteps(t *testing.T, steps []attributeStep) {
 	t.Helper()
 
