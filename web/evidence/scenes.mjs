@@ -210,7 +210,7 @@ export const scenes = {
     act: (page, pause) => selectFromCardBody(page, pause),
     corner: "bottom-left",
   },
-  // 一覧の 232px・図の 560px と左右の余白 48px・パネルの 360px が 1 行に収まる幅。① はパネル
+  // 一覧の 232px・図の 560px と左右の余白 48px・パネルの 360px が 1 行に収まらない、1200px より少し狭い幅。① はパネル
   "version-panel-1180": {
     page: diffVersionPage,
     viewport: { width: 1180, height: 1500 },
