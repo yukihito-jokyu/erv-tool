@@ -355,6 +355,32 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1"},
 		},
 		{
+			name: "pg_event_trigger という一時表があっても、カタログのイベントトリガーを引く",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.zz (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" ALTER TABLE public.t RENAME TO t_old; CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION ef();",
+				"CREATE TEMP TABLE pg_event_trigger (evtenabled char);",
+				"INSERT INTO public.t VALUES (1); DROP TABLE s1.zz;",
+				"DROP EVENT TRIGGER et; DROP TABLE pg_temp.pg_event_trigger;" +
+					" CREATE TEMP TABLE pg_event_trigger (id int);",
+				"INSERT INTO public.t VALUES (1), (2); CREATE TABLE other (id int);",
+			},
+			want: []string{"insert ? 1", "insert public.t 2"},
+		},
+		{
+			name: "search_path で pg_catalog より前のスキーマの演算子があっても、カタログの演算子でテーブルを引く",
+			statements: []string{
+				"CREATE TABLE aaa (id int); CREATE TABLE t (id int);" +
+					" CREATE FUNCTION myeq(oid, regclass) RETURNS bool LANGUAGE sql AS 'SELECT true';" +
+					" CREATE OPERATOR public.= (LEFTARG = oid, RIGHTARG = regclass, FUNCTION = myeq);",
+				"SET search_path = public, pg_catalog;",
+				"INSERT INTO t VALUES (1);",
+			},
+			want: []string{"insert public.t 1"},
+		},
+		{
 			name: "COMMIT・ROLLBACK TO の後ろで、名前の引き方を変える PREPARE した文を EXECUTE する前の文は、テーブルを分からないものにする",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE s1.items (id int);",
