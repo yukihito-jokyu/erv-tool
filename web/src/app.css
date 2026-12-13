@@ -160,6 +160,7 @@ button {
   display: flex;
   flex-wrap: wrap;
   min-height: 0;
+  container: er-body / inline-size;
 }
 
 .er-body > .main {
@@ -173,6 +174,15 @@ button {
   padding: var(--space-lg) 0;
   border-right: 1px solid var(--hairline);
   background: var(--surface);
+}
+
+/* 一覧の 232px と、図の 560px に左右の余白 48px を足した幅が 1 行に収まらず、図が一覧の下へ回る幅では、一覧を全幅にし、境目を下の線にする */
+@container er-body (width < 840px) {
+  .version-list {
+    flex-basis: 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+  }
 }
 
 .version-list-title {
