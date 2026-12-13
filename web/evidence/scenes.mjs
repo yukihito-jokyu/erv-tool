@@ -98,6 +98,21 @@ async function selectFromCardBody(page, pause) {
   }
 }
 
+// fullStep は、全体に切り替えて前後の版へ移り、すべての列に切り替えてもう一度移る（#21）。箱は版を移っても動かない
+async function fullStep(page, pause) {
+  await pause();
+  await page.getByRole("button", { name: "全体" }).click();
+  await pause();
+  await stepBackAndForth(page, pause);
+  await page.getByRole("button", { name: "すべての列" }).click();
+  await pause();
+  await stepBackAndForth(page, pause);
+}
+
+// ER 図「全体」の場面（#21）は、examples/postgres の写しに、ビューとマテリアライズドビューを足す版（1.0.26）を足し、
+// ビューを「注文と請求」のグループに書いて書き出したサイトで開く
+const fullPage = `${diffVersionPage}#view=full`;
+
 export const scenes = {
   er: {
     page: "index.html",
@@ -222,6 +237,50 @@ export const scenes = {
     page: "er-1.0.27.html",
     viewport: { width: 1280, height: 900 },
     marks: (page) => [page.getByRole("article", { name: /^reports/u }), panelCard(page, "reports").locator("..")],
+    corner: "bottom-left",
+  },
+  // デザインの全体と同じ 1440px の幅。① は表示範囲の切り替え、② は列の切り替え、③ は未分類の帯
+  "er-full": {
+    page: fullPage,
+    viewport: { width: 1440, height: 1600 },
+    marks: (page) => [
+      page.getByRole("group", { name: "表示範囲" }),
+      page.getByRole("group", { name: "箱に出す列" }),
+      page.getByRole("heading", { name: "未分類" }),
+    ],
+    corner: "bottom-left",
+  },
+  // すべての列。① は列の切り替え、② は customers の箱
+  "er-full-all-columns": {
+    page: `${fullPage}&columns=all`,
+    viewport: { width: 1440, height: 2000 },
+    marks: (page) => [
+      page.getByRole("group", { name: "箱に出す列" }),
+      page.getByRole("article", { name: /^customers/u }),
+    ],
+    corner: "bottom-left",
+  },
+  // ビューを足した版。① はビュー、② はマテリアライズドビューの箱
+  "er-full-view": {
+    page: "er-1.0.26.html#view=full",
+    viewport: { width: 1440, height: 1600 },
+    marks: (page) => [
+      page.getByRole("article", { name: /^customer_order_totals/u }),
+      page.getByRole("article", { name: /^product_counts/u }),
+    ],
+    corner: "bottom-left",
+  },
+  // 図が一覧の右に収まらず、一覧の下へ回る狭い幅。① は図
+  "er-full-narrow": {
+    page: fullPage,
+    viewport: { width: 700, height: 1600 },
+    marks: (page) => [page.locator(".diagram--full")],
+    corner: "bottom-right",
+  },
+  "er-full-step": {
+    page: diffVersionPage,
+    video: true,
+    act: (page, pause) => fullStep(page, pause),
     corner: "bottom-left",
   },
   relations: {
