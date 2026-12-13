@@ -321,6 +321,50 @@ func (s PostgresStatement) NameChange() PostgresNameChange {
 	return PostgresNameChange{}
 }
 
+// eventTriggerVerbs は、イベントトリガーを動かしうる文の最初の語。PostgreSQL の文書の Event Trigger Firing Matrix にある文。
+var eventTriggerVerbs = []string{
+	wordCreate, wordAlter, wordDrop, "COMMENT", "GRANT", "REVOKE", "SECURITY", "IMPORT", "REFRESH", "REINDEX",
+}
+
+// FiresEventTriggers は、文がイベントトリガー（ddl_command_start・sql_drop など）を動かしうるかを返す。イベントトリガーは
+// 何でもできるので、これを流すと、どの名前の引き方も変わりうる。テーブルを作る SELECT … INTO も動かす。
+func (s PostgresStatement) FiresEventTriggers() bool {
+	toks := executedTokens(s.sql, lexPostgres(s.sql))
+	for len(toks) > 0 && toks[0].kind == sqlTokenOpen {
+		toks = toks[1:]
+	}
+
+	switch {
+	case len(toks) == 0:
+		return false
+	case toks[0].word == wordSelect || toks[0].word == wordWith:
+		c := s.selectInto(toks)
+
+		return c.All || len(c.Names) > 0
+	}
+
+	return slices.Contains(eventTriggerVerbs, toks[0].word)
+}
+
+// eventTriggerKind は、CREATE・ALTER・DROP の後ろの、イベントトリガーの種類の語。
+var eventTriggerKind = []string{"EVENT", "TRIGGER"}
+
+// ChangesEventTriggers は、文がイベントトリガーを作るか、変えるか、消すかを返す。
+func (s PostgresStatement) ChangesEventTriggers() bool {
+	toks := lexPostgresN(s.sql, len(eventTriggerKind)+1)
+	if len(toks) <= len(eventTriggerKind) || !slices.Contains([]string{wordCreate, wordAlter, wordDrop}, toks[0].word) {
+		return false
+	}
+
+	for i, w := range eventTriggerKind {
+		if toks[i+1].word != w {
+			return false
+		}
+	}
+
+	return true
+}
+
 // TargetName は、Target のテーブルの名前の最後の部分（スキーマを除いたもの）を、PostgreSQL が引くときの形
 // （引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）で返す。読めなければ空。
 func (s PostgresStatement) TargetName() string {

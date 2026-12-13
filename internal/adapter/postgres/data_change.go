@@ -279,8 +279,10 @@ func dataChange(
 // 外にいること。問い合わせの後も、トランザクションが終わるときに変わりうるものを返す。
 // トランザクションを閉じる文の後ろでは、変わりうるものを空にする。同じ問い合わせの中のセーブポイントまでの ROLLBACK TO の後ろでは、
 // セーブポイントを置いたときに戻す（atEndAfter）。
+// eventTriggers は、問い合わせの間にイベントトリガーが動いたかもしれないこと。そうなら、イベントトリガーを動かしうる後ろの文は、
+// どの名前の引き方も変えうるとする。
 func lookupSafety(
-	stmts []domain.PostgresStatement, atEnd domain.PostgresNameChange, idleAfter bool,
+	stmts []domain.PostgresStatement, atEnd domain.PostgresNameChange, idleAfter, eventTriggers bool,
 ) ([]bool, domain.PostgresNameChange) {
 	safe := make([]bool, len(stmts))
 	atEndAt := make([]domain.PostgresNameChange, len(stmts))
@@ -298,7 +300,13 @@ func lookupSafety(
 
 	for i := len(stmts) - 1; i >= 0; i-- {
 		safe[i] = !later.Covers(stmts[i]) && (!ended || !atEndAt[i].Covers(stmts[i]))
-		later = later.With(stmts[i].NameChange())
+
+		c := stmts[i].NameChange()
+		if eventTriggers && stmts[i].FiresEventTriggers() {
+			c = domain.PostgresNameChange{All: true}
+		}
+
+		later = later.With(c)
 		ended = ended || endsTransaction(stmts[i])
 	}
 
@@ -307,6 +315,28 @@ func lookupSafety(
 	}
 
 	return safe, atEnd
+}
+
+// eventTriggersSQL は、止めていない（evtenabled が D でない）イベントトリガーがあるかを返す。
+const eventTriggersSQL = `SELECT EXISTS (SELECT FROM pg_event_trigger WHERE evtenabled <> 'D')`
+
+// eventTriggersOn は、1 つの問い合わせの文 stmts を流す間に、イベントトリガーが動いたかもしれないかを返す（lookupSafety）。
+// stmts がイベントトリガーを作るか、変えるか、消すか、流した後に止めていないイベントトリガーがあれば真。
+// stmts にイベントトリガーを動かしうる文が無ければ、引かずに偽を返す。
+func eventTriggersOn(ctx context.Context, conn *pgx.Conn, stmts []domain.PostgresStatement) (bool, error) {
+	switch {
+	case slices.ContainsFunc(stmts, domain.PostgresStatement.ChangesEventTriggers):
+		return true, nil
+	case !slices.ContainsFunc(stmts, domain.PostgresStatement.FiresEventTriggers):
+		return false, nil
+	}
+
+	var on bool
+	if err := conn.QueryRow(ctx, eventTriggersSQL, pgx.QueryExecModeExec).Scan(&on); err != nil {
+		return false, fmt.Errorf("postgres: read event triggers: %w", err)
+	}
+
+	return on, nil
 }
 
 // atEndMark は、問い合わせの中のセーブポイントの名前（分からなければ空）と、それを置いたときの、トランザクションが終わるときに

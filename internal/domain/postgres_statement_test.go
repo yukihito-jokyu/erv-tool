@@ -584,6 +584,45 @@ func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementFiresEventTriggers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql         string
+		fires       bool
+		changesEvtT bool
+	}{
+		{sql: "DROP TABLE s1.zz", fires: true},
+		{sql: "create index on t (id)", fires: true},
+		{sql: "COMMENT ON TABLE t IS 'x'", fires: true},
+		{sql: "GRANT SELECT ON t TO r", fires: true},
+		{sql: "REFRESH MATERIALIZED VIEW mv", fires: true},
+		{sql: "SELECT * INTO t2 FROM t", fires: true},
+		{sql: "EXPLAIN ANALYZE CREATE TABLE c AS SELECT 1", fires: true},
+		{sql: "CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION f()", fires: true, changesEvtT: true},
+		{sql: "alter event trigger et disable", fires: true, changesEvtT: true},
+		{sql: "DROP EVENT TRIGGER IF EXISTS et", fires: true, changesEvtT: true},
+		{sql: "INSERT INTO t VALUES (1)", fires: false},
+		{sql: "SELECT * FROM t", fires: false},
+		{sql: "TRUNCATE t", fires: false},
+		{sql: "DROP TRIGGER tr ON t", fires: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			st := domain.SplitPostgresSQL(tt.sql)[0]
+			if got := st.FiresEventTriggers(); got != tt.fires {
+				t.Errorf("FiresEventTriggers(%q) = %v, want %v", tt.sql, got, tt.fires)
+			}
+
+			if got := st.ChangesEventTriggers(); got != tt.changesEvtT {
+				t.Errorf("ChangesEventTriggers(%q) = %v, want %v", tt.sql, got, tt.changesEvtT)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementNameChange(t *testing.T) {
 	t.Parallel()
 

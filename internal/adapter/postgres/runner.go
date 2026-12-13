@@ -94,9 +94,14 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 		s.atEnd = domain.PostgresNameChange{}
 	}
 
+	eventTriggers, err := eventTriggersOn(ctx, s.conn, stmts)
+	if err != nil {
+		return err
+	}
+
 	var lookupSafe []bool
 
-	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, s.conn.PgConn().TxStatus() == txStatusIdle)
+	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, s.conn.PgConn().TxStatus() == txStatusIdle, eventTriggers)
 
 	s.rows.startQuery(inTx)
 

@@ -229,12 +229,13 @@ func TestLookupSafety(t *testing.T) {
 	}
 
 	tests := []struct {
-		name      string
-		sql       string
-		atEnd     domain.PostgresNameChange
-		idleAfter bool
-		want      []bool
-		wantAtEnd domain.PostgresNameChange
+		name          string
+		sql           string
+		atEnd         domain.PostgresNameChange
+		idleAfter     bool
+		eventTriggers bool
+		want          []bool
+		wantAtEnd     domain.PostgresNameChange
 	}{
 		{
 			name: "ON COMMIT DROP の一時表を作り、問い合わせの後にトランザクションが終わっていれば、スキーマを書いていない文は引かない",
@@ -326,6 +327,21 @@ func TestLookupSafety(t *testing.T) {
 			want:      []bool{false},
 		},
 		{
+			name: "イベントトリガーが動くなら、後ろで DDL を流す文は、スキーマを書いた対象も引かない",
+			sql: "INSERT INTO public.t VALUES (1); DROP VIEW s1.v; INSERT INTO public.t VALUES (1);" +
+				" GRANT SELECT ON u TO r",
+			idleAfter:     true,
+			eventTriggers: true,
+			want:          []bool{false, false},
+		},
+		{
+			name:          "イベントトリガーが動いても、後ろに DDL が無い文は引く",
+			sql:           "DROP TABLE s1.zz; INSERT INTO public.t VALUES (1); INSERT INTO t VALUES (1)",
+			idleAfter:     true,
+			eventTriggers: true,
+			want:          []bool{true, true},
+		},
+		{
 			name:      "後ろの ALTER が cascade という列を足すだけなら引く",
 			sql:       "INSERT INTO t VALUES (1); ALTER TABLE public.other ADD COLUMN cascade int",
 			idleAfter: true,
@@ -337,7 +353,7 @@ func TestLookupSafety(t *testing.T) {
 			t.Parallel()
 
 			stmts := domain.SplitPostgresSQL(tt.sql)
-			safe, atEnd := lookupSafety(stmts, tt.atEnd, tt.idleAfter)
+			safe, atEnd := lookupSafety(stmts, tt.atEnd, tt.idleAfter, tt.eventTriggers)
 
 			var got []bool
 
