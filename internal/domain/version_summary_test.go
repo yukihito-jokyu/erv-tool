@@ -50,12 +50,35 @@ func TestNewVersionSummary(t *testing.T) {
 			wantTables: 5,
 		},
 		{
-			name:   "テーブルを消しただけの版は −N テーブル",
-			before: diagramV21(),
+			name:   "既にある関数を変え、テーブルを足した版は、足しただけではないので関数などの変更",
+			before: domain.SchemaParams{Functions: []domain.FunctionParams{setUpdatedAt("BEGIN END")}},
+			after: with(diagramV21(), func(p *domain.SchemaParams) {
+				p.Functions = []domain.FunctionParams{setUpdatedAt("BEGIN RETURN NEW; END")}
+			}),
+			wantSchema: domain.SchemaSummaryOthers,
+			wantTables: 5,
+		},
+		{
+			name: "テーブルを消しただけの版は −N テーブル。関数を一緒に消しても同じ",
+			before: with(diagramV21(), func(p *domain.SchemaParams) {
+				p.Functions = []domain.FunctionParams{setUpdatedAt("BEGIN END")}
+			}),
 			after: with(diagramV21(), func(p *domain.SchemaParams) {
 				p.Tables = p.Tables[:4]
 			}),
 			wantSchema: domain.SchemaSummaryTablesDropped,
+			wantTables: 1,
+		},
+		{
+			name: "既にある関数を変え、テーブルを消した版は、消しただけではないので関数などの変更",
+			before: with(diagramV21(), func(p *domain.SchemaParams) {
+				p.Functions = []domain.FunctionParams{setUpdatedAt("BEGIN END")}
+			}),
+			after: with(diagramV21(), func(p *domain.SchemaParams) {
+				p.Tables = p.Tables[:4]
+				p.Functions = []domain.FunctionParams{setUpdatedAt("BEGIN RETURN NEW; END")}
+			}),
+			wantSchema: domain.SchemaSummaryOthers,
 			wantTables: 1,
 		},
 		{
