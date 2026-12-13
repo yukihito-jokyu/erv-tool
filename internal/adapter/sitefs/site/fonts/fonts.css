@@ -1,7 +1,8 @@
 /*
  * PlemolJP（HS 版）v3.1.0 の公式の配布物（https://github.com/yuru7/PlemolJP/releases/tag/v3.1.0 の
  * PlemolJP_HS_v3.1.0.zip）の PlemolJP_HS/PlemolJPHS-Medium.ttf と PlemolJPHS-Bold.ttf を、手を加えずに置いている。
- * 使用許諾は SIL Open Font License 1.1。PlemolJP の許諾は LICENSE、合成元の IBM Plex の許諾は LICENSE_IBM-Plex にある。
+ * PlemolJP の使用許諾は SIL Open Font License 1.1 で、LICENSE にある。合成元の許諾は、IBM Plex が LICENSE_IBM-Plex、
+ * Hack が LICENSE_Hack にある（どれも PlemolJP の同じタグのリポジトリから写した）。
  */
 @font-face {
   font-family: "PlemolJP";

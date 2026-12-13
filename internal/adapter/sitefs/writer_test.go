@@ -120,6 +120,7 @@ func TestWriterWriteFontLicense(t *testing.T) {
 	}{
 		{file: "LICENSE", want: []string{`Reserved Font Name "PlemolJP"`, "SIL OPEN FONT LICENSE Version 1.1"}},
 		{file: "LICENSE_IBM-Plex", want: []string{`Reserved Font Name "Plex"`, "SIL OPEN FONT LICENSE Version 1.1"}},
+		{file: "LICENSE_Hack", want: []string{"Source Foundry Authors", "MIT License", "Bitstream Vera License"}},
 	}
 	for _, tt := range tests {
 		b, err := os.ReadFile(filepath.Join(out, "fonts", tt.file))
