@@ -197,6 +197,46 @@ func (s *migrationSession) record(
 	return nil
 }
 
+// recordUnsplit は、文に区切れない問い合わせ sql の結果のコマンドタグ tags を s.rows に当てる。トランザクションを進める
+// 文はタグから読み、行を変えたかもしれない文は、テーブルも種類も行数も分からない DataChangeUnknown にする。
+func (s *migrationSession) recordUnsplit(tags []pgconn.CommandTag, sql string) error {
+	hides := hidesRowChange(sql)
+
+	for _, tag := range tags {
+		stepped, err := s.rows.step(tag, nil)
+		if err != nil {
+			return err
+		}
+
+		if stepped {
+			continue
+		}
+
+		_, changed := dataChangeOf(tag, nil)
+		if !changed && (!hides || (!tag.Select() && tag.String() != "EXPLAIN")) {
+			continue
+		}
+
+		if err = s.rows.addUnknown(); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// hidesRowChange は、文に区切れない問い合わせ sql の SELECT と EXPLAIN が、行を変えたかもしれないかを返す。文を読めないので、
+// データを変える CTE と EXPLAIN ANALYZE に要る語が、sql のどこかにあるかで決める。
+func hidesRowChange(sql string) bool {
+	upper := strings.ToUpper(sql)
+	contains := func(words ...string) bool {
+		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(upper, w) })
+	}
+
+	// ANALY は、EXPLAIN の ANALYZE と、PostgreSQL が同じに読む英国式の綴りの両方に当たる。
+	return contains("WITH", "ANALY") && contains("INSERT", "UPDATE", "DELETE", "MERGE")
+}
+
 // step は、tag を返した文 stmt（分からなければ nil）がトランザクションを進める文なら、それを当てて stepped を真にする。
 // 取り消したのが ROLLBACK か ROLLBACK TO か分からなければ、取り消しすぎたかもしれないので、DataChangeUnknown を足す。
 func (l *rowLog) step(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (bool, error) {
@@ -218,7 +258,7 @@ func (l *rowLog) step(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (bo
 
 // transactionStep は、tag を返した文 stmt がトランザクションをどう進めたかと、セーブポイントの名前を返す。
 // stmt が分からなければ tag から読む。tag の ROLLBACK は ROLLBACK TO とも読めるので、ROLLBACK として uncertain を真にする。
-// tag の SAVEPOINT・RELEASE は名前が分からないので、進めないとする。
+// tag の SAVEPOINT・RELEASE は、名前の分からないセーブポイントを置く・外すとする。
 func transactionStep(
 	tag pgconn.CommandTag, stmt *domain.PostgresStatement,
 ) (domain.PostgresTransactionStep, string, bool) {
@@ -239,6 +279,10 @@ func transactionStep(
 		return domain.PostgresTxCommit, "", false
 	case "ROLLBACK":
 		return domain.PostgresTxRollback, "", true
+	case "SAVEPOINT":
+		return domain.PostgresTxSavepoint, "", false
+	case "RELEASE":
+		return domain.PostgresTxRelease, "", false
 	}
 
 	return domain.PostgresTxNone, "", false
@@ -477,15 +521,10 @@ func dataChangeOf(tag pgconn.CommandTag, stmt *domain.PostgresStatement) (domain
 // resolveTable は、文に書いたテーブルの名前 name を、スキーマと名前に直す。テーブルが無ければゼロ値を返す。
 // enc は、問い合わせを受け取ったときの接続の文字コード。サーバーは、問い合わせ全体をそのときの client_encoding から直すので、
 // 名前も同じに直して引く。問い合わせの中や後で client_encoding を変えても、引き方は変わらない。
-// 名前の引き方が版のトランザクションを誤りにしないよう、サーバーが直せないかもしれない名前は引かずにゼロ値を返す。
 // 返す名前は、文を直さない接続ではサーバーのバイトのまま（書いたバイトと同じ）、直す接続ではカタログと同じに UTF-8 に直して受ける。
 // 引いた名前が UTF-8 でなければ、ゼロ値（分からないテーブル）を返す。UTF8 でないサーバーは、UTF-8 で送った長い名前を
 // 文字の途中で切ることがある。そうした名前は、search_path から修飾なしで引いたときも返る。
 func resolveTable(ctx context.Context, conn *pgx.Conn, name string, enc encodings) (domain.TableNameParams, error) {
-	if enc.splitsASCII() && strings.ContainsFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) {
-		return domain.TableNameParams{}, nil
-	}
-
 	var namespace, table string
 
 	err := conn.QueryRow(ctx, resolveTableSQL, pgx.QueryExecModeExec,

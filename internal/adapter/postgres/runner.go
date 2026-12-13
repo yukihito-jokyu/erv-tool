@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -93,12 +95,13 @@ func (e encodings) nameEncoding() string {
 	return readEncoding(e.server)
 }
 
-// splitsASCII は、client_encoding が、2 バイト目に ASCII のバイトを使いうる、クライアントにだけ使える文字コードであること。
-// erv は文を UTF-8 として区切るので、そうした文字コードの名前を、PostgreSQL と同じ文字の境目で切れるとは限らない。
-func (e encodings) splitsASCII() bool {
+// splitsASCII は、client_encoding が、2 バイト目に ASCII のバイトを使いうる、クライアントにだけ使える文字コードで、
+// sql に ASCII の外のバイトがあること。erv は文を UTF-8 として区切るので、そうした問い合わせを、PostgreSQL と同じ位置で
+// 文に区切れるとは限らない（「ソ」の 2 バイト目の \ を、E 文字列の中で引用符を逃がす印と読むなど）。
+func (e encodings) splitsASCII(sql string) bool {
 	switch e.client {
 	case "SJIS", "BIG5", "GBK", "UHC", "GB18030", "JOHAB", "SHIFT_JIS_2004":
-		return true
+		return strings.ContainsFunc(sql, func(r rune) bool { return r >= utf8.RuneSelf })
 	default:
 		return false
 	}
@@ -153,17 +156,34 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 		return execError(err, sql, line)
 	}
 
-	stmts := pairStatements(sql, tags, enc)
+	// 文に区切れない問い合わせは、文と組まない。
+	unsplit := enc.splitsASCII(sql)
+
+	var stmts []domain.PostgresStatement
+	if !unsplit {
+		stmts = pairStatements(sql, tags, enc)
+	}
 
 	if !inTx {
 		s.atEnd = domain.PostgresNameChange{}
 	}
 
+	idleAfter := s.conn.PgConn().TxStatus() == txStatusIdle
+
 	var lookupSafe []bool
 
-	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, s.conn.PgConn().TxStatus() == txStatusIdle)
+	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, idleAfter)
+
+	// 組めない問い合わせが、トランザクションが終わるときに名前の引き方を変える文（SET LOCAL など）を流したかは分からない。
+	if stmts == nil && !idleAfter {
+		s.atEnd = domain.PostgresNameChange{All: true}
+	}
 
 	s.rows.startQuery(inTx)
+
+	if unsplit {
+		return s.recordUnsplit(tags, sql)
+	}
 
 	return s.record(ctx, stmts, tags, lookupSafe, enc)
 }
