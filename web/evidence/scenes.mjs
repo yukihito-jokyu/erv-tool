@@ -57,6 +57,33 @@ export const scenes = {
     marks: (page) => [page.getByRole("article", { name: /^invoices 請求書/u })],
     corner: "bottom-right",
   },
+  // er-diff-cycle・er-diff-head・er-diff-long-type は、PR #132 の見直しで撮った。examples/postgres の写しに、互いを指すテーブル（1.0.27。① は図の広さ）、
+  // スキーマ付きの長い名前と札（1.0.28）、型の欄より長い型への変更（1.0.29）の版を足して書き出したサイトで開く
+  "er-diff-cycle": {
+    page: "er-1.0.27.html",
+    marks: (page) => [
+      page.locator(".diagram"),
+      page.getByRole("article", { name: /^cycle_a/u }),
+      page.getByRole("article", { name: /^cycle_b/u }),
+    ],
+    corner: "bottom-right",
+  },
+  "er-diff-head": {
+    page: "er-1.0.28.html",
+    marks: (page) => [
+      page.getByRole("article", { name: /^billing\.invoice_line_items/u }).locator(".diagram-head"),
+      page.getByRole("article", { name: /^customer_billing_addresses/u }).locator(".diagram-head"),
+    ],
+    corner: "bottom-right",
+  },
+  "er-diff-long-type": {
+    page: "er-1.0.29.html",
+    marks: (page) => {
+      const rows = page.getByRole("article", { name: /^events/u }).locator(".diagram-row--changed");
+      return [rows.nth(0), rows.nth(1)];
+    },
+    corner: "bottom-right",
+  },
   "er-diff-step": {
     page: diffVersionPage,
     video: true,
