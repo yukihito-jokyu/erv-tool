@@ -423,6 +423,38 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert s1.q 1", "insert ? 1", "insert ? 2"},
 		},
 		{
+			name: "行を変える文の式と演算子の中で関数が作って消したイベントトリガーも、動いたものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE log (v int); CREATE TABLE s1.a (id int);" +
+					" CREATE TABLE s1.b (id int); CREATE TABLE s1.c (id int); CREATE TABLE s1.q (id int);" +
+					" CREATE TABLE s1.r (id int); INSERT INTO s1.q VALUES (1); INSERT INTO s1.r VALUES (1);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
+					" CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION mk() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION public.ef(); RETURN 1; END $f$;" +
+					" CREATE FUNCTION rm() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" DROP EVENT TRIGGER et; RETURN 1; END $f$;" +
+					" CREATE FUNCTION opmk(int, int) RETURNS bool LANGUAGE sql AS 'SELECT mk() > 0';" +
+					" CREATE FUNCTION oprm(int, int) RETURNS bool LANGUAGE sql AS 'SELECT rm() > 0';" +
+					" CREATE OPERATOR ##> (LEFTARG = int, RIGHTARG = int, FUNCTION = opmk);" +
+					" CREATE OPERATOR ##< (LEFTARG = int, RIGHTARG = int, FUNCTION = oprm);",
+				"INSERT INTO log SELECT mk(); INSERT INTO public.t VALUES (1); DROP TABLE s1.a;" +
+					" INSERT INTO log SELECT rm();",
+				"ALTER TABLE s1.q ADD CONSTRAINT k1 CHECK (id ##> 0);" +
+					" INSERT INTO public.t VALUES (1), (2); DROP TABLE s1.b;" +
+					" ALTER TABLE s1.q ADD CONSTRAINT k2 CHECK (id ##< 0);",
+				"UPDATE s1.r SET id = 2 WHERE id ##> 0; INSERT INTO public.t VALUES (1), (2), (3); DROP TABLE s1.c;" +
+					" UPDATE s1.r SET id = 3 WHERE id ##< 0;",
+			},
+			want: []string{
+				"insert s1.q 1", "insert s1.r 1",
+				"insert ? 1", "insert ? 1", "insert public.log 1",
+				"insert ? 2",
+				"update ? 1", "insert ? 3", "update s1.r 1",
+			},
+		},
+		{
 			name: "関数を呼びうる文の後ろにイベントトリガーを動かしうる文が無ければ、関数が作ったイベントトリガーは動かない",
 			statements: []string{
 				"CREATE TABLE t (id int); CREATE TABLE u (id int);" +
