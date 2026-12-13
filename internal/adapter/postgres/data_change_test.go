@@ -319,6 +319,18 @@ func TestLookupSafety(t *testing.T) {
 			idleAfter: true,
 			want:      []bool{false, true},
 		},
+		{
+			name:      "後ろの ALTER が update という列を CASCADE で消すなら、スキーマを書いていない文は引かない",
+			sql:       "INSERT INTO v VALUES (1, 1); ALTER TABLE a.t DROP COLUMN update CASCADE",
+			idleAfter: true,
+			want:      []bool{false},
+		},
+		{
+			name:      "後ろの ALTER が cascade という列を足すだけなら引く",
+			sql:       "INSERT INTO t VALUES (1); ALTER TABLE public.other ADD COLUMN cascade int",
+			idleAfter: true,
+			want:      []bool{true},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

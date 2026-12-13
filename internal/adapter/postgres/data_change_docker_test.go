@@ -304,12 +304,15 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			statements: []string{
 				"CREATE SCHEMA a; CREATE TABLE v (id int); CREATE TABLE a.t (id int, c int);" +
 					" CREATE VIEW a.v AS SELECT id, c FROM a.t; CREATE TABLE a.p (id int PRIMARY KEY);" +
-					" CREATE TABLE a.k (id int);",
+					" CREATE TABLE a.k (id int); CREATE TABLE w (id int, update int); CREATE TABLE a.u (id int, update int);" +
+					" CREATE VIEW a.w AS SELECT id, update FROM a.u;",
 				"SET search_path TO a, public;",
 				"INSERT INTO v VALUES (1, 1), (2, 2); ALTER TABLE a.t DROP COLUMN c CASCADE;",
 				"INSERT INTO t VALUES (1), (2), (3); ALTER TABLE k ADD COLUMN r int REFERENCES p ON DELETE CASCADE;",
+				"INSERT INTO w VALUES (1, 1), (2, 2), (3, 3), (4, 4); ALTER TABLE a.u DROP COLUMN update CASCADE;",
+				"INSERT INTO k VALUES (1), (2), (3), (4), (5); ALTER TABLE public.v ADD COLUMN cascade int;",
 			},
-			want: []string{"insert ? 2", "insert a.t 3"},
+			want: []string{"insert ? 2", "insert a.t 3", "insert ? 4", "insert a.k 5"},
 		},
 		{
 			name: "ON COMMIT DROP の一時表と一緒に消える一時のビューと継承の子に足した行は、テーブルを分からないものにする",
