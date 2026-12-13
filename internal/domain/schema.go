@@ -333,13 +333,12 @@ type Enum struct {
 
 // Sequence はシーケンス 1 つ。
 type Sequence struct {
-	id          uint32
-	namespace   string
-	name        string
-	definition  string
-	ownerTable  TableName
-	ownerColumn string
-	// ownerTableID と ownerNumber は、持つ列のテーブルの内部の番号と列の内部の番号。持たない DB では 0。
+	id           uint32
+	namespace    string
+	name         string
+	definition   string
+	ownerTable   TableName
+	ownerColumn  string
 	ownerTableID uint32
 	ownerNumber  int
 }
@@ -1387,8 +1386,6 @@ func newSequences(ps []SequenceParams) ([]Sequence, error) {
 	})
 }
 
-// sequenceOwnedBy は、持つ列 o を検証し、o を持つ列にした q を返す。内部の番号は、持たない DB の 0 か、列の番号の範囲に
-// 入るもの。
 func sequenceOwnedBy(q Sequence, o SequenceOwnerParams) (Sequence, error) {
 	table, err := newTableName(o.Table.Namespace, o.Table.Name)
 	if err != nil {

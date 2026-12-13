@@ -1008,12 +1008,6 @@ func enumValuesText(values []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// diffSequences は、シーケンスの追加・削除と、定義と持つ列の変更を返す。
-// 列を内部の番号で追うとき（trackByNumber）は、シーケンスを内部の番号（oid）で合わせ、持つ列をテーブルの内部の番号と
-// 列の番号で表す。テーブルと列の名前の変更や入れ替えでは持つ列は変わらず、消して作り直したテーブルの列は別の列になる。
-// そうでなければ、シーケンスを名前で合わせ、持つ列をテーブルと列の名前の組で表す。
-// 持つ列が同じ版で生まれたシーケンスの追加と、持つ列とともに消えたシーケンスの削除は、テーブルか列の追加と削除に含めて
-// 出さない。名前の変わったシーケンスは、削除と追加にする。持つテーブルの SET SCHEMA で一緒に動いただけなら出さない。
 func (r diffRules) diffSequences(before, after Schema) []Change {
 	byID := r.tracking == trackByNumber
 	from, to := newSequenceSide(before, byID), newSequenceSide(after, byID)
@@ -1041,7 +1035,6 @@ func (r diffRules) diffSequences(before, after Schema) []Change {
 	return changes
 }
 
-// changedSequence は、同じシーケンスの定義と持つ列の変更を返す。
 func changedSequence(from, to sequenceSide, b, a Sequence) []Change {
 	name := qualify(a.namespace, a.name)
 
@@ -1061,9 +1054,6 @@ func changedSequence(from, to sequenceSide, b, a Sequence) []Change {
 	return changes
 }
 
-// renamedSequence は、同じシーケンスの名前が b から a に変わったかを返す。持つテーブルの SET SCHEMA で、持つ列と
-// 一緒に動いただけなら、変わったことにしない（テーブルの削除と追加の言い直しになる）。erv がテーブルとして読まない
-// テーブルでは、言い直す元の行が無いので、変わったことにする。
 func renamedSequence(from, to sequenceSide, b, a Sequence) bool {
 	if b.namespace == a.namespace && b.name == a.name {
 		return false
@@ -1076,8 +1066,6 @@ func renamedSequence(from, to sequenceSide, b, a Sequence) bool {
 	return !movedWithTable
 }
 
-// owner は、シーケンスを持つ列。テーブルの内部の番号と列の番号か、テーブルの種類と名前と列の名前で表す。
-// 持つ列が無ければゼロ値。
 type owner struct {
 	tableID uint32
 	number  int
@@ -1086,9 +1074,7 @@ type owner struct {
 	column  string
 }
 
-// sequenceSide は、差分の前か後のスキーマから、シーケンスと、シーケンスを持つ列を引く。
 type sequenceSide struct {
-	// byID は、シーケンスとテーブルを内部の番号で引くか。
 	byID        bool
 	sequenceIDs map[uint32]Sequence
 	sequences   map[[2]string]Sequence
@@ -1106,7 +1092,6 @@ func newSequenceSide(s Schema, byID bool) sequenceSide {
 	}
 }
 
-// find は、別の側のシーケンス q と同じシーケンスを返す。内部の番号の無い（0 の）シーケンスは名前で引く。
 func (d sequenceSide) find(q Sequence) (Sequence, bool) {
 	if d.byID && q.id != 0 {
 		found, ok := d.sequenceIDs[q.id]
@@ -1119,8 +1104,6 @@ func (d sequenceSide) find(q Sequence) (Sequence, bool) {
 	return found, ok
 }
 
-// owner は、このスキーマのシーケンス q を持つ列を返す。内部の番号で引くときは、カタログから読んだテーブルの oid と列の
-// 番号で表す。erv がテーブルとして読まない外部テーブルの列も、名前を変えても同じ列になる。
 func (d sequenceSide) owner(q Sequence) owner {
 	switch {
 	case q.ownerColumn == "":
@@ -1132,7 +1115,6 @@ func (d sequenceSide) owner(q Sequence) owner {
 	}
 }
 
-// has は、このスキーマに持つ列 w があるかを返す。
 func (d sequenceSide) has(w owner) bool {
 	if w.tableID != 0 {
 		t, ok := d.tableIDs[w.tableID]
@@ -1145,7 +1127,6 @@ func (d sequenceSide) has(w owner) bool {
 	return ok && t.kind == w.kind && slices.ContainsFunc(t.columns, func(c Column) bool { return c.name == w.column })
 }
 
-// ownerOnlyHere は、このスキーマのシーケンス q を持つ列が、このスキーマにあり、other に無いかを返す。
 func (d sequenceSide) ownerOnlyHere(q Sequence, other sequenceSide) bool {
 	w := d.owner(q)
 

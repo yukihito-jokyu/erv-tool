@@ -935,7 +935,6 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 			ID: id, Namespace: namespace, Name: name, Kind: domain.TableKindTable, Columns: columns,
 		}
 	}
-	// seq は、oid が id のシーケンスを返す。column が空なら持つ列は無い。持つ列のテーブルは、シーケンスと同じスキーマにある。
 	seq := func(namespace, name string, id uint32, table, column string) domain.SequenceParams {
 		q := domain.SequenceParams{ID: id, Namespace: namespace, Name: name, Definition: "AS bigint"}
 		if column != "" {
@@ -949,7 +948,6 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 	schema := func(tables []domain.TableParams, sequences ...domain.SequenceParams) domain.SchemaParams {
 		return withOwnerIDs(domain.SchemaParams{Tables: tables, Sequences: sequences})
 	}
-	// foreign は、erv がテーブルとして読まない外部テーブル（oid が tableID）の列 number を、シーケンス q の持つ列にする。
 	foreign := func(q domain.SequenceParams, tableID uint32, number int) domain.SequenceParams {
 		q.OwnedBy.TableID, q.OwnedBy.ColumnNumber = tableID, number
 
@@ -1230,8 +1228,6 @@ func changeString(c domain.Change) string {
 	return s
 }
 
-// withOwnerIDs は、p のシーケンスの持つ列に、p のテーブルから引いたテーブルの oid と列の番号を入れる（PostgreSQL の
-// カタログから読むものと同じ）。テーブルが p に無いか、oid が 0 なら入れない。
 func withOwnerIDs(p domain.SchemaParams) domain.SchemaParams {
 	p.Sequences = slices.Clone(p.Sequences)
 	for i := range p.Sequences {
