@@ -5,6 +5,13 @@ database:
   dialect: postgres
 output:
   dir: erv-site
+groups:
+  - name: 取引先
+    tables: [customers, contacts]
+  - name: 注文と請求
+    tables: [orders, order_items, invoices]
+  - name: 商品
+    tables: [products, categories]
 sqlFlows:
   - name: 未請求の注文を取引先ごとに集計する
     version: "1.0.25"
