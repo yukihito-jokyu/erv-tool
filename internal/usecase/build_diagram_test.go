@@ -79,11 +79,11 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 	}
 
 	ordersFK := []usecase.ForeignKeyOutput{
-		{Columns: []string{"customer_id"}, Table: "public.customers", ReferencedColumns: []string{"id"}},
+		{Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"}},
 	}
 	want := []usecase.DiagramTableOutput{
 		{
-			ID:      "public.orders",
+			ID:      `"public"."orders"`,
 			Schema:  "public",
 			Name:    "orders",
 			Comment: "注文",
@@ -100,7 +100,7 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 			ForeignKeys:  ordersFK,
 		},
 		{
-			ID: "public.customers", Schema: "public", Name: "customers", Comment: "取引先", Status: "neighbor",
+			ID: `"public"."customers"`, Schema: "public", Name: "customers", Comment: "取引先", Status: "neighbor",
 			Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true}},
 		},
 	}

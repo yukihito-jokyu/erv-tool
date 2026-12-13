@@ -54,7 +54,8 @@ type VersionOutput struct {
 
 // DiagramTableOutput は、ER 図「差分のみ」に出すテーブル 1 つ。
 type DiagramTableOutput struct {
-	// ID は「<スキーマ>.<名前>」。ForeignKeyOutput.Table が指す。
+	// ID は、スキーマと名前を 1 つずつ引用符で囲んで「.」でつないだもの（"<スキーマ>"."<名前>"）。
+	// 名前に「.」があっても別のテーブルと同じにならない。ForeignKeyOutput.Table が指す。
 	ID      string
 	Schema  string
 	Name    string
@@ -95,7 +96,7 @@ type DiagramIndexOutput struct {
 // ForeignKeyOutput は、外部キー 1 つ。
 type ForeignKeyOutput struct {
 	Columns []string
-	// Table は、指す先のテーブルの「<スキーマ>.<名前>」。
+	// Table は、指す先のテーブルの DiagramTableOutput.ID。
 	Table             string
 	ReferencedColumns []string
 }
@@ -465,7 +466,7 @@ func diagramOutputs(d domain.DiffDiagram) []DiagramTableOutput {
 	for _, dt := range d.Tables() {
 		t := dt.Table()
 		o := DiagramTableOutput{
-			ID:           t.Name().String(),
+			ID:           t.Name().Key(),
 			Schema:       t.Name().Namespace(),
 			Name:         t.Name().Name(),
 			Comment:      t.Comment(),
@@ -499,7 +500,7 @@ func diagramOutputs(d domain.DiffDiagram) []DiagramTableOutput {
 		for _, c := range t.Constraints() {
 			if c.Kind() == domain.ConstraintKindForeignKey {
 				o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
-					Columns: c.Columns(), Table: c.ReferencedTable().String(), ReferencedColumns: c.ReferencedColumns(),
+					Columns: c.Columns(), Table: c.ReferencedTable().Key(), ReferencedColumns: c.ReferencedColumns(),
 				})
 			}
 		}

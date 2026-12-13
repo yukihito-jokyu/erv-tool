@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -441,6 +442,12 @@ func (n TableName) Name() string {
 // String は「<スキーマ>.<名前>」を返す。スキーマが空なら名前だけを返す。
 func (n TableName) String() string {
 	return qualify(n.namespace, n.name)
+}
+
+// Key は、スキーマと名前を 1 つずつ引用符で囲んで「.」でつないだもの（"<スキーマ>"."<名前>"）を返す。
+// String と違い、名前に「.」があっても、別のテーブルと同じ文字列にならない。テーブルを見分ける ID に使う。
+func (n TableName) Key() string {
+	return strconv.Quote(n.namespace) + "." + strconv.Quote(n.name)
 }
 
 func qualify(namespace, name string) string {

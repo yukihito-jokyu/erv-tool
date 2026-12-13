@@ -225,7 +225,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 	t.Parallel()
 
 	orders := usecase.DiagramTableOutput{
-		ID: "public.orders", Schema: "public", Name: "orders", Comment: "注文", Status: "changed",
+		ID: `"public"."orders"`, Schema: "public", Name: "orders", Comment: "注文", Status: "changed",
 		Columns: []usecase.DiagramColumnOutput{
 			{Name: "id", Type: "bigint", PrimaryKey: true},
 			{Name: "customer_id", Type: "bigint", ForeignKey: true},
@@ -234,11 +234,11 @@ func TestWriterWriteDiagram(t *testing.T) {
 		AddedIndexes: []usecase.DiagramIndexOutput{{Name: "ix_orders_amount", Keys: []string{"amount"}}},
 		IndexChanged: true,
 		ForeignKeys: []usecase.ForeignKeyOutput{
-			{Columns: []string{"customer_id"}, Table: "public.customers", ReferencedColumns: []string{"id"}},
+			{Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"}},
 		},
 	}
 	categories := usecase.DiagramTableOutput{
-		ID: "public.categories", Schema: "public", Name: "categories", Status: "data", Data: "insert",
+		ID: `"public"."categories"`, Schema: "public", Name: "categories", Status: "data", Data: "insert",
 	}
 
 	tests := []struct {
@@ -249,8 +249,8 @@ func TestWriterWriteDiagram(t *testing.T) {
 		{
 			name:    "列・足した索引・外部キーを持つ",
 			diagram: []usecase.DiagramTableOutput{orders},
-			want: `[{"id":"public.orders","schema":"public","name":"orders","comment":"注文","status":"changed",` +
-				`"data":"",` +
+			want: `[{"id":"\"public\".\"orders\"","schema":"public","name":"orders","comment":"注文",` +
+				`"status":"changed","data":"",` +
 				`"columns":[` +
 				`{"name":"id","type":"bigint","primaryKey":true,"foreignKey":false,"change":"","typeBefore":""},` +
 				`{"name":"customer_id","type":"bigint","primaryKey":false,"foreignKey":true,"change":"",` +
@@ -258,13 +258,15 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`{"name":"amount","type":"bigint","primaryKey":false,"foreignKey":false,"change":"changed",` +
 				`"typeBefore":"integer"}],` +
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
-				`"foreignKeys":[{"columns":["customer_id"],"table":"public.customers","referencedColumns":["id"]}]}]`,
+				`"foreignKeys":[{"columns":["customer_id"],"table":"\"public\".\"customers\"",` +
+				`"referencedColumns":["id"]}]}]`,
 		},
 		{
 			name:    "無い列・索引・外部キーは空の配列にする",
 			diagram: []usecase.DiagramTableOutput{categories},
-			want: `[{"id":"public.categories","schema":"public","name":"categories","comment":"","status":"data",` +
-				`"data":"insert","columns":[],"addedIndexes":[],"indexChanged":false,"foreignKeys":[]}]`,
+			want: `[{"id":"\"public\".\"categories\"","schema":"public","name":"categories","comment":"",` +
+				`"status":"data","data":"insert","columns":[],"addedIndexes":[],"indexChanged":false,` +
+				`"foreignKeys":[]}]`,
 		},
 		{
 			name: "変わったテーブルが無ければ diagram を省く",

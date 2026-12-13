@@ -1267,7 +1267,7 @@ func diagramAdded(names ...string) []usecase.DiagramTableOutput {
 	tables := make([]usecase.DiagramTableOutput, 0, len(names))
 	for _, name := range names {
 		tables = append(tables, usecase.DiagramTableOutput{
-			ID: "public." + name, Schema: "public", Name: name, Status: "added",
+			ID: `"public"."` + name + `"`, Schema: "public", Name: name, Status: "added",
 			Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "integer"}},
 		})
 	}

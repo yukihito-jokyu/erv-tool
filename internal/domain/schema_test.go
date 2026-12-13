@@ -1165,6 +1165,50 @@ func TestNewSchemaAcceptsViews(t *testing.T) {
 	}
 }
 
+func TestTableNameKey(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		a, b       domain.TableNameParams
+		sameString bool
+	}{
+		{
+			name:       "名前の「.」で、スキーマとの切れ目を取り違えない",
+			a:          domain.TableNameParams{Namespace: "a", Name: "b.c"},
+			b:          domain.TableNameParams{Namespace: "a.b", Name: "c"},
+			sameString: true,
+		},
+		{
+			name:       "スキーマの無い名前と、スキーマのある名前を取り違えない",
+			a:          domain.TableNameParams{Name: "a.b"},
+			b:          domain.TableNameParams{Namespace: "a", Name: "b"},
+			sameString: true,
+		},
+		{
+			name: "名前の「\"」で、切れ目を取り違えない",
+			a:    domain.TableNameParams{Namespace: `a"."b`, Name: "c"},
+			b:    domain.TableNameParams{Namespace: "a", Name: `b"."c`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			a, b := tableNameOf(t, tt.a), tableNameOf(t, tt.b)
+
+			if a.Key() == b.Key() {
+				t.Errorf("Key() = %q for both %+v and %+v", a.Key(), tt.a, tt.b)
+			}
+
+			if (a.String() == b.String()) != tt.sameString {
+				t.Errorf("String() = %q, %q; want same = %v", a.String(), b.String(), tt.sameString)
+			}
+		})
+	}
+}
+
 // validTables は、customers と、customers を指す orders の 2 つのテーブル。テストごとに作り直して書き換える。
 func validTables() []domain.TableParams {
 	return []domain.TableParams{
@@ -1241,4 +1285,19 @@ func names[T any](items []T, name func(T) string) []string {
 	}
 
 	return out
+}
+
+// tableNameOf は、p の名前のテーブルを 1 つ持つスキーマから、その名前を取り出す。
+func tableNameOf(t *testing.T, p domain.TableNameParams) domain.TableName {
+	t.Helper()
+
+	s, err := domain.NewSchema(domain.SchemaParams{Tables: []domain.TableParams{{
+		ID: 1, Namespace: p.Namespace, Name: p.Name, Kind: domain.TableKindTable,
+		Columns: []domain.ColumnParams{{Number: 1, Name: "id", Type: "bigint"}},
+	}}})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	return s.Tables()[0].Name()
 }
