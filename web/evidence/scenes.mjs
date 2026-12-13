@@ -277,6 +277,40 @@ export const scenes = {
     marks: (page) => [page.locator(".diagram--full")],
     corner: "bottom-right",
   },
+  // er-full-dropped-slot・er-full-long-band は、PR #135 の見直し 1 回目で撮った。examples/postgres の写しの「取引先」のグループの名前を、
+  // 設定で書ける最も長い 100 文字にして書き出したサイトで開く。
+  // er-full-dropped-slot は、tmp_imports を消した 1.0.23 の全体。① は tmp_imports の枠（前の版 1.0.22 で箱があった所。版を移っても箱は動かない）
+  "er-full-dropped-slot": {
+    page: fullPage,
+    viewport: { width: 1440, height: 1600 },
+    act: async (page) => {
+      const slot = await page.getByRole("article", { name: /^tmp_imports/u }).boundingBox();
+      await page.getByRole("link", { name: "次の版" }).click();
+      await page.locator(".diagram--full").waitFor();
+      await page.evaluate((r) => {
+        const mark = document.createElement("div");
+        mark.className = "evidence-slot";
+        Object.assign(mark.style, {
+          position: "absolute",
+          left: `${r.x + scrollX}px`,
+          top: `${r.y + scrollY}px`,
+          width: `${r.width}px`,
+          height: `${r.height}px`,
+          pointerEvents: "none",
+        });
+        document.body.append(mark);
+      }, slot);
+    },
+    marks: (page) => [page.locator(".evidence-slot")],
+    corner: "bottom-left",
+  },
+  // 長い帯の名前。① は最初の帯の見出し、② はその帯の最初の箱
+  "er-full-long-band": {
+    page: fullPage,
+    viewport: { width: 1440, height: 1600 },
+    marks: (page) => [page.locator(".diagram-band").first(), page.getByRole("article", { name: /^customers/u })],
+    corner: "bottom-left",
+  },
   "er-full-step": {
     page: diffVersionPage,
     video: true,
