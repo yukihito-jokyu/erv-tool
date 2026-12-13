@@ -1062,14 +1062,15 @@ func changedSequence(from, to sequenceSide, b, a Sequence) []Change {
 }
 
 // renamedSequence は、同じシーケンスの名前が b から a に変わったかを返す。持つテーブルの SET SCHEMA で、持つ列と
-// 一緒に動いただけなら、変わったことにしない。
+// 一緒に動いただけなら、変わったことにしない（テーブルの削除と追加の言い直しになる）。erv がテーブルとして読まない
+// テーブルでは、言い直す元の行が無いので、変わったことにする。
 func renamedSequence(from, to sequenceSide, b, a Sequence) bool {
 	if b.namespace == a.namespace && b.name == a.name {
 		return false
 	}
 
 	o := from.owner(b)
-	movedWithTable := o != (owner{}) && o == to.owner(a) && b.name == a.name &&
+	movedWithTable := o != (owner{}) && o == to.owner(a) && from.has(o) && to.has(o) && b.name == a.name &&
 		b.namespace == b.ownerTable.namespace && a.namespace == a.ownerTable.namespace
 
 	return !movedWithTable
@@ -1118,21 +1119,17 @@ func (d sequenceSide) find(q Sequence) (Sequence, bool) {
 	return found, ok
 }
 
-// owner は、このスキーマのシーケンス q を持つ列を返す。テーブルを内部の番号で引けなければ（番号の無いテーブルと、
-// 読まない外部テーブル）、名前で表す。
+// owner は、このスキーマのシーケンス q を持つ列を返す。内部の番号で引くときは、カタログから読んだテーブルの oid と列の
+// 番号で表す。erv がテーブルとして読まない外部テーブルの列も、名前を変えても同じ列になる。
 func (d sequenceSide) owner(q Sequence) owner {
-	if q.ownerColumn == "" {
+	switch {
+	case q.ownerColumn == "":
 		return owner{}
+	case d.byID && q.ownerTableID != 0:
+		return owner{tableID: q.ownerTableID, number: q.ownerNumber}
+	default:
+		return owner{kind: d.tables[q.ownerTable].kind, table: q.ownerTable, column: q.ownerColumn}
 	}
-
-	t, ok := d.tables[q.ownerTable]
-	if ok && d.byID && t.id != 0 {
-		if i := slices.IndexFunc(t.columns, func(c Column) bool { return c.name == q.ownerColumn }); i >= 0 {
-			return owner{tableID: t.id, number: t.columns[i].number}
-		}
-	}
-
-	return owner{kind: t.kind, table: q.ownerTable, column: q.ownerColumn}
 }
 
 // has は、このスキーマに持つ列 w があるかを返す。

@@ -339,6 +339,9 @@ type Sequence struct {
 	definition  string
 	ownerTable  TableName
 	ownerColumn string
+	// ownerTableID と ownerNumber は、持つ列のテーブルの内部の番号と列の内部の番号。持たない DB では 0。
+	ownerTableID uint32
+	ownerNumber  int
 }
 
 // Function は関数 1 つ。
@@ -1370,16 +1373,10 @@ func newSequences(ps []SequenceParams) ([]Sequence, error) {
 
 		q := Sequence{id: p.ID, namespace: p.Namespace, name: p.Name, definition: p.Definition}
 		if o := p.OwnedBy; o != (SequenceOwnerParams{}) {
-			table, err := newTableName(o.Table.Namespace, o.Table.Name)
-			if err != nil {
-				return nil, fmt.Errorf("sequence %s: owner %w", name, err)
+			var err error
+			if q, err = sequenceOwnedBy(q, o); err != nil {
+				return nil, fmt.Errorf("sequence %s: %w", name, err)
 			}
-
-			if err := validateIdentifier(o.Column); err != nil {
-				return nil, fmt.Errorf("sequence %s: owner column %q: %w", name, o.Column, err)
-			}
-
-			q.ownerTable, q.ownerColumn = table, o.Column
 		}
 
 		sequences = append(sequences, q)
@@ -1388,6 +1385,28 @@ func newSequences(ps []SequenceParams) ([]Sequence, error) {
 	return sortedByQualifiedName("sequence", sequences, func(q Sequence) [2]string {
 		return [2]string{q.namespace, q.name}
 	})
+}
+
+// sequenceOwnedBy は、持つ列 o を検証し、o を持つ列にした q を返す。内部の番号は、持たない DB の 0 か、列の番号の範囲に
+// 入るもの。
+func sequenceOwnedBy(q Sequence, o SequenceOwnerParams) (Sequence, error) {
+	table, err := newTableName(o.Table.Namespace, o.Table.Name)
+	if err != nil {
+		return Sequence{}, fmt.Errorf("owner %w", err)
+	}
+
+	if err := validateIdentifier(o.Column); err != nil {
+		return Sequence{}, fmt.Errorf("owner column %q: %w", o.Column, err)
+	}
+
+	if (o.TableID != 0 || o.ColumnNumber != 0) && (o.ColumnNumber < 1 || o.ColumnNumber > maxColumnNumber) {
+		return Sequence{}, fmt.Errorf("owner column %q: %w", o.Column, ErrSchemaColumnNumberOutOfRange)
+	}
+
+	q.ownerTable, q.ownerColumn = table, o.Column
+	q.ownerTableID, q.ownerNumber = o.TableID, o.ColumnNumber
+
+	return q, nil
 }
 
 func sortedByQualifiedName[T any](kind string, items []T, key func(T) [2]string) ([]T, error) {

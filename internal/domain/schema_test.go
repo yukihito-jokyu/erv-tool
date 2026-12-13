@@ -725,6 +725,32 @@ func TestNewSchemaRejects(t *testing.T) {
 			want: domain.ErrSchemaNotUTF8,
 		},
 		{
+			name: "シーケンスを持つ列の内部の番号が 0",
+			modify: func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{{
+					Namespace: "public", Name: "s", Definition: "AS bigint",
+					OwnedBy: domain.SequenceOwnerParams{
+						Table: domain.TableNameParams{Namespace: "public", Name: "t"}, Column: "id", TableID: 16384,
+					},
+				}}
+			},
+			want: domain.ErrSchemaColumnNumberOutOfRange,
+		},
+		{
+			name: "シーケンスを持つ列の内部の番号が 32767 を超える",
+			modify: func(p *domain.SchemaParams) {
+				p.Sequences = []domain.SequenceParams{{
+					Namespace: "public", Name: "s", Definition: "AS bigint",
+					OwnedBy: domain.SequenceOwnerParams{
+						Table:   domain.TableNameParams{Namespace: "public", Name: "t"},
+						Column:  "id",
+						TableID: 16384, ColumnNumber: 32768,
+					},
+				}}
+			},
+			want: domain.ErrSchemaColumnNumberOutOfRange,
+		},
+		{
 			name: "関数の定義が無い",
 			modify: func(p *domain.SchemaParams) {
 				p.Functions = []domain.FunctionParams{{Namespace: "public", Name: "f"}}
