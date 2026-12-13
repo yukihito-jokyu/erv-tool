@@ -402,6 +402,27 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1", "insert ? 2", "insert ? 3", "insert ? 4"},
 		},
 		{
+			name: "DDL の式の中で関数が作って消したイベントトリガーも、動いたものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.a (id int); CREATE TABLE s1.b (id int);" +
+					" CREATE TABLE s1.q (id int); INSERT INTO s1.q VALUES (1);" +
+					" CREATE TABLE s1.p (id int) PARTITION BY RANGE (id);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
+					" CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION mk() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION public.ef(); RETURN 1; END $f$;" +
+					" CREATE FUNCTION rm() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" DROP EVENT TRIGGER et; RETURN 1; END $f$;",
+				"ALTER TABLE s1.q ADD COLUMN c int DEFAULT mk(); INSERT INTO public.t VALUES (1); DROP TABLE s1.a;" +
+					" ALTER TABLE s1.q ADD COLUMN d int DEFAULT rm();",
+				"CREATE TABLE s1.p1 PARTITION OF s1.p FOR VALUES FROM (mk()) TO (10);" +
+					" INSERT INTO public.t VALUES (1), (2); DROP TABLE s1.b;" +
+					" CREATE TABLE s1.p2 PARTITION OF s1.p FOR VALUES FROM (rm() + 10) TO (20);",
+			},
+			want: []string{"insert s1.q 1", "insert ? 1", "insert ? 2"},
+		},
+		{
 			name: "関数を呼びうる文の後ろにイベントトリガーを動かしうる文が無ければ、関数が作ったイベントトリガーは動かない",
 			statements: []string{
 				"CREATE TABLE t (id int); CREATE TABLE u (id int);" +
