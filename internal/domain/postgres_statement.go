@@ -120,29 +120,17 @@ func (s PostgresStatement) UpdatesOnConflict() bool {
 	return false
 }
 
-// rowChangeVerbs は、行を変える文の最初の語。
-var rowChangeVerbs = []string{wordInsert, wordUpdate, wordDelete, wordMerge}
-
 // NestsRowChange は、文が、括弧の中に行を変える文（データを変える CTE の WITH x AS (UPDATE …) や、
-// COPY (DELETE … RETURNING …) TO）を持つかを返す。「(」のすぐ後ろが、文の始まりとして読める
-// INSERT INTO・DELETE FROM・MERGE INTO・UPDATE <テーブル> SET なら真。INSERT INTO t (update, delete) や
-// SELECT (update) の、列の名前の update などは見ない。その文が変えた行は、外の文のコマンドタグに出ない。
+// WITH x AS (WITH y AS (…) DELETE …)、COPY (DELETE … RETURNING …) TO）を持ちうるかを返す（headsRowChange）。
+// 括弧の中の文が変えた行は、外の文のコマンドタグに出ない。括弧の外（深さ 0）の文の頭で始まる文の行はタグに出るので見ない。
 func (s PostgresStatement) NestsRowChange() bool {
-	toks := lexPostgres(s.sql)
-
-	for i := 1; i+1 < len(toks); i++ {
-		if toks[i-1].kind == sqlTokenOpen && startsRowChange(s.sql, toks, i) {
-			return true
-		}
-	}
-
-	return false
+	return headsRowChange(lexPostgres(s.sql), 1)
 }
 
-// AnalyzesRowChange は、文が、行を変える文を流して計画を見る EXPLAIN ANALYZE かを返す。
+// AnalyzesRowChange は、文が、行を変えうる文を流して計画を見る EXPLAIN ANALYZE かを返す。
 // 見るのは、EXPLAIN [ANALYZE] [VERBOSE] <文> と EXPLAIN (<オプション>, …) <文> の形。
-// ANALYZE（英国式の綴りも）に false・off・0 を付けたものは流さないので偽。<文> が INSERT・UPDATE・DELETE・MERGE・EXECUTE で
-// 始まるか、括弧の中に行を変える文を持てば（NestsRowChange）真。EXPLAIN のタグには、変えた行の数が出ない。
+// ANALYZE（英国式の綴りも）に false・off・0 を付けたものは流さないので偽。<文> が EXECUTE か、<文> のどこかの文の頭で
+// 行を変える文が始まりうれば（headsRowChange）真。EXPLAIN のタグには、変えた行の数が出ない。
 func (s PostgresStatement) AnalyzesRowChange() bool {
 	toks := lexPostgres(s.sql)
 	if len(toks) < 2 || toks[0].word != "EXPLAIN" {
@@ -154,7 +142,7 @@ func (s PostgresStatement) AnalyzesRowChange() bool {
 		return false
 	}
 
-	return slices.Contains(rowChangeVerbs, toks[i].word) || toks[i].word == wordExecute || s.NestsRowChange()
+	return toks[i].word == wordExecute || headsRowChange(toks[i:], 0)
 }
 
 // PostgresTransactionStep は、文がトランザクションをどう進めるか。
@@ -935,43 +923,167 @@ func setsLookup(sql string, toks []sqlToken) bool {
 
 // selectInto は、SELECT・WITH で始まる toks が、INTO で作るテーブル（SELECT … INTO）の名前を返す。
 // WITH の後ろの括弧で囲んだ SELECT … INTO もテーブルを作る。PostgreSQL は、副問い合わせと WITH の中の SELECT … INTO を
-// 誤りにするので、括弧の中の INTO も見る。INSERT INTO・MERGE INTO の INTO は見ない。
+// 誤りにするので、括弧の中の INTO も見る。文の頭（placeTokens）の INSERT INTO・MERGE INTO の INTO は見ない。
+// ほかの位置の INSERT・MERGE は、AS を省いた別名や列の名前と読む。文の頭か読み分けられなければ All にする。
 func (s PostgresStatement) selectInto(toks []sqlToken) PostgresNameChange {
 	var change PostgresNameChange
 
-	label := make([]bool, len(toks))
+	places := placeTokens(toks)
+
 	for i, t := range toks {
-		label[i] = labelAt(toks, label, i)
-
-		switch {
-		case t.word != wordInto || i == 0 || label[i]:
-		case (toks[i-1].word == wordInsert || toks[i-1].word == wordMerge) && !label[i-1]:
-		default:
-			j, temp := intoName(toks, i+1)
-
-			names, ok := s.relationNames(toks, j, false, temp)
-			if !ok {
-				return PostgresNameChange{All: true}
-			}
-
-			change.Names = append(change.Names, names...)
+		if t.word != wordInto || i == 0 || places.label[i] {
+			continue
 		}
+
+		if verb := toks[i-1].word; verb == wordInsert || verb == wordMerge {
+			switch places.head[i-1] {
+			case stmtHead:
+				continue
+			case maybeStmtHead:
+				return PostgresNameChange{All: true}
+			case notStmtHead:
+			}
+		}
+
+		j, temp := intoName(toks, i+1)
+
+		names, ok := s.relationNames(toks, j, false, temp)
+		if !ok {
+			return PostgresNameChange{All: true}
+		}
+
+		change.Names = append(change.Names, names...)
 	}
 
 	return change
 }
 
+type stmtPlace int
+
+const (
+	notStmtHead stmtPlace = iota
+	// stmtHead は、文の頭。「(」の直後、WITH の問い合わせの本体を閉じる「)」の直後、SEARCH … SET 列・
+	// CYCLE … USING 列の直後。
+	stmtHead
+	maybeStmtHead
+)
+
+type tokenPlaces struct {
+	label []bool
+	head  []stmtPlace
+	depth []int
+}
+
+// placeTokens は、toks の字句ごとの位置を返す。WITH の問い合わせの本体は、AS・AS [NOT] MATERIALIZED の後ろの括弧とする。
+func placeTokens(toks []sqlToken) tokenPlaces {
+	places := tokenPlaces{
+		label: make([]bool, len(toks)),
+		head:  make([]stmtPlace, len(toks)),
+		depth: make([]int, len(toks)),
+	}
+
+	closesCTE := make([]bool, len(toks))
+	scopes := []parenScope{{}}
+
+	for i, t := range toks {
+		top := len(scopes) - 1
+		places.label[i] = labelAt(toks, places.label, i)
+		places.depth[i] = top
+		places.head[i] = headAt(toks, places.label, closesCTE, scopes[top], i)
+
+		if places.head[i] == stmtHead && beginsStatement(t) {
+			scopes[top].inSearchCycle = false
+		}
+
+		switch {
+		case t.kind == sqlTokenOpen:
+			scopes = append(scopes, parenScope{cteBody: opensCTEBody(toks, places.label, i)})
+		case t.kind == sqlTokenClose && top > 0:
+			closesCTE[i] = scopes[top].cteBody
+			scopes = scopes[:top]
+		case (t.word == "SEARCH" || t.word == "CYCLE") && i > 0 && !places.label[i] && closesCTE[i-1]:
+			scopes[top].inSearchCycle = true
+		}
+	}
+
+	return places
+}
+
+// parenScope は、括弧の中（scopes[0] は括弧の外）の読み分けの状態。cteBody は、WITH の問い合わせの本体の括弧であること。
+// inSearchCycle は、WITH の問い合わせの後ろの SEARCH・CYCLE の句を読んでいて、まだ文が始まっていないこと。
+type parenScope struct {
+	cteBody       bool
+	inSearchCycle bool
+}
+
+// beginsStatement は、文の頭の t で、WITH の後ろの文が始まるかを返す。SEARCH … SET 列の後ろの「,」・CYCLE や、
+// CYCLE … SET 列の後ろの TO・USING では、まだ文が始まらない。
+func beginsStatement(t sqlToken) bool {
+	switch t.word {
+	case wordSelect, "VALUES", "TABLE", wordInsert, wordUpdate, wordDelete, wordMerge:
+		return true
+	}
+
+	return t.kind == sqlTokenOpen
+}
+
+func headAt(toks []sqlToken, label, closesCTE []bool, scope parenScope, i int) stmtPlace {
+	switch {
+	case label[i]:
+		return notStmtHead
+	case i == 0 || toks[i-1].kind == sqlTokenOpen || closesCTE[i-1]:
+		return stmtHead
+	case !scope.inSearchCycle:
+		return notStmtHead
+	case i >= 2 && (isNameToken(toks[i-1]) || toks[i-1].kind == sqlTokenUnicodeQuoted) &&
+		(toks[i-2].word == wordSet || toks[i-2].word == "USING"):
+		return stmtHead
+	}
+
+	return maybeStmtHead
+}
+
+// opensCTEBody は、「(」の toks[i] が、WITH の問い合わせの本体を開くか（キーワードの AS・AS [NOT] MATERIALIZED の
+// 後ろか）を返す。
+func opensCTEBody(toks []sqlToken, label []bool, i int) bool {
+	keyword := func(j int, word string) bool {
+		return j >= 0 && toks[j].word == word && !label[j]
+	}
+
+	j := i - 1
+	if keyword(j, "MATERIALIZED") {
+		j--
+		if keyword(j, wordNot) {
+			j--
+		}
+	}
+
+	return keyword(j, "AS")
+}
+
 // labelAt は、toks[i] が、予約語も名前として書ける位置にあるかを返す。
-// そうした位置は、列や項目を選ぶ「.」の後ろ（「1.」のような数の「.」は除く）と、別名を付けるキーワードの AS の後ろ。
+// そうした位置は、列や項目を選ぶ「.」の後ろ（「1.」のような数の「.」は除く）と、別名を付けるキーワードの AS の後ろと、
+// xmlelement・xmlpi の括弧の頭の NAME の後ろ。AS の後ろでも、WITH の問い合わせの MATERIALIZED・NOT MATERIALIZED は
+// キーワード。
 func labelAt(toks []sqlToken, label []bool, i int) bool {
 	switch {
 	case i == 0:
 		return false
 	case toks[i-1].kind == sqlTokenDot:
 		return i < 2 || toks[i-2].kind != sqlTokenWord || !isDigitByte(toks[i-2].word[0])
+	case toks[i-1].word == "NAME" && i >= 3 && toks[i-2].kind == sqlTokenOpen:
+		return (toks[i-3].word == "XMLELEMENT" || toks[i-3].word == "XMLPI") && !label[i-3]
 	}
 
-	return toks[i-1].word == "AS" && !label[i-1]
+	return toks[i-1].word == "AS" && !label[i-1] && !materializes(toks, i)
+}
+
+func materializes(toks []sqlToken, i int) bool {
+	if toks[i].word == wordNot {
+		i++
+	}
+
+	return i+1 < len(toks) && toks[i].word == "MATERIALIZED" && toks[i+1].kind == sqlTokenOpen
 }
 
 // intoName は、SELECT … INTO の INTO の後ろ toks[i] から修飾の語を飛ばし、名前の位置と、一時表を作るかを返す。
@@ -1099,42 +1211,54 @@ func namesAs(sql string, tok sqlToken, name string) bool {
 	return !ok || got == name
 }
 
-// startsRowChange は、toks[i] から、行を変える文の始まり（INSERT INTO・DELETE FROM・MERGE INTO・
-// UPDATE [ONLY] <テーブル> [*] [[AS] <別名>] SET）が読めるかを返す。
-func startsRowChange(sql string, toks []sqlToken, i int) bool {
+func headsRowChange(toks []sqlToken, minDepth int) bool {
+	places := placeTokens(toks)
+
+	for i := range toks {
+		if places.depth[i] >= minDepth && places.head[i] != notStmtHead && startsRowChange(toks, i) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// startsRowChange は、toks[i] から、行を変える文が始まりうるかを返す。偽を返すのは、文として読めないと言い切れるときだけ。
+// INSERT・MERGE の文は INTO、DELETE の文は FROM がすぐ後ろに要る。UPDATE の文は、同じ括弧の中の後ろに SET が要る
+// （UPDATE [ONLY] <テーブル> [*] [[AS] <別名>] SET）。その前に「,」か括弧の終わりが来れば、INSERT INTO t (update, x) や
+// SELECT (update) の列の名前の update と言い切れる。テーブルと別名の形（ONLY (t)・U&"…" UESCAPE '…' など）は読まない。
+func startsRowChange(toks []sqlToken, i int) bool {
+	if i+1 >= len(toks) {
+		return false
+	}
+
 	switch toks[i].word {
 	case wordInsert, wordMerge:
 		return toks[i+1].word == wordInto
 	case wordDelete:
 		return toks[i+1].word == clauseFrom
 	case wordUpdate:
-	default:
-		return false
+		return setFollows(toks, i+1)
 	}
 
-	j := i + 1
-	if toks[j].word == wordOnly {
-		j++
+	return false
+}
+
+func setFollows(toks []sqlToken, i int) bool {
+	for i < len(toks) {
+		switch {
+		case toks[i].kind == sqlTokenOpen:
+			i = skipParens(toks, i)
+		case toks[i].kind == sqlTokenClose || toks[i].kind == sqlTokenComma:
+			return false
+		case toks[i].word == wordSet:
+			return true
+		default:
+			i++
+		}
 	}
 
-	k := skipTableName(toks, j)
-	if k == j {
-		return false
-	}
-
-	if k < len(toks) && toks[k].kind == sqlTokenOther && sql[toks[k].start:toks[k].end] == "*" {
-		k++
-	}
-
-	if k < len(toks) && toks[k].word == "AS" {
-		k++
-	}
-
-	if k < len(toks) && isNameToken(toks[k]) && toks[k].word != wordSet {
-		k++
-	}
-
-	return k < len(toks) && toks[k].word == wordSet
+	return false
 }
 
 // skipTableName は、toks[i] から、「.」で区切った名前を飛ばした後ろの位置を返す。名前が無ければ i を返す。

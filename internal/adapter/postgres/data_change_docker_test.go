@@ -169,6 +169,29 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert public.t 2", "unknown ? ?", "unknown ? ?", "unknown ? ?"},
 		},
 		{
+			name: "入れ子の WITH の後ろで行を変える文を、データを変える CTE と見て unknown にする",
+			statements: []string{
+				table, "CREATE TABLE log (id int, v int);",
+				"INSERT INTO log VALUES (1, 1), (2, 1), (3, 1);" +
+					" WITH y AS (WITH z AS (SELECT 8 AS v) INSERT INTO log SELECT v, 1 FROM z RETURNING id)" +
+					" SELECT * FROM y;",
+				"INSERT INTO t VALUES (1, 1), (2, 1);" +
+					" WITH y AS (WITH z AS (SELECT 8 AS v) UPDATE t SET v = z.v FROM z RETURNING id) SELECT * FROM y;",
+			},
+			want: []string{"insert public.log 3", "unknown ? ?", "insert public.t 2", "unknown ? ?"},
+		},
+		{
+			name: "入れ子の WITH の後ろの UPDATE ONLY (t) と、U& の別名を付けた UPDATE も、行を変える文と見て unknown にする",
+			statements: []string{
+				table, "INSERT INTO t VALUES (1, 1), (2, 1);",
+				"COPY (WITH z AS (SELECT 1 AS d) UPDATE ONLY (t) SET v = v + z.d FROM z RETURNING t.id) TO STDOUT;",
+				`COPY (WITH z AS (SELECT 1 AS d) UPDATE t U&"!0061" UESCAPE '!' SET v = v + z.d FROM z` +
+					" RETURNING a.id) TO STDOUT;",
+				"EXPLAIN ANALYZE WITH x AS (SELECT 3 AS id) INSERT INTO t SELECT id, 1 FROM x;",
+			},
+			want: []string{"insert public.t 2", "unknown ? ?", "unknown ? ?", "unknown ? ?"},
+		},
+		{
 			name: "EXPLAIN ANALYZE で行を変える文は unknown にする。ANALYZE の無い EXPLAIN は数えない",
 			statements: []string{
 				table,
@@ -332,6 +355,18 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 					" CREATE TEMP TABLE " + strings.Repeat("n", 70) + " (id int);",
 			},
 			want: []string{"insert ? 1", "insert ? 2", "insert ? 3"},
+		},
+		{
+			name: "AS を省いた insert の別名・列の後ろの INTO を名前の変化と見て、xmlelement の NAME の後ろの into は INTO と読まない",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE log (id int);" +
+					" CREATE TABLE m (id int, insert int); INSERT INTO m VALUES (1, 1);",
+				"SET search_path TO s1, public;" +
+					" INSERT INTO items VALUES (1), (2); SELECT insert INTO items FROM public.m;",
+				"SET search_path TO public; INSERT INTO log VALUES (1), (2), (3);" +
+					" SELECT 1 AS id INTO fresh FROM (SELECT xmlelement(name into) AS e) q;",
+			},
+			want: []string{"insert public.m 1", "insert ? 2", "insert public.log 3"},
 		},
 		{
 			name: "63 バイトで切ると同じになるセーブポイントと、savepoint という名前のセーブポイントまで戻した文を数えない",

@@ -500,6 +500,9 @@ func TestPostgresStatementUpdatesOnConflict(t *testing.T) {
 	}
 }
 
+const searchRecursive = "WITH RECURSIVE r(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM r WHERE n < 3)" +
+	" SEARCH DEPTH FIRST BY n SET ord"
+
 func TestPostgresStatementNestsRowChange(t *testing.T) {
 	t.Parallel()
 
@@ -524,6 +527,38 @@ func TestPostgresStatementNestsRowChange(t *testing.T) {
 		{sql: "SELECT (update) FROM t", want: false},
 		{sql: "SELECT (delete), (merge) FROM t", want: false},
 		{sql: "CREATE TABLE perms (update boolean, delete boolean)", want: false},
+		{
+			sql:  "WITH y AS (WITH z AS (SELECT 8 AS v) INSERT INTO log SELECT v FROM z RETURNING id) SELECT * FROM y",
+			want: true,
+		},
+		{sql: "WITH y AS (WITH z AS (SELECT 8 AS v) UPDATE t SET v = z.v FROM z RETURNING id) SELECT 1", want: true},
+		{sql: "WITH y AS (WITH z AS MATERIALIZED (SELECT 1) DELETE FROM t RETURNING id) SELECT 1", want: true},
+		{
+			sql: "WITH y AS (WITH z AS (SELECT 5 AS v) MERGE INTO t USING z ON true WHEN MATCHED THEN DELETE)" +
+				" SELECT 1",
+			want: true,
+		},
+		{sql: "COPY (WITH z AS (SELECT 2 AS v) DELETE FROM t USING z RETURNING t.id) TO STDOUT", want: true},
+		{
+			sql: "WITH y AS (WITH RECURSIVE r(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET ord" +
+				" INSERT INTO t SELECT n FROM r RETURNING n) SELECT 1",
+			want: true,
+		},
+		{sql: "SELECT * FROM (WITH z AS (SELECT 1) SELECT 1 insert FROM z) q", want: false},
+		{sql: "SELECT (WITH z AS (SELECT 1) SELECT (1) update FROM z)", want: false},
+		{sql: "WITH y AS (WITH z AS (SELECT 1) UPDATE ONLY (t) SET v = 1 RETURNING t.id) SELECT 1", want: true},
+		{sql: "COPY (WITH z AS (SELECT 1) UPDATE ONLY (s.t) AS x SET v = 1 RETURNING x.id) TO STDOUT", want: true},
+		{sql: `WITH y AS (WITH z AS (SELECT 1) UPDATE t AS U&"\0061" SET v = 1 RETURNING a.id) SELECT 1`, want: true},
+		{
+			sql:  `COPY (WITH z AS (SELECT 1) UPDATE t U&"!0061" UESCAPE '!' SET v = 1 RETURNING a.id) TO STDOUT`,
+			want: true,
+		},
+		{sql: `WITH u AS (UPDATE t * U&"a" SET v = 1 RETURNING id) SELECT 1`, want: true},
+		{sql: "CREATE TABLE p (update int, set int)", want: false},
+		{sql: "SELECT (" + searchRecursive + " SELECT n delete FROM r ORDER BY n LIMIT 1)", want: false},
+		{sql: "COPY (" + searchRecursive + " SELECT n delete FROM r) TO STDOUT", want: false},
+		{sql: "COPY (" + searchRecursive + " DELETE FROM t USING r RETURNING t.n) TO STDOUT", want: true},
+		{sql: "SELECT array_agg(update ORDER BY id) FROM t", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.sql, func(t *testing.T) {
@@ -550,6 +585,7 @@ func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
 		{sql: "EXPLAIN (COSTS OFF, ANALYZE true) MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE", want: true},
 		{sql: "EXPLAIN ANALYZE WITH d AS (DELETE FROM t RETURNING *) SELECT 1", want: true},
 		{sql: "EXPLAIN ANALYZE EXECUTE q", want: true},
+		{sql: "EXPLAIN ANALYZE " + searchRecursive + " SELECT n delete FROM r", want: false},
 		{sql: "EXPLAIN INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN (ANALYZE false) INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN (ANALYZE off, COSTS OFF) DELETE FROM t", want: false},
@@ -571,6 +607,9 @@ func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
 		{sql: "EXPLAIN (ANALYZE, U&\"c!006Fsts\" UESCAPE '!'\n'' off) INSERT INTO t VALUES (1)", want: true},
 		{sql: "EXPLAIN (U&\"c!006Fsts\" UESCAPE '!'\n'' off, ANALYZE off) INSERT INTO t VALUES (1)", want: false},
 		{sql: "EXPLAIN ANALYZE SELECT * FROM t", want: false},
+		{sql: "EXPLAIN ANALYZE WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", want: true},
+		{sql: "EXPLAIN (ANALYZE) WITH x AS (SELECT 1) UPDATE ONLY (t) SET v = 1", want: true},
+		{sql: "EXPLAIN ANALYZE WITH x AS (SELECT 1) SELECT * FROM x", want: false},
 		{sql: "INSERT INTO t VALUES (1)", want: false},
 	}
 	for _, tt := range tests {
@@ -745,7 +784,71 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: "SELECT 1 AS merge INTO x", want: names("x")},
 		{sql: "SELECT count(*) FROM moves m WHERE (m.into) > 0", want: names()},
 		{sql: "SELECT count(y.into) FROM (SELECT 1 AS into) y", want: names()},
-		{sql: "SELECT xmlelement(name into) INTO x", want: all},
+		{sql: "SELECT 1 insert INTO x", want: names("x")},
+		{sql: "SELECT a insert INTO x FROM t", want: names("x")},
+		{sql: "SELECT 1 merge INTO x", want: names("x")},
+		{sql: "SELECT insert INTO items FROM public.m", want: names("items")},
+		{sql: "SELECT a, merge INTO x FROM m", want: names("x")},
+		{sql: "SELECT (1) insert INTO x", want: names("x")},
+		{sql: "SELECT abs(1) insert INTO x", want: names("x")},
+		{sql: "WITH y AS (SELECT 1) SELECT (1) merge INTO x", want: names("x")},
+		{sql: "WITH y AS MATERIALIZED (SELECT 1) SELECT 1 insert INTO x", want: names("x")},
+		{sql: "WITH y AS NOT MATERIALIZED (SELECT 1) INSERT INTO t SELECT * FROM y", want: names()},
+		{
+			sql:  "WITH y AS (WITH z AS (SELECT 1) INSERT INTO t SELECT * FROM z RETURNING *) SELECT * FROM y",
+			want: names(),
+		},
+		{
+			sql:  "WITH RECURSIVE r(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET ord INSERT INTO t SELECT n FROM r",
+			want: names(),
+		},
+		{
+			sql: "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n FROM r)" +
+				" CYCLE n SET c TO 1 DEFAULT 0 USING p INSERT INTO t SELECT 1",
+			want: names(),
+		},
+		{sql: `SELECT (SELECT a FROM json_to_record('{"a":1}') AS (a int)) insert INTO x`, want: names("x")},
+		{sql: "SELECT DISTINCT ON (id) insert INTO x FROM m", want: names("x")},
+		{sql: "WITH y AS (SELECT 1), z AS (SELECT 2) INSERT INTO t SELECT * FROM z", want: names()},
+		{
+			sql:  "WITH RECURSIVE r(n) AS (SELECT 1) SEARCH BREADTH FIRST BY n SET ord SELECT 1 insert INTO x",
+			want: names("x"),
+		},
+		{sql: searchRecursive + " SELECT 1 merge INTO y FROM r", want: names("y")},
+		{sql: searchRecursive + ", b AS (SELECT 1) SELECT 1 insert INTO w FROM b", want: names("w")},
+		{sql: searchRecursive + " CYCLE n SET c USING p INSERT INTO t SELECT n FROM r", want: names()},
+		{
+			sql: "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n FROM r) CYCLE n SET c TO 1 DEFAULT 0 USING p" +
+				" SELECT 1 insert INTO z",
+			want: names("z"),
+		},
+		{
+			sql: "WITH RECURSIVE r(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET U&\"\\006Frd\" INSERT INTO t" +
+				" SELECT n FROM r",
+			want: names(),
+		},
+		{
+			sql: "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n FROM r) CYCLE n SET c" +
+				" USING U&\"!0070ath\" UESCAPE '!' INSERT INTO t SELECT 1",
+			want: names(),
+		},
+		{
+			sql: "SELECT (WITH RECURSIVE r(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET ord SELECT count(*) FROM r)" +
+				" insert INTO fresh",
+			want: names("fresh"),
+		},
+		{
+			sql: "WITH y AS (WITH RECURSIVE r(n) AS (SELECT 1) SEARCH DEPTH FIRST BY n SET ord" +
+				" INSERT INTO t SELECT n FROM r RETURNING n) SELECT 1 insert INTO x",
+			want: names("x"),
+		},
+		{sql: "SELECT xmlelement(name into) INTO x", want: names("x")},
+		{sql: "SELECT xmlpi(NAME into) INTO x", want: names("x")},
+		{sql: "SELECT xmlelement(name e, xmlattributes(1 AS into), xmlelement(name into)) INTO x", want: names("x")},
+		{sql: "SELECT 1 AS id INTO fresh FROM (SELECT xmlelement(name into) AS e) q", want: names("fresh")},
+		{sql: "SELECT name INTO x FROM m", want: names("x")},
+		{sql: "SELECT f(name) INTO x FROM m", want: names("x")},
+		{sql: "SELECT m.xmlelement(name) INTO x FROM m", want: names("x")},
 		{
 			sql:  "CREATE TEMP TABLE " + strings.Repeat("n", 70) + " (id int)",
 			want: names("pg_temp." + strings.Repeat("n", 63)),
