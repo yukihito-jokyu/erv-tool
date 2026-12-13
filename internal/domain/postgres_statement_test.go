@@ -603,7 +603,6 @@ func TestPostgresStatementNameChange(t *testing.T) {
 
 		return c
 	}
-	// unqualified は、c に、スキーマを書いていない名前の引き方をどれも変えうること（Unqualified）を足したもの。
 	unqualified := func(c domain.PostgresNameChange) domain.PostgresNameChange {
 		c.Unqualified = true
 
@@ -1181,7 +1180,6 @@ func sameRelations(a, b []domain.PostgresRelation) bool {
 	return len(a) == len(b) && (len(a) == 0 || slices.Equal(a, b))
 }
 
-// sameNameChange は、名前の変化 a と b が同じかを返す。
 func sameNameChange(a, b domain.PostgresNameChange) bool {
 	return a.All == b.All && a.Unqualified == b.Unqualified && sameRelations(a.Names, b.Names)
 }
