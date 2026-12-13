@@ -114,6 +114,13 @@ func (*CatalogReader) Read(ctx context.Context, url domain.DatabaseURL) (domain.
 
 	defer func() { _ = conn.Close() }()
 
+	// SHOW CREATE の出力の形は、セッションの設定で変わる（ANSI_QUOTES は識別子を " で、sql_quote_show_create = 0 は
+	// 囲まず、NO_BACKSLASH_ESCAPES は文字列の \ を変えて書く）。マイグレーションが GLOBAL を変えても同じ形で読む。
+	_, err = conn.ExecContext(ctx, "SET SESSION sql_mode = '', SESSION sql_quote_show_create = 1")
+	if err != nil {
+		return domain.Schema{}, fmt.Errorf("mysql: %s: set session: %w", url, err)
+	}
+
 	c := catalog{
 		conn: conn, database: url.DatabaseName(), tables: map[string]*domain.TableParams{},
 		generated: map[string][]string{}, partitionings: map[string]*partitioning{},
