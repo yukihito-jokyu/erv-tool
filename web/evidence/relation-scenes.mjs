@@ -67,6 +67,30 @@ export function relationScenes(diffVersionPage) {
       ],
       corner: "bottom-left",
     },
+    // er-relation-added-row・er-relation-rename-drop は、PR #136 の見直し 2 回目で撮った。
+    // ① は足した invoices の、線の端の customer_id の行
+    "er-relation-added-row": {
+      page: diffVersionPage,
+      viewport: { width: 1280, height: 900 },
+      marks: (page) => [page.getByRole("article", { name: /^invoices/u }).locator(".diagram-row--link-right")],
+      corner: "bottom-left",
+    },
+    // er-relation-rename-drop は、examples/postgres の写しに、文字列の列を指す外部キー（1.0.26）と、その外部キーを消し、
+    // 同じ版で両側の列の名前を変える版（1.0.27）を足して書き出したサイトで開く。① は消えた外部キーの線、② は名前を変えた
+    // children.legacy_parent_code、③ は名前を変えた parents.slug
+    "er-relation-rename-drop": {
+      page: "er-1.0.27.html",
+      viewport: { width: 1280, height: 900 },
+      marks: (page) => [
+        page
+          .getByRole("img", { name: /^削除した children\./u })
+          .locator("path")
+          .first(),
+        page.getByRole("article", { name: /^children/u }).locator(".diagram-row", { hasText: "legacy_parent_code" }),
+        page.getByRole("article", { name: /^parents/u }).locator(".diagram-row", { hasText: "slug" }),
+      ],
+      corner: "bottom-left",
+    },
     // er-full-relation-lines は、er-relation-self-loop と同じ写しに、主キーでない列を指す外部キーのある 2 つのテーブルを足す版（1.0.28）と、
     // それらを変えない版（1.0.29）を足して書き出したサイトで開く。全体の図の線（#22）。① は 3 本の線が入る customers、
     // ② は変わっていないテーブルの主キーでない列を指す線の先の codes、③ は自分の同じ列を指す self_loop
