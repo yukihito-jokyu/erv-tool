@@ -120,8 +120,10 @@ func CollectSQLStageParts(
 			return SQLStages{}, fmt.Errorf("%w: part %d: %w", ErrSQLStageMismatch, k+1, parts[k].unsplit)
 		}
 
+		part := parts[k]
+		part.inner = true
 		stages.parts = append(stages.parts,
-			SQLStagePart{kind: p.kind, name: p.name, key: p.key, lines: p.lines, stages: parts[k]})
+			SQLStagePart{kind: p.kind, name: p.name, key: p.key, lines: p.lines, stages: part})
 	}
 
 	if len(plan.setOps) > 0 {

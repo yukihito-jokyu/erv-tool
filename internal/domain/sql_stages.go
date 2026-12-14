@@ -262,6 +262,8 @@ type SQLStages struct {
 	unsplit error
 	// parts は、本体の前に段階に分けた CTE と腕。
 	parts []SQLStagePart
+	// inner は、CTE か腕（部分）の段階であること。部分の最後の段階の行は SQL の結果ではないので、結果のカードにしない。
+	inner bool
 	// uncounted は、段階に分けなかった文の結果の行が、行数として出せないこと。UPDATE・DELETE では結果の行が書き換えた・
 	// 消した行ではなく、行を返さない文（RETURNING の無い INSERT・MERGE など）では行が無いのは返さないからである。
 	uncounted bool

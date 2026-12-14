@@ -722,7 +722,7 @@ func TestSQLFlowShapes(t *testing.T) {
 			reason: "LIMIT in parentheses",
 		},
 		{
-			name:   "流すたびに値の変わる CTE は、本体の読んだ行と CTE の行が合わないので 1 段階に落とす（#82）",
+			name:   "流すたびに値の変わる CTE は、最後の段階の行が SQL の結果と合わないので 1 段階に落とす（#82）",
 			sql:    "WITH r AS (SELECT a.id, random() AS x FROM a) SELECT r.id, r.x FROM r",
 			stages: "whole:3",
 			whole:  true,

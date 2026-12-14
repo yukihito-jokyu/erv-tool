@@ -391,6 +391,55 @@ func TestSQLStagesCardsCombine(t *testing.T) {
 	}
 }
 
+func TestSQLStagesCardsPartLast(t *testing.T) {
+	t.Parallel()
+
+	plan := domain.PlanSQLStages(
+		domain.DialectPostgres,
+		domain.SQLMode{},
+		"SELECT a.id FROM a UNION SELECT b.id FROM b",
+		nil,
+	)
+	combined := result(t, []string{"id"}, "1", "2")
+
+	stages, err := collectParts(t, plan, [][]string{{"1"}, {"2"}}, combined, []domain.SQLQueryResult{combined})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name string
+		arm  domain.SQLStages
+		want []domain.SQLCardKind
+	}{
+		{
+			name: "腕の最後の段階の行は、SQL の結果ではないので途中のカードにする", arm: stages.Parts()[0].Stages(),
+			want: []domain.SQLCardKind{domain.SQLCardRead, domain.SQLCardMiddle},
+		},
+		{
+			name: "2 つ目の腕も同じ", arm: stages.Parts()[1].Stages(),
+			want: []domain.SQLCardKind{domain.SQLCardRead, domain.SQLCardMiddle},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			last := len(tt.arm.Stages()) - 1
+
+			var got []domain.SQLCardKind
+			for _, c := range tt.arm.Cards(last, 100) {
+				got = append(got, c.Kind())
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("cards = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // describePlan は、段階に分けたものを「部分の種類 名前 行:段階の種類/…」の並びにする。部分の中の部分は、前に「>」を付けて続ける。
 // 最後は、部分の外の段階（UNION なら合わせる段階、CTE なら本体の段階）を「- 段階の種類/…」で置く。
 func describePlan(plan domain.SQLStagePlan) []string {

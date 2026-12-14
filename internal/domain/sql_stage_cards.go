@@ -143,7 +143,7 @@ func (s SQLStages) Cards(i, limit int) []SQLCard {
 	}
 
 	kind := SQLCardMiddle
-	if i == len(s.stages)-1 {
+	if i == len(s.stages)-1 && !s.inner {
 		kind = SQLCardResult
 	}
 
