@@ -15,6 +15,19 @@ async function stepThrough(page, pause) {
   await pause();
 }
 
+// stepToEnd は、最後の段階まで「次の段階」で 1 つずつ進む。
+async function stepToEnd(page, pause) {
+  await pause();
+  // oxlint-disable-next-line eslint/no-await-in-loop -- 進めるかは今の段階で決まるので、順に確かめる
+  while (await page.getByRole("button", { name: "次の段階" }).isEnabled()) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 段階を順に進む
+    await page.getByRole("button", { name: "次の段階" }).click();
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 段階を順に進む
+    await pause();
+  }
+  await pause();
+}
+
 // playToEndThenBack は、再生して最後の段階で止まるのを待ち、前の段階へ戻ってから、再生の 2 歩ぶん待つ。
 async function playToEndThenBack(page, pause) {
   await pause();
@@ -87,6 +100,37 @@ export const sqlFlowScenes = {
   "sql-flow-no-stages": {
     page: "sql-flow.html#flow=3",
     marks: (page) => [page.locator(".sql-result")],
+    corner: "bottom-left",
+  },
+  // 下の 3 つは、examples/postgres の設定に、UPDATE（2 つ目。UPDATE orders o SET status = 'billed' FROM customers c WHERE …）と
+  // DELETE（3 つ目。DELETE FROM orders o WHERE o.customer_id = $1）の動きを足して書き出したサイトで開く（#38）。
+  // ① は凡例の「書き換えた行」か「消した行」、② は読む行のカードの書き換えた・消した行、③ は結果のカード、④ は右の行数
+  "sql-flow-update": {
+    page: "sql-flow.html#flow=2&stage=6",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [
+      page.locator(".sql-legend-item").filter({ hasText: /^書き換えた行$/u }),
+      page.locator(".sql-card--read .sql-row--updated").first(),
+      page.getByRole("region", { name: "書き換えた後の orders" }),
+      page.getByText(/^\d+ 行を書き換えた$/u),
+    ],
+    corner: "bottom-left",
+  },
+  "sql-flow-delete": {
+    page: "sql-flow.html#flow=3&stage=3",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [
+      page.locator(".sql-legend-item").filter({ hasText: /^消した行$/u }),
+      page.locator(".sql-card--read .sql-row--deleted").first(),
+      page.getByRole("region", { name: "消した後の orders" }),
+      page.getByText(/^\d+ 行を消した$/u),
+    ],
+    corner: "bottom-left",
+  },
+  "sql-flow-update-step": {
+    page: "sql-flow.html#flow=2&stage=1",
+    video: true,
+    act: (page, pause) => stepToEnd(page, pause),
     corner: "bottom-left",
   },
 };
