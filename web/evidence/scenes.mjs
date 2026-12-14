@@ -2,10 +2,12 @@
 // page は書き出したフォルダからのパス。marks は枠を描く所で、①②の順になる。act は撮る前の操作で、video の場面では録る操作になる。
 // 札が見せたい所と重なる場面は、corner で空いている隅（top-left・bottom-right・bottom-left）に移す。
 // 画面の幅を変えて撮る画像の場面は、viewport に { width, height } を書く。省くと capture.mjs の幅で撮る。
+// ブラウザの権限（クリップボードへの書き込みなど）を与えて撮る場面は、permissions に Playwright の権限の名前を書く。省くと与えない。
 
 import { historyScenes } from "./history-scenes.mjs";
 import { inferredScenes } from "./inferred-scenes.mjs";
 import { relationScenes } from "./relation-scenes.mjs";
+import { relationRecordScenes } from "./relation-record-scenes.mjs";
 import { relationSelectScenes } from "./relation-select-scenes.mjs";
 import { sqlFlowScenes } from "./sql-flow-scenes.mjs";
 import { tenantScenes } from "./tenant-scenes.mjs";
@@ -173,6 +175,7 @@ export const scenes = {
   ...relationScenes(diffVersionPage),
   ...inferredScenes,
   ...relationSelectScenes,
+  ...relationRecordScenes,
   "er-diff-step": {
     page: diffVersionPage,
     video: true,

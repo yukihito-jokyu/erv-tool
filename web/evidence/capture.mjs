@@ -80,7 +80,10 @@ function target(args, ext) {
 }
 
 async function shoot(browser, args, scene) {
-  const context = await browser.newContext({ viewport: scene.viewport ?? viewport });
+  const context = await browser.newContext({
+    viewport: scene.viewport ?? viewport,
+    permissions: scene.permissions ?? [],
+  });
   try {
     const page = await context.newPage();
     await open(page, args.site, scene.page);
@@ -99,7 +102,11 @@ async function shoot(browser, args, scene) {
 async function record(browser, args, scene) {
   const work = mkdtempSync(join(tmpdir(), "erv-evidence-"));
   try {
-    const context = await browser.newContext({ viewport, recordVideo: { dir: work, size: viewport } });
+    const context = await browser.newContext({
+      viewport,
+      recordVideo: { dir: work, size: viewport },
+      permissions: scene.permissions ?? [],
+    });
     const page = await context.newPage();
     const started = performance.now();
     await open(page, args.site, scene.page);

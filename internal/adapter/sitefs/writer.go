@@ -214,6 +214,14 @@ type relationDetail struct {
 	Inference string   `json:"inference"`
 	Grounds   []string `json:"grounds"`
 	Since     string   `json:"since"`
+	// Requests は、「確認済みにする」「除外する」でコピーする依頼文（#30）。頼めない操作は含まない。
+	Requests    []recordRequest `json:"requests"`
+	RecordNotes []string        `json:"recordNotes"`
+}
+
+type recordRequest struct {
+	Action string `json:"action"`
+	Text   string `json:"text"`
 }
 
 type links struct {
@@ -541,5 +549,13 @@ func newRelationDetail(d *usecase.RelationDetailOutput) *relationDetail {
 		return nil
 	}
 
-	return &relationDetail{Inference: d.Inference, Grounds: nonNil(d.Grounds), Since: d.Since}
+	requests := make([]recordRequest, 0, len(d.Requests))
+	for _, q := range d.Requests {
+		requests = append(requests, recordRequest(q))
+	}
+
+	return &relationDetail{
+		Inference: d.Inference, Grounds: nonNil(d.Grounds), Since: d.Since,
+		Requests: requests, RecordNotes: nonNil(d.RecordNotes),
+	}
 }

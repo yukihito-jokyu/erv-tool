@@ -183,6 +183,18 @@ type RelationDetailOutput struct {
 	Grounds []string
 	// Since は、関連の列を足した版。分からなければ空。
 	Since string
+	// Requests は、「確認済みにする」「除外する」でコピーする依頼文（#30）。頼めない操作は含まない。無ければ nil。
+	Requests []RecordRequestOutput
+	// RecordNotes は、頼めない操作のわけ。無ければ nil。
+	RecordNotes []string
+}
+
+// RecordRequestOutput は、選んだ関連を記録するよう AI に頼む依頼文 1 つ（domain.RecordRequest）。
+type RecordRequestOutput struct {
+	// Action は "confirm"（確認済みにする）か "exclude"（除外する）。
+	Action string
+	// Text は、依頼文と、関連の記録ファイルに貼る下書き。
+	Text string
 }
 
 // DataChangeOutput は、版の文が 1 つのテーブルの行を変えたこと。
@@ -711,7 +723,7 @@ func diagramTableOutput(
 		})
 
 		if d, ok := fk.Detail(); ok {
-			o.ForeignKeys[len(o.ForeignKeys)-1].Detail = relationDetailOutput(d)
+			o.ForeignKeys[len(o.ForeignKeys)-1].Detail = relationDetailOutput(d, dialect)
 		}
 	}
 
@@ -726,17 +738,25 @@ func diagramTableOutput(
 			Referencing:            string(d.Referencing()),
 			Referenced:             string(d.Referenced()),
 			State:                  string(r.State()),
-			Detail:                 relationDetailOutput(d.Detail()),
+			Detail:                 relationDetailOutput(d.Detail(), dialect),
 		})
 	}
 
 	return o
 }
 
-func relationDetailOutput(d domain.RelationDetail) *RelationDetailOutput {
+func relationDetailOutput(d domain.RelationDetail, dialect domain.Dialect) *RelationDetailOutput {
 	o := &RelationDetailOutput{Inference: d.Inference(), Since: d.Since().String()}
 	if grounds := d.Grounds(); len(grounds) > 0 {
 		o.Grounds = grounds
+	}
+
+	for _, q := range d.Requests() {
+		o.Requests = append(o.Requests, RecordRequestOutput{Action: string(q.Action()), Text: q.Text(dialect)})
+	}
+
+	if notes := d.RecordNotes(); len(notes) > 0 {
+		o.RecordNotes = notes
 	}
 
 	return o

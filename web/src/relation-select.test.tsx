@@ -20,7 +20,13 @@ const toOrders: ForeignKey = {
   referenced: "zeroOrOne",
   dropped: false,
   state: "inferred",
-  detail: { inference: "列名 order_id から orders を指すと推定", grounds: [], since: "1.0.15" },
+  detail: {
+    inference: "列名 order_id から orders を指すと推定",
+    grounds: [],
+    since: "1.0.15",
+    requests: [],
+    recordNotes: [],
+  },
 };
 
 // orderItems は、V1_0_22 で変わった orders を、外部キーの無い order_id で指すと推定した、関わるだけのテーブル（デザインの Full）。
@@ -149,7 +155,13 @@ describe("ER 図で関連を選ぶ", () => {
   it("列を足した版が分からなければ、列の追加を出さない", () => {
     const unknown = {
       ...toOrders,
-      detail: { inference: "列名からはこの関連を推定していません", grounds: [], since: "" },
+      detail: {
+        inference: "列名からはこの関連を推定していません",
+        grounds: [],
+        since: "",
+        requests: [],
+        recordNotes: [],
+      },
     };
     render(<App data={{ ...data, diagram: [...v1022, { ...orderItems, foreignKeys: [unknown] }] }} />);
 
