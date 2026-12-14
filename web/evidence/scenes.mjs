@@ -113,6 +113,23 @@ async function fullStep(page, pause) {
 // ビューを「注文と請求」のグループに書いて書き出したサイトで開く
 const fullPage = `${diffVersionPage}#view=full`;
 
+// tenantStep は、全体のすべての列でテナントの列を出し、前後の版へ移ってから隠す（#24）。出す・隠すのどちらでも、版を移っても箱は動かない
+async function tenantStep(page, pause) {
+  const check = page.getByRole("checkbox", { name: "テナントの列" });
+  await pause();
+  await check.click();
+  await pause();
+  await stepBackAndForth(page, pause);
+  await check.click();
+  await pause();
+  await stepBackAndForth(page, pause);
+}
+
+// テナントの列（#24）。examples/postgres の設定（tenantColumns: [tenant_id]）で書き出したサイトで開く。
+// 1.0.15 はテーブルを作った版で、customers の tenant_id が出る・隠れる
+const tenantPage = "er-1.0.15.html";
+const tenantCheck = (page) => page.getByRole("checkbox", { name: "テナントの列" }).locator("..");
+
 export const scenes = {
   er: {
     page: "index.html",
@@ -315,6 +332,54 @@ export const scenes = {
     page: diffVersionPage,
     video: true,
     act: (page, pause) => fullStep(page, pause),
+    corner: "bottom-left",
+  },
+  // 既定はテナントの列を隠す。① は「テナントの列」、② は tenant_id を「ほか 1 列」にまとめた customers の箱
+  "tenant-diff-hidden": {
+    page: tenantPage,
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [tenantCheck(page), page.getByRole("article", { name: /^customers/u })],
+    corner: "bottom-left",
+  },
+  // テナントの列を出す。① は「テナントの列」、② は tenant_id を出した customers の箱
+  "tenant-diff-shown": {
+    page: `${tenantPage}#tenants=shown`,
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [tenantCheck(page), page.getByRole("article", { name: /^customers/u })],
+    corner: "bottom-left",
+  },
+  // 全体のすべての列で隠す・出す。① は「テナントの列」、② は customers、③ は audit_logs の箱
+  "tenant-full-hidden": {
+    page: `${fullPage}&columns=all`,
+    viewport: { width: 1440, height: 2000 },
+    marks: (page) => [
+      tenantCheck(page),
+      page.getByRole("article", { name: /^customers/u }),
+      page.getByRole("article", { name: /^audit_logs/u }),
+    ],
+    corner: "bottom-left",
+  },
+  "tenant-full-shown": {
+    page: `${fullPage}&columns=all&tenants=shown`,
+    viewport: { width: 1440, height: 2000 },
+    marks: (page) => [
+      tenantCheck(page),
+      page.getByRole("article", { name: /^customers/u }),
+      page.getByRole("article", { name: /^audit_logs/u }),
+    ],
+    corner: "bottom-left",
+  },
+  // ヘッダが折り返す狭い幅。① は「テナントの列」
+  "tenant-narrow": {
+    page: tenantPage,
+    viewport: { width: 700, height: 900 },
+    marks: (page) => [tenantCheck(page)],
+    corner: "bottom-right",
+  },
+  "tenant-step": {
+    page: `${fullPage}&columns=all`,
+    video: true,
+    act: (page, pause) => tenantStep(page, pause),
     corner: "bottom-left",
   },
   relations: {
