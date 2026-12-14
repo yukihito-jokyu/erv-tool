@@ -227,8 +227,9 @@ MySQL では、パラメータを `$1` でなく `?` で書きます（`examples
 | `rows` | 省ける | SQL を流す前に入れる仮の行。`テーブル: [{列: 値, ...}]` の形で、書いた順に入れる。テーブルは `スキーマ.名前` とも書ける |
 
 - erv は、`version` までマイグレーションを流した DB に `rows` を入れてから、SQL を流す
-- 次の SQL は段階に分けず、SQL の結果を 1 段階で出す。UNION・INTERSECT・EXCEPT、WITH、文が 2 つ以上のもの
-- PostgreSQL で UPDATE・DELETE を段階に分けるのは 18 から
+- 次の SQL は段階に分けず、SQL の結果を 1 段階で出す。UNION・INTERSECT・EXCEPT、WITH
+- 文が 2 つ以上の SQL は書けない。DB が断り、`erv build` は誤りで止まる
+- PostgreSQL で UPDATE を段階に分けるのは 18 から。17 以前の UPDATE は 1 段階で出し、段階に分けなかったわけを画面に出す。DELETE は 17 でも段階に分ける
 - PostgreSQL で DB がパラメータの型を決められないときは、`$1::int` のように型を書く
 - MySQL では、次の SQL も 1 段階で出す
   - MySQL だけの書き方を含むもの。索引のヒント（`USE`・`FORCE`・`IGNORE INDEX`）、`STRAIGHT_JOIN`、`PARTITION`、`SQL_NO_CACHE` などの SELECT の修飾、実行コメント（`/*! */`）、SELECT・UPDATE・DELETE の直後の最適化のヒント（`/*+ */`）
