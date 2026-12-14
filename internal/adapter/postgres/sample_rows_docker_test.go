@@ -207,6 +207,11 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 		"CREATE TABLE rpv_2 PARTITION OF rpv FOR VALUES FROM (100) TO (200);" + labelReferencedClones + ";" +
 		"ALTER TABLE t VALIDATE CONSTRAINT fk_to_rpv_2"
 
+	// 参照される側の rpp をパーティションにした表にする。参照する側の pt もパーティションにした表のとき、rpp_1・rpp_2 を指す複製は
+	// pt が持つ。pt は行を持たないので、複製を名指しで VALIDATE すると、行を照らさずに通る（14.25・18.7 とも）。
+	const partitionedClonePartitions = "CREATE TABLE rpp (id int PRIMARY KEY) PARTITION BY RANGE (id);" +
+		"CREATE TABLE rpp_1 PARTITION OF rpp FOR VALUES FROM (0) TO (100);"
+
 	// 兄弟の pt_2 だけが、親の fk_pt と定義の違う（別の列で別の表を指す）自分の外部キー fk_o を持つ。
 	const siblingOwnForeignKeySetup = "CREATE TABLE par (id int PRIMARY KEY);" +
 		"CREATE TABLE other (id int PRIMARY KEY);" +
@@ -662,6 +667,43 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 				"(t,fk_nv,f,,)",
 				"(t,fk_to_rpv_1,f,fk_nv,rpv_1の複製)",
 				"(t,fk_to_rpv_2,f,fk_nv,rpv_2の複製)",
+			},
+		},
+		{
+			name: "両側がパーティションにした表で相手の無い行を入れたときは、検証済みだった複製を NOT VALID のままにする",
+			setup: partitionedClonePartitions +
+				"CREATE TABLE rpp_2 PARTITION OF rpp FOR VALUES FROM (100) TO (200);" +
+				"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)," +
+				" CONSTRAINT fk_pt FOREIGN KEY (p) REFERENCES rpp (id)) PARTITION BY LIST (k);" +
+				"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" + labelReferencedClones,
+			tables: []domain.SampleTableParams{
+				{Name: "pt", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "150")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_pt,f,,)",
+				"(pt,fk_to_rpp_1,f,fk_pt,rpp_1の複製)",
+				"(pt,fk_to_rpp_2,f,fk_pt,rpp_2の複製)",
+				"(pt_1,fk_pt,f,fk_pt,)",
+			},
+		},
+		{
+			name: "パーティションにした表の NOT VALID の外部キーの、検証済みだった複製は、相手の無い行を入れたら NOT VALID のままにする",
+			setup: partitionedClonePartitions +
+				"CREATE TABLE pt (id int, k int, p int, PRIMARY KEY (id, k)) PARTITION BY LIST (k);" +
+				"CREATE TABLE pt_1 PARTITION OF pt FOR VALUES IN (1);" +
+				"ALTER TABLE pt ADD CONSTRAINT fk_nv FOREIGN KEY (p) REFERENCES rpp (id) NOT VALID;" +
+				"CREATE TABLE rpp_2 PARTITION OF rpp FOR VALUES FROM (100) TO (200);" + labelReferencedClones + ";" +
+				"ALTER TABLE pt VALIDATE CONSTRAINT fk_to_rpp_2",
+			tables: []domain.SampleTableParams{
+				{Name: "pt", Rows: [][]domain.SampleCellParams{cells("id", "1", "k", "1", "p", "150")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(pt,fk_nv,f,,)",
+				"(pt,fk_to_rpp_1,f,fk_nv,rpp_1の複製)",
+				"(pt,fk_to_rpp_2,f,fk_nv,rpp_2の複製)",
+				"(pt_1,fk_nv,f,fk_nv,)",
 			},
 		},
 	}
