@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 
-import { drawnLines, fullTables } from "./drawing";
+import { drawnLines } from "./drawing";
 import type { Selection } from "./er-diff";
-import type { DiagramTable, ErPageData, ForeignKey } from "./page-data";
+import type { ErPageData, ForeignKey } from "./page-data";
 import { chosenLine } from "./relation-focus";
-import { fullRelations } from "./relations";
 import type { Line } from "./relation-lines";
 import type { RelationSelection } from "./relation-svg";
 import type { ViewState } from "./view-state";
@@ -14,31 +13,27 @@ import { readRelationKey, readViewState, viewHash } from "./view-state";
 // 関連は線の外部キーで見分ける。# には載せない（テーブルの選択と同じ）。
 type Picked = { kind: "table"; id: string } | { kind: "relation"; foreignKey: ForeignKey } | null;
 
-// hasTenant は、テーブル t の列 names にテナントの列があるか。
-function hasTenant(t: DiagramTable, names: string[]): boolean {
-  return t.columns.some((c) => c.tenant && names.includes(c.name));
-}
-
-// linkedRelation は、リレーション定義の画面の行から開いたとき（URL の # の relation）に選ぶ関連の線。ER 図「全体」に描く
-// 線のうち、鍵が同じもの。tenant は、線の端の列にテナントの列があるか。無ければ null。
-function linkedRelation(data: ErPageData, hash: string): { foreignKey: ForeignKey; tenant: boolean } | null {
+// linkedRelation は、リレーション定義の画面の行から開いたとき（URL の # の relation）に選ぶ関連の線と、その線を描く表示。
+// # の表示のままで鍵の線を描けばその表示、描かずにテナントの列を出せば描くなら、テナントの列を出した表示にする（隠した
+// テナントの列では線を描かないため）。どちらでも描かなければ、何も選ばず表示も変えないので null（#12）。
+function linkedRelation(data: ErPageData, hash: string): { foreignKey: ForeignKey; view: ViewState } | null {
   const key = readRelationKey(hash);
   if (key === null) {
     return null;
   }
-  const found = fullRelations(fullTables(data)).find((r) => r.foreignKey.key === key);
-  if (found === undefined) {
-    return null;
+  const view = readViewState(hash);
+  for (const shown of [view, { ...view, tenants: true }]) {
+    const found = drawnLines(data, shown).find((line) => line.relation.foreignKey.key === key);
+    if (found !== undefined) {
+      return { foreignKey: found.relation.foreignKey, view: shown };
+    }
   }
-  const { from, foreignKey, to } = found;
-  return { foreignKey, tenant: hasTenant(from, foreignKey.columns) || hasTenant(to, foreignKey.referencedColumns) };
+  return null;
 }
 
-// linkedView は、URL の # の表示。行から開いた関連の端にテナントの列があれば、隠したテナントの列では線を描かないので、
-// テナントの列を出す。
+// linkedView は、URL の # の表示。行から開いた関連の線を描くのにテナントの列が要れば、テナントの列を出す。
 export function linkedView(data: ErPageData, hash: string): ViewState {
-  const view = readViewState(hash);
-  return linkedRelation(data, hash)?.tenant === true ? { ...view, tenants: true } : view;
+  return linkedRelation(data, hash)?.view ?? readViewState(hash);
 }
 
 // usePicked は、ER 図の画面で選んだテーブルか関連を持つ。リレーション定義の画面の行から開いたときは、その関連を選んで始め、
