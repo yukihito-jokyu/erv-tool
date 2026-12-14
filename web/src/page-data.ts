@@ -59,9 +59,14 @@ export type DiagramIndex = { name: string; keys: string[] };
 // Multiplicity は、関連の一方の端の多重度。many は 0 以上、zeroOrOne は 0 か 1、one は必ず 1。
 export type Multiplicity = "many" | "zeroOrOne" | "one";
 
-// ForeignKey の table は指す先の DiagramTable.id。columnLabels・referencedColumnLabels は、columns・referencedColumns を
-// 画面に出す形にしたもの（Go の domain.Dialect.DisplayName）。referencing・referenced は指す側・指される側の端の多重度で、
-// Go が決める。dropped は、版で消えた外部キー（前の版にあって版に無い）。
+// RelationState は、関連の線の状態。confirmed は確認済み（外部キーと、関連の記録で確認済みとした関連）、inferred は列名からの推定。
+// 除外した関連は Go が出さない。
+export type RelationState = "confirmed" | "inferred";
+
+// ForeignKey は、テーブルから出る関連の線 1 つ。外部キーと、外部キーの制約の無い確認済みか推定の関連（#28）。
+// table は指す先の DiagramTable.id。columnLabels・referencedColumnLabels は、columns・referencedColumns を画面に出す形にしたもの
+// （Go の domain.Dialect.DisplayName）。referencing・referenced は指す側・指される側の端の多重度で、Go が決める。
+// dropped は、版で消えた外部キー（前の版にあって版に無い）。state は確認済みか推定か。
 export type ForeignKey = {
   columns: string[];
   columnLabels: string[];
@@ -69,6 +74,7 @@ export type ForeignKey = {
   referencedColumns: string[];
   referencedColumnLabels: string[];
   dropped: boolean;
+  state: RelationState;
 } & Record<"referencing" | "referenced", Multiplicity>;
 
 // Change は、スキーマの変更 1 つ。name は変わったものの名前で、テーブルそのものの変更では空。label は画面に出す変わったもの
@@ -172,6 +178,7 @@ const tableStatuses: readonly TableStatus[] = ["added", "changed", "data", "drop
 const tableKinds: readonly TableKind[] = ["table", "view", "materialized_view"];
 const columnChanges: readonly ColumnChange[] = ["", "added", "changed", "dropped"];
 const multiplicities: readonly Multiplicity[] = ["many", "zeroOrOne", "one"];
+const relationStates: readonly RelationState[] = ["confirmed", "inferred"];
 const dataSummaries: readonly DataSummary[] = ["", "insert", "update", "unknown"];
 const schemaSummaries: readonly SchemaSummary[] = [
   "",
@@ -249,6 +256,7 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
       referencing: oneOf(multiplicities, fk.referencing, "multiplicity"),
       referenced: oneOf(multiplicities, fk.referenced, "multiplicity"),
       dropped: boolField(fk, "dropped"),
+      state: oneOf(relationStates, fk.state, "relation state"),
     })),
     constraints: count(t.constraints, "constraints"),
     triggers: records(t.triggers, "triggers").map((tr) => ({

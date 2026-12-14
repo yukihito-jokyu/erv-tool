@@ -18,6 +18,7 @@ function fk(columns: string[], target: string, extra: Partial<ForeignKey> = {}):
     referencing: "many",
     referenced: "one",
     dropped: false,
+    state: "confirmed",
     ...extra,
   };
 }
@@ -61,9 +62,9 @@ describe("relations", () => {
 describe("routeLines", () => {
   it("V1_0_22：外部キーの行の右から出て、主キーの行の左に入る。削除したテーブルの線は削除と読む", () => {
     expect(lines(v1022).map((l) => describeLine(l))).toStrictEqual([
-      "invoices.customer_id から customers.id へ、外部キー、N:1・必須 | right 244,162 -> left 314,403",
-      "orders.customer_id から customers.id へ、外部キー、N:1・任意 | right 244,394 -> left 314,403",
-      "削除した legacy_bills.customer_id から customers.id へ、外部キー、N:1・必須 | right 244,654 -> left 314,403",
+      "invoices.customer_id から customers.id へ、確認済み、N:1・必須 | right 244,162 -> left 314,403",
+      "orders.customer_id から customers.id へ、確認済み、N:1・任意 | right 244,394 -> left 314,403",
+      "削除した legacy_bills.customer_id から customers.id へ、確認済み、N:1・必須 | right 244,654 -> left 314,403",
     ]);
     expect(lines(v1022).map((l) => l.dropped)).toStrictEqual([false, false, true]);
   });
@@ -79,7 +80,7 @@ describe("routeLines", () => {
       foreignKey: fk(["p_id"], "p"),
       marks: "M254 134L244 127M254 134L244 141 M304 128V140M309 128V140",
       circles: [],
-      label: "c.p_id から p.id へ、外部キー、N:1・必須",
+      label: "c.p_id から p.id へ、確認済み、N:1・必須",
     },
     {
       name: "0 か 1 は、箱の側の縦棒と、外側の丸",
@@ -89,7 +90,7 @@ describe("routeLines", () => {
         { x: 258, y: 134 },
         { x: 300, y: 134 },
       ],
-      label: "c.p_id から p.id へ、外部キー、1:1・任意",
+      label: "c.p_id から p.id へ、確認済み、1:1・任意",
     },
   ])("$name", ({ foreignKey, marks, circles, label }) => {
     const c = table("c", {
@@ -128,7 +129,7 @@ describe("routeLines", () => {
 
     const back = lines([a, b]).find((l) => l.relation.from.name === "b");
     expect(back === undefined ? "" : describeLine(back)).toBe(
-      "b.a_id から a.id へ、外部キー、N:1・必須 | left 314,134 -> right 244,106",
+      "b.a_id から a.id へ、確認済み、N:1・必須 | left 314,134 -> right 244,106",
     );
     expect(back?.path).toBe("M314 134H302C279 134 279 106 256 106H244");
     expect(back?.marks).toBe("M304 134L314 127M304 134L314 141 M254 100V112M249 100V112");
@@ -145,7 +146,7 @@ describe("routeLines", () => {
 
     const [line] = lines([tree]);
     expect(line === undefined ? "" : describeLine(line)).toBe(
-      "tree.parent_id から tree.id へ、外部キー、N:1・必須 | right 244,134 -> right 244,106",
+      "tree.parent_id から tree.id へ、確認済み、N:1・必須 | right 244,134 -> right 244,106",
     );
     expect(line?.path).toBe("M244 134H256C268 134 268 106 256 106H244");
   });
@@ -165,7 +166,7 @@ describe("routeLines", () => {
       columns: [column("id", "bigint", { primaryKey: true, inKeys: true }), column("no", "integer")],
     });
 
-    expect(lines([c, p]).map((l) => l.label)).toStrictEqual(["c.(p_id, p_no) から p.(id, no) へ、外部キー、N:1・必須"]);
+    expect(lines([c, p]).map((l) => l.label)).toStrictEqual(["c.(p_id, p_no) から p.(id, no) へ、確認済み、N:1・必須"]);
   });
 });
 
@@ -201,7 +202,7 @@ describe("routeLines：複合の外部キー", () => {
     });
 
     expect(lines([orders, customers]).map((l) => `${l.label} | ${l.from.y} -> ${l.to.y}`)).toStrictEqual([
-      `orders.(${first}, customer_id) から customers.(tenant_id, id) へ、外部キー、N:1・必須 | ${y}`,
+      `orders.(${first}, customer_id) から customers.(tenant_id, id) へ、確認済み、N:1・必須 | ${y}`,
     ]);
   });
 });
@@ -217,7 +218,7 @@ describe("routeLines：自分を指す線と、消したものにつながる線
     // id の行の真ん中は 40 + 52 + 14 = 106。出る端を 7px 上に、入る端を 7px 下にずらす
     const [line] = lines([loop]);
     expect(line === undefined ? "" : describeLine(line)).toBe(
-      "self_loop.id から self_loop.id へ、外部キー、1:1・必須 | right 244,99 -> right 244,113",
+      "self_loop.id から self_loop.id へ、確認済み、1:1・必須 | right 244,99 -> right 244,113",
     );
     expect(line?.path).toBe("M244 99H256C272 89 272 123 256 113H244");
     expect(line?.marks).toBe("M249 93V105 M254 107V119M249 107V119");
@@ -236,7 +237,7 @@ describe("routeLines：自分を指す線と、消したものにつながる線
 
     const [line] = lines([ref, parent]);
     expect(line === undefined ? "" : describeLine(line)).toBe(
-      "削除した ref.parent_id から parent.id へ、外部キー、N:1・必須 | right 244,134 -> left 314,134",
+      "削除した ref.parent_id から parent.id へ、確認済み、N:1・必須 | right 244,134 -> left 314,134",
     );
     expect(line?.dropped).toBe(true);
   });
@@ -259,7 +260,7 @@ describe("routeLines：自分を指す線と、消したものにつながる線
 
     const got = lines([parent, child]);
     expect(got.map((l) => describeLine(l))).toStrictEqual([
-      "削除した old_child.parent_code から live_parent.code へ、外部キー、N:1・必須 | right 244,134 -> left 314,134",
+      "削除した old_child.parent_code から live_parent.code へ、確認済み、N:1・必須 | right 244,134 -> left 314,134",
     ]);
     expect(listLinks(got, "public.live_parent")).toStrictEqual(["dropped code left dropped"]);
   });
@@ -276,7 +277,7 @@ describe("routeLines：自分を指す線と、消したものにつながる線
 
     const [line] = lines([c, p]);
     expect(line === undefined ? "" : describeLine(line)).toBe(
-      "削除した c.p_id から p.id へ、外部キー、N:1・必須 | right 244,134 -> left 314,134",
+      "削除した c.p_id から p.id へ、確認済み、N:1・必須 | right 244,134 -> left 314,134",
     );
     expect(listLinks(lines([c, p]), "public.c")).toStrictEqual(["dropped p_id right dropped"]);
   });

@@ -155,7 +155,7 @@ func TestNewDiffDiagram(t *testing.T) {
 
 			diff := snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres)[1]
 			got := describeDiagram(
-				domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, diagramData(t, tt.data)),
+				domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, diagramData(t, tt.data), nil),
 			)
 
 			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
@@ -213,7 +213,9 @@ func TestDiagramTableChanges(t *testing.T) {
 
 			diff := snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres)[1]
 
-			got := describeChanges(domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, domain.DataChanges{}))
+			got := describeChanges(
+				domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, domain.DataChanges{}, nil),
+			)
 
 			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
 				t.Errorf("changes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
@@ -408,7 +410,7 @@ func describeForeignKeys(t *testing.T, items domain.TableParams) []string {
 
 	var out []string
 
-	for _, tbl := range domain.NewDiffDiagram(b.Schema(), a.Schema(), diff, domain.DataChanges{}).Tables() {
+	for _, tbl := range domain.NewDiffDiagram(b.Schema(), a.Schema(), diff, domain.DataChanges{}, nil).Tables() {
 		if tbl.Table().Name().Name() != "items" {
 			continue
 		}

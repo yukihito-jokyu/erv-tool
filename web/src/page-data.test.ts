@@ -48,6 +48,7 @@ const orders: DiagramTable = {
       referencing: "many",
       referenced: "one",
       dropped: false,
+      state: "confirmed",
     },
   ],
   constraints: 2,
@@ -222,6 +223,14 @@ describe("parsePageData", () => {
         screen: "er",
         links,
         diagram: [{ ...orders, foreignKeys: [{ ...orders.foreignKeys[0], referenced: "many-to-many" }] }],
+      }),
+    },
+    {
+      name: "知らない関連の状態",
+      text: JSON.stringify({
+        screen: "er",
+        links,
+        diagram: [{ ...orders, foreignKeys: [{ ...orders.foreignKeys[0], state: "excluded" }] }],
       }),
     },
     {

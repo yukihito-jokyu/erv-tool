@@ -13,10 +13,11 @@ export type End = { x: number; y: number; side: Side; multiplicity: Multiplicity
 
 export type Point = { x: number; y: number };
 
-// Line は、描く線 1 本。path は線、marks は多重度の記号の線、circles は 0 か 1 の丸の中心。
+// Line は、描く線 1 本。path は線、marks は多重度の記号の線、circles は 0 か 1 の丸の中心。inferred は推定の関連の線（#28）。
 export type Line = {
   relation: Relation;
   dropped: boolean;
+  inferred: boolean;
   from: End;
   to: End;
   path: string;
@@ -25,8 +26,9 @@ export type Line = {
   label: string;
 };
 
-// LinkedRow は、線がつながる列の行。side は線が出入りする側で、両側なら both。dropped は削除の線だけがつながること。
-export type LinkedRow = { side: Side | "both"; dropped: boolean };
+// LinkedRow は、線がつながる列の行。side は線が出入りする側で、両側なら both。dropped は削除の線だけがつながること。inferred は、
+// 行の色を決める線（削除でない線があればそれ、無ければ削除の線）がすべて推定であること。
+export type LinkedRow = { side: Side | "both"; dropped: boolean; inferred: boolean };
 
 type PlacedBox = Pick<Box, "table" | "rows" | "x" | "y">;
 
@@ -119,12 +121,14 @@ function countOf(multiplicity: Multiplicity): string {
   return multiplicity === "many" ? "N" : "1";
 }
 
-// lineLabel は、線の読み上げの名前。「<指す側> から <指される側> へ、外部キー、N:1・必須」の形にする。
+const stateNames = { confirmed: "確認済み", inferred: "推定" } as const;
+
+// lineLabel は、線の読み上げの名前。「<指す側> から <指される側> へ、確認済み、N:1・必須」の形にする（デザインの差分のみ）。
 function lineLabel({ from, foreignKey, to }: Relation, dropped: boolean): string {
   const count = `${countOf(foreignKey.referencing)}:${countOf(foreignKey.referenced)}`;
   const required = foreignKey.referenced === "one" ? "必須" : "任意";
   const head = dropped ? "削除した " : "";
-  return `${head}${columnsText(from, foreignKey.columnLabels)} から ${columnsText(to, foreignKey.referencedColumnLabels)} へ、外部キー、${count}・${required}`;
+  return `${head}${columnsText(from, foreignKey.columnLabels)} から ${columnsText(to, foreignKey.referencedColumnLabels)} へ、${stateNames[foreignKey.state]}、${count}・${required}`;
 }
 
 // placeEnds は、線の両端の箱と、線をつなぐ行を返す。行は、外部キーの列と指される列の対のうち、両端の箱に出ている最初の
@@ -149,63 +153,98 @@ function placeEnds(
   return undefined;
 }
 
+type Placed = { relation: Relation; dropped: boolean; from: End; to: End; sameRow: boolean };
+
+// spreadShared は、両端が同じ場所の線が 2 本以上あるとき（消した外部キーと、同じ列の組の推定の関連など）、線ごとに両端を
+// 行の中で上下にずらし、線と記号を重ねない。ずらす幅は、同じ行に戻る線と同じ ±loopSpread に収める。同じ行に戻る線は除く。
+function spreadShared(placed: Placed[]): void {
+  const groups = new Map<string, Placed[]>();
+  for (const p of placed) {
+    if (p.sameRow) {
+      continue;
+    }
+    const key = [`${p.from.x},${p.from.y}`, `${p.to.x},${p.to.y}`].toSorted().join(" ");
+    groups.set(key, [...(groups.get(key) ?? []), p]);
+  }
+  for (const group of groups.values()) {
+    const step = (loopSpread * halves) / (group.length - 1);
+    for (const [i, p] of group.entries()) {
+      const shift = group.length === 1 ? 0 : i * step - loopSpread;
+      p.from.y += shift;
+      p.to.y += shift;
+    }
+  }
+}
+
+// place は、relation の線の両端。箱が無いか、両端の箱に出ている列の対が無ければ undefined。
+function place(relation: Relation, boxOf: Map<string, PlacedBox>, width: number): Placed | undefined {
+  const { foreignKey } = relation;
+  const dropped = foreignKey.dropped || relation.from.status === "dropped" || relation.to.status === "dropped";
+  const placed = placeEnds(relation, boxOf, dropped);
+  if (placed === undefined) {
+    return undefined;
+  }
+  const { fromBox, toBox, fromRow, toRow } = placed;
+  const [fromSide, toSide] = sides(fromBox, toBox, width);
+  const edge = (box: PlacedBox, side: Side) => (side === "right" ? box.x + width : box.x);
+  const rowsOf = (box: PlacedBox, columns: string[]) => columns.flatMap((name) => columnRow(box, name, dropped) ?? []);
+  const from: End = {
+    x: edge(fromBox, fromSide),
+    y: rowY(fromBox, fromRow),
+    side: fromSide,
+    multiplicity: foreignKey.referencing,
+    rows: rowsOf(fromBox, foreignKey.columns),
+  };
+  const to: End = {
+    x: edge(toBox, toSide),
+    y: rowY(toBox, toRow),
+    side: toSide,
+    multiplicity: foreignKey.referenced,
+    rows: rowsOf(toBox, foreignKey.referencedColumns),
+  };
+  const sameRow = from.x === to.x && from.y === to.y;
+  if (sameRow) {
+    from.y -= loopSpread;
+    to.y += loopSpread;
+  }
+  return { relation, dropped, from, to, sameRow };
+}
+
 // routeLines は、relations の線を、boxes の箱の場所から引く。width は箱の幅。箱の無いテーブルの線と、両端の箱に出ている
 // 列の対が無い線（隠したテナントの列だけから出る線など）は描かない。見出しに刺さる線にしない。
 export function routeLines(list: Relation[], boxes: PlacedBox[], width: number): Line[] {
   const boxOf = new Map(boxes.map((b) => [b.table.id, b]));
-  return list.flatMap((relation) => {
-    const { foreignKey } = relation;
-    const dropped = foreignKey.dropped || relation.from.status === "dropped" || relation.to.status === "dropped";
-    const placed = placeEnds(relation, boxOf, dropped);
-    if (placed === undefined) {
-      return [];
-    }
-    const { fromBox, toBox, fromRow, toRow } = placed;
-    const [fromSide, toSide] = sides(fromBox, toBox, width);
-    const edge = (box: PlacedBox, side: Side) => (side === "right" ? box.x + width : box.x);
-    const rowsOf = (box: PlacedBox, columns: string[]) =>
-      columns.flatMap((name) => columnRow(box, name, dropped) ?? []);
-    const fromRows = rowsOf(fromBox, foreignKey.columns);
-    const toRows = rowsOf(toBox, foreignKey.referencedColumns);
-    const from: End = {
-      x: edge(fromBox, fromSide),
-      y: rowY(fromBox, fromRow),
-      side: fromSide,
-      multiplicity: foreignKey.referencing,
-      rows: fromRows,
-    };
-    const to: End = {
-      x: edge(toBox, toSide),
-      y: rowY(toBox, toRow),
-      side: toSide,
-      multiplicity: foreignKey.referenced,
-      rows: toRows,
-    };
-    const sameRow = from.x === to.x && from.y === to.y;
-    if (sameRow) {
-      from.y -= loopSpread;
-      to.y += loopSpread;
-    }
+  const placed = list.flatMap((relation) => place(relation, boxOf, width) ?? []);
+  spreadShared(placed);
+  return placed.map(({ relation, dropped, from, to, sameRow }) => {
     const ends = [mark(from), mark(to)];
-    return [
-      {
-        relation,
-        dropped,
-        from,
-        to,
-        path: curve(from, to, sameRow),
-        marks: ends.map((e) => e.path).join(" "),
-        circles: ends.flatMap((e) => (e.circle === null ? [] : [e.circle])),
-        label: lineLabel(relation, dropped),
-      },
-    ];
+    return {
+      relation,
+      dropped,
+      inferred: relation.foreignKey.state === "inferred",
+      from,
+      to,
+      path: curve(from, to, sameRow),
+      marks: ends.map((e) => e.path).join(" "),
+      circles: ends.flatMap((e) => (e.circle === null ? [] : [e.circle])),
+      label: lineLabel(relation, dropped),
+    };
   });
 }
 
-// linkedRows は、線の両端の列の行を、テーブルの id ごと・行ごとに返す。削除でない線が 1 本でもつながる行は、削除にしない。
+// strongest は、同じ行につながる 2 本の線の状態を合わせる。削除でない線は削除の線より強く、確認済みは推定より強い。
+function strongest(a: Omit<LinkedRow, "side">, b: Omit<LinkedRow, "side">): Omit<LinkedRow, "side"> {
+  if (a.dropped !== b.dropped) {
+    return a.dropped ? b : a;
+  }
+  return { dropped: a.dropped, inferred: a.inferred && b.inferred };
+}
+
+// linkedRows は、線の両端の列の行を、テーブルの id ごと・行ごとに返す。行の状態は、つながる線のうち確認済みの生きた線があれば
+// 確認済み、無くて推定の生きた線があれば推定、削除の線だけなら削除にする（#12）。
 export function linkedRows(lines: Line[]): Map<string, Map<Row, LinkedRow>> {
   const out = new Map<string, Map<Row, LinkedRow>>();
-  const link = (table: DiagramTable, end: End, dropped: boolean) => {
+  const link = (table: DiagramTable, end: End, { dropped, inferred }: Line) => {
     const rows = out.get(table.id) ?? new Map<Row, LinkedRow>();
     out.set(table.id, rows);
     for (const row of end.rows) {
@@ -213,14 +252,14 @@ export function linkedRows(lines: Line[]): Map<string, Map<Row, LinkedRow>> {
       rows.set(
         row,
         known === undefined
-          ? { side: end.side, dropped }
-          : { side: known.side === end.side ? end.side : "both", dropped: known.dropped && dropped },
+          ? { side: end.side, dropped, inferred }
+          : { side: known.side === end.side ? end.side : "both", ...strongest(known, { dropped, inferred }) },
       );
     }
   };
   for (const line of lines) {
-    link(line.relation.from, line.from, line.dropped);
-    link(line.relation.to, line.to, line.dropped);
+    link(line.relation.from, line.from, line);
+    link(line.relation.to, line.to, line);
   }
   return out;
 }
