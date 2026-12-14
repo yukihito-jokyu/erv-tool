@@ -41,12 +41,14 @@ export function VersionList({
     let open = true;
     const centered = list.scrollLeft;
     // jsdom には document.fonts が無い
+    const centerAfterFonts = async () => {
+      await document.fonts.ready;
+      if (open && list.scrollLeft === centered) {
+        center();
+      }
+    };
     if ("fonts" in document) {
-      void document.fonts.ready.then(() => {
-        if (open && list.scrollLeft === centered) {
-          center();
-        }
-      });
+      void centerAfterFonts();
     }
     // jsdom には ResizeObserver が無い
     if (typeof ResizeObserver === "undefined") {
