@@ -92,9 +92,12 @@ type DiagramSlotOutput struct {
 type DiagramTableOutput struct {
 	// ID は、スキーマと名前を 1 つずつ引用符で囲んで「.」でつないだもの（"<スキーマ>"."<名前>"）。
 	// 名前に「.」があっても別のテーブルと同じにならない。ForeignKeyOutput.Table が指す。
-	ID      string
-	Schema  string
-	Name    string
+	ID     string
+	Schema string
+	Name   string
+	// Label は、画面に出す名前。public と空のスキーマは省き、「.」か引用符の字を含む部分だけを引用符で囲む
+	// （domain.TableName.Label）。
+	Label   string
 	Comment string
 	// Kind は "table"・"view"・"materialized_view" のどれか。
 	Kind string
@@ -113,9 +116,9 @@ type DiagramTableOutput struct {
 	ForeignKeys []ForeignKeyOutput
 	// Constraints は、テーブルの制約（主キー・UNIQUE・外部キー・CHECK）の数。消したテーブルでは前の版のもの。
 	Constraints int
-	// Triggers は、テーブルのトリガーの名前。消したテーブルでは前の版のもの。足したテーブルと消したテーブルのトリガーは
+	// Triggers は、テーブルのトリガー。消したテーブルでは前の版のもの。足したテーブルと消したテーブルのトリガーは
 	// Changes に出ないので、版の説明のパネルはこれで出す。無ければ nil。
-	Triggers []string
+	Triggers []TriggerOutput
 	// Changes は、版でのテーブルのスキーマの変更。行だけを変えたテーブルと関わるだけのテーブルでは nil。
 	Changes []ChangeOutput
 }
@@ -143,12 +146,21 @@ type DiagramIndexOutput struct {
 	Keys []string
 }
 
-// ForeignKeyOutput は、外部キー 1 つ。
+// TriggerOutput は、テーブルのトリガー 1 つ。Label は、画面に出す「<テーブル>.<トリガー>」（ChangeOutput.Label と同じ決まり）。
+type TriggerOutput struct {
+	Name  string
+	Label string
+}
+
+// ForeignKeyOutput は、外部キー 1 つ。ColumnLabels・ReferencedColumnLabels は、Columns・ReferencedColumns を画面に出す形
+// （domain.Dialect.DisplayName）にしたもの。
 type ForeignKeyOutput struct {
-	Columns []string
+	Columns      []string
+	ColumnLabels []string
 	// Table は、指す先のテーブルの DiagramTableOutput.ID。
-	Table             string
-	ReferencedColumns []string
+	Table                  string
+	ReferencedColumns      []string
+	ReferencedColumnLabels []string
 	// Referencing は、指す側の端の多重度。"many"（0 以上）か "zeroOrOne"（0 か 1）。
 	Referencing string
 	// Referenced は、指される側の端の多重度。"one"（必ず 1）か "zeroOrOne"（0 か 1）。
@@ -162,8 +174,13 @@ type DataChangeOutput struct {
 	// Kind は "insert"・"update"・"delete"・"unknown"（行をどう変えたかが分からない。DO・CALL、
 	// 足したか直したかを区別できない INSERT … ON CONFLICT DO UPDATE など）のどれか。
 	Kind string
-	// Table は「<スキーマ>.<名前>」。テーブルが分からなければ空。
+	// Table は「<スキーマ>.<名前>」（domain.Dialect.DisplayName）。テーブルが分からなければ空。
 	Table string
+	// TableSchema・TableName は、Table のスキーマと名前。テーブルが分からなければ両方とも空。
+	TableSchema string
+	TableName   string
+	// TableLabel は、画面に出すテーブルの名前（DiagramTableOutput.Label と同じ決まり）。テーブルが分からなければ空。
+	TableLabel string
 	// Rows は変えた行の数。行数が分からなければ（TRUNCATE、DO・CALL など）0。
 	Rows int64
 }
@@ -172,11 +189,21 @@ type DataChangeOutput struct {
 type ChangeOutput struct {
 	// Kind は変更の種類（table_added・column_renamed・column_type_changed など）。
 	Kind string
-	// Table は、変わったもののテーブル（<スキーマ>.<名前>）。列挙型・シーケンス・関数・拡張では空。
+	// Table は、変わったもののテーブル（<スキーマ>.<名前>。domain.Dialect.DisplayName）。列挙型・シーケンス・関数・拡張では空。
 	Table string
+	// TableSchema・TableName は、Table のスキーマと名前。列挙型・シーケンス・関数・拡張では両方とも空。
+	TableSchema string
+	TableName   string
 	// Name は、変わったもの（列・制約・索引・トリガー・列挙型・シーケンス・関数・拡張）の名前。テーブルそのものの変更では空。
-	// 名前の変更では後の名前。関数は <スキーマ>.<名前>(<引数の型>)。
+	// 名前の変更では後の名前。テーブルに属すものは名前そのもの。列挙型・シーケンス・関数は、スキーマを付けて
+	// domain.Dialect.DisplayName で書いたもので、関数は <スキーマ>.<名前>(<引数の型>)。
 	Name string
+	// Label は、画面に出す変わったもの。テーブルに属すものは「<DiagramTableOutput.Label>.<名前>」、テーブルそのものの変更は
+	// テーブルの Label、属さないものは Name。列の名前の変更は前の名前で指す（後の名前は前後の値に出る）。
+	Label string
+	// QualifiedName は、CLI に出す変わったもの。テーブルに属すものは「<Table>.<名前>」、テーブルそのものの変更は Table、
+	// 属さないものは Name。名前の変更では後の名前で指す。
+	QualifiedName string
 	// Before・After は、変わる前と後の値（名前・型・コメント・定義・版など）。追加と削除では空。
 	Before string
 	After  string
@@ -508,7 +535,8 @@ func summarize(
 	records domain.RelationRecords,
 ) ([]VersionOutput, []DiagramGroupOutput) {
 	all := migrations.All()
-	diffs := snapshots.Diffs(setting.MigrationsFormat(), setting.Dialect())
+	dialect := setting.Dialect()
+	diffs := snapshots.Diffs(setting.MigrationsFormat(), dialect)
 	relations := snapshots.Relations(diffs, records)
 	out := make([]VersionOutput, 0, snapshots.Len())
 	full := make([][]domain.DiagramTable, 0, snapshots.Len())
@@ -523,7 +551,7 @@ func summarize(
 		summary := domain.NewVersionSummary(diffs[i], runs[i].data)
 		before = s.Schema()
 
-		changes := changeOutputs(diffs[i].Changes())
+		changes := changeOutputs(diffs[i].Changes(), dialect)
 		v := VersionOutput{
 			Version:        s.Version().String(),
 			File:           relativeFile(setting.MigrationsPath(), all[i].File()),
@@ -535,11 +563,11 @@ func summarize(
 			Changes:        changes,
 			ObjectChanges:  objectChanges(changes),
 			DataSummary:    string(summary.Data()),
-			DataChanges:    dataChangeOutputs(runs[i].data),
+			DataChanges:    dataChangeOutputs(runs[i].data, dialect),
 			SchemaSummary:  string(summary.Schema()),
 			SummaryTables:  summary.Tables(),
-			Diagram:        diagramOutputs(diagram.Tables(), tenants),
-			Unchanged:      diagramOutputs(unchanged, tenants),
+			Diagram:        diagramOutputs(diagram.Tables(), tenants, dialect),
+			Unchanged:      diagramOutputs(unchanged, tenants, dialect),
 			Relations:      relationOutputs(relations[i]),
 			RelationCounts: relationCountsOutput(relations[i]),
 		}
@@ -580,23 +608,30 @@ func groupOutputs(slots domain.DiagramSlots) []DiagramGroupOutput {
 }
 
 // diagramOutputs は、図に出すテーブルを版の結果の形にする。tenants はテナントの列の型。無ければ nil を返す。
-func diagramOutputs(tables []domain.DiagramTable, tenants domain.TenantColumns) []DiagramTableOutput {
+func diagramOutputs(
+	tables []domain.DiagramTable, tenants domain.TenantColumns, dialect domain.Dialect,
+) []DiagramTableOutput {
 	var out []DiagramTableOutput
 
 	for _, dt := range tables {
-		out = append(out, diagramTableOutput(dt, tenants))
+		out = append(out, diagramTableOutput(dt, tenants, dialect))
 	}
 
 	return out
 }
 
 // diagramTableOutput は、図に出すテーブル 1 つを版の結果の形にする。
-func diagramTableOutput(dt domain.DiagramTable, tenants domain.TenantColumns) DiagramTableOutput {
+func diagramTableOutput(
+	dt domain.DiagramTable,
+	tenants domain.TenantColumns,
+	dialect domain.Dialect,
+) DiagramTableOutput {
 	t := dt.Table()
 	o := DiagramTableOutput{
 		ID:           t.Name().Key(),
 		Schema:       t.Name().Namespace(),
 		Name:         t.Name().Name(),
+		Label:        t.Name().Label(dialect),
 		Comment:      t.Comment(),
 		Kind:         string(t.Kind()),
 		Status:       string(dt.Status()),
@@ -606,11 +641,11 @@ func diagramTableOutput(dt domain.DiagramTable, tenants domain.TenantColumns) Di
 	}
 
 	for _, tr := range t.Triggers() {
-		o.Triggers = append(o.Triggers, tr.Name())
+		o.Triggers = append(o.Triggers, TriggerOutput{Name: tr.Name(), Label: subLabel(o.Label, dialect, tr.Name())})
 	}
 
 	if changes := dt.Changes(); len(changes) > 0 {
-		o.Changes = changeOutputs(changes)
+		o.Changes = changeOutputs(changes, dialect)
 	}
 
 	for _, c := range dt.Columns() {
@@ -640,8 +675,14 @@ func diagramTableOutput(dt domain.DiagramTable, tenants domain.TenantColumns) Di
 	for _, fk := range dt.ForeignKeys() {
 		c := fk.Constraint()
 		o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
-			Columns: c.Columns(), Table: c.ReferencedTable().Key(), ReferencedColumns: c.ReferencedColumns(),
-			Referencing: string(fk.Referencing()), Referenced: string(fk.Referenced()), Dropped: fk.Dropped(),
+			Columns:                c.Columns(),
+			ColumnLabels:           displayNames(dialect, c.Columns()),
+			Table:                  c.ReferencedTable().Key(),
+			ReferencedColumns:      c.ReferencedColumns(),
+			ReferencedColumnLabels: displayNames(dialect, c.ReferencedColumns()),
+			Referencing:            string(fk.Referencing()),
+			Referenced:             string(fk.Referenced()),
+			Dropped:                fk.Dropped(),
 		})
 	}
 
@@ -649,14 +690,16 @@ func diagramTableOutput(dt domain.DiagramTable, tenants domain.TenantColumns) Di
 }
 
 // dataChangeOutputs は、data を版の結果の形にする。無ければ nil を返す。
-func dataChangeOutputs(data domain.DataChanges) []DataChangeOutput {
+func dataChangeOutputs(data domain.DataChanges, dialect domain.Dialect) []DataChangeOutput {
 	var out []DataChangeOutput
 
 	for _, c := range data.All() {
 		o := DataChangeOutput{Kind: string(c.Kind())}
 
 		if table, ok := c.Table(); ok {
-			o.Table = table.String()
+			o.Table = dialect.DisplayName(table.Namespace(), table.Name())
+			o.TableSchema, o.TableName = table.Namespace(), table.Name()
+			o.TableLabel = table.Label(dialect)
 		}
 
 		if rows, ok := c.Rows(); ok {
@@ -682,15 +725,47 @@ func objectChanges(changes []ChangeOutput) []ChangeOutput {
 	return out
 }
 
-func changeOutputs(changes []domain.Change) []ChangeOutput {
+func changeOutputs(changes []domain.Change, dialect domain.Dialect) []ChangeOutput {
 	out := make([]ChangeOutput, 0, len(changes))
 	for _, c := range changes {
-		o := ChangeOutput{Kind: string(c.Kind()), Name: c.Name(), Before: c.Before(), After: c.After()}
-		if c.Table() != (domain.TableName{}) {
-			o.Table = c.Table().String()
+		o := ChangeOutput{
+			Kind: string(c.Kind()), Name: c.Name(), Label: c.Name(), QualifiedName: c.Name(),
+			Before: c.Before(), After: c.After(),
+		}
+		if table := c.Table(); table != (domain.TableName{}) {
+			o.Table = dialect.DisplayName(table.Namespace(), table.Name())
+			o.TableSchema, o.TableName = table.Namespace(), table.Name()
+
+			own := c.Name()
+			if c.Kind() == domain.ChangeColumnRenamed {
+				own = c.Before()
+			}
+
+			o.Label = subLabel(table.Label(dialect), dialect, own)
+			o.QualifiedName = subLabel(o.Table, dialect, c.Name())
 		}
 
 		out = append(out, o)
+	}
+
+	return out
+}
+
+// subLabel は、テーブルの表示の名前 table に、テーブルに属すものの名前 name を表示の形にして「.」でつなぐ。name が空なら
+// table を返す。
+func subLabel(table string, dialect domain.Dialect, name string) string {
+	if name == "" {
+		return table
+	}
+
+	return table + "." + dialect.DisplayName(name)
+}
+
+// displayNames は、names を 1 つずつ表示の形（domain.Dialect.DisplayName）にする。
+func displayNames(dialect domain.Dialect, names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		out = append(out, dialect.DisplayName(n))
 	}
 
 	return out

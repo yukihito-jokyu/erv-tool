@@ -225,7 +225,13 @@ func TestWriterWriteDiagram(t *testing.T) {
 	t.Parallel()
 
 	orders := usecase.DiagramTableOutput{
-		ID: `"public"."orders"`, Schema: "public", Name: "orders", Comment: "注文", Kind: "table", Status: "changed",
+		ID:      `"public"."orders"`,
+		Schema:  "public",
+		Name:    "orders",
+		Label:   "orders",
+		Comment: "注文",
+		Kind:    "table",
+		Status:  "changed",
 		Columns: []usecase.DiagramColumnOutput{
 			{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true},
 			{Name: "customer_id", Type: "bigint", ForeignKey: true, InKeys: true},
@@ -235,19 +241,29 @@ func TestWriterWriteDiagram(t *testing.T) {
 		IndexChanged: true,
 		ForeignKeys: []usecase.ForeignKeyOutput{
 			{
-				Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"},
+				Columns: []string{"customer_id"}, ColumnLabels: []string{"customer_id"}, Table: `"public"."customers"`,
+				ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 				Referencing: "zeroOrOne", Referenced: "one", Dropped: true,
 			},
 		},
 		Constraints: 2,
-		Triggers:    []string{"trg_orders_updated_at"},
+		Triggers:    []usecase.TriggerOutput{{Name: "trg_orders_updated_at", Label: "orders.trg_orders_updated_at"}},
 		Changes: []usecase.ChangeOutput{
-			{Kind: "column_type_changed", Table: "public.orders", Name: "amount", Before: "integer", After: "bigint"},
-			{Kind: "index_added", Table: "public.orders", Name: "ix_orders_amount"},
+			{
+				Kind: "column_type_changed", Table: "public.orders", Name: "amount", Label: "orders.amount",
+				Before: "integer", After: "bigint",
+			},
+			{Kind: "index_added", Table: "public.orders", Name: "ix_orders_amount", Label: "orders.ix_orders_amount"},
 		},
 	}
 	categories := usecase.DiagramTableOutput{
-		ID: `"public"."categories"`, Schema: "public", Name: "categories", Kind: "view", Status: "data", Data: "insert",
+		ID:     `"public"."categories"`,
+		Schema: "public",
+		Name:   "categories",
+		Label:  "categories",
+		Kind:   "view",
+		Status: "data",
+		Data:   "insert",
 	}
 
 	tests := []struct {
@@ -258,7 +274,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 		{
 			name:    "列・足した索引・外部キーを持つ",
 			diagram: []usecase.DiagramTableOutput{orders},
-			want: `[{"id":"\"public\".\"orders\"","schema":"public","name":"orders","comment":"注文",` +
+			want: `[{"id":"\"public\".\"orders\"","schema":"public","name":"orders","label":"orders","comment":"注文",` +
 				`"kind":"table","status":"changed","data":"",` +
 				`"columns":[` +
 				`{"name":"id","type":"bigint","primaryKey":true,"foreignKey":false,"change":"","typeBefore":"",` +
@@ -268,17 +284,21 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`{"name":"amount","type":"bigint","primaryKey":false,"foreignKey":false,"change":"changed",` +
 				`"typeBefore":"integer","inKeys":true,"tenant":false}],` +
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
-				`"foreignKeys":[{"columns":["customer_id"],"table":"\"public\".\"customers\"",` +
-				`"referencedColumns":["id"],"referencing":"zeroOrOne","referenced":"one","dropped":true}],` +
+				`"foreignKeys":[{"columns":["customer_id"],"columnLabels":["customer_id"],` +
+				`"table":"\"public\".\"customers\"","referencedColumns":["id"],"referencedColumnLabels":["id"],` +
+				`"referencing":"zeroOrOne","referenced":"one","dropped":true}],` +
 				`"constraints":2,` +
-				`"triggers":["trg_orders_updated_at"],` +
-				`"changes":[{"kind":"column_type_changed","name":"amount","before":"integer","after":"bigint"},` +
-				`{"kind":"index_added","name":"ix_orders_amount","before":"","after":""}]}]`,
+				`"triggers":[{"name":"trg_orders_updated_at","label":"orders.trg_orders_updated_at"}],` +
+				`"changes":[{"kind":"column_type_changed","name":"amount","label":"orders.amount",` +
+				`"before":"integer","after":"bigint"},` +
+				`{"kind":"index_added","name":"ix_orders_amount","label":"orders.ix_orders_amount",` +
+				`"before":"","after":""}]}]`,
 		},
 		{
 			name:    "無い列・索引・外部キーは空の配列にする",
 			diagram: []usecase.DiagramTableOutput{categories},
-			want: `[{"id":"\"public\".\"categories\"","schema":"public","name":"categories","comment":"",` +
+			want: `[{"id":"\"public\".\"categories\"","schema":"public","name":"categories","label":"categories",` +
+				`"comment":"",` +
 				`"kind":"view","status":"data","data":"insert","columns":[],"addedIndexes":[],"indexChanged":false,` +
 				`"foreignKeys":[],"constraints":0,"triggers":[],"changes":[]}]`,
 		},
@@ -311,7 +331,12 @@ func TestWriterWriteFullDiagram(t *testing.T) {
 	t.Parallel()
 
 	tenants := usecase.DiagramTableOutput{
-		ID: `"public"."tenants"`, Schema: "public", Name: "tenants", Kind: "table", Status: "unchanged",
+		ID:     `"public"."tenants"`,
+		Schema: "public",
+		Name:   "tenants",
+		Label:  "tenants",
+		Kind:   "table",
+		Status: "unchanged",
 		Columns: []usecase.DiagramColumnOutput{
 			{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true},
 			{Name: "tenant_id", Type: "bigint", Tenant: true},
@@ -345,7 +370,8 @@ func TestWriterWriteFullDiagram(t *testing.T) {
 		`"keyRowsNoTenant":2,"allRowsNoTenant":7}]},` +
 		`{"name":"未分類","tables":[{"id":"\"public\".\"tenants\"","keyRows":1,"allRows":2,` +
 		`"keyRowsNoTenant":1,"allRowsNoTenant":2}]}]`
-	wantTenants := `[{"id":"\"public\".\"tenants\"","schema":"public","name":"tenants","comment":"","kind":"table",` +
+	wantTenants := `[{"id":"\"public\".\"tenants\"","schema":"public","name":"tenants","label":"tenants",` +
+		`"comment":"","kind":"table",` +
 		`"status":"unchanged","data":"","columns":[{"name":"id","type":"bigint","primaryKey":true,` +
 		`"foreignKey":false,"change":"","typeBefore":"","inKeys":true,"tenant":false},` +
 		`{"name":"tenant_id","type":"bigint","primaryKey":false,"foreignKey":false,"change":"","typeBefore":"",` +
@@ -427,15 +453,16 @@ func TestWriterWritePanel(t *testing.T) {
 		{
 			Version: "1", File: "V1__create_functions.sql", Description: "関数を足す。\n2 行目",
 			ObjectChanges: []usecase.ChangeOutput{
-				{Kind: "function_added", Name: "public.set_updated_at()"},
-				{Kind: "extension_changed", Name: "pgcrypto", Before: "1.3", After: "1.4"},
+				{Kind: "function_added", Name: "public.set_updated_at()", Label: "public.set_updated_at()"},
+				{Kind: "extension_changed", Name: "pgcrypto", Label: "pgcrypto", Before: "1.3", After: "1.4"},
 			},
 		},
 		{Version: "2", File: "V2__no_comment.sql"},
 	}
 	first := `{"file":"V1__create_functions.sql","description":"関数を足す。\n2 行目","objectChanges":[` +
-		`{"kind":"function_added","name":"public.set_updated_at()","before":"","after":""},` +
-		`{"kind":"extension_changed","name":"pgcrypto","before":"1.3","after":"1.4"}]}`
+		`{"kind":"function_added","name":"public.set_updated_at()","label":"public.set_updated_at()",` +
+		`"before":"","after":""},` +
+		`{"kind":"extension_changed","name":"pgcrypto","label":"pgcrypto","before":"1.3","after":"1.4"}]}`
 	second := `{"file":"V2__no_comment.sql","description":"","objectChanges":[]}`
 
 	tests := []struct {
@@ -465,6 +492,93 @@ func TestWriterWritePanel(t *testing.T) {
 			for name, w := range tt.want {
 				if got := rawField(t, filepath.Join(out, name), "panel"); got != w {
 					t.Errorf("%s: panel = %s, want %s", name, got, w)
+				}
+			}
+		})
+	}
+}
+
+// 変更履歴の画面のデータの history は、web/src/page-data.ts の HistoryVersion と同じ形にする。版は古い順に並べ、
+// 変更とデータの変更は空でも配列にする。テーブルはスキーマと名前を分けて持ち、分からない行数は null にする。
+func TestWriterWriteHistory(t *testing.T) {
+	t.Parallel()
+
+	vs := []usecase.VersionOutput{
+		{
+			Version: "1_0_19", Description: "操作の記録を残せるようにします。",
+			Changes: []usecase.ChangeOutput{
+				{
+					Kind:        "table_added",
+					Table:       "public.audit_logs",
+					TableSchema: "public",
+					TableName:   "audit_logs",
+					Label:       "audit_logs",
+				},
+				{
+					Kind: "column_renamed", Table: "public.contacts", TableSchema: "public", TableName: "contacts",
+					Name: "phone", Label: "contacts.tel", Before: "tel", After: "phone",
+				},
+				{
+					Kind: "function_changed", Name: "public.set_updated_at()", Label: "public.set_updated_at()",
+					Before: "a", After: "b",
+				},
+			},
+		},
+		{
+			Version: "1_0_20",
+			DataChanges: []usecase.DataChangeOutput{
+				{
+					Kind:        "update",
+					Table:       "public.a.b",
+					TableSchema: "public",
+					TableName:   "a.b",
+					TableLabel:  `"a.b"`,
+					Rows:        4,
+				},
+				{Kind: "delete"},
+			},
+		},
+		{Version: "1_0_24"},
+	}
+	want := `[{"version":"1_0_19","href":"er-1_0_19.html","description":"操作の記録を残せるようにします。",` +
+		`"changes":[{"kind":"table_added","schema":"public","table":"audit_logs","name":"","label":"audit_logs",` +
+		`"before":"","after":""},` +
+		`{"kind":"column_renamed","schema":"public","table":"contacts","name":"phone","label":"contacts.tel",` +
+		`"before":"tel","after":"phone"},` +
+		`{"kind":"function_changed","schema":"","table":"","name":"public.set_updated_at()",` +
+		`"label":"public.set_updated_at()","before":"a","after":"b"}],` +
+		`"data":[]},` +
+		`{"version":"1_0_20","href":"er-1_0_20.html","description":"","changes":[],` +
+		`"data":[{"kind":"update","schema":"public","table":"a.b","tableLabel":"\"a.b\"","rows":4},` +
+		`{"kind":"delete","schema":"","table":"","tableLabel":"","rows":null}]},` +
+		`{"version":"1_0_24","href":"er-1_0_24.html","description":"","changes":[],"data":[]}]`
+
+	tests := []struct {
+		name     string
+		versions []usecase.VersionOutput
+		want     map[string]string
+	}{
+		{
+			name:     "変更履歴の画面だけが、全部の版の説明と変更を古い順に持つ",
+			versions: vs,
+			want: map[string]string{
+				"history.html": want, "er-1_0_19.html": "", "index.html": "", "relations.html": "", "sql-flow.html": "",
+			},
+		},
+		{
+			name: "版が無ければ history を省く",
+			want: map[string]string{"history.html": ""},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			out := write(t, tt.versions)
+
+			for name, w := range tt.want {
+				if got := rawField(t, filepath.Join(out, name), "history"); got != w {
+					t.Errorf("%s: history = %s, want %s", name, got, w)
 				}
 			}
 		})
@@ -584,6 +698,10 @@ func dataRefs(t *testing.T, fsys fs.FS) []ref {
 
 		targets := []string{d.Links.ER, d.Links.Relations, d.Links.History, d.Links.SQLFlow, d.Prev, d.Next}
 		for _, v := range d.Versions {
+			targets = append(targets, v.Href)
+		}
+
+		for _, v := range d.History {
 			targets = append(targets, v.Href)
 		}
 

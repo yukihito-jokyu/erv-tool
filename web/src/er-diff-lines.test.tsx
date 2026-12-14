@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import css from "./app.css?raw";
 import { column, table, v1022 } from "./diagram-fixture";
 import { ErDiff, Legend } from "./er-diff";
+import type { ForeignKey, Multiplicity } from "./page-data";
 
 afterEach(cleanup);
 
@@ -13,6 +14,25 @@ function rowOf(box: string, name: string): Element | undefined {
   return Array.from(screen.getByRole("article", { name: box }).children).find(
     (r) => r.querySelector(".diagram-col-name")?.textContent === name,
   );
+}
+
+// foreignKey は、own から target の referencedColumn を指す外部キー。名前は引用符の要らないものなので、label は名前のまま。
+function foreignKey(
+  own: string,
+  target: string,
+  referencedColumn: string,
+  referenced: Multiplicity = "one",
+): ForeignKey {
+  return {
+    columns: [own],
+    columnLabels: [own],
+    table: `public.${target}`,
+    referencedColumns: [referencedColumn],
+    referencedColumnLabels: [referencedColumn],
+    referencing: "many",
+    referenced,
+    dropped: false,
+  };
 }
 
 function linkOf(box: string, name: string): string {
@@ -77,16 +97,7 @@ describe("ER 図「差分のみ」の関連の線", () => {
     const child = table("old_child", {
       status: "dropped",
       columns: [column("parent_code", "bigint", { foreignKey: true, inKeys: true })],
-      foreignKeys: [
-        {
-          columns: ["parent_code"],
-          table: "public.live_parent",
-          referencedColumns: ["code"],
-          referencing: "many",
-          referenced: "one",
-          dropped: false,
-        },
-      ],
+      foreignKeys: [foreignKey("parent_code", "live_parent", "code")],
     });
     render(<ErDiff tables={[parent, child]} tenants={false} selection={selection} />);
 
@@ -104,16 +115,7 @@ describe("ER 図「差分のみ」の関連の線", () => {
         column("tenant_id", "bigint", { foreignKey: true, inKeys: true, tenant: true }),
         column("code", "text", { change: "added", inKeys: true }),
       ],
-      foreignKeys: [
-        {
-          columns: ["tenant_id"],
-          table: "public.tenants",
-          referencedColumns: ["id"],
-          referencing: "many",
-          referenced: "one",
-          dropped: false,
-        },
-      ],
+      foreignKeys: [foreignKey("tenant_id", "tenants", "id")],
     });
     render(<ErDiff tables={[customers, tenantsTable]} tenants={tenants} selection={selection} />);
 
@@ -125,16 +127,7 @@ describe("ER 図「差分のみ」の関連の線", () => {
     const child = table("child", {
       status: "added",
       columns: [column("id", "bigint", { primaryKey: true, foreignKey: true, inKeys: true })],
-      foreignKeys: [
-        {
-          columns: ["id"],
-          table: "public.parent",
-          referencedColumns: ["id"],
-          referencing: "many",
-          referenced: "many",
-          dropped: false,
-        },
-      ],
+      foreignKeys: [foreignKey("id", "parent", "id", "many")],
     });
     render(<ErDiff tables={[child, parent]} tenants={false} selection={selection} />);
 
