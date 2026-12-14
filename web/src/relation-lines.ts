@@ -116,15 +116,20 @@ function columnsText(table: DiagramTable, columns: string[]): string {
   return `${label(table)}.${list}`;
 }
 
+function countOf(multiplicity: Multiplicity): string {
+  return multiplicity === "many" ? "N" : "1";
+}
+
 // lineLabel は、線の読み上げの名前。「<指す側> から <指される側> へ、外部キー、N:1・必須」の形にする。
 function lineLabel({ from, foreignKey, to }: Relation, dropped: boolean): string {
-  const count = foreignKey.referencing === "many" ? "N:1" : "1:1";
+  const count = `${countOf(foreignKey.referencing)}:${countOf(foreignKey.referenced)}`;
   const required = foreignKey.referenced === "one" ? "必須" : "任意";
   const head = dropped ? "削除した " : "";
   return `${head}${columnsText(from, foreignKey.columns)} から ${columnsText(to, foreignKey.referencedColumns)} へ、外部キー、${count}・${required}`;
 }
 
-// placeEnds は、線の両端の箱と、線をつなぐ行（外部キーの最初の列の行）を返す。どちらかが無ければ undefined。
+// placeEnds は、線の両端の箱と、線をつなぐ行を返す。行は、外部キーの列と指される列の対のうち、両端の箱に出ている最初の
+// 対の行（隠したテナントの列の対は飛ばす）。箱か、そうした対が無ければ undefined。
 function placeEnds(
   { from, to, foreignKey }: Relation,
   boxOf: Map<string, PlacedBox>,
@@ -132,16 +137,21 @@ function placeEnds(
 ): { fromBox: PlacedBox; toBox: PlacedBox; fromRow: Row; toRow: Row } | undefined {
   const fromBox = boxOf.get(from.id);
   const toBox = boxOf.get(to.id);
-  const fromRow = fromBox && columnRow(fromBox, foreignKey.columns[0] ?? "", dropped);
-  const toRow = toBox && columnRow(toBox, foreignKey.referencedColumns[0] ?? "", dropped);
-  if (fromBox === undefined || toBox === undefined || fromRow === undefined || toRow === undefined) {
+  if (fromBox === undefined || toBox === undefined) {
     return undefined;
   }
-  return { fromBox, toBox, fromRow, toRow };
+  for (const [i, column] of foreignKey.columns.entries()) {
+    const fromRow = columnRow(fromBox, column, dropped);
+    const toRow = columnRow(toBox, foreignKey.referencedColumns[i] ?? "", dropped);
+    if (fromRow !== undefined && toRow !== undefined) {
+      return { fromBox, toBox, fromRow, toRow };
+    }
+  }
+  return undefined;
 }
 
-// routeLines は、relations の線を、boxes の箱の場所から引く。width は箱の幅。箱の無いテーブルの線と、端の列の行が箱に無い
-// 線（隠したテナントの列から出る線など）は描かない。見出しに刺さる線にしない。
+// routeLines は、relations の線を、boxes の箱の場所から引く。width は箱の幅。箱の無いテーブルの線と、両端の箱に出ている
+// 列の対が無い線（隠したテナントの列だけから出る線など）は描かない。見出しに刺さる線にしない。
 export function routeLines(list: Relation[], boxes: PlacedBox[], width: number): Line[] {
   const boxOf = new Map(boxes.map((b) => [b.table.id, b]));
   return list.flatMap((relation) => {
