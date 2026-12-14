@@ -302,7 +302,8 @@ func tableRelations(
 
 	for _, col := range t.columns {
 		inferred, ok := infer(t, col, byKey)
-		guess := inference{relation: inferred, ok: ok}
+		// 推定の関連を出さないテーブル（ビュー・パーティションの子）では、記録と外部キーを推定と比べない（#12）。
+		guess := inference{relation: inferred, ok: ok && relatable(t)}
 		colFKs := slices.DeleteFunc(slices.Clone(fks), func(c Constraint) bool { return c.columns[0] != col.name })
 		fkRelations, rest := foreignKeyRelations(t, colFKs, records[col.name], guess, since)
 		out = append(out, fkRelations...)
