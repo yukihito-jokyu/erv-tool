@@ -55,6 +55,17 @@ export const relationsListScenes = {
     ],
     corner: "bottom-right",
   },
+  // 列の名前に「, 」がある複合の外部キー 2 つ（source の「a, b」と c、a と「b, c」）。① と ② はその 2 行の指している列。
+  // examples/postgres には無いので、PR #151 の見直しで使ったスキーマで書き出したサイトで開く
+  "relations-composite-comma": {
+    page: relationsPage,
+    viewport: { width: 1440, height: 900 },
+    marks: (page) => {
+      const from = page.locator(".relations-from").filter({ hasText: /^source\./u });
+      return [from.nth(0), from.nth(1)];
+    },
+    corner: "bottom-right",
+  },
   // 行を押して ER 図でその関連を選んだ画面に移る。記録だけの確認済み（orders.billing_ref）を押し、戻って推定（order_items.order_id）を押す
   "relations-open-er": {
     page: relationsPage,
