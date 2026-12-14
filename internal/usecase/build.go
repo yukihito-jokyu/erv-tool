@@ -240,6 +240,9 @@ type DialectDatabases struct {
 	Runner MigrationRunner
 	// Schemas は、作業用の DB のスキーマを読む。
 	Schemas SchemaReader
+	// SampleRows・Queries は、SQL の動きの仮の行を入れ、SELECT を流す。SQL の動きを出せない DB の種類では nil。
+	SampleRows SampleRowsWriter
+	Queries    SQLQueryRunner
 }
 
 // releaseTimeout は、使い捨ての DB の後片付けを待つ時間の上限。
@@ -305,9 +308,14 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 
 		versions, groups = summarize(setting, migrations, snapshots, runs, records)
 
+		flows, flowErr := u.collectSQLFlows(ctx, setting, dbs, server, migrations)
+		if flowErr != nil {
+			return flowErr
+		}
+
 		site := Site{
 			OutputPath: setting.OutputPath(), Versions: versions, Groups: groups,
-			TenantColumns: setting.TenantColumns().Any(),
+			TenantColumns: setting.TenantColumns().Any(), SQLFlows: flows,
 		}
 		if writeErr := u.writer.Write(ctx, site); writeErr != nil {
 			return fmt.Errorf("write site: %w", writeErr)
@@ -822,14 +830,26 @@ func withDatabase(ctx context.Context, provider DatabaseProvider, req DatabaseRe
 		return fmt.Errorf("provide database: %w", err)
 	}
 
-	useErr := use(db)
+	// use が panic しても DB を残さないよう、消すのは defer で行う。
+	var useErr, releaseErr error
 
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
-	defer cancel()
+	func() {
+		defer func() { releaseErr = release(ctx, db) }()
 
-	if err := db.Release(releaseCtx); err != nil {
-		return errors.Join(useErr, fmt.Errorf("release database: %w", err))
+		useErr = use(db)
+	}()
+
+	if releaseErr != nil {
+		return errors.Join(useErr, fmt.Errorf("release database: %w", releaseErr))
 	}
 
 	return useErr
+}
+
+// release は、db を消す。ctx が取り消されていても、releaseTimeout まで待つ。
+func release(ctx context.Context, db Database) error {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+
+	return db.Release(releaseCtx)
 }

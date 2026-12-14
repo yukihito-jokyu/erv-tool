@@ -1,0 +1,1818 @@
+[
+  {
+    "name": "未請求の注文を取引先ごとに集計する",
+    "version": "1.0.25",
+    "erHref": "er-1.0.25.html",
+    "sql": "SELECT c.name, SUM(o.amount) AS total\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nWHERE c.tenant_id = $1\n  AND o.invoiced_at IS NULL\nGROUP BY c.name\nORDER BY total DESC LIMIT 10;\n",
+    "params": ["7"],
+    "resultRowCount": 2,
+    "sources": [
+      {
+        "relation": "orders",
+        "alias": "o",
+        "columns": ["amount", "customer_id", "invoiced_at"]
+      },
+      {
+        "relation": "customers",
+        "alias": "c",
+        "columns": ["name", "id", "tenant_id"]
+      }
+    ],
+    "stages": [
+      {
+        "kind": "read",
+        "clause": "",
+        "joined": -1,
+        "firstLine": 2,
+        "lastLine": 3,
+        "columns": [],
+        "cards": [
+          {
+            "kind": "read",
+            "source": 0,
+            "columns": [
+              {
+                "source": 0,
+                "name": "id"
+              },
+              {
+                "source": 0,
+                "name": "customer_id"
+              },
+              {
+                "source": 0,
+                "name": "status"
+              },
+              {
+                "source": 0,
+                "name": "amount"
+              },
+              {
+                "source": 0,
+                "name": "ordered_at"
+              },
+              {
+                "source": 0,
+                "name": "created_at"
+              },
+              {
+                "source": 0,
+                "name": "updated_at"
+              },
+              {
+                "source": 0,
+                "name": "billing_ref"
+              },
+              {
+                "source": 0,
+                "name": "invoiced_at"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "101",
+                  "11",
+                  "placed",
+                  "12000",
+                  "2026-11-01 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "102",
+                  "11",
+                  "placed",
+                  "8500",
+                  "2026-11-02 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "103",
+                  "12",
+                  "placed",
+                  "4200",
+                  "2026-11-03 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "104",
+                  "14",
+                  "placed",
+                  "3000",
+                  "2026-11-04 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "105",
+                  "13",
+                  "placed",
+                  "9900",
+                  "2026-11-05 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              }
+            ],
+            "total": 5
+          },
+          {
+            "kind": "read",
+            "source": 1,
+            "columns": [
+              {
+                "source": 1,
+                "name": "id"
+              },
+              {
+                "source": 1,
+                "name": "tenant_id"
+              },
+              {
+                "source": 1,
+                "name": "code"
+              },
+              {
+                "source": 1,
+                "name": "name"
+              },
+              {
+                "source": 1,
+                "name": "email"
+              },
+              {
+                "source": 1,
+                "name": "created_at"
+              },
+              {
+                "source": 1,
+                "name": "updated_at"
+              },
+              {
+                "source": 1,
+                "name": "note"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "12",
+                  "7",
+                  "C12",
+                  "北星工業",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "13",
+                  "9",
+                  "C13",
+                  "南風物産",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              }
+            ],
+            "total": 3
+          }
+        ]
+      },
+      {
+        "kind": "join",
+        "clause": "JOIN customers c ON c.id = o.customer_id",
+        "joined": 1,
+        "firstLine": 3,
+        "lastLine": 3,
+        "columns": [
+          {
+            "source": 1,
+            "name": "id"
+          },
+          {
+            "source": 0,
+            "name": "customer_id"
+          }
+        ],
+        "cards": [
+          {
+            "kind": "read",
+            "source": 0,
+            "columns": [
+              {
+                "source": 0,
+                "name": "id"
+              },
+              {
+                "source": 0,
+                "name": "customer_id"
+              },
+              {
+                "source": 0,
+                "name": "status"
+              },
+              {
+                "source": 0,
+                "name": "amount"
+              },
+              {
+                "source": 0,
+                "name": "ordered_at"
+              },
+              {
+                "source": 0,
+                "name": "created_at"
+              },
+              {
+                "source": 0,
+                "name": "updated_at"
+              },
+              {
+                "source": 0,
+                "name": "billing_ref"
+              },
+              {
+                "source": 0,
+                "name": "invoiced_at"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "101",
+                  "11",
+                  "placed",
+                  "12000",
+                  "2026-11-01 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "102",
+                  "11",
+                  "placed",
+                  "8500",
+                  "2026-11-02 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "103",
+                  "12",
+                  "placed",
+                  "4200",
+                  "2026-11-03 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "104",
+                  "14",
+                  "placed",
+                  "3000",
+                  "2026-11-04 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "dropped",
+                "drop": "no-partner",
+                "clause": "JOIN customers c ON c.id = o.customer_id"
+              },
+              {
+                "values": [
+                  "105",
+                  "13",
+                  "placed",
+                  "9900",
+                  "2026-11-05 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              }
+            ],
+            "total": 5
+          },
+          {
+            "kind": "read",
+            "source": 1,
+            "columns": [
+              {
+                "source": 1,
+                "name": "id"
+              },
+              {
+                "source": 1,
+                "name": "tenant_id"
+              },
+              {
+                "source": 1,
+                "name": "code"
+              },
+              {
+                "source": 1,
+                "name": "name"
+              },
+              {
+                "source": 1,
+                "name": "email"
+              },
+              {
+                "source": 1,
+                "name": "created_at"
+              },
+              {
+                "source": 1,
+                "name": "updated_at"
+              },
+              {
+                "source": 1,
+                "name": "note"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "12",
+                  "7",
+                  "C12",
+                  "北星工業",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "13",
+                  "9",
+                  "C13",
+                  "南風物産",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              }
+            ],
+            "total": 3
+          },
+          {
+            "kind": "middle",
+            "source": -1,
+            "columns": [
+              {
+                "source": 0,
+                "name": "id"
+              },
+              {
+                "source": 0,
+                "name": "customer_id"
+              },
+              {
+                "source": 0,
+                "name": "status"
+              },
+              {
+                "source": 0,
+                "name": "amount"
+              },
+              {
+                "source": 0,
+                "name": "ordered_at"
+              },
+              {
+                "source": 0,
+                "name": "created_at"
+              },
+              {
+                "source": 0,
+                "name": "updated_at"
+              },
+              {
+                "source": 0,
+                "name": "billing_ref"
+              },
+              {
+                "source": 0,
+                "name": "invoiced_at"
+              },
+              {
+                "source": 1,
+                "name": "id"
+              },
+              {
+                "source": 1,
+                "name": "tenant_id"
+              },
+              {
+                "source": 1,
+                "name": "code"
+              },
+              {
+                "source": 1,
+                "name": "name"
+              },
+              {
+                "source": 1,
+                "name": "email"
+              },
+              {
+                "source": 1,
+                "name": "created_at"
+              },
+              {
+                "source": 1,
+                "name": "updated_at"
+              },
+              {
+                "source": 1,
+                "name": "note"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "101",
+                  "11",
+                  "placed",
+                  "12000",
+                  "2026-11-01 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "made"
+              },
+              {
+                "values": [
+                  "102",
+                  "11",
+                  "placed",
+                  "8500",
+                  "2026-11-02 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "made"
+              },
+              {
+                "values": [
+                  "103",
+                  "12",
+                  "placed",
+                  "4200",
+                  "2026-11-03 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "12",
+                  "7",
+                  "C12",
+                  "北星工業",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "made"
+              },
+              {
+                "values": [
+                  "105",
+                  "13",
+                  "placed",
+                  "9900",
+                  "2026-11-05 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "13",
+                  "9",
+                  "C13",
+                  "南風物産",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "made"
+              }
+            ],
+            "total": 4
+          }
+        ]
+      },
+      {
+        "kind": "filter",
+        "clause": "c.tenant_id = $1",
+        "joined": -1,
+        "firstLine": 4,
+        "lastLine": 4,
+        "columns": [
+          {
+            "source": 1,
+            "name": "tenant_id"
+          }
+        ],
+        "cards": [
+          {
+            "kind": "read",
+            "source": 0,
+            "columns": [
+              {
+                "source": 0,
+                "name": "id"
+              },
+              {
+                "source": 0,
+                "name": "customer_id"
+              },
+              {
+                "source": 0,
+                "name": "status"
+              },
+              {
+                "source": 0,
+                "name": "amount"
+              },
+              {
+                "source": 0,
+                "name": "ordered_at"
+              },
+              {
+                "source": 0,
+                "name": "created_at"
+              },
+              {
+                "source": 0,
+                "name": "updated_at"
+              },
+              {
+                "source": 0,
+                "name": "billing_ref"
+              },
+              {
+                "source": 0,
+                "name": "invoiced_at"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "101",
+                  "11",
+                  "placed",
+                  "12000",
+                  "2026-11-01 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "102",
+                  "11",
+                  "placed",
+                  "8500",
+                  "2026-11-02 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "103",
+                  "12",
+                  "placed",
+                  "4200",
+                  "2026-11-03 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "104",
+                  "14",
+                  "placed",
+                  "3000",
+                  "2026-11-04 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "dropped",
+                "drop": "no-partner",
+                "clause": "JOIN customers c ON c.id = o.customer_id"
+              },
+              {
+                "values": [
+                  "105",
+                  "13",
+                  "placed",
+                  "9900",
+                  "2026-11-05 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "excluded"
+              }
+            ],
+            "total": 5
+          },
+          {
+            "kind": "read",
+            "source": 1,
+            "columns": [
+              {
+                "source": 1,
+                "name": "id"
+              },
+              {
+                "source": 1,
+                "name": "tenant_id"
+              },
+              {
+                "source": 1,
+                "name": "code"
+              },
+              {
+                "source": 1,
+                "name": "name"
+              },
+              {
+                "source": 1,
+                "name": "email"
+              },
+              {
+                "source": 1,
+                "name": "created_at"
+              },
+              {
+                "source": 1,
+                "name": "updated_at"
+              },
+              {
+                "source": 1,
+                "name": "note"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "matched"
+              },
+              {
+                "values": [
+                  "12",
+                  "7",
+                  "C12",
+                  "北星工業",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "matched"
+              },
+              {
+                "values": [
+                  "13",
+                  "9",
+                  "C13",
+                  "南風物産",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "excluded"
+              }
+            ],
+            "total": 3
+          },
+          {
+            "kind": "middle",
+            "source": -1,
+            "columns": [
+              {
+                "source": 0,
+                "name": "id"
+              },
+              {
+                "source": 0,
+                "name": "customer_id"
+              },
+              {
+                "source": 0,
+                "name": "status"
+              },
+              {
+                "source": 0,
+                "name": "amount"
+              },
+              {
+                "source": 0,
+                "name": "ordered_at"
+              },
+              {
+                "source": 0,
+                "name": "created_at"
+              },
+              {
+                "source": 0,
+                "name": "updated_at"
+              },
+              {
+                "source": 0,
+                "name": "billing_ref"
+              },
+              {
+                "source": 0,
+                "name": "invoiced_at"
+              },
+              {
+                "source": 1,
+                "name": "id"
+              },
+              {
+                "source": 1,
+                "name": "tenant_id"
+              },
+              {
+                "source": 1,
+                "name": "code"
+              },
+              {
+                "source": 1,
+                "name": "name"
+              },
+              {
+                "source": 1,
+                "name": "email"
+              },
+              {
+                "source": 1,
+                "name": "created_at"
+              },
+              {
+                "source": 1,
+                "name": "updated_at"
+              },
+              {
+                "source": 1,
+                "name": "note"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "101",
+                  "11",
+                  "placed",
+                  "12000",
+                  "2026-11-01 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "matched"
+              },
+              {
+                "values": [
+                  "102",
+                  "11",
+                  "placed",
+                  "8500",
+                  "2026-11-02 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "matched"
+              },
+              {
+                "values": [
+                  "103",
+                  "12",
+                  "placed",
+                  "4200",
+                  "2026-11-03 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "12",
+                  "7",
+                  "C12",
+                  "北星工業",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "matched"
+              },
+              {
+                "values": [
+                  "105",
+                  "13",
+                  "placed",
+                  "9900",
+                  "2026-11-05 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "13",
+                  "9",
+                  "C13",
+                  "南風物産",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "dropped",
+                "drop": "condition",
+                "clause": "c.tenant_id = $1"
+              }
+            ],
+            "total": 4
+          }
+        ]
+      },
+      {
+        "kind": "filter",
+        "clause": "o.invoiced_at IS NULL",
+        "joined": -1,
+        "firstLine": 5,
+        "lastLine": 5,
+        "columns": [
+          {
+            "source": 0,
+            "name": "invoiced_at"
+          }
+        ],
+        "cards": [
+          {
+            "kind": "read",
+            "source": 0,
+            "columns": [
+              {
+                "source": 0,
+                "name": "id"
+              },
+              {
+                "source": 0,
+                "name": "customer_id"
+              },
+              {
+                "source": 0,
+                "name": "status"
+              },
+              {
+                "source": 0,
+                "name": "amount"
+              },
+              {
+                "source": 0,
+                "name": "ordered_at"
+              },
+              {
+                "source": 0,
+                "name": "created_at"
+              },
+              {
+                "source": 0,
+                "name": "updated_at"
+              },
+              {
+                "source": 0,
+                "name": "billing_ref"
+              },
+              {
+                "source": 0,
+                "name": "invoiced_at"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "101",
+                  "11",
+                  "placed",
+                  "12000",
+                  "2026-11-01 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "matched"
+              },
+              {
+                "values": [
+                  "102",
+                  "11",
+                  "placed",
+                  "8500",
+                  "2026-11-02 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "matched"
+              },
+              {
+                "values": [
+                  "103",
+                  "12",
+                  "placed",
+                  "4200",
+                  "2026-11-03 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "matched"
+              },
+              {
+                "values": [
+                  "104",
+                  "14",
+                  "placed",
+                  "3000",
+                  "2026-11-04 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "dropped",
+                "drop": "no-partner",
+                "clause": "JOIN customers c ON c.id = o.customer_id"
+              },
+              {
+                "values": [
+                  "105",
+                  "13",
+                  "placed",
+                  "9900",
+                  "2026-11-05 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "excluded"
+              }
+            ],
+            "total": 5
+          },
+          {
+            "kind": "read",
+            "source": 1,
+            "columns": [
+              {
+                "source": 1,
+                "name": "id"
+              },
+              {
+                "source": 1,
+                "name": "tenant_id"
+              },
+              {
+                "source": 1,
+                "name": "code"
+              },
+              {
+                "source": 1,
+                "name": "name"
+              },
+              {
+                "source": 1,
+                "name": "email"
+              },
+              {
+                "source": 1,
+                "name": "created_at"
+              },
+              {
+                "source": 1,
+                "name": "updated_at"
+              },
+              {
+                "source": 1,
+                "name": "note"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "12",
+                  "7",
+                  "C12",
+                  "北星工業",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "13",
+                  "9",
+                  "C13",
+                  "南風物産",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "excluded"
+              }
+            ],
+            "total": 3
+          },
+          {
+            "kind": "middle",
+            "source": -1,
+            "columns": [
+              {
+                "source": 0,
+                "name": "id"
+              },
+              {
+                "source": 0,
+                "name": "customer_id"
+              },
+              {
+                "source": 0,
+                "name": "status"
+              },
+              {
+                "source": 0,
+                "name": "amount"
+              },
+              {
+                "source": 0,
+                "name": "ordered_at"
+              },
+              {
+                "source": 0,
+                "name": "created_at"
+              },
+              {
+                "source": 0,
+                "name": "updated_at"
+              },
+              {
+                "source": 0,
+                "name": "billing_ref"
+              },
+              {
+                "source": 0,
+                "name": "invoiced_at"
+              },
+              {
+                "source": 1,
+                "name": "id"
+              },
+              {
+                "source": 1,
+                "name": "tenant_id"
+              },
+              {
+                "source": 1,
+                "name": "code"
+              },
+              {
+                "source": 1,
+                "name": "name"
+              },
+              {
+                "source": 1,
+                "name": "email"
+              },
+              {
+                "source": 1,
+                "name": "created_at"
+              },
+              {
+                "source": 1,
+                "name": "updated_at"
+              },
+              {
+                "source": 1,
+                "name": "note"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "101",
+                  "11",
+                  "placed",
+                  "12000",
+                  "2026-11-01 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "matched"
+              },
+              {
+                "values": [
+                  "102",
+                  "11",
+                  "placed",
+                  "8500",
+                  "2026-11-02 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "matched"
+              },
+              {
+                "values": [
+                  "103",
+                  "12",
+                  "placed",
+                  "4200",
+                  "2026-11-03 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null,
+                  "12",
+                  "7",
+                  "C12",
+                  "北星工業",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "matched"
+              }
+            ],
+            "total": 3
+          }
+        ]
+      },
+      {
+        "kind": "group",
+        "clause": "c.name",
+        "joined": -1,
+        "firstLine": 6,
+        "lastLine": 6,
+        "columns": [],
+        "cards": [
+          {
+            "kind": "read",
+            "source": 0,
+            "columns": [
+              {
+                "source": 0,
+                "name": "id"
+              },
+              {
+                "source": 0,
+                "name": "customer_id"
+              },
+              {
+                "source": 0,
+                "name": "status"
+              },
+              {
+                "source": 0,
+                "name": "amount"
+              },
+              {
+                "source": 0,
+                "name": "ordered_at"
+              },
+              {
+                "source": 0,
+                "name": "created_at"
+              },
+              {
+                "source": 0,
+                "name": "updated_at"
+              },
+              {
+                "source": 0,
+                "name": "billing_ref"
+              },
+              {
+                "source": 0,
+                "name": "invoiced_at"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "101",
+                  "11",
+                  "placed",
+                  "12000",
+                  "2026-11-01 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "102",
+                  "11",
+                  "placed",
+                  "8500",
+                  "2026-11-02 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "103",
+                  "12",
+                  "placed",
+                  "4200",
+                  "2026-11-03 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "104",
+                  "14",
+                  "placed",
+                  "3000",
+                  "2026-11-04 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "dropped",
+                "drop": "no-partner",
+                "clause": "JOIN customers c ON c.id = o.customer_id"
+              },
+              {
+                "values": [
+                  "105",
+                  "13",
+                  "placed",
+                  "9900",
+                  "2026-11-05 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "excluded"
+              }
+            ],
+            "total": 5
+          },
+          {
+            "kind": "read",
+            "source": 1,
+            "columns": [
+              {
+                "source": 1,
+                "name": "id"
+              },
+              {
+                "source": 1,
+                "name": "tenant_id"
+              },
+              {
+                "source": 1,
+                "name": "code"
+              },
+              {
+                "source": 1,
+                "name": "name"
+              },
+              {
+                "source": 1,
+                "name": "email"
+              },
+              {
+                "source": 1,
+                "name": "created_at"
+              },
+              {
+                "source": 1,
+                "name": "updated_at"
+              },
+              {
+                "source": 1,
+                "name": "note"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "12",
+                  "7",
+                  "C12",
+                  "北星工業",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "13",
+                  "9",
+                  "C13",
+                  "南風物産",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "excluded"
+              }
+            ],
+            "total": 3
+          },
+          {
+            "kind": "middle",
+            "source": -1,
+            "columns": [
+              {
+                "source": -1,
+                "name": "name"
+              },
+              {
+                "source": -1,
+                "name": "total"
+              }
+            ],
+            "rows": [
+              {
+                "values": ["北星工業", "4200"],
+                "state": "made"
+              },
+              {
+                "values": ["青葉商事", "20500"],
+                "state": "made"
+              }
+            ],
+            "total": 2
+          }
+        ]
+      },
+      {
+        "kind": "order",
+        "clause": "ORDER BY total DESC LIMIT 10",
+        "joined": -1,
+        "firstLine": 7,
+        "lastLine": 7,
+        "columns": [],
+        "order": {
+          "keys": [
+            {
+              "expr": "total",
+              "desc": true
+            }
+          ],
+          "limit": "10",
+          "offset": ""
+        },
+        "cards": [
+          {
+            "kind": "read",
+            "source": 0,
+            "columns": [
+              {
+                "source": 0,
+                "name": "id"
+              },
+              {
+                "source": 0,
+                "name": "customer_id"
+              },
+              {
+                "source": 0,
+                "name": "status"
+              },
+              {
+                "source": 0,
+                "name": "amount"
+              },
+              {
+                "source": 0,
+                "name": "ordered_at"
+              },
+              {
+                "source": 0,
+                "name": "created_at"
+              },
+              {
+                "source": 0,
+                "name": "updated_at"
+              },
+              {
+                "source": 0,
+                "name": "billing_ref"
+              },
+              {
+                "source": 0,
+                "name": "invoiced_at"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "101",
+                  "11",
+                  "placed",
+                  "12000",
+                  "2026-11-01 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "102",
+                  "11",
+                  "placed",
+                  "8500",
+                  "2026-11-02 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "103",
+                  "12",
+                  "placed",
+                  "4200",
+                  "2026-11-03 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "104",
+                  "14",
+                  "placed",
+                  "3000",
+                  "2026-11-04 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "dropped",
+                "drop": "no-partner",
+                "clause": "JOIN customers c ON c.id = o.customer_id"
+              },
+              {
+                "values": [
+                  "105",
+                  "13",
+                  "placed",
+                  "9900",
+                  "2026-11-05 00:00:00+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null,
+                  null
+                ],
+                "state": "excluded"
+              }
+            ],
+            "total": 5
+          },
+          {
+            "kind": "read",
+            "source": 1,
+            "columns": [
+              {
+                "source": 1,
+                "name": "id"
+              },
+              {
+                "source": 1,
+                "name": "tenant_id"
+              },
+              {
+                "source": 1,
+                "name": "code"
+              },
+              {
+                "source": 1,
+                "name": "name"
+              },
+              {
+                "source": 1,
+                "name": "email"
+              },
+              {
+                "source": 1,
+                "name": "created_at"
+              },
+              {
+                "source": 1,
+                "name": "updated_at"
+              },
+              {
+                "source": 1,
+                "name": "note"
+              }
+            ],
+            "rows": [
+              {
+                "values": [
+                  "11",
+                  "7",
+                  "C11",
+                  "青葉商事",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "12",
+                  "7",
+                  "C12",
+                  "北星工業",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "plain"
+              },
+              {
+                "values": [
+                  "13",
+                  "9",
+                  "C13",
+                  "南風物産",
+                  null,
+                  "2026-12-14 13:03:36.433485+00",
+                  "2026-12-14 13:03:36.433485+00",
+                  null
+                ],
+                "state": "excluded"
+              }
+            ],
+            "total": 3
+          },
+          {
+            "kind": "result",
+            "source": -1,
+            "columns": [
+              {
+                "source": -1,
+                "name": "name"
+              },
+              {
+                "source": -1,
+                "name": "total"
+              }
+            ],
+            "rows": [
+              {
+                "values": ["青葉商事", "20500"],
+                "state": "plain"
+              },
+              {
+                "values": ["北星工業", "4200"],
+                "state": "plain"
+              }
+            ],
+            "total": 2
+          }
+        ]
+      }
+    ]
+  }
+]

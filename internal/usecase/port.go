@@ -27,6 +27,8 @@ type Site struct {
 	Groups []DiagramGroupOutput
 	// TenantColumns は、設定にテナントの列の型があるか。無ければ、画面に「テナントの列」の切り替えを出さない。
 	TenantColumns bool
+	// SQLFlows は、設定の SQL の動きの段階ごとの行。設定に書いた順に並ぶ。
+	SQLFlows []SQLFlowOutput
 }
 
 // SiteWriter はサイトを書き出す。

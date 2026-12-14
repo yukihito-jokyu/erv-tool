@@ -92,6 +92,8 @@ type SQLStageRow struct {
 	values []SQLValue
 	// sourceRows は、FROM の項目ごとに、この行の元になった読む段階の行の番号。無ければ -1。SELECT の列の行では nil。
 	sourceRows []int
+	// unknown は、FROM の項目ごとに、行があるか、どの行かを見分けられず、sourceRows を -1 にしたもの。
+	unknown []bool
 }
 
 // Values は、列の順の値を返す。
@@ -101,7 +103,7 @@ func (r SQLStageRow) Values() []SQLValue {
 
 // SourceRows は、FROM の項目ごと（SQLStages.Sources の順）に、この行の元になった読む段階の行の番号を返す。
 // 番号は、読む段階のその項目の行の集まりの中の番号。外部結合で相手が無い・LATERAL で読む段階に無いものは -1。
-// FROM の項目が 2 つ以上なら、読む段階より後では、値が全部 NULL の項目も、相手が無い側と見分けられないので -1。
+// 関数の項目で値が全部 NULL のものは、外部結合で相手が無い側と見分けられないので -1。
 // まとめた後の行など、SELECT の列の行では nil。
 func (r SQLStageRow) SourceRows() []int {
 	return slices.Clone(r.sourceRows)
@@ -185,6 +187,30 @@ type SQLStage struct {
 	joined  int
 	sets    []SQLRowSet
 	dropped []SQLDroppedRow
+	lines   SQLLines
+	columns []SQLColumn
+	order   SQLOrder
+	ordered bool
+}
+
+// Lines は、段階の句が SQL の何行目から何行目にあるかを返す。読む段階では FROM の句、分けないものでは SQL 全体。
+func (s SQLStage) Lines() SQLLines {
+	return s.lines
+}
+
+// Uses は、条件の段階で、条件が別名（無ければ表の名前）を付けて使う FROM の項目の番号を返す。
+// ほかの段階と、条件に副問い合わせがあって見分けられないときは空。別名を付けずに使う列は数えない。
+func (s SQLStage) Uses() []int {
+	if s.kind != SQLStageFilter {
+		return nil
+	}
+
+	return sourcesOf(s.columns)
+}
+
+// Order は、並べて絞る段階の並べ方と件数を返す。ほかの段階と、NULLS などがあって読めないときは false。
+func (s SQLStage) Order() (SQLOrder, bool) {
+	return s.order, s.ordered
 }
 
 // Kind は段階の種類を返す。
@@ -252,6 +278,7 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 			clause: strings.TrimSpace(sql),
 			joined: -1,
 			sets:   []SQLRowSet{shapedSet(original)},
+			lines:  trimmedLines(sql),
 		}},
 		unsplit: reason,
 	}
@@ -305,7 +332,10 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 			ErrSQLStageMismatch, i+1, len(results), len(ps.queries))
 	}
 
-	stage := SQLStage{kind: ps.kind, clause: ps.clause, joined: ps.joined}
+	stage := SQLStage{
+		kind: ps.kind, clause: ps.clause, joined: ps.joined,
+		lines: ps.lines, columns: ps.columns, order: ps.order, ordered: ps.ordered,
+	}
 
 	for j, q := range ps.queries {
 		set, err := c.rowSet(ps.kind, q, results[j])
@@ -382,6 +412,7 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 	}
 
 	keep := make([]int, 0, len(res.columns))
+	marks := make([]int, 0, len(q.sources))
 	p := 0
 
 	for i, name := range res.columns {
@@ -389,6 +420,7 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 		case p >= len(q.sources):
 			return SQLRowSet{}, fmt.Errorf("%w: column %s after the last source", ErrSQLStageMismatch, name)
 		case name == sqlPartEnd:
+			marks = append(marks, i)
 			p++
 		default:
 			set.columns = append(set.columns, SQLColumn{source: q.sources[p], name: name})
@@ -408,52 +440,73 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 			row.values = append(row.values, values[i])
 		}
 
-		key := valuesKey(row.values)
 		set.rows = append(set.rows, row)
+		key := valuesKey(values)
 
-		refs, err := c.sourceRows(set, q.sources, r, seen[key])
+		present := make([]bool, 0, len(marks))
+		for _, m := range marks {
+			present = append(present, len(c.plan.sources) == 1 || !values[m].null)
+		}
+
+		refs, unknown, err := c.sourceRows(set, q.sources, present, r, seen[key])
 		if err != nil {
 			return SQLRowSet{}, err
 		}
 
-		set.rows[r].sourceRows = refs
+		set.rows[r].sourceRows, set.rows[r].unknown = refs, unknown
 		seen[key]++
 	}
 
 	return set, nil
 }
 
-// sourceRows は、行 r の、FROM の項目ごとの読む段階の行の番号を返す。nth は、この集まりで r より前に出た、
-// 全く同じ値の行の数。読む段階に同じ値の行が 2 つ以上あれば、nth を項目ごとの候補の数で桁に分け、
-// 同じ値の行ごとに別の組を指す（候補が 2 つずつなら、4 つの行が 4 つの組を指す）。
-func (c *collector) sourceRows(set SQLRowSet, sources []int, r, nth int) ([]int, error) {
+// sourceRows は、行 r の、FROM の項目ごとの読む段階の行の番号と、見分けられなかった項目を返す。present は、
+// sources の項目ごとに、区切りの列が行があると言うか。nth は、この集まりで r より前に出た、区切りの列も含めて
+// 全く同じ値の行の数。
+// 読む段階に同じ値の行が 2 つ以上あれば、nth を項目ごとの候補の数で桁に分け、同じ値の行ごとに別の組を指す
+// （候補が 2 つずつなら、4 つの行が 4 つの組を指す）。
+// 関数の項目は、値が 1 つで NULL なら行全体も NULL になり、NULL で埋めた側と見分けられないので、見分けられないとする。
+func (c *collector) sourceRows(set SQLRowSet, sources []int, present []bool, r, nth int) ([]int, []bool, error) {
 	out := make([]int, len(c.plan.sources))
-	unknown := false
+	unknown := make([]bool, len(out))
+	loose := false
 
 	for src := range out {
-		part := set.part(r, src)
-		rows := c.readRows[src][valuesKey(part)]
+		p := slices.Index(sources, src)
+		rows := c.readRows[src][valuesKey(set.part(r, src))]
 
 		switch {
-		case !slices.Contains(sources, src):
+		case p < 0:
 			out[src] = -1
 		case set.source == src:
 			out[src] = r
 			nth = 0
-		case allNull(part) && len(c.plan.sources) > 1 || len(rows) == 0:
+		case !present[p]:
 			out[src] = -1
-			unknown = true
+			unknown[src] = isFunction(c.plan.sources[src])
+			loose = true
+
+		case len(rows) == 0:
+			out[src] = -1
+			unknown[src] = true
+			loose = true
+
 		default:
 			out[src] = rows[nth%len(rows)]
 			nth /= len(rows)
 		}
 	}
 
-	if nth > 0 && !unknown {
-		return nil, fmt.Errorf("%w: more identical rows than combinations of the rows read", ErrSQLStageMismatch)
+	if nth > 0 && !loose {
+		return nil, nil, fmt.Errorf("%w: more identical rows than combinations of the rows read", ErrSQLStageMismatch)
 	}
 
-	return out, nil
+	return out, unknown, nil
+}
+
+// missing は、行に FROM の項目 src の行が無い（外部結合で NULL で埋めた側）と分かっているかを返す。
+func (r SQLStageRow) missing(src int) bool {
+	return r.sourceRows[src] < 0 && !r.unknown[src]
 }
 
 func (c *collector) drops(i int, ps SQLPlannedStage, stage SQLStage) ([]SQLDroppedRow, error) {
@@ -475,14 +528,20 @@ func (c *collector) drops(i int, ps SQLPlannedStage, stage SQLStage) ([]SQLDropp
 
 // joinDrops は、結合 i で付けた項目 k の相手が無く外れた行を返す。
 // 左は前の段階の行のうち、項目 0〜k-1 の値がどの行にも残らないもの。右は項目 k の読む段階の行のうち、どの行にも残らないもの。
+// 外部結合で NULL で埋めた側の値は、残った値に数えない。
 func (c *collector) joinDrops(i int, ps SQLPlannedStage, joined SQLRowSet) []SQLDroppedRow {
 	k := ps.joined
 	leftKeys := map[string]bool{}
 	rightKeys := map[string]bool{}
 
-	for r := range joined.rows {
-		leftKeys[joined.key(r, k)] = true
-		rightKeys[valuesKey(joined.part(r, k))] = true
+	for r, row := range joined.rows {
+		if !allMissing(row, k) {
+			leftKeys[joined.key(r, k)] = true
+		}
+
+		if !row.missing(k) {
+			rightKeys[valuesKey(joined.part(r, k))] = true
+		}
 	}
 
 	prev := c.stages[i-1]
@@ -527,6 +586,17 @@ func unmatched(stage SQLStage, drop SQLDroppedRow, before int, kept map[string]b
 	}
 
 	return out
+}
+
+// allMissing は、行に FROM の項目 0 から before-1 までのどの行も無いと分かっているかを返す（RIGHT JOIN で相手が無い行）。
+func allMissing(row SQLStageRow, before int) bool {
+	for src := range before {
+		if !row.missing(src) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func pointsToRead(row SQLStageRow, before int) bool {

@@ -6,6 +6,7 @@
 import { historyScenes } from "./history-scenes.mjs";
 import { inferredScenes } from "./inferred-scenes.mjs";
 import { relationScenes } from "./relation-scenes.mjs";
+import { sqlFlowScenes } from "./sql-flow-scenes.mjs";
 import { tenantScenes } from "./tenant-scenes.mjs";
 import { zoomReviewScenes } from "./zoom-review-scenes.mjs";
 import { zoomScenes } from "./zoom-scenes.mjs";
@@ -338,6 +339,7 @@ export const scenes = {
     page: "sql-flow.html",
     marks: (page) => [page.getByRole("link", { name: "ER 図" })],
   },
+  ...sqlFlowScenes,
   "version-step": {
     page: "index.html",
     video: true,

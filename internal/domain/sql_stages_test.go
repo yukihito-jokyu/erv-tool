@@ -10,7 +10,8 @@ import (
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 )
 
-// 結果の列。区切りの列 erv:end で、FROM の項目ごとの列を分ける。
+// 結果の列。区切りの列 erv:end で、FROM の項目ごとの列を分ける。項目が 2 つ以上ある結合・条件の段階では、
+// 区切りの列は、項目の行があれば 1、外部結合で NULL で埋めた側なら NULL。
 var (
 	ordersCols    = []string{"id", "customer_id", "invoiced_at", "erv:end"}
 	customersCols = []string{"id", "name", "tenant_id", "erv:end"}
@@ -118,7 +119,7 @@ func TestCollectSQLStagesLimitAndOuterJoin(t *testing.T) {
 
 				return [][]domain.SQLQueryResult{
 					{result(t, nCols, "1|1|NULL", "NULL|NULL|NULL"), result(t, bCols, "1|NULL", "4|NULL")},
-					{result(t, slices.Concat(nCols, bCols), "1|1|NULL|1|NULL")},
+					{result(t, slices.Concat(nCols, bCols), "1|1|1|1|1")},
 					{result(t, []string{"id"}, "1")},
 				}
 			},
@@ -138,7 +139,7 @@ func TestCollectSQLStagesLimitAndOuterJoin(t *testing.T) {
 
 				return [][]domain.SQLQueryResult{
 					{result(t, cols, "1|NULL", "2|NULL"), result(t, cols, "1|NULL", "3|NULL")},
-					{result(t, slices.Concat(cols, cols), "1|NULL|1|NULL", "2|NULL|NULL|NULL")},
+					{result(t, slices.Concat(cols, cols), "1|1|1|1", "2|1|NULL|NULL")},
 					{result(t, []string{"id"}, "1", "2")},
 				}
 			},
@@ -189,7 +190,7 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 
 				return [][]domain.SQLQueryResult{
 					{result(t, cols, "1|NULL", "1|NULL", "2|NULL"), result(t, cols, "1|NULL")},
-					{result(t, slices.Concat(cols, cols), "1|NULL|1|NULL", "1|NULL|1|NULL")},
+					{result(t, slices.Concat(cols, cols), "1|1|1|1", "1|1|1|1")},
 					{result(t, []string{"id"}, "1", "1")},
 				}
 			},
@@ -208,7 +209,7 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 				return [][]domain.SQLQueryResult{
 					{result(t, cols, "1|NULL", "1|NULL"), result(t, cols, "5|NULL", "5|NULL")},
 					{result(t, slices.Concat(cols, cols),
-						"1|NULL|5|NULL", "1|NULL|5|NULL", "1|NULL|5|NULL", "1|NULL|5|NULL")},
+						"1|1|5|1", "1|1|5|1", "1|1|5|1", "1|1|5|1")},
 					{result(t, []string{"id"}, "1", "1", "1", "1")},
 				}
 			},
@@ -219,18 +220,18 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 			},
 		},
 		{
-			name: "全部の列が NULL の行も、読む段階では自分の行を指す。結合の段階では相手の無い側と見分けない",
+			name: "全部の列が NULL の行も、結合の段階で元の行を指す。外部結合で NULL で埋めた側は -1",
 			sql:  "SELECT t.id FROM t LEFT JOIN u ON u.id = t.id",
 			results: func(t *testing.T) [][]domain.SQLQueryResult {
 				t.Helper()
 
 				return [][]domain.SQLQueryResult{
 					{result(t, cols, "1|NULL", "NULL|NULL"), result(t, cols, "1|NULL")},
-					{result(t, slices.Concat(cols, cols), "1|NULL|1|NULL", "NULL|NULL|NULL|NULL")},
+					{result(t, slices.Concat(cols, cols), "1|1|1|1", "NULL|1|NULL|NULL")},
 					{result(t, []string{"id"}, "1", "NULL")},
 				}
 			},
-			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[0 0] [-1 -1]]", "[[] []]"},
+			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[0 0] [1 -1]]", "[[] []]"},
 		},
 		{
 			name: "FROM の項目が 1 つなら、読む段階より後でも、全部の列が NULL の行は元の行を指す",
@@ -251,18 +252,32 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 			},
 		},
 		{
-			name: "全部の列が NULL の項目を持つ同じ値の行は、その項目の行が見分けられないので、残りの項目で同じ行を指してよい",
+			name: "FULL JOIN で値が同じでも、どちらの項目の行があるかが違う行は、別々に数える",
+			sql:  "SELECT t.id FROM t FULL JOIN u ON u.id = t.id",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, cols, "NULL|NULL", "NULL|NULL"), result(t, cols, "NULL|NULL")},
+					{result(t, slices.Concat(cols, cols), "NULL|1|NULL|NULL", "NULL|NULL|NULL|1", "NULL|1|NULL|NULL")},
+					{result(t, []string{"id"}, "NULL", "NULL", "NULL")},
+				}
+			},
+			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[0 -1] [-1 0] [1 -1]]", "[[] [] []]"},
+		},
+		{
+			name: "全部の列が NULL の同じ値の行も、出てくる順に別の行を指す",
 			sql:  "SELECT t.id FROM t CROSS JOIN u",
 			results: func(t *testing.T) [][]domain.SQLQueryResult {
 				t.Helper()
 
 				return [][]domain.SQLQueryResult{
 					{result(t, cols, "NULL|NULL", "NULL|NULL"), result(t, cols, "5|NULL")},
-					{result(t, slices.Concat(cols, cols), "NULL|NULL|5|NULL", "NULL|NULL|5|NULL")},
+					{result(t, slices.Concat(cols, cols), "NULL|1|5|1", "NULL|1|5|1")},
 					{result(t, []string{"id"}, "NULL", "NULL")},
 				}
 			},
-			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[-1 0] [-1 0]]", "[[] []]"},
+			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[0 0] [1 0]]", "[[] []]"},
 		},
 	}
 	for _, tt := range tests {
@@ -496,8 +511,8 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 
 				return [][]domain.SQLQueryResult{
 					{result(t, cols, "1|NULL"), result(t, cols, "1|NULL"), result(t, cols, "9|NULL")},
-					{result(t, slices.Concat(cols, cols), "1|NULL|1|NULL", "1|NULL|1|NULL")},
-					{result(t, slices.Concat(cols, cols, cols), "1|NULL|1|NULL|NULL|NULL", "1|NULL|1|NULL|NULL|NULL")},
+					{result(t, slices.Concat(cols, cols), "1|1|1|1", "1|1|1|1")},
+					{result(t, slices.Concat(cols, cols, cols), "1|1|1|1|NULL|NULL", "1|1|1|1|NULL|NULL")},
 					{result(t, []string{"id"}, "1", "1")},
 				}
 			},
@@ -512,7 +527,7 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 
 				return [][]domain.SQLQueryResult{
 					{result(t, cols, "1|NULL"), result(t, cols, "1|NULL")},
-					{result(t, slices.Concat(cols, cols), "1|NULL|1|NULL", "1|NULL|1|NULL")},
+					{result(t, slices.Concat(cols, cols), "1|1|1|1", "1|1|1|1")},
 					{result(t, []string{"id"}, "1", "1")},
 				}
 			},
@@ -585,8 +600,8 @@ func TestNewSQLQueryResult(t *testing.T) {
 func designResults(t *testing.T) [][]domain.SQLQueryResult {
 	t.Helper()
 
-	o := func(id, customer, invoiced string) string { return id + "|" + customer + "|" + invoiced + "|NULL" }
-	c := map[string]string{"11": "11|青葉商事|7|NULL", "12": "12|北星工業|7|NULL", "13": "13|南風物産|9|NULL"}
+	o := func(id, customer, invoiced string) string { return id + "|" + customer + "|" + invoiced }
+	c := map[string]string{"11": "11|青葉商事|7", "12": "12|北星工業|7", "13": "13|南風物産|9"}
 	orders := []string{
 		o("101", "11", "NULL"), o("102", "11", "NULL"), o("103", "12", "NULL"),
 		o("104", "14", "NULL"), o("105", "13", "NULL"), o("106", "11", "2026-11-30"),
@@ -596,7 +611,7 @@ func designResults(t *testing.T) [][]domain.SQLQueryResult {
 
 		for _, i := range ids {
 			customer := strings.Split(orders[i], "|")[1]
-			rows = append(rows, orders[i]+"|"+c[customer])
+			rows = append(rows, orders[i]+"|1|"+c[customer]+"|1")
 		}
 
 		return rows
@@ -604,13 +619,23 @@ func designResults(t *testing.T) [][]domain.SQLQueryResult {
 	totals := []string{"青葉商事|20500", "北星工業|4200"}
 
 	return [][]domain.SQLQueryResult{
-		{result(t, ordersCols, orders...), result(t, customersCols, c["11"], c["12"], c["13"])},
+		{result(t, ordersCols, read(orders...)...), result(t, customersCols, read(c["11"], c["12"], c["13"])...)},
 		{result(t, joinedCols, joined(0, 1, 2, 4, 5)...)},
 		{result(t, joinedCols, joined(0, 1, 2, 5)...)},
 		{result(t, joinedCols, joined(0, 1, 2)...)},
 		{result(t, totalCols, totals[1], totals[0])},
 		{result(t, totalCols, totals...), result(t, totalCols, totals...)},
 	}
+}
+
+// read は、読む段階の行に、区切りの列の NULL を足す。
+func read(rows ...string) []string {
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r+"|NULL")
+	}
+
+	return out
 }
 
 // result は、「|」で区切った値の行から SQLQueryResult を作る。NULL は NULL にする。

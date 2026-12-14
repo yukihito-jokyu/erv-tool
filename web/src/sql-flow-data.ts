@@ -1,0 +1,204 @@
+// SQL の動きの画面のデータ。Go の sitefs の sqlFlow と同じ形。段階・カード・行の状態は Go（domain.SQLStages.Cards）が決め、
+// 画面はそれを描くだけにする。
+
+// StageKind は段階の種類。whole は段階に分けずに 1 段階で流したもの。
+export type StageKind = "read" | "join" | "filter" | "group" | "having" | "select" | "order" | "whole";
+
+// CardKind は、テーブルのカードの種類。read は FROM の項目を読んだ行、middle は途中の段階の行、result は結果。
+export type CardKind = "read" | "middle" | "result";
+
+// RowState は、カードの行の状態。matched は条件に合う行、made は途中でできた行、excluded は対象外、dropped は外れた行。
+export type RowState = "plain" | "matched" | "made" | "excluded" | "dropped";
+
+// DropReason は外れた理由の種類。空は外れていない行。
+export type DropReason = "" | "no-partner" | "condition" | "having" | "outside-limit";
+
+// SqlSource は FROM と JOIN に書いたもの 1 つ。columns は、SQL が別名（無ければ表の名前）を付けて使う列の名前。
+export type SqlSource = { relation: string; alias: string; columns: string[] };
+
+// SqlColumn の source は、列を持つ FROM の項目の番号（sources の順）。SELECT の列なら -1。
+export type SqlColumn = { source: number; name: string };
+
+// CardRow の values は列の順の値で、null は NULL。clause は外れた理由の句（SQL に書いたとおり）。
+export type CardRow = { values: Array<string | null>; state: RowState; drop: DropReason; clause: string };
+
+// Card の source は read のカードで読んだ FROM の項目の番号（ほかは -1）。total は、行の数の上限で切る前の行の数。
+export type Card = { kind: CardKind; source: number; columns: SqlColumn[]; rows: CardRow[]; total: number };
+
+export type OrderKey = { expr: string; desc: boolean };
+
+// Order は、並べて絞る段階の並べ方と、LIMIT・OFFSET の値（無ければ空）。
+export type Order = { keys: OrderKey[]; limit: string; offset: string };
+
+// Stage の clause は段階の句。joined は結合の段階で付けた FROM の項目の番号（ほかは -1）。firstLine・lastLine は句のある
+// SQL の行（1 から）。columns は結合と条件の段階で句が別名を付けて使う列（分からなければ空）。order は並べて絞る段階で
+// 読めたときだけある。
+export type Stage = {
+  kind: StageKind;
+  clause: string;
+  joined: number;
+  firstLine: number;
+  lastLine: number;
+  columns: SqlColumn[];
+  order: Order | null;
+  cards: Card[];
+};
+
+// SqlFlow の erHref は version の ER 図のファイル（無ければ null）。params は $1 から順の値で、null は NULL。
+// unsplit は段階に分けなかった理由（分けたら null）。
+export type SqlFlow = {
+  name: string;
+  version: string;
+  erHref: string | null;
+  sql: string;
+  params: Array<string | null>;
+  unsplit: string | null;
+  resultRowCount: number;
+  sources: SqlSource[];
+  stages: Stage[];
+};
+
+export class SqlFlowDataError extends Error {
+  constructor(message: string) {
+    super(`sql flow data: ${message}`);
+    this.name = "SqlFlowDataError";
+  }
+}
+
+const stageKinds: readonly StageKind[] = ["read", "join", "filter", "group", "having", "select", "order", "whole"];
+const cardKinds: readonly CardKind[] = ["read", "middle", "result"];
+const rowStates: readonly RowState[] = ["plain", "matched", "made", "excluded", "dropped"];
+const dropReasons: readonly DropReason[] = ["", "no-partner", "condition", "having", "outside-limit"];
+
+type Json = Record<string, unknown>;
+
+function isRecord(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function list(value: unknown, key: string): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new SqlFlowDataError(`${key} must be an array`);
+  }
+  return value;
+}
+
+function objects(value: unknown, key: string): Json[] {
+  return list(value, key).map((item) => {
+    if (!isRecord(item)) {
+      throw new SqlFlowDataError(`${key} must hold objects`);
+    }
+    return item;
+  });
+}
+
+function text(record: Json, key: string): string {
+  const value = record[key] ?? "";
+  if (typeof value !== "string") {
+    throw new SqlFlowDataError(`${key} must be a string`);
+  }
+  return value;
+}
+
+function optionalText(record: Json, key: string): string | null {
+  return record[key] === undefined ? null : text(record, key);
+}
+
+function integer(record: Json, key: string): number {
+  const value = record[key];
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new SqlFlowDataError(`${key} must be an integer`);
+  }
+  return value;
+}
+
+function oneOf<T extends string>(values: readonly T[], record: Json, key: string): T {
+  const value = record[key] ?? "";
+  const found = values.find((v) => v === value);
+  if (found === undefined) {
+    throw new SqlFlowDataError(`unknown ${key}: ${String(value)}`);
+  }
+  return found;
+}
+
+function nullableTexts(value: unknown, key: string): Array<string | null> {
+  return list(value, key).map((v) => {
+    if (v !== null && typeof v !== "string") {
+      throw new SqlFlowDataError(`${key} must hold strings or null`);
+    }
+    return v;
+  });
+}
+
+function parseColumns(value: unknown): SqlColumn[] {
+  return objects(value, "columns").map((col) => ({ source: integer(col, "source"), name: text(col, "name") }));
+}
+
+function parseCard(c: Json): Card {
+  return {
+    kind: oneOf(cardKinds, c, "kind"),
+    source: integer(c, "source"),
+    columns: parseColumns(c.columns),
+    rows: objects(c.rows, "rows").map((r) => ({
+      values: nullableTexts(r.values, "values"),
+      state: oneOf(rowStates, r, "state"),
+      drop: oneOf(dropReasons, r, "drop"),
+      clause: text(r, "clause"),
+    })),
+    total: integer(c, "total"),
+  };
+}
+
+function parseOrder(value: unknown): Order | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    throw new SqlFlowDataError("order must be an object");
+  }
+  return {
+    keys: objects(value.keys, "keys").map((k) => ({ expr: text(k, "expr"), desc: k.desc === true })),
+    limit: text(value, "limit"),
+    offset: text(value, "offset"),
+  };
+}
+
+function parseStage(s: Json): Stage {
+  return {
+    kind: oneOf(stageKinds, s, "kind"),
+    clause: text(s, "clause"),
+    joined: integer(s, "joined"),
+    firstLine: integer(s, "firstLine"),
+    lastLine: integer(s, "lastLine"),
+    columns: parseColumns(s.columns),
+    order: parseOrder(s.order),
+    cards: objects(s.cards, "cards").map((c) => parseCard(c)),
+  };
+}
+
+// parseSqlFlows は、画面のデータの sqlFlows を読む。Go は SQL の動きが無ければ省くので、無ければ空にする。
+export function parseSqlFlows(value: unknown): SqlFlow[] {
+  if (value === undefined) {
+    return [];
+  }
+  return objects(value, "sqlFlows").map((f) => ({
+    name: text(f, "name"),
+    version: text(f, "version"),
+    erHref: optionalText(f, "erHref"),
+    sql: text(f, "sql"),
+    params: nullableTexts(f.params, "params"),
+    unsplit: optionalText(f, "unsplit"),
+    resultRowCount: integer(f, "resultRowCount"),
+    sources: objects(f.sources, "sources").map((s) => ({
+      relation: text(s, "relation"),
+      alias: text(s, "alias"),
+      columns: list(s.columns, "columns").map((c) => {
+        if (typeof c !== "string") {
+          throw new SqlFlowDataError("columns must hold strings");
+        }
+        return c;
+      }),
+    })),
+    stages: objects(f.stages, "stages").map((s) => parseStage(s)),
+  }));
+}

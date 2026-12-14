@@ -25,3 +25,14 @@ sqlFlows:
       GROUP BY c.name
       ORDER BY total DESC LIMIT 10;
     params: [7]
+    rows:
+      orders:
+        - {id: 101, customer_id: 11, status: placed, amount: 12000, ordered_at: "2026-11-01"}
+        - {id: 102, customer_id: 11, status: placed, amount: 8500, ordered_at: "2026-11-02"}
+        - {id: 103, customer_id: 12, status: placed, amount: 4200, ordered_at: "2026-11-03"}
+        - {id: 104, customer_id: 14, status: placed, amount: 3000, ordered_at: "2026-11-04"}
+        - {id: 105, customer_id: 13, status: placed, amount: 9900, ordered_at: "2026-11-05"}
+      customers:
+        - {id: 11, tenant_id: 7, code: C11, name: 青葉商事}
+        - {id: 12, tenant_id: 7, code: C12, name: 北星工業}
+        - {id: 13, tenant_id: 9, code: C13, name: 南風物産}
