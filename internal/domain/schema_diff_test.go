@@ -151,6 +151,38 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
+			name:   "親の名前は、そのまま書けない部分だけを引用符で囲み、「.」のある別の親と混ざらない",
+			format: domain.MigrationFormatFlyway,
+			schemas: func() []domain.SchemaParams {
+				schema := func(kind domain.ParentKind, namespace, name string) domain.SchemaParams {
+					child := diffTable("child", col(1, "id", "integer"))
+					child.Parents, child.ParentKind = []domain.TableNameParams{{Namespace: namespace, Name: name}}, kind
+
+					return domain.SchemaParams{Tables: []domain.TableParams{
+						diffTable("audit.parent", col(1, "id", "integer")),
+						{
+							Namespace: "public.audit", Name: "parent", Kind: domain.TableKindTable,
+							Columns: []domain.ColumnParams{col(1, "id", "integer")},
+						},
+						child,
+					}}
+				}
+
+				return []domain.SchemaParams{
+					schema(domain.ParentKindInheritance, "public", "audit.parent"),
+					schema(domain.ParentKindInheritance, "public.audit", "parent"),
+					schema(domain.ParentKindPartition, "public.audit", "parent"),
+				}
+			}(),
+			want: [][]string{nil, {
+				`inheritance_dropped public.child "public.\"audit.parent\"" -> ""`,
+				`inheritance_added public.child "" -> "\"public.audit\".parent"`,
+			}, {
+				`inheritance_dropped public.child "\"public.audit\".parent" -> ""`,
+				`partition_attached public.child "" -> "\"public.audit\".parent"`,
+			}},
+		},
+		{
 			name:   "名前を変えた列は、内部の番号で追い、名前の変更にする",
 			format: domain.MigrationFormatFlyway,
 			schemas: []domain.SchemaParams{
@@ -1120,7 +1152,7 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 		want          []string
 	}{
 		{
-			name:   "持ち主をテーブルと列に分けて比べ、\"a\".\"b.c\" から \"a.b\".\"c\" への付け替えを出す",
+			name:   "持ち主をテーブルと列に分けて比べ、a.\"b.c\" から \"a.b\".c への付け替えを、混ざらない名前で出す",
 			format: domain.MigrationFormatFlyway,
 			before: schema(
 				dotted(1, 2),
@@ -1130,7 +1162,7 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 				dotted(1, 2),
 				seq("public", "q", 10, "a.b", "c"),
 			),
-			want: []string{`sequence_owner_changed public.q "public.a.b.c" -> "public.a.b.c"`},
+			want: []string{`sequence_owner_changed public.q "public.a.\"b.c\"" -> "public.\"a.b\".c"`},
 		},
 		{
 			name:   "宣言型でも、持ち主をテーブルと列に分けて比べる",
@@ -1143,7 +1175,7 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 				dotted(3, 4),
 				seq("public", "q", 11, "a.b", "c"),
 			),
-			want: []string{`sequence_owner_changed public.q "public.a.b.c" -> "public.a.b.c"`},
+			want: []string{`sequence_owner_changed public.q "public.a.\"b.c\"" -> "public.\"a.b\".c"`},
 		},
 		{
 			name:   "テーブルの名前の入れ替えでは、持ち主は変わらない",
