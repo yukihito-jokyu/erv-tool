@@ -32,6 +32,12 @@ function readName(stage: Stage, sources: SqlSource[]): string {
   return `${read.map((s) => (s === undefined ? "?" : sourceLabel(s))).join(" と ")} を読む`;
 }
 
+// targetLabel は、UPDATE・DELETE の対象（FROM の項目 0）の呼び名。
+function targetLabel(sources: SqlSource[]): string {
+  const target = sources[0];
+  return target === undefined ? "?" : sourceLabel(target);
+}
+
 function joinName(stage: Stage, sources: SqlSource[]): string {
   const joined = sources[stage.joined];
   return `${joined === undefined ? stage.clause : sourceLabel(joined)} を結合する`;
@@ -46,6 +52,8 @@ const stageNames: Record<Stage["kind"], (stage: Stage, sources: SqlSource[]) => 
   having: (stage) => `まとめた後の条件 ${stage.clause}`,
   select: () => "列を選ぶ",
   order: (stage) => (stage.order === null ? `並べて絞る ${stage.clause}` : orderName(stage.order, stage.clause)),
+  update: (_stage, sources) => `${targetLabel(sources)} を書き換える`,
+  delete: (_stage, sources) => `${targetLabel(sources)} から消す`,
   whole: () => "SQL を流す",
 };
 
@@ -59,10 +67,18 @@ function cardSources(card: Card): number[] {
   return [...new Set(card.columns.map((c) => c.source).filter((s) => s >= 0))];
 }
 
+// resultTitle は、結果のカードの見出し。UPDATE・DELETE では、対象の書き換えた後のテーブル。
+function resultTitle(stage: Stage, sources: SqlSource[]): string {
+  if (stage.kind === "update") {
+    return `書き換えた後の ${targetLabel(sources)}`;
+  }
+  return stage.kind === "delete" ? `消した後の ${targetLabel(sources)}` : "結果";
+}
+
 // cardTitle は、カードの見出し。
 export function cardTitle(card: Card, stage: Stage, sources: SqlSource[]): string {
   if (card.kind === "result") {
-    return "結果";
+    return resultTitle(stage, sources);
   }
   if (card.kind === "read") {
     const source = sources[card.source];
@@ -108,11 +124,12 @@ function usedBy(card: Card, stage: Stage, sources: SqlSource[]): (column: SqlCol
 }
 
 // visibleColumns は、カードに出す列の番号。all でなければ、FROM の項目の列のうち、項目の最初の列（主キーであることが多い）と
-// 使う列（usedBy）だけにする。SELECT の列は全部出す。
+// 使う列（usedBy）と、書き換えた行で値が変わった列（トリガーが書き換えた列を含む）だけにする。SELECT の列は全部出す。
 export function visibleColumns(card: Card, stage: Stage, sources: SqlSource[], all: boolean): number[] {
   const firsts = new Set(cardSources(card).map((s) => card.columns.findIndex((c) => c.source === s)));
+  const changed = new Set(card.rows.flatMap((r) => r.changed));
   const used = usedBy(card, stage, sources);
-  return card.columns.flatMap((c, i) => (all || c.source < 0 || firsts.has(i) || used(c) ? [i] : []));
+  return card.columns.flatMap((c, i) => (all || c.source < 0 || firsts.has(i) || changed.has(i) || used(c) ? [i] : []));
 }
 
 // columnLabel は、列の見出し。FROM の項目を 2 つ以上持つカードでは、「別名.列」にする。
