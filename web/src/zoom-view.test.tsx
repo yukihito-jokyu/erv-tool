@@ -169,7 +169,7 @@ describe("ZoomView のドラッグ", () => {
     const button = screen.getByRole("button", { name: "orders を選ぶ" });
 
     fireEvent.pointerDown(button, { pointerType: "mouse", button: 0, clientX: 100, clientY: 100 });
-    fireEvent.pointerMove(button, { pointerType: "mouse", clientX: 60, clientY: 70 });
+    fireEvent.pointerMove(button, { pointerType: "mouse", buttons: 1, clientX: 60, clientY: 70 });
     expect(scrollOf(view)).toStrictEqual({ left: 340, top: 230 });
     fireEvent.pointerUp(button, { pointerType: "mouse", clientX: 60, clientY: 70 });
     fireEvent.click(button);
@@ -182,13 +182,25 @@ describe("ZoomView のドラッグ", () => {
     expect(selectedBoxes()).toStrictEqual(["orders 注文（変更）"]);
   });
 
+  it("図の外でボタンを離した後は、ボタンを押さずに動かしてもスクロールしない", () => {
+    const view = renderV1022();
+    setScroll({ left: 300, top: 200 });
+    const button = screen.getByRole("button", { name: "orders を選ぶ" });
+
+    fireEvent.pointerDown(button, { pointerType: "mouse", button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(button, { pointerType: "mouse", buttons: 0, clientX: 60, clientY: 70 });
+    expect(scrollOf(view)).toStrictEqual({ left: 300, top: 200 });
+    fireEvent.click(button);
+    expect(selectedBoxes()).toStrictEqual(["orders 注文（変更）"]);
+  });
+
   it("少しだけ動いたクリックは、ドラッグにせず箱を選ぶ", () => {
     const view = renderV1022();
     setScroll({ left: 300, top: 200 });
     const button = screen.getByRole("button", { name: "orders を選ぶ" });
 
     fireEvent.pointerDown(button, { pointerType: "mouse", button: 0, clientX: 100, clientY: 100 });
-    fireEvent.pointerMove(button, { pointerType: "mouse", clientX: 102, clientY: 101 });
+    fireEvent.pointerMove(button, { pointerType: "mouse", buttons: 1, clientX: 102, clientY: 101 });
     fireEvent.pointerUp(button, { pointerType: "mouse", clientX: 102, clientY: 101 });
     fireEvent.click(button);
     expect(scrollOf(view)).toStrictEqual({ left: 300, top: 200 });
