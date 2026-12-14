@@ -2,6 +2,7 @@
 
 // examples/postgres の V1_0_22（scenes.mjs の diffVersionPage と同じ）
 const diffVersionPage = "er-1.0.22.html";
+const fullPage = `${diffVersionPage}#view=full`;
 
 // zoomControls は、図の右下の拡大・縮小の操作（#23）
 function zoomControls(page) {
@@ -77,6 +78,18 @@ async function zoomThenStep(page, pause) {
   await clickTimes(page.getByRole("link", { name: "前の版" }), pause, 1);
 }
 
+// zoomFullThenStep は、全体の図で 2 段拡大してドラッグし、次の版へ移って戻る。全体の図では倍率と位置を持ち越す。最後に全体を表示する
+async function zoomFullThenStep(page, pause) {
+  const controls = zoomControls(page);
+  await pause();
+  await clickTimes(controls.getByRole("button", { name: "拡大" }), pause, zoomInTimes);
+  await dragDiagram(page);
+  await pause();
+  await clickTimes(page.getByRole("link", { name: "次の版" }), pause, 1);
+  await clickTimes(page.getByRole("link", { name: "前の版" }), pause, 1);
+  await clickTimes(zoomControls(page).getByRole("button", { name: "全体を表示" }), pause, 1);
+}
+
 export const zoomScenes = {
   // ER 図の拡大・縮小（#23）。① は右下の操作。札は、凡例・パネル・右下の操作と重ならない左下に置く
   "er-zoom": {
@@ -116,5 +129,26 @@ export const zoomScenes = {
     video: true,
     act: (page, pause) => zoomThenStep(page, pause),
     corner: "bottom-left",
+  },
+  // ER 図「全体」で全体を表示を押したところ（#23）。① は図の全体、② は右下の操作
+  "er-full-zoom-fit": {
+    page: fullPage,
+    viewport: { width: 1440, height: 900 },
+    act: (page) => zoomControls(page).getByRole("button", { name: "全体を表示" }).click(),
+    marks: (page) => [page.locator(".diagram--full"), zoomControls(page)],
+    corner: "bottom-left",
+  },
+  "er-full-zoom-step": {
+    page: fullPage,
+    video: true,
+    act: (page, pause) => zoomFullThenStep(page, pause),
+    corner: "bottom-left",
+  },
+  // 図が一覧の下へ回る狭い幅でも、図と右下の操作が最初の画面に入る。① は版の一覧、② は右下の操作
+  "er-zoom-narrow": {
+    page: diffVersionPage,
+    viewport: { width: 700, height: 800 },
+    marks: (page) => [page.getByRole("navigation", { name: "版(古い順)" }), zoomControls(page)],
+    corner: "top-left",
   },
 };
