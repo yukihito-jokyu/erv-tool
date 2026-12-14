@@ -8,7 +8,7 @@ import { summaryText } from "./version-summary";
 const half = 2;
 
 // VersionList は、左の版の一覧。版ごとの ER 図のファイルへのリンクを古い順に並べ、開いている版に aria-current を付ける。
-// リンクは、表示 view を持ち越す。版を横 1 列に並べる狭い幅（#23）では、開いたときと、幅を狭めて横 1 列に変わったときに、
+// リンクは、表示 view を持ち越す。版を横 1 列に並べる狭い幅（#23）では、開いたとき（字の形を読み込んだ後も）と、幅を狭めて横 1 列に変わったときに、
 // 開いている版が真ん中に来るよう一覧を横にスクロールする。横 1 列のまま大きさが変わっても、利用者が動かした位置は変えない。
 // 縦に並べる幅では、一覧は横にスクロールしないので変わらない。
 export function VersionList({
@@ -36,9 +36,23 @@ export function VersionList({
       list.scrollLeft += itemBox.left - listBox.left - (listBox.width - itemBox.width) / half;
     };
     center();
+    // 字の形（fonts.css の font-display: swap）が後から読み込まれると、版の幅が変わり、真ん中からずれる。一覧の大きさは
+    // 変わらず ResizeObserver では知れないので、読み込みを待って寄せ直す。それまでに利用者が動かした位置は変えない
+    let open = true;
+    const centered = list.scrollLeft;
+    // jsdom には document.fonts が無い
+    if ("fonts" in document) {
+      void document.fonts.ready.then(() => {
+        if (open && list.scrollLeft === centered) {
+          center();
+        }
+      });
+    }
     // jsdom には ResizeObserver が無い
     if (typeof ResizeObserver === "undefined") {
-      return;
+      return () => {
+        open = false;
+      };
     }
     let wide = list.scrollWidth > list.clientWidth;
     const observer = new ResizeObserver(() => {
@@ -50,6 +64,7 @@ export function VersionList({
     });
     observer.observe(list);
     return () => {
+      open = false;
       observer.disconnect();
     };
   }, []);
