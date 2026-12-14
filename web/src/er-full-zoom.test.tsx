@@ -1,0 +1,94 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { App } from "./app";
+import { v1022 } from "./diagram-fixture";
+import type { ErPageData } from "./page-data";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  globalThis.history.replaceState(null, "", "/");
+});
+
+// スクロールを # に書くまで待つ時間より長い時間
+const afterScroll = 1000;
+
+const data: ErPageData = {
+  screen: "er",
+  version: "1_0_22",
+  prev: "er-1_0_21.html",
+  next: null,
+  links: { er: "index.html", relations: "relations.html", history: "history.html", sqlFlow: "sql-flow.html" },
+  versions: [
+    { version: "1_0_21", href: "er-1_0_21.html", summary: { schema: "others", tables: 0, data: "" } },
+    { version: "1_0_22", href: "er-1_0_22.html", summary: { schema: "tablesChanged", tables: 3, data: "" } },
+  ],
+  diagram: v1022,
+  panel: { file: "V1_0_22__add_invoices.sql", description: "", objectChanges: [] },
+  unchanged: [],
+  groups: [
+    { name: "取引先", tables: [{ id: "public.customers", keyRows: 2, allRows: 8 }] },
+    {
+      name: "注文と請求",
+      tables: [
+        { id: "public.orders", keyRows: 6, allRows: 10 },
+        { id: "public.legacy_bills", keyRows: 3, allRows: 3 },
+        { id: "public.invoices", keyRows: 6, allRows: 6 },
+      ],
+    },
+  ],
+};
+
+function renderAt(hash: string) {
+  globalThis.history.replaceState(null, "", `/${hash}`);
+  render(<App data={data} />);
+  return screen.getByRole("region", { name: "ER 図" });
+}
+
+function percent(): string {
+  return screen.getByRole("button", { name: /等倍に戻す/u }).textContent ?? "";
+}
+
+function versionLink(): string {
+  const list = screen.getByRole("navigation", { name: "版(古い順)" });
+  return (
+    within(list)
+      .getByRole("link", { name: /1_0_21|1\.0\.21/u })
+      .getAttribute("href") ?? ""
+  );
+}
+
+describe("ER 図「全体」の倍率とスクロールの位置を、# に載せて版を移っても持ち越す", () => {
+  it("# の倍率とスクロールの位置で開く", () => {
+    const view = renderAt("#view=full&zoom=50&x=10&y=20");
+    expect(percent()).toBe("50%");
+    expect({ left: view.scrollLeft, top: view.scrollTop }).toStrictEqual({ left: 10, top: 20 });
+  });
+
+  it("倍率を変えると、# と版のリンクに載せる", () => {
+    renderAt("#view=full");
+    fireEvent.click(screen.getByRole("button", { name: "縮小" }));
+    expect(globalThis.location.hash).toBe("#view=full&zoom=90");
+    expect(versionLink()).toBe("er-1_0_21.html#view=full&zoom=90");
+  });
+
+  it("スクロールが止まると、その位置を # に載せる", () => {
+    vi.useFakeTimers();
+    const view = renderAt("#view=full");
+    view.scrollLeft = 80;
+    view.scrollTop = 40;
+    fireEvent.scroll(view);
+    act(() => {
+      vi.advanceTimersByTime(afterScroll);
+    });
+    expect(globalThis.location.hash).toBe("#view=full&x=80&y=40");
+  });
+
+  it("差分のみに切り替えると、倍率を載せず、差分のみは 100% で開く", () => {
+    renderAt("#view=full&zoom=50");
+    fireEvent.click(screen.getByRole("button", { name: "差分のみ" }));
+    expect(globalThis.location.hash).toBe("");
+    expect(percent()).toBe("100%");
+  });
+});
