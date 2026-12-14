@@ -66,6 +66,24 @@ describe("UPDATE・DELETE の段階とカード", () => {
     expect(cardTitle(result, stage("delete"), target)).toBe("消した後の orders");
     expect(cardTitle(result, stage("select"), target)).toBe("結果");
   });
+
+  it("書き換えた行で値が変わった列は、SQL が使わない列（トリガーが書き換えた列）でも出す", () => {
+    const columnNames = ["id", "status", "amount", "updated_at"];
+    const updatedAt = columnNames.indexOf("updated_at");
+    const columns = columnNames.map((name) => ({ source: 0, name }));
+    const row = {
+      values: [],
+      state: "updated" as const,
+      drop: "" as const,
+      clause: "",
+      before: [],
+      changed: [updatedAt],
+    };
+    const card: Card = { kind: "result", source: -1, columns, rows: [row], total: 1 };
+    const used: SqlSource[] = [{ relation: "orders", alias: "o", columns: ["status"] }];
+
+    expect(visibleColumns(card, stage("update"), used, false)).toStrictEqual([0, 1, updatedAt]);
+  });
 });
 
 describe("cardTitle の読むカード", () => {

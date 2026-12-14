@@ -124,11 +124,12 @@ function usedBy(card: Card, stage: Stage, sources: SqlSource[]): (column: SqlCol
 }
 
 // visibleColumns は、カードに出す列の番号。all でなければ、FROM の項目の列のうち、項目の最初の列（主キーであることが多い）と
-// 使う列（usedBy）だけにする。SELECT の列は全部出す。
+// 使う列（usedBy）と、書き換えた行で値が変わった列（トリガーが書き換えた列を含む）だけにする。SELECT の列は全部出す。
 export function visibleColumns(card: Card, stage: Stage, sources: SqlSource[], all: boolean): number[] {
   const firsts = new Set(cardSources(card).map((s) => card.columns.findIndex((c) => c.source === s)));
+  const changed = new Set(card.rows.flatMap((r) => r.changed));
   const used = usedBy(card, stage, sources);
-  return card.columns.flatMap((c, i) => (all || c.source < 0 || firsts.has(i) || used(c) ? [i] : []));
+  return card.columns.flatMap((c, i) => (all || c.source < 0 || firsts.has(i) || changed.has(i) || used(c) ? [i] : []));
 }
 
 // columnLabel は、列の見出し。FROM の項目を 2 つ以上持つカードでは、「別名.列」にする。
