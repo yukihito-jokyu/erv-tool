@@ -40,8 +40,11 @@ type SQLSource struct {
 	refName  string
 	lateral  bool
 	columns  []string
-	// nameAt は、項目の名前（schema.table・関数の名前）の最初の字句の番号。副問い合わせなら -1。
-	nameAt int
+	// schema は、別名の無い表を schema.table と書いたときのスキーマ名。3 つつないだ列の名前（schema.table.列）と照らす。
+	// スキーマを書かない表と、3 つ以上つないだ表の名前では空。
+	schema string
+	// body は、関数の引数か副問い合わせを囲む括弧の字句の番号。表なら -1。
+	body [2]int
 }
 
 // Relation は書いたもの（customers・(SELECT ...)・generate_series(1, 3) など）を返す。
@@ -187,6 +190,7 @@ type selectSQL struct {
 	sql     string
 	toks    []sqlToken
 	clauses map[string]sqlClause
+	scopes  sqlScopes
 }
 
 func (s selectSQL) text(first, last int) string {
@@ -267,6 +271,9 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 	if err != nil {
 		return SQLStagePlan{}, err
 	}
+
+	s.scopes = newScopes(s)
+	markLateral(s, sources, entries)
 
 	// 読む段階は、LATERAL でない項目を読む。どれも LATERAL なら、読む段階の集まりが無く、後の段階の行と比べられない。
 	if !slices.ContainsFunc(sources, func(src SQLSource) bool { return !src.lateral }) {
@@ -399,7 +406,7 @@ func depthDelta(t sqlToken) int {
 // clauseAt は、toks[i] の語が句の始まりなら、句の名前と中身の最初の字句を返す。句でなければ名前は空。
 func clauseAt(toks []sqlToken, i int) (string, int, error) {
 	switch w := toks[i].word; w {
-	case "FETCH", "FOR", "INTO", "UNION", "INTERSECT", "EXCEPT":
+	case wordFetch, wordFor, "INTO", wordUnion, wordIntersect, wordExcept:
 		return "", 0, fmt.Errorf("%w: %s", ErrSQLStageUnsupported, w)
 	case clauseFrom:
 		if isDistinctFrom(toks, i) {
@@ -424,10 +431,11 @@ func isDistinctFrom(toks []sqlToken, i int) bool {
 	return i >= 2 && toks[i-1].word == "DISTINCT" && (toks[i-2].word == "IS" || toks[i-2].word == "NOT")
 }
 
-// fromEntry は、FROM の項目 1 つ。op は結合の語（JOIN・LEFT・カンマ）の字句で、最初の項目では -1。
+// fromEntry は、FROM の項目 1 つ。op は結合の語（JOIN・LEFT・カンマ）の字句で、最初の項目では -1。comma は op がカンマか。
 // first と last は項目（ON・USING の前まで）の字句、end は結合の条件まで含めた最後の字句。
 type fromEntry struct {
 	op    int
+	comma bool
 	first int
 	last  int
 	end   int
@@ -453,7 +461,7 @@ func splitFrom(toks []sqlToken, first, last int) ([]fromEntry, error) {
 		switch {
 		case t.kind == sqlTokenComma:
 			cur.end = i - 1
-			entries = append(entries, fromEntry{op: i, first: i + 1, last: -1})
+			entries = append(entries, fromEntry{op: i, comma: true, first: i + 1, last: -1})
 		case t.word == "JOIN" || isJoinWord(toks, i, last):
 			j, err := joinKeyword(toks, i, last)
 			if err != nil {
@@ -519,7 +527,10 @@ func parseSources(s selectSQL, entries []fromEntry) ([]SQLSource, error) {
 			return nil, err
 		}
 
-		src.lateral = src.lateral || isFunction(src) && usesEarlierSource(s, e, sources)
+		if src.ref == "" {
+			return nil, fmt.Errorf("%w: subquery without alias", ErrSQLStageUnsupported)
+		}
+
 		sources = append(sources, src)
 	}
 
@@ -530,67 +541,17 @@ func isFunction(src SQLSource) bool {
 	return !strings.HasPrefix(src.relation, "(") && strings.HasSuffix(src.relation, ")")
 }
 
+func markLateral(s selectSQL, sources []SQLSource, entries []fromEntry) {
+	for k, e := range entries {
+		sources[k].lateral = sources[k].lateral || isFunction(sources[k]) && usesEarlierSource(s, e)
+	}
+}
+
 // FROM の関数は、LATERAL と書かなくても前の項目の列を使えるので（generate_series(1, d.id)）、単独では読めない。
-func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
-	open := e.first + slices.IndexFunc(
-		s.toks[e.first:e.last+1],
-		func(t sqlToken) bool { return t.kind == sqlTokenOpen },
-	)
-
-	for i := open + 1; i < matchClose(s.toks, open); i++ {
-		if !qualifiesColumn(s, i) {
-			continue
-		}
-
-		name := sourceName(s.sql, s.toks[i])
-		if slices.ContainsFunc(earlier, func(src SQLSource) bool { return src.refName == name }) &&
-			!definedInside(s, open, i, name) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// qualifiesColumn は、字句 i から「名前.名前」が続き、関数の呼び出しでも型の名前でもないかを返す。
-func qualifiesColumn(s selectSQL, i int) bool {
-	toks := s.toks
-	if !isName(toks[i]) || toks[i+1].kind != sqlTokenDot || toks[i-1].kind == sqlTokenDot || namesType(s, i) {
-		return false
-	}
-
-	j := i
-	for j+2 < len(toks) && toks[j+1].kind == sqlTokenDot && isName(toks[j+2]) {
-		j += 2
-	}
-
-	return j+1 >= len(toks) || toks[j+1].kind != sqlTokenOpen
-}
-
-// namesType は、字句 i が、キャストの型の名前（x::schema.type・CAST(x AS schema.type)）の始まりかを返す。
-func namesType(s selectSQL, i int) bool {
-	if s.toks[i-1].word == "AS" {
-		return true
-	}
-
-	prev := s.toks[i-1]
-
-	return prev.start > 0 && s.sql[prev.start-1:prev.end] == "::"
-}
-
-func definedInside(s selectSQL, open, i int, name string) bool {
-	for p := open + 1; p < i; p++ {
-		if !opensQuery(s.toks, p) {
-			continue
-		}
-
-		closing := matchClose(s.toks, p)
-		if closing < i {
-			continue
-		}
-
-		sources := fromSources(selectSQL{sql: s.sql, toks: s.toks[p+1 : closing]})
-		if slices.ContainsFunc(sources, func(src SQLSource) bool { return src.refName == name }) {
+// 前の項目の列かは、副問い合わせの中の同じ別名と分けて、PostgreSQL と同じ範囲で引く（resolve）。
+func usesEarlierSource(s selectSQL, e fromEntry) bool {
+	for i := e.first; i <= e.last; i++ {
+		if len(s.scopes.resolve(s, i).sources) > 0 {
 			return true
 		}
 	}
@@ -599,34 +560,36 @@ func definedInside(s selectSQL, open, i int, name string) bool {
 }
 
 // opensQuery は、toks[i] が副問い合わせ（SELECT・VALUES・WITH・TABLE で始まる問い合わせ）を開く括弧かを返す。
-// 括弧を重ねたもの（((SELECT …))）は、内側の括弧で見分ける。
+// 括弧を重ねたもの（((SELECT …))）は、内側の括弧で見分ける。先頭の腕を括弧で囲んだ問い合わせ
+// （((SELECT …) UNION …)・((SELECT …) LIMIT 1)）は、外側の括弧も問い合わせを開く。
 func opensQuery(toks []sqlToken, i int) bool {
-	return toks[i].kind == sqlTokenOpen && i+1 < len(toks) &&
-		slices.Contains([]string{wordSelect, wordValues, wordWith, wordTable}, toks[i+1].word)
+	if toks[i].kind != sqlTokenOpen || i+1 >= len(toks) {
+		return false
+	}
+
+	if slices.Contains([]string{wordSelect, wordValues, wordWith, wordTable}, toks[i+1].word) {
+		return true
+	}
+
+	if !startsQuery(toks, i+1) {
+		return false
+	}
+
+	after := matchClose(toks, i+1) + 1
+
+	return after < len(toks) && slices.Contains(
+		[]string{wordUnion, wordIntersect, wordExcept, clauseOrder, clauseLimit, clauseOffset, wordFetch, wordFor},
+		toks[after].word,
+	)
 }
 
-func fromSources(s selectSQL) []SQLSource {
-	clauses, err := findClauses(s.toks)
-	if err != nil {
-		return nil
+// startsQuery は、toks[i] から括弧を重ねた後が、SELECT・VALUES・WITH・TABLE かを返す。
+func startsQuery(toks []sqlToken, i int) bool {
+	for i < len(toks) && toks[i].kind == sqlTokenOpen {
+		i++
 	}
 
-	from, ok := clauses[clauseFrom]
-	if !ok {
-		return nil
-	}
-
-	entries, err := splitFrom(s.toks, from.first, from.last)
-	if err != nil {
-		return nil
-	}
-
-	sources, err := parseSources(s, entries)
-	if err != nil {
-		return nil
-	}
-
-	return sources
+	return i < len(toks) && slices.Contains([]string{wordSelect, wordValues, wordWith, wordTable}, toks[i].word)
 }
 
 // parseSource は、FROM の項目 1 つ（toks[first] から toks[last]）を読む。
@@ -656,10 +619,14 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 	}
 
 	src.relation = s.text(i, end)
-	src.nameAt = -1
 
-	if nameLast >= 0 {
-		src.nameAt = i
+	switch {
+	case nameLast < 0:
+		src.body = [2]int{i, end}
+	case nameLast < end:
+		src.body = [2]int{nameLast + 1, end}
+	default:
+		src.body = [2]int{-1, -1}
 	}
 
 	j, alias := scanAlias(s, end+1, last)
@@ -673,12 +640,15 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 		src.ref = src.alias
 		src.refName = sourceName(s.sql, toks[alias])
 
-	case nameLast < 0:
-		return SQLSource{}, fmt.Errorf("%w: subquery without alias", ErrSQLStageUnsupported)
 	case nameLast == end:
 		src.ref = src.relation
 		src.refName = sourceName(s.sql, toks[nameLast])
-	default:
+
+		if nameLast == i+2 {
+			src.schema = sourceName(s.sql, toks[i])
+		}
+
+	case nameLast >= 0:
 		src.ref = s.text(nameLast, nameLast)
 		src.refName = sourceName(s.sql, toks[nameLast])
 	}
@@ -702,7 +672,7 @@ func scanPrimary(toks []sqlToken, i, last int) (int, int, error) {
 
 		return closing, -1, nil
 
-	case sqlTokenWord, sqlTokenQuoted:
+	case sqlTokenWord, sqlTokenQuoted, sqlTokenUnicodeQuoted:
 		j := i
 		for j+2 <= last && toks[j+1].kind == sqlTokenDot && isName(toks[j+2]) {
 			j += 2
@@ -749,14 +719,19 @@ func scanAlias(s selectSQL, i, last int) (int, int) {
 	return i, alias
 }
 
+// sourceName は、名前の字句 tok を、PostgreSQL が引くときの名前にする。解けない U&"…" と、ASCII の外の文字を含む
+// U&"…"（サーバーの文字コードで別の名前になりうる）は、どの名前とも照らさないよう空にする。
 func sourceName(sql string, tok sqlToken) string {
-	name, _ := relationName(sql, tok)
+	name, ok := relationName(sql, tok)
+	if !ok || tok.kind == sqlTokenUnicodeQuoted && !isASCII(name) {
+		return ""
+	}
 
 	return name
 }
 
 func isName(t sqlToken) bool {
-	return t.kind == sqlTokenWord || t.kind == sqlTokenQuoted
+	return t.kind == sqlTokenWord || t.kind == sqlTokenQuoted || t.kind == sqlTokenUnicodeQuoted
 }
 
 // matchClose は、toks[open] の ( と対になる ) の番号を返す。無ければ len(toks)。
@@ -866,7 +841,7 @@ func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPla
 
 		stages = append(stages, SQLPlannedStage{
 			kind: SQLStageJoin, clause: s.text(op, e.end), joined: k, lines: s.tokenLines(op, e.end),
-			columns: joinColumns(s, sources, op, e),
+			columns: joinColumns(s, op, e),
 			queries: []SQLStageSQL{{
 				sql:     "SELECT " + cols + "\nFROM " + s.sql[fromStart:s.toks[e.end].end],
 				sources: idx,
@@ -903,7 +878,7 @@ func filterStages(s selectSQL, sources []SQLSource, fromText string) []SQLPlanne
 			clause:  c,
 			joined:  -1,
 			lines:   s.tokenLines(ranges[i][0], ranges[i][1]),
-			columns: clauseColumns(s, sources, ranges[i][0], ranges[i][1]),
+			columns: clauseColumns(s, ranges[i][0], ranges[i][1]),
 			queries: []SQLStageSQL{
 				{sql: "SELECT " + cols + "\nFROM " + fromText + "\nWHERE " + where, sources: idx},
 			},
