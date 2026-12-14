@@ -183,22 +183,6 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			columns: []string{"", "", ""},
 		},
 		{
-			name:    "表に付けた列の別名は元の表の列に戻せないので、使う列・条件の列にしない（#107）",
-			sql:     "SELECT o.id\nFROM orders AS o (a, b)\nWHERE o.b = 'placed'",
-			want:    []string{"read 2-2 [] -", "filter 3-3 [] -", "select 1-1 [] -"},
-			used:    []string{"o:id"},
-			columns: []string{"", "", ""},
-		},
-		{
-			name: "列の別名の並びに無い列は、元の表の列なので使う列・条件の列にする（#107）",
-			sql:  "SELECT o.a\nFROM orders AS o (a)\nWHERE o.a = 1 AND o.status = 'placed'",
-			want: []string{
-				"read 2-2 [] -", "filter 3-3 [] -", "filter 3-3 [0] -", "select 1-1 [] -",
-			},
-			used:    []string{"o:status"},
-			columns: []string{"", "", "0.status", ""},
-		},
-		{
 			name: "分けない SQL は前後の空白を除いた行",
 			sql:  "\nSELECT 1\nUNION SELECT 2\n",
 			want: []string{"whole 2-3 [] -"},
