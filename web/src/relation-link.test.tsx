@@ -167,6 +167,70 @@ describe("リレーション定義の行から開く", () => {
     expect(globalThis.location.hash).toBe(after);
   });
 
+  // 複合の外部キーは、テナントでない列の対だけでも線を描く。端の列にテナントの列があれば、隠したままでは端が見えないので、
+  // テナントの列を出して開く
+  it("端の列にテナントの列がある複合の外部キーは、隠したままでも線を描けるが、テナントの列を出して開く", () => {
+    const tenantColumn = column("tenant_id", "bigint", { tenant: true, inKeys: true });
+    const parent = table("parents", {
+      columns: [column("id", "bigint", { primaryKey: true, inKeys: true }), tenantColumn],
+    });
+    const child = table("children", {
+      columns: [column("parent_ref", "bigint", { foreignKey: true, inKeys: true }), tenantColumn],
+      foreignKeys: [
+        newForeignKey({
+          key: "composite-key",
+          columns: ["parent_ref", "tenant_id"],
+          columnLabels: ["parent_ref", "tenant_id"],
+          table: "public.parents",
+          referencedColumns: ["id", "tenant_id"],
+          referencedColumnLabels: ["id", "tenant_id"],
+          detail: detail("外部キーの制約 composite_fk"),
+        }),
+      ],
+    });
+    globalThis.history.replaceState(null, "", "/#view=full&relation=composite-key");
+    render(
+      <App
+        data={{
+          ...data,
+          diagram: [...data.diagram, parent, child],
+          groups: [{ name: "親子", tables: [slot("public.parents"), slot("public.children")] }, ...data.groups],
+        }}
+      />,
+    );
+
+    expect(inference()).toBe("外部キーの制約 composite_fk");
+    expect(tenantsShown()).toBe(true);
+    expect(globalThis.location.hash).toBe("#view=full&tenants=shown");
+  });
+
+  // 版で消した外部キーは、差分のみに削除の線として描くが、選べない（#29）。選べない線は無いものと同じに扱う
+  it("版で消した外部キーの線は選べないので、何も選ばず、テナントの列も出さない", () => {
+    const removed = newForeignKey({
+      key: "removed-key",
+      columns: ["tenant_id"],
+      columnLabels: ["tenant_id"],
+      table: "public.tenants",
+      dropped: true,
+      inFull: false,
+      detail: detail("外部キーの制約 removed_fk"),
+    });
+    const diagram = data.diagram.map((t) =>
+      t.name === "customers" ? { ...t, status: "changed" as const, foreignKeys: [...t.foreignKeys, removed] } : t,
+    );
+    globalThis.history.replaceState(null, "", "/#relation=removed-key");
+    const tenants = table("tenants", {
+      status: "neighbor",
+      columns: [column("id", "bigint", { primaryKey: true, inKeys: true })],
+    });
+    render(<App data={{ ...data, diagram: [...diagram, tenants], unchanged: [] }} />);
+
+    expect(screen.getByRole("complementary", { name: "版の説明" })).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "関連の詳細" })).toBeNull();
+    expect(tenantsShown()).toBe(false);
+    expect(globalThis.location.hash).toBe("");
+  });
+
   it("鍵の線が無ければ何も選ばず、版の説明を出す", () => {
     openAt("view=full&relation=missing");
 
