@@ -147,7 +147,8 @@ func (r Relation) Reason() string {
 
 // Relations は、版ごとに、その版のスキーマの関連を返す。版の順に並ぶ。diffs は Snapshots.Diffs の結果で、
 // 列を足した版を、列の追加・名前の変更・テーブルの追加から追うのに使う。
-// records は関連の記録で、版ごとに、その版のスキーマに両端のテーブルと列がある記録だけを使う。
+// records は関連の記録で、最後の版のスキーマで照らして決まったテーブルに固定し、版ごとに、その版のスキーマに両端の
+// テーブルと列がある記録だけを使う。
 // 1 つの版の中では、テーブルの名前の順、同じテーブルの中では列の順に並ぶ。1 つの列の中では、外部キー（制約の名前の順）、
 // 記録だけの関連（確認済み、除外の順）、推定の順に並ぶ。外部キーは最初の列の位置に並ぶ。
 //
@@ -161,7 +162,14 @@ func (r Relation) Reason() string {
 func (s Snapshots) Relations(diffs []SchemaDiff, records RelationRecords) [][]Relation {
 	out := make([][]Relation, 0, len(s.items))
 
-	var since columnSince
+	var (
+		since  columnSince
+		pinned []resolvedRecord
+	)
+
+	if len(s.items) > 0 {
+		pinned = records.pinned(s.items[len(s.items)-1].schema)
+	}
 
 	for i, snap := range s.items {
 		var diff SchemaDiff
@@ -170,7 +178,7 @@ func (s Snapshots) Relations(diffs []SchemaDiff, records RelationRecords) [][]Re
 		}
 
 		since = since.next(snap, diff)
-		out = append(out, relationsOf(snap.schema, since, records.byColumn(snap.schema)))
+		out = append(out, relationsOf(snap.schema, since, recordsByColumn(pinned, snap.schema)))
 	}
 
 	return out

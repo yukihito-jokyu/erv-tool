@@ -315,10 +315,11 @@ func sameAsForeignKey(c Constraint, r resolvedRecord) bool {
 		c.referencedTable == r.refTable && slices.Equal(c.referencedColumns, []string{r.refColumn})
 }
 
-// byColumn は、記録を schema に合わせ、テーブルと列ごとにまとめる。schema に合わない記録（後の版でできたテーブルなど）は
-// その版では使わない。同じ列の中では、確認済み、除外の順、その中では指す先の名前の順に並ぶ。
-func (rs RelationRecords) byColumn(schema Schema) map[TableName]map[string][]resolvedRecord {
-	out := map[TableName]map[string][]resolvedRecord{}
+// pinned は、記録を schema（最後の版のスキーマ）のテーブルと列に合わせる。合わない記録と、重なった記録は落とす。
+// 記録は最後の版で照らして決まったテーブルに固定し、前の版でもそのテーブルにだけ付ける。スキーマを省いた記録を版ごとに
+// 合わせ直すと、前の版にある別のスキーマの同じ名前のテーブルに付き、記録していない関連を出すため（#12）。
+func (rs RelationRecords) pinned(schema Schema) []resolvedRecord {
+	out := make([]resolvedRecord, 0, len(rs.items))
 	seen := map[[4]string]bool{}
 
 	for _, r := range rs.items {
@@ -329,11 +330,43 @@ func (rs RelationRecords) byColumn(schema Schema) map[TableName]map[string][]res
 
 		seen[resolved.key()] = true
 
-		if out[resolved.table] == nil {
-			out[resolved.table] = map[string][]resolvedRecord{}
+		out = append(out, resolved)
+	}
+
+	return out
+}
+
+// recordsByColumn は、pinned で固定した記録 records のうち、両端のテーブルと列が schema にあるもの（後の版でできた
+// テーブルの記録などを除く）を、テーブルと列ごとにまとめる。同じ列の中では、確認済み、除外の順、その中では指す先の名前の順に並ぶ。
+func recordsByColumn(records []resolvedRecord, schema Schema) map[TableName]map[string][]resolvedRecord {
+	tables := make(map[TableName]Table, len(schema.tables))
+	for _, t := range schema.tables {
+		tables[t.name] = t
+	}
+
+	has := func(name TableName, column string) bool {
+		t, ok := tables[name]
+		if !ok {
+			return false
 		}
 
-		out[resolved.table][resolved.column] = append(out[resolved.table][resolved.column], resolved)
+		_, ok = t.column(column)
+
+		return ok
+	}
+
+	out := map[TableName]map[string][]resolvedRecord{}
+
+	for _, r := range records {
+		if !has(r.table, r.column) || !has(r.refTable, r.refColumn) {
+			continue
+		}
+
+		if out[r.table] == nil {
+			out[r.table] = map[string][]resolvedRecord{}
+		}
+
+		out[r.table][r.column] = append(out[r.table][r.column], r)
 	}
 
 	for _, columns := range out {
