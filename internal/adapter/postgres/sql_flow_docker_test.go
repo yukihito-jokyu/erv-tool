@@ -240,6 +240,12 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped: "NULL no-partner",
 		},
 		{
+			name:    "RIGHT JOIN で相手の無い、全部の列が NULL の左の行は外れた理由に載せる",
+			sql:     "SELECT b.id FROM allnull n RIGHT JOIN b ON b.id = n.id",
+			stages:  "read:2,2/join:2/select:2",
+			dropped: "NULL no-partner",
+		},
+		{
 			name:       "関数の値が NULL の行は、NULL で埋めた側と見分けられないので、どの行も指さず外しもしない",
 			sql:        "SELECT a.id, g FROM a LEFT JOIN nullif(1, 1) g ON g = a.id",
 			stages:     "read:3,1/join:3/select:3",

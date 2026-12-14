@@ -252,6 +252,20 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 			},
 		},
 		{
+			name: "FULL JOIN で値が同じでも、どちらの項目の行があるかが違う行は、別々に数える",
+			sql:  "SELECT t.id FROM t FULL JOIN u ON u.id = t.id",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, cols, "NULL|NULL", "NULL|NULL"), result(t, cols, "NULL|NULL")},
+					{result(t, slices.Concat(cols, cols), "NULL|1|NULL|NULL", "NULL|NULL|NULL|1", "NULL|1|NULL|NULL")},
+					{result(t, []string{"id"}, "NULL", "NULL", "NULL")},
+				}
+			},
+			want: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[0 -1] [-1 0] [1 -1]]", "[[] [] []]"},
+		},
+		{
 			name: "全部の列が NULL の同じ値の行も、出てくる順に別の行を指す",
 			sql:  "SELECT t.id FROM t CROSS JOIN u",
 			results: func(t *testing.T) [][]domain.SQLQueryResult {

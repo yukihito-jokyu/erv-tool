@@ -265,6 +265,20 @@ func TestSQLStagesCardsAllNullRows(t *testing.T) {
 			want: []string{"read 1 2", "read 1 NULL×no-partner", "middle 1* 2*"},
 		},
 		{
+			name: "RIGHT JOIN で相手の無い、全部の列が NULL の左の行は外れた行にする",
+			sql:  "SELECT b.id FROM a RIGHT JOIN b ON b.id = a.v",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, aCols, "1|NULL", "NULL|NULL"), result(t, bCols, "1|NULL", "2|NULL")},
+					{result(t, slices.Concat(aCols, bCols), "1|1|1|1", "NULL|NULL|2|1")},
+					{result(t, []string{"id"}, "1", "2")},
+				}
+			},
+			want: []string{"read 1 NULL×no-partner", "read 1 2", "middle 1* NULL*"},
+		},
+		{
 			name: "関数の全部の列が NULL の行は、NULL で埋めた側と見分けられないので対象外にしない",
 			sql:  "SELECT a.v, g FROM a LEFT JOIN nullif(1, 1) g ON true",
 			results: func(t *testing.T) [][]domain.SQLQueryResult {
