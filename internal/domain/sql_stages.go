@@ -241,9 +241,10 @@ func (s SQLStage) Dropped() []SQLDroppedRow {
 
 // SQLStages は、SELECT の段階ごとの行。
 type SQLStages struct {
-	sources []SQLSource
-	stages  []SQLStage
-	unsplit error
+	sources   []SQLSource
+	stages    []SQLStage
+	statement SQLStatementKind
+	unsplit   error
 }
 
 // Sources は FROM の項目を返す。分けなかったら空。
@@ -261,7 +262,13 @@ func (s SQLStages) Unsplit() error {
 	return s.unsplit
 }
 
-// ResultRowCount は、最後の段階の行の数（SQL の結果の行数）を返す。
+// Statement は文の種類を返す。
+func (s SQLStages) Statement() SQLStatementKind {
+	return s.statement
+}
+
+// ResultRowCount は、最後の段階の行の数（SQL の結果の行数）を返す。UPDATE・DELETE を段階に分けたものでは、
+// 書き換えた・消した行の数。
 func (s SQLStages) ResultRowCount() int {
 	if len(s.stages) == 0 || len(s.stages[len(s.stages)-1].sets) == 0 {
 		return 0
@@ -280,7 +287,8 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 			sets:   []SQLRowSet{shapedSet(original)},
 			lines:  trimmedLines(sql),
 		}},
-		unsplit: reason,
+		statement: sqlStatementOf(sql),
+		unsplit:   reason,
 	}
 }
 
@@ -289,6 +297,7 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 // 最後の段階が original と違うか、条件・HAVING・LIMIT の段階の行が前の段階の行に含まれないか、
 // 並べ替えの段階の LIMIT・OFFSET の前の行が前の段階の行と同じでないか、結合の結果の同じ値の行が読む段階の行の組の数より
 // 多ければ、分け方を誤ったとみなして ErrSQLStageMismatch を返す。
+// UPDATE・DELETE の元の文は行を返さないので original とは比べず、書き換えた・消した行を前の段階と照らし合わせる（changedRows）。
 func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQLQueryResult) (SQLStages, error) {
 	if !plan.Split() {
 		return WholeSQLStages(plan.sql, original, plan.Unsplit()), nil
@@ -306,16 +315,23 @@ func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQ
 	c := collector{plan: plan}
 
 	for i, ps := range plan.stages {
-		if err := c.add(i, ps, results[i]); err != nil {
+		add := c.add
+		if ps.kind == SQLStageUpdate || ps.kind == SQLStageDelete {
+			add = c.addChange
+		}
+
+		if err := add(i, ps, results[i]); err != nil {
 			return SQLStages{}, err
 		}
 	}
 
-	if err := sameResult(c.stages[len(c.stages)-1].sets[0], original, plan.ordered); err != nil {
-		return SQLStages{}, err
+	if plan.statement == SQLStatementSelect {
+		if err := sameResult(c.stages[len(c.stages)-1].sets[0], original, plan.ordered); err != nil {
+			return SQLStages{}, err
+		}
 	}
 
-	return SQLStages{sources: slices.Clone(plan.sources), stages: c.stages}, nil
+	return SQLStages{sources: slices.Clone(plan.sources), stages: c.stages, statement: plan.statement}, nil
 }
 
 // collector は、段階を 1 つずつ集める。
@@ -519,7 +535,7 @@ func (c *collector) drops(i int, ps SQLPlannedStage, stage SQLStage) ([]SQLDropp
 		return c.subsetDrops(i, stage.sets[0], SQLDropHaving, ps.clause)
 	case SQLStageOrder:
 		return c.subsetDrops(i, stage.sets[0], SQLDropOutsideLimit, ps.clause)
-	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole:
+	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole, SQLStageUpdate, SQLStageDelete:
 		return nil, nil
 	}
 

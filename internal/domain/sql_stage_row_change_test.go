@@ -1,0 +1,535 @@
+package domain_test
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+const (
+	billSQL = "UPDATE orders o\n" +
+		"SET status = 'billed', billing_ref = $2\n" +
+		"FROM customers c\n" +
+		"WHERE c.id = o.customer_id\n" +
+		"  AND c.tenant_id = $1"
+	updateReturning = `RETURNING WITH (OLD AS "erv:old", NEW AS "erv:new") "erv:old".*, NULL AS "erv:end", ` +
+		`"erv:new".*, NULL AS "erv:end"`
+)
+
+func TestPlanSQLStagesRowChange(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		sql       string
+		statement domain.SQLStatementKind
+		// stages は、段階ごとの「種類 行 句」。
+		stages []string
+		// last は、最後の段階の SQL と、その SQL に渡すパラメータ。
+		last       string
+		lastParams []string
+		// columns は、最後の段階の列（「項目.列」）。used は、項目ごとの「別名:使う列」。
+		columns string
+		used    []string
+	}{
+		{
+			name:      "UPDATE … FROM は、対象と FROM の項目を読み、カンマ区切りの結合・条件・書き換えるに分ける",
+			sql:       billSQL,
+			statement: domain.SQLStatementUpdate,
+			stages: []string{
+				"read 1-3 ", "join 3-3 customers c", "filter 4-4 c.id = o.customer_id", "filter 5-5 c.tenant_id = $1",
+				"update 2-2 status = 'billed', billing_ref = $2",
+			},
+			last:       billSQL + "\n" + updateReturning,
+			lastParams: []string{"p1", "p2"},
+			columns:    "0.status,0.billing_ref",
+			used:       []string{"o:customer_id,status,billing_ref", "c:id,tenant_id"},
+		},
+		{
+			name:       "別名の無いスキーマ付きの対象と、最後の「;」、括弧で書き換える列",
+			sql:        "UPDATE public.orders SET (status, \"Note\") = ('x', NULL) WHERE id = 1;",
+			statement:  domain.SQLStatementUpdate,
+			stages:     []string{"read 1-1 ", "filter 1-1 id = 1", `update 1-1 (status, "Note") = ('x', NULL)`},
+			last:       "UPDATE public.orders SET (status, \"Note\") = ('x', NULL) WHERE id = 1\n" + updateReturning,
+			lastParams: nil,
+			columns:    "0.status,0.Note",
+			used:       []string{":status,Note"},
+		},
+		{
+			name:      "SET の IS DISTINCT FROM の FROM で句を切らない",
+			sql:       "UPDATE orders SET flag = a IS DISTINCT FROM b",
+			statement: domain.SQLStatementUpdate,
+			stages:    []string{"read 1-1 ", "update 1-1 flag = a IS DISTINCT FROM b"},
+			last:      "UPDATE orders SET flag = a IS DISTINCT FROM b\n" + updateReturning,
+			columns:   "0.flag",
+			used:      []string{":flag"},
+		},
+		{
+			name: "DELETE … USING の中の JOIN … USING は、USING の句にしない",
+			sql: "DELETE FROM orders o\nUSING customers c JOIN tenants t USING (tenant_id)\n" +
+				"WHERE c.id = o.customer_id",
+			statement: domain.SQLStatementDelete,
+			stages: []string{
+				"read 1-2 ", "join 2-2 customers c", "join 2-2 JOIN tenants t USING (tenant_id)",
+				"filter 3-3 c.id = o.customer_id", "delete 1-1 ",
+			},
+			last: "DELETE FROM orders o\nUSING customers c JOIN tenants t USING (tenant_id)\n" +
+				"WHERE c.id = o.customer_id\nRETURNING o.*, NULL AS \"erv:end\"",
+			used: []string{"o:customer_id", "c:id", "t:"},
+		},
+		{
+			name:       "WHERE だけの DELETE",
+			sql:        "DELETE FROM ONLY orders WHERE orders.id = $1",
+			statement:  domain.SQLStatementDelete,
+			stages:     []string{"read 1-1 ", "filter 1-1 orders.id = $1", "delete 1-1 "},
+			last:       "DELETE FROM ONLY orders WHERE orders.id = $1\nRETURNING orders.*, NULL AS \"erv:end\"",
+			lastParams: []string{"p1"},
+			used:       []string{":id"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(2))
+			if err := plan.Unsplit(); err != nil {
+				t.Fatalf("unsplit: %v", err)
+			}
+
+			got, last, ps := describeRowChangePlan(plan)
+			if plan.Statement() != tt.statement {
+				t.Errorf("statement = %s, want %s", plan.Statement(), tt.statement)
+			}
+
+			if !slices.Equal(got, tt.stages) {
+				t.Errorf("stages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.stages, "\n"))
+			}
+
+			if last != tt.last || !slices.Equal(ps, tt.lastParams) {
+				t.Errorf("last sql = %q %v,\nwant %q %v", last, ps, tt.last, tt.lastParams)
+			}
+
+			checkUsedColumns(t, plan, tt.columns, tt.used)
+		})
+	}
+}
+
+// 結合の段階の SQL は、対象と FROM の項目をカンマで並べ、条件の段階の SQL は、FROM の全部に WHERE を足す。
+func TestPlanSQLStagesRowChangeQueries(t *testing.T) {
+	t.Parallel()
+
+	plan := domain.PlanSQLStages(domain.DialectPostgres, billSQL, params(2))
+	mark := func(ref string) string {
+		return "CASE WHEN (" + ref + ".*) IS DISTINCT FROM NULL THEN 1 END AS \"erv:end\""
+	}
+	cols := "SELECT o.*, " + mark("o") + ", c.*, " + mark("c")
+	want := []string{
+		"SELECT o.*, NULL AS \"erv:end\"\nFROM orders o",
+		"SELECT c.*, NULL AS \"erv:end\"\nFROM customers c",
+		cols + "\nFROM orders o, customers c",
+		cols + "\nFROM orders o, customers c\nWHERE (c.id = o.customer_id)",
+		cols + "\nFROM orders o, customers c\nWHERE (c.id = o.customer_id)\n  AND (c.tenant_id = $1)",
+	}
+
+	var got []string
+
+	for _, s := range plan.Stages()[:4] {
+		for _, q := range s.Queries() {
+			got = append(got, q.SQL())
+		}
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("queries =\n%s\nwant\n%s", strings.Join(got, "\n--\n"), strings.Join(want, "\n--\n"))
+	}
+}
+
+func TestPlanSQLStagesRowChangeUnsplit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		dialect   domain.Dialect
+		sql       string
+		want      string
+		statement domain.SQLStatementKind
+	}{
+		{
+			name: "利用者の RETURNING", sql: "UPDATE orders SET a = 1 RETURNING *",
+			want: "RETURNING", statement: domain.SQLStatementUpdate,
+		},
+		{
+			name: "WITH で始まる UPDATE", sql: "WITH x AS (SELECT 1) UPDATE orders SET a = 1",
+			want: "not a plain SELECT", statement: domain.SQLStatementUpdate,
+		},
+		{
+			name: "WITH で始まる DELETE", sql: "WITH x AS (SELECT 1) DELETE FROM orders",
+			want: "not a plain SELECT", statement: domain.SQLStatementDelete,
+		},
+		{
+			name: "WHERE CURRENT OF", sql: "DELETE FROM orders WHERE CURRENT OF c",
+			want: "WHERE CURRENT OF", statement: domain.SQLStatementDelete,
+		},
+		{
+			name: "文が 2 つ", sql: "DELETE FROM a; DELETE FROM b",
+			want: "more than one statement", statement: domain.SQLStatementDelete,
+		},
+		{
+			name: "MySQL", dialect: domain.DialectMySQL, sql: "UPDATE a SET b = 1",
+			want: "dialect mysql", statement: domain.SQLStatementUpdate,
+		},
+		{
+			name: "INSERT", sql: "INSERT INTO a VALUES (1)",
+			want: "not a plain SELECT", statement: domain.SQLStatementOther,
+		},
+		{
+			name: "WITH で始まる SELECT", sql: "WITH x AS (UPDATE a SET b = 1 RETURNING *) SELECT * FROM x",
+			want: "not a plain SELECT", statement: domain.SQLStatementSelect,
+		},
+		{
+			name: "括弧で始まる SELECT", sql: "(SELECT 1) UNION (SELECT 2)",
+			want: "not a plain SELECT", statement: domain.SQLStatementSelect,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dialect := tt.dialect
+			if dialect == "" {
+				dialect = domain.DialectPostgres
+			}
+
+			plan := domain.PlanSQLStages(dialect, tt.sql, nil)
+
+			err := plan.Unsplit()
+			if !errors.Is(err, domain.ErrSQLStageUnsupported) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("unsplit = %v, want %v with %q", err, domain.ErrSQLStageUnsupported, tt.want)
+			}
+
+			if plan.Statement() != tt.statement {
+				t.Errorf("statement = %s, want %s", plan.Statement(), tt.statement)
+			}
+
+			whole := domain.WholeSQLStages(tt.sql, result(t, nil), err)
+			if whole.Statement() != tt.statement {
+				t.Errorf("whole statement = %s, want %s", whole.Statement(), tt.statement)
+			}
+		})
+	}
+}
+
+var (
+	targetCols   = []string{"id", "customer_id", "status", "erv:end"}
+	customerCols = []string{"id", "tenant_id", "erv:end"}
+	targetRows   = []string{"101|11|placed", "102|11|placed", "103|12|placed", "105|13|placed"}
+	customerRows = []string{"11|7", "12|7", "13|9"}
+)
+
+func TestCollectSQLStagesRowChange(t *testing.T) {
+	t.Parallel()
+
+	joined := slices.Concat(targetCols, customerCols)
+	both := slices.Concat(targetCols, targetCols)
+
+	tests := []struct {
+		name    string
+		sql     string
+		results func(t *testing.T) [][]domain.SQLQueryResult
+		// stages は describeSourceRows の形。cards は、最後の段階のカード（describeCards の形）。
+		stages []string
+		cards  []string
+		// changed は、結果のカードの書き換えた行の「書き換える前の値の最初の列:変わった列」。
+		changed string
+	}{
+		{
+			name: "UPDATE … FROM は、書き換えた行を条件の段階の行と照らし合わせる",
+			sql:  billSQL,
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					readBoth(t),
+					{result(t, joined, pairs([]int{0, 1, 2, 3}, []int{0, 1, 2})...)},
+					{result(t, joined, slices.Concat(
+						pairs([]int{0, 1}, []int{0}), pairs([]int{2}, []int{1}), pairs([]int{3}, []int{2}))...)},
+					{result(t, joined, slices.Concat(pairs([]int{0, 1}, []int{0}), pairs([]int{2}, []int{1}))...)},
+					{result(t, both, bill("101", "102", "103")...)},
+				}
+			},
+			stages: []string{
+				"[[0 -1] [1 -1] [2 -1] [3 -1]] [[-1 0] [-1 1] [-1 2]]",
+				"[[0 0] [0 1] [0 2] [1 0] [1 1] [1 2] [2 0] [2 1] [2 2] [3 0] [3 1] [3 2]]",
+				"[[0 0] [1 0] [2 1] [3 2]] × [1/0/1 101 condition c.id = o.customer_id, " +
+					"1/0/2 101 condition c.id = o.customer_id, 1/0/4 102 condition c.id = o.customer_id, " +
+					"1/0/5 102 condition c.id = o.customer_id, 1/0/6 103 condition c.id = o.customer_id, " +
+					"1/0/8 103 condition c.id = o.customer_id, 1/0/9 105 condition c.id = o.customer_id, " +
+					"1/0/10 105 condition c.id = o.customer_id]",
+				"[[0 0] [1 0] [2 1]] × [2/0/3 105 condition c.tenant_id = $1]",
+				"[[0 -1] [1 -1] [2 -1]]",
+			},
+			cards:   []string{"read 101^ 102^ 103^ 105-", "read 11 12 13-", "result 101^ 102^ 103^ 105"},
+			changed: "101:2 102:2 103:2",
+		},
+		{
+			name: "FROM の相手が 2 つある対象の行も、書き換えるのは 1 回",
+			sql:  "UPDATE orders o SET status = 'billed' FROM customers c WHERE c.tenant_id = 7",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					readBoth(t),
+					{result(t, joined, pairs([]int{0, 1, 2, 3}, []int{0, 1, 2})...)},
+					{result(t, joined, pairs([]int{0, 1, 2, 3}, []int{0, 1})...)},
+					{result(t, both, bill("101", "102", "103", "105")...)},
+				}
+			},
+			cards:   []string{"read 101^ 102^ 103^ 105^", "read 11 12 13-", "result 101^ 102^ 103^ 105^"},
+			changed: "101:2 102:2 103:2 105:2",
+		},
+		{
+			name: "DELETE は、消した行を読む行のカードと結果のカードに残す",
+			sql:  "DELETE FROM orders o WHERE o.customer_id = 11",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, targetCols, read(targetRows...)...)},
+					{result(t, targetCols, read(targetRows[:2]...)...)},
+					{result(t, targetCols, returned(targetRows[:2]...)...)},
+				}
+			},
+			stages: []string{
+				"[[0] [1] [2] [3]]",
+				"[[0] [1]] × [0/0/2 103 condition o.customer_id = 11, 0/0/3 105 condition o.customer_id = 11]",
+				"[[0] [1]]",
+			},
+			cards: []string{"read 101! 102! 103- 105-", "result 101! 102! 103 105"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(2))
+
+			stages, err := domain.CollectSQLStages(plan, result(t, nil), tt.results(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := describeSourceRows(stages); tt.stages != nil && !slices.Equal(got, tt.stages) {
+				t.Errorf("stages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.stages, "\n"))
+			}
+
+			checkChangedCards(t, stages, tt.cards, tt.changed)
+		})
+	}
+}
+
+// 書き換えた行の値が書き換える前と違う列だけを、変わった列にする。書き換えた後のカードの値は書き換えた後の値。
+func TestSQLStagesCardsUpdatedValues(t *testing.T) {
+	t.Parallel()
+
+	sql := "UPDATE orders o SET status = o.status, customer_id = 12 WHERE o.id = 101"
+	plan := domain.PlanSQLStages(domain.DialectPostgres, sql, nil)
+	results := [][]domain.SQLQueryResult{
+		{result(t, targetCols, read(targetRows...)...)},
+		{result(t, targetCols, read(targetRows[0])...)},
+		{result(t, slices.Concat(targetCols, targetCols), returned("101|11|placed>101|12|placed")...)},
+	}
+
+	stages, err := domain.CollectSQLStages(plan, result(t, nil), results)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	row := stages.Cards(2, 10)[1].Rows()[0]
+
+	var after, before []string
+	for _, v := range row.Values() {
+		after = append(after, text(v))
+	}
+
+	for _, v := range row.Before() {
+		before = append(before, text(v))
+	}
+
+	if want := []string{"101", "12", "placed"}; !slices.Equal(after, want) ||
+		!slices.Equal(before, []string{"101", "11", "placed"}) || !slices.Equal(row.Changed(), []int{1}) {
+		t.Errorf("row = %v before %v changed %v, want %v before [101 11 placed] changed [1]",
+			after, before, row.Changed(), want)
+	}
+}
+
+func TestCollectSQLStagesRowChangeMismatch(t *testing.T) {
+	t.Parallel()
+
+	sql := "UPDATE orders o SET status = 'billed' WHERE o.customer_id = 11"
+	both := slices.Concat(targetCols, targetCols)
+	billed := func(r string) string { return r + ">" + strings.Replace(r, "placed", "billed", 1) }
+
+	tests := []struct {
+		name     string
+		columns  []string
+		returned []string
+	}{
+		{name: "条件の段階の行より少ない", columns: both, returned: returned(billed(targetRows[0]))},
+		{
+			name: "条件の段階に無い行を書き換えた", columns: both,
+			returned: returned(billed(targetRows[0]), billed(targetRows[1]), billed(targetRows[2])),
+		},
+		{
+			name: "読む段階に無い行", columns: both,
+			returned: returned(billed(targetRows[0]), billed("102|11|draft")),
+		},
+		{
+			name: "同じ行を 2 回書き換えた", columns: both,
+			returned: returned(billed(targetRows[0]), billed(targetRows[0])),
+		},
+		{name: "区切りが足りない", columns: targetCols, returned: returned(targetRows[0], targetRows[1])},
+		{
+			name: "列が対象と違う", columns: slices.Concat(targetCols, []string{"x", "erv:end"}),
+			returned: returned(targetRows[0]+">1", targetRows[1]+">1"),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, sql, nil)
+			results := [][]domain.SQLQueryResult{
+				{result(t, targetCols, read(targetRows...)...)},
+				{result(t, targetCols, read(targetRows[:2]...)...)},
+				{result(t, tt.columns, tt.returned...)},
+			}
+
+			if _, err := domain.CollectSQLStages(plan, result(t, nil), results); !errors.Is(
+				err, domain.ErrSQLStageMismatch) {
+				t.Errorf("err = %v, want %v", err, domain.ErrSQLStageMismatch)
+			}
+		})
+	}
+}
+
+// describeChanged は、カードの書き換えた行ごとに「書き換える前の値の最初の列:変わった列の番号」を返す。
+func describeChanged(card domain.SQLCard) string {
+	var out []string
+
+	for _, r := range card.Rows() {
+		if r.State() != domain.SQLRowUpdated {
+			if len(r.Before()) > 0 || len(r.Changed()) > 0 {
+				out = append(out, "unexpected before")
+			}
+
+			continue
+		}
+
+		changed := make([]string, 0, len(r.Changed()))
+		for _, c := range r.Changed() {
+			changed = append(changed, strconv.Itoa(c))
+		}
+
+		out = append(out, text(r.Before()[0])+":"+strings.Join(changed, ","))
+	}
+
+	return strings.Join(out, " ")
+}
+
+// pairs は、対象の行 orders と取引先の行 customers の組を、結合の段階の行（区切りの列は 1）にする。
+func pairs(orders, customers []int) []string {
+	var out []string
+
+	for _, o := range orders {
+		for _, c := range customers {
+			out = append(out, targetRows[o]+"|1|"+customerRows[c]+"|1")
+		}
+	}
+
+	return out
+}
+
+// returned は、RETURNING の行。UPDATE なら書き換える前と後の行、DELETE なら書き換える前の行に、区切りの列を足す。
+func returned(rows ...string) []string {
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, strings.ReplaceAll(r, ">", "|NULL|")+"|NULL")
+	}
+
+	return out
+}
+
+// describeRowChangePlan は、段階ごとの「種類 行 句」と、最後の段階の SQL とパラメータを返す。
+func describeRowChangePlan(plan domain.SQLStagePlan) ([]string, string, []string) {
+	stages := plan.Stages()
+
+	got := make([]string, 0, len(stages))
+	for _, s := range stages {
+		got = append(got, fmt.Sprintf("%s %d-%d %s", s.Kind(), s.Lines().First(), s.Lines().Last(), s.Clause()))
+	}
+
+	q := stages[len(stages)-1].Queries()[0]
+
+	var ps []string
+	for _, p := range q.Params() {
+		ps = append(ps, p.Text())
+	}
+
+	return got, q.SQL(), ps
+}
+
+// readBoth は、対象の orders と customers を読む段階の結果。
+func readBoth(t *testing.T) []domain.SQLQueryResult {
+	t.Helper()
+
+	return []domain.SQLQueryResult{
+		result(t, targetCols, read(targetRows...)...), result(t, customerCols, read(customerRows...)...),
+	}
+}
+
+// bill は、id の注文の状態を billed に書き換えた RETURNING の行を返す。
+func bill(ids ...string) []string {
+	var rows []string
+
+	for _, r := range targetRows {
+		if slices.Contains(ids, r[:3]) {
+			rows = append(rows, r+">"+strings.Replace(r, "placed", "billed", 1))
+		}
+	}
+
+	return returned(rows...)
+}
+
+// checkChangedCards は、最後の段階の行の数が結果の行数になることと、最後の段階のカードを確かめる。
+func checkChangedCards(t *testing.T, stages domain.SQLStages, want []string, changed string) {
+	t.Helper()
+
+	last := len(stages.Stages()) - 1
+	if n := len(stages.Stages()[last].Sets()[0].Rows()); stages.ResultRowCount() != n {
+		t.Errorf("result rows = %d, want %d", stages.ResultRowCount(), n)
+	}
+
+	cards := stages.Cards(last, 10)
+	if got := describeCards(cards); !slices.Equal(got, want) {
+		t.Errorf("cards =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	if got := describeChanged(cards[len(cards)-1]); got != changed {
+		t.Errorf("changed = %q, want %q", got, changed)
+	}
+}
+
+// checkUsedColumns は、最後の段階の列（「項目.列」）と、項目ごとの「別名:使う列」を確かめる。
+func checkUsedColumns(t *testing.T, plan domain.SQLStagePlan, wantColumns string, wantUsed []string) {
+	t.Helper()
+
+	used, columns := describeColumns(t, plan)
+	if columns[len(columns)-1] != wantColumns || !slices.Equal(used, wantUsed) {
+		t.Errorf("columns = %q, used = %q; want %q, %q", columns[len(columns)-1], used, wantColumns, wantUsed)
+	}
+}

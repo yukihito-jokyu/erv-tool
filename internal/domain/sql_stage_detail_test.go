@@ -416,7 +416,7 @@ func TestSQLStagesCardsFilterWithoutJoin(t *testing.T) {
 func describeCards(cards []domain.SQLCard) []string {
 	marks := map[domain.SQLRowState]string{
 		domain.SQLRowPlain: "", domain.SQLRowMatched: "+", domain.SQLRowMade: "*", domain.SQLRowExcluded: "-",
-		domain.SQLRowDropped: "",
+		domain.SQLRowDropped: "", domain.SQLRowUpdated: "^", domain.SQLRowDeleted: "!",
 	}
 	out := make([]string, 0, len(cards))
 
