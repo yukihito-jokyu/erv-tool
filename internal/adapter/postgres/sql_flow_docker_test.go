@@ -141,6 +141,8 @@ func TestSQLFlowShapes(t *testing.T) {
 		// count は、結果の行数。-1 なら行数もカードも出さない。空なら比べない。reason は、1 段階に落とした理由に含む言葉。
 		count  string
 		reason string
+		// parts は、本体の前に分けた部分ごとの「種類 名前 段階の種類:集まりごとの行の数/…」を「 | 」でつないだもの。
+		parts string
 	}{
 		{
 			name:    "LEFT JOIN は相手の無い右の行だけを外す",
@@ -643,6 +645,89 @@ func TestSQLFlowShapes(t *testing.T) {
 			count:   "1",
 		},
 		{
+			name:   "UNION ALL の腕をそれぞれ分け、腕の行を全部残して合わせる（#82）",
+			sql:    "SELECT a.id FROM a WHERE a.k = 1 UNION ALL SELECT b.id FROM b",
+			parts:  "arm  read:3/filter:2/select:2 | arm  read:2/select:2",
+			stages: "combine:4",
+			values: "combine:1 1 2 4",
+			count:  "4",
+		},
+		{
+			name:    "末尾の ORDER BY・LIMIT は、合わせた後に全体を並べて絞る（#82）",
+			sql:     "SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 DESC LIMIT 2",
+			parts:   "arm  read:3/select:3 | arm  read:2/select:2",
+			stages:  "combine:4/order:2",
+			dropped: "1 outside-limit, 2 outside-limit",
+			values:  "combine:1 2 3 4/order:3 4",
+			count:   "2",
+		},
+		{
+			name:   "INTERSECT は両方の腕にある行だけを残す（#82）",
+			sql:    "SELECT a.id FROM a INTERSECT SELECT b.id FROM b",
+			parts:  "arm  read:3/select:3 | arm  read:2/select:2",
+			stages: "combine:1",
+			values: "combine:1",
+		},
+		{
+			name:   "EXCEPT は右の腕にある行を除く（#82）",
+			sql:    "SELECT a.id FROM a EXCEPT SELECT b.id FROM b",
+			parts:  "arm  read:3/select:3 | arm  read:2/select:2",
+			stages: "combine:2",
+			values: "combine:2 3",
+		},
+		{
+			name:   "INTERSECT を UNION より先に合わせる（#33 の Q32、#82）",
+			sql:    "SELECT b.id FROM b UNION SELECT a.id FROM a INTERSECT SELECT a.k FROM a",
+			parts:  "arm  read:2/select:2 | arm  read:3/select:3 | arm  read:3/select:3",
+			stages: "combine:3",
+			values: "combine:1 2 4",
+		},
+		{
+			name: "CTE を本体の前に分け、本体は CTE を表として読む（#82）",
+			sql: "WITH r AS (SELECT a.id, a.k FROM a WHERE a.k = 1)\n" +
+				"SELECT r.id, b.id FROM r JOIN b ON b.id = r.id",
+			parts:   "cte r read:3/filter:2/select:2",
+			stages:  "read:2,2/join:1/select:1",
+			dropped: "2 no-partner, 4 no-partner",
+			count:   "1",
+		},
+		{
+			name: "本体が UNION の CTE は、CTE の後に腕を分ける（#82）",
+			sql: "WITH r AS (SELECT a.id FROM a)\n" +
+				"SELECT r.id FROM r WHERE r.id > 1 UNION SELECT b.id FROM b",
+			parts:  "cte r read:3/select:3 | arm  read:3/filter:2/select:2 | arm  read:2/select:2",
+			stages: "combine:4",
+			values: "combine:1 2 3 4",
+		},
+		{
+			name: "再帰の CTE は 1 段階に落とす（#82）",
+			sql: "WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT r.n + 1 FROM r WHERE r.n < 3)" +
+				" SELECT r.n FROM r",
+			stages: "whole:3",
+			whole:  true,
+			reason: "RECURSIVE",
+		},
+		{
+			name:   "データを変える CTE は 1 段階に落とす（#82）",
+			sql:    "WITH d AS (DELETE FROM b RETURNING id) SELECT d.id FROM d",
+			stages: "whole:2",
+			whole:  true,
+			reason: "not a query",
+		},
+		{
+			name:   "腕の LIMIT は、単独で流して同じ行を選ぶと言い切れないので 1 段階に落とす（#82）",
+			sql:    "(SELECT a.id FROM a LIMIT 1) UNION SELECT b.id FROM b",
+			stages: "whole:2",
+			whole:  true,
+			reason: "LIMIT in parentheses",
+		},
+		{
+			name:   "流すたびに値の変わる CTE は、本体の読んだ行と CTE の行が合わないので 1 段階に落とす（#82）",
+			sql:    "WITH r AS (SELECT a.id, random() AS x FROM a) SELECT r.id, r.x FROM r",
+			stages: "whole:3",
+			whole:  true,
+		},
+		{
 			name:    "全く同じ値の行を全部、同じ値に書き換えるなら分ける（#38）",
 			sql:     "UPDATE dup d SET k = 9 WHERE d.id = 1",
 			stages:  "read:3/filter:2/update:2",
@@ -668,13 +753,7 @@ func TestSQLFlowShapes(t *testing.T) {
 					tt.whole)
 			}
 
-			if tt.sourceRows != "" && strings.Join(refs, "/") != tt.sourceRows {
-				t.Errorf("source rows = %s, want %s", strings.Join(refs, "/"), tt.sourceRows)
-			}
-
-			if got := describeValues(out); tt.values != "" && got != tt.values {
-				t.Errorf("values = %s, want %s", got, tt.values)
-			}
+			checkShapeDetails(t, out, refs, shapeDetails{sourceRows: tt.sourceRows, values: tt.values, parts: tt.parts})
 
 			checkShapeCount(t, out, tt.count)
 			checkUnsplitReason(t, out, tt.reason)
@@ -752,6 +831,45 @@ func describeShape(out usecase.SQLFlowOutput) ([]string, []string, []string) {
 	return stages, dropped, refs
 }
 
+// shapeDetails は、TestSQLFlowShapes の、段階の種類と行の数のほかに比べるもの。
+type shapeDetails struct {
+	sourceRows string
+	values     string
+	parts      string
+}
+
+// checkShapeDetails は、TestSQLFlowShapes の、SourceRows・まとめる段階などの値・部分を確かめる。空のものは比べない
+// （parts は空でも比べる）。
+func checkShapeDetails(t *testing.T, out usecase.SQLFlowOutput, refs []string, want shapeDetails) {
+	t.Helper()
+
+	sourceRows, values, parts := want.sourceRows, want.values, want.parts
+
+	if sourceRows != "" && strings.Join(refs, "/") != sourceRows {
+		t.Errorf("source rows = %s, want %s", strings.Join(refs, "/"), sourceRows)
+	}
+
+	if got := describeValues(out); values != "" && got != values {
+		t.Errorf("values = %s, want %s", got, values)
+	}
+
+	if got := strings.Join(describeShapeParts(out.Parts), " | "); got != parts {
+		t.Errorf("parts = %s, want %s", got, parts)
+	}
+}
+
+// describeShapeParts は、部分ごとに「種類 名前 段階の種類:集まりごとの行の数/…」にする。
+func describeShapeParts(parts []usecase.SQLFlowPartOutput) []string {
+	out := make([]string, 0, len(parts))
+
+	for _, p := range parts {
+		stages, _, _ := describeShape(usecase.SQLFlowOutput{Stages: p.Stages})
+		out = append(out, p.Kind+" "+p.Name+" "+strings.Join(stages, "/"))
+	}
+
+	return out
+}
+
 // sortedSourceRows は、行の SourceRows を並べてつなぐ。ORDER BY の無い段階の行の順は決まらないため。
 func sortedSourceRows(set usecase.SQLRowSetOutput) string {
 	var rows []string
@@ -771,7 +889,7 @@ func describeValues(out usecase.SQLFlowOutput) string {
 	var stages []string
 
 	for _, s := range out.Stages {
-		if s.Kind != "group" && s.Kind != "order" {
+		if s.Kind != "group" && s.Kind != "order" && s.Kind != "combine" {
 			continue
 		}
 
