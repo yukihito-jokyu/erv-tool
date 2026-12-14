@@ -289,6 +289,11 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 			if got := describeResultCard(out); !slices.Equal(got, tt.wantResult) {
 				t.Errorf("result card = %q, want %q", got, tt.wantResult)
 			}
+
+			// 段階に分けなかった UPDATE の結果は、書き換えた行ではないので、カードを出さない。
+			if cards := out.Stages[len(out.Stages)-1].Cards; tt.wantUnsplit != nil && len(cards) != 0 {
+				t.Errorf("cards of the unsplit UPDATE = %v, want none", cards)
+			}
 		})
 	}
 }
