@@ -229,6 +229,7 @@ MySQL では、パラメータを `$1` でなく `?` で書きます（`examples
 - erv は、`version` までマイグレーションを流した DB に `rows` を入れてから、SQL を流す
 - 次の SQL は段階に分けず、SQL の結果を 1 段階で出す。UNION・INTERSECT・EXCEPT、WITH
 - 文が 2 つ以上の SQL は書けない。DB が断り、`erv build` は誤りで止まる
+- 対象の表で、SQL が直に変えた行のほかの行も変わるときは、1 段階で出す。たとえば、自己参照の外部キーの CASCADE で同じ表の子の行も消える DELETE。ほかの表の行が CASCADE で消える DELETE は段階に分け、ほかの表で消えた行は段階に出さない
 - PostgreSQL で UPDATE を段階に分けるのは 18 から。17 以前の UPDATE は 1 段階で出し、段階に分けなかったわけを画面に出す。DELETE は 17 でも段階に分ける
 - PostgreSQL で DB がパラメータの型を決められないときは、`$1::int` のように型を書く
 - MySQL では、次の SQL も 1 段階で出す
@@ -236,6 +237,5 @@ MySQL では、パラメータを `$1` でなく `?` で書きます（`examples
   - `FULL JOIN`。MySQL に FULL JOIN は無く、`FULL` は前の表の別名になる
   - 大文字小文字だけが違う別名を使うもの
   - ORDER BY・LIMIT の付いた UPDATE・DELETE、2 つ以上の表を変える UPDATE・DELETE、主キーの無い表の UPDATE
-  - 変えた後の表が、段階の行と合わないもの（CASCADE で別の行も消える DELETE など）
 - MySQL の接続の sql_mode に ANSI_QUOTES（ANSI でも同じ）があれば `"` を、NO_BACKSLASH_ESCAPES があれば `\` を含む SQL を、1 段階で出す。erv は既定の sql_mode の読み方で SQL を区切るため
 - MySQL で、変更を取り消せない表（MyISAM など）を変える SQL は、誤りで止まる
