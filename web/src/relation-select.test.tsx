@@ -91,6 +91,13 @@ function boxClasses(box: string): string[] {
   return Array.from(screen.getByRole("article", { name: box }).classList);
 }
 
+// withTenantLine は、t に、テナントの列 tenant_id から出る線 line を持たせる。線の端の tenant_id は、Go が「主キーと変更」でも
+// 出す列にする
+function withTenantLine(t: DiagramTable, line: ForeignKey): DiagramTable {
+  const columns = t.columns.map((c) => (c.name === "tenant_id" ? { ...c, inKeys: true } : c));
+  return { ...t, columns, foreignKeys: [line] };
+}
+
 describe("ER 図で関連を選ぶ", () => {
   it("差分のみ：推定の線を押すと、右に状態・関連の数・erv の推定・根拠・列の追加の版を出す", () => {
     render(<App data={data} />);
@@ -229,59 +236,6 @@ describe("ER 図で関連を選ぶ", () => {
     expect(chosen).toStrictEqual(["orders 注文（変更）: id", "order_items 注文の明細: order_id"]);
   });
 
-  describe("テナントの列の線", () => {
-    const tenantLine = "customers.tenant_id から tenants.id へ、推定、N:1・任意";
-    const toTenants = { ...toOrders, columns: ["tenant_id"], columnLabels: ["tenant_id"], table: "public.tenants" };
-    const customers = diagram.find((t) => t.name === "customers");
-    const tenants = table("tenants", {
-      status: "unchanged",
-      columns: [column("id", "bigint", { primaryKey: true, inKeys: true })],
-    });
-    const withTenants: ErPageData = {
-      ...data,
-      // 線の端の tenant_id は、Go が「主キーと変更」でも出す列にする
-      diagram: diagram.map((t) =>
-        t === customers
-          ? {
-              ...t,
-              columns: t.columns.map((c) => (c.name === "tenant_id" ? { ...c, inKeys: true } : c)),
-              foreignKeys: [toTenants],
-            }
-          : t,
-      ),
-      unchanged: [tenants],
-      groups: [
-        ...data.groups,
-        {
-          name: "テナント",
-          tables: [{ id: "public.tenants", keyRows: 1, allRows: 1, keyRowsNoTenant: 1, allRowsNoTenant: 1 }],
-        },
-      ],
-      tenantColumns: true,
-    };
-
-    it("全体で選び、「テナントの列」を隠すと、版の説明に戻る", () => {
-      globalThis.history.replaceState(null, "", "/#view=full&tenants=shown");
-      render(<App data={withTenants} />);
-
-      pick(tenantLine);
-      expect(facts().状態).toBe("推定");
-      fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));
-
-      expect(screen.getByRole("complementary", { name: "版の説明" })).toBeDefined();
-    });
-
-    it("全体で選び、その線を描かない差分のみに変えると、版の説明に戻る", () => {
-      globalThis.history.replaceState(null, "", "/#view=full&tenants=shown");
-      render(<App data={withTenants} />);
-
-      pick(tenantLine);
-      fireEvent.click(screen.getByRole("button", { name: "差分のみ" }));
-
-      expect(screen.getByRole("complementary", { name: "版の説明" })).toBeDefined();
-    });
-  });
-
   it("選んだまま表示範囲を変えても、その線を描いていれば詳細を出したままにする", () => {
     render(<App data={data} />);
 
@@ -289,5 +243,49 @@ describe("ER 図で関連を選ぶ", () => {
     fireEvent.click(screen.getByRole("button", { name: "全体" }));
 
     expect(facts().状態).toBe("推定");
+  });
+});
+
+describe("ER 図で関連を選ぶ：テナントの列の線", () => {
+  const tenantLine = "customers.tenant_id から tenants.id へ、推定、N:1・任意";
+  const toTenants = { ...toOrders, columns: ["tenant_id"], columnLabels: ["tenant_id"], table: "public.tenants" };
+  const customers = diagram.find((t) => t.name === "customers");
+  const tenants = table("tenants", {
+    status: "unchanged",
+    columns: [column("id", "bigint", { primaryKey: true, inKeys: true })],
+  });
+  const withTenants: ErPageData = {
+    ...data,
+    diagram: diagram.map((t) => (t === customers ? withTenantLine(t, toTenants) : t)),
+    unchanged: [tenants],
+    groups: [
+      ...data.groups,
+      {
+        name: "テナント",
+        tables: [{ id: "public.tenants", keyRows: 1, allRows: 1, keyRowsNoTenant: 1, allRowsNoTenant: 1 }],
+      },
+    ],
+    tenantColumns: true,
+  };
+
+  it("全体で選び、「テナントの列」を隠すと、版の説明に戻る", () => {
+    globalThis.history.replaceState(null, "", "/#view=full&tenants=shown");
+    render(<App data={withTenants} />);
+
+    pick(tenantLine);
+    expect(facts().状態).toBe("推定");
+    fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));
+
+    expect(screen.getByRole("complementary", { name: "版の説明" })).toBeDefined();
+  });
+
+  it("全体で選び、その線を描かない差分のみに変えると、版の説明に戻る", () => {
+    globalThis.history.replaceState(null, "", "/#view=full&tenants=shown");
+    render(<App data={withTenants} />);
+
+    pick(tenantLine);
+    fireEvent.click(screen.getByRole("button", { name: "差分のみ" }));
+
+    expect(screen.getByRole("complementary", { name: "版の説明" })).toBeDefined();
   });
 });
