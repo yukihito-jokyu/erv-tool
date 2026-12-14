@@ -293,7 +293,6 @@ func TestWriterWriteDiagram(t *testing.T) {
 					t.Errorf("%s: diagram = %s, want %s", name, got, tt.want)
 				}
 
-				// 設定にテナントの列の型が無ければ、tenantColumns を省く。
 				if got := rawField(t, filepath.Join(out, name), "tenantColumns"); got != "" {
 					t.Errorf("%s: tenantColumns = %s, want omitted", name, got)
 				}

@@ -144,7 +144,6 @@ describe("ER 図「全体」", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "すべての列" }));
 
-    // テナントの列は既定で隠すので、tenant_id は「ほか 1 列」にまとめる。
     expect(rowsOf("customers 取引先")).toHaveLength(customers.columns.length);
     expect(rowsOf("customers 取引先")[1]).toBe("codetext");
     expect(rowsOf("customers 取引先").at(-1)).toBe("ほか 1 列");
@@ -177,7 +176,6 @@ describe("ER 図「全体」", () => {
 
     fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));
 
-    // 帯の 1 行目の高さが 3 行から 5 行に増えるので、次の帯の orders は 2 行分下がる。
     expect(topOf(/^orders/u)).toBe(hidden + grownRows * rowHeight);
   });
 

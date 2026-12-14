@@ -141,8 +141,6 @@ func TestNewDiagramSlotsTenantRows(t *testing.T) {
 			s.Rows(domain.DiagramRowsAll, false), s.Rows(domain.DiagramRowsAll, true)))
 	}
 
-	// customers は、隠すと「主キーと変更」で id・ほか 3 列（関わる版）と id・shop_tenant_id・ほか 3 列（列を足した版）、
-	// 出すと tenant_id の行が増える。すべての列では、隠した tenant_id が「ほか 1 列」になるので数は変わらない。
 	want := []string{
 		"customers keys 3/4 all 5/5",
 		"orders keys 3/3 all 3/3",

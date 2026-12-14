@@ -70,7 +70,6 @@ describe("visibleRows", () => {
     expect(visibleRows(t).map((row) => describeRow(row))).toStrictEqual(want);
   });
 
-  // added は、足したテーブル。tenant_id は erv build が tenant の印を付けた列。
   const added = table("t", {
     status: "added",
     columns: [

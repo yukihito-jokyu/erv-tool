@@ -351,7 +351,6 @@ func TestBuildUsecaseBuildFullDiagram(t *testing.T) {
 		{Name: "取引先", Tables: []usecase.DiagramSlotOutput{
 			{ID: `"public"."customers"`, KeyRows: 1, AllRows: 1, KeyRowsNoTenant: 1, AllRowsNoTenant: 1},
 		}},
-		// テナントの列の型が無いので、隠したときの数は出したときと同じ。
 		{Name: "未分類", Tables: []usecase.DiagramSlotOutput{
 			// 主キーと変更は、1 版目は足したのですべての列（3）、2 版目は足した列と「ほか 3 列」（2）。
 			{ID: `"public"."orders"`, KeyRows: 3, AllRows: 4, KeyRowsNoTenant: 3, AllRowsNoTenant: 4},
@@ -450,8 +449,6 @@ func TestBuildUsecaseBuildTenantColumns(t *testing.T) {
 		t.Errorf("tenant columns = %v, want %v", tenantCols, want)
 	}
 
-	// customers は、2 版目の主キーと変更で、出すと id・tenant_id・note・ほか 1 列（4）、隠すと id・note・ほか 2 列（3）。
-	// すべての列では、隠した tenant_id が「ほか 1 列」になるので、どちらも 4。
 	wantGroups := []usecase.DiagramGroupOutput{{Name: "未分類", Tables: []usecase.DiagramSlotOutput{
 		{ID: `"public"."customers"`, KeyRows: 4, AllRows: 4, KeyRowsNoTenant: 3, AllRowsNoTenant: 4},
 		{ID: `"public"."tenants"`, KeyRows: 1, AllRows: 1, KeyRowsNoTenant: 1, AllRowsNoTenant: 1},
