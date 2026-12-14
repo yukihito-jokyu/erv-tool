@@ -236,7 +236,11 @@ func TestWriterWriteDiagram(t *testing.T) {
 		ForeignKeys: []usecase.ForeignKeyOutput{
 			{
 				Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"},
-				Referencing: "zeroOrOne", Referenced: "one", Dropped: true,
+				Referencing: "zeroOrOne", Referenced: "one", Dropped: true, State: "confirmed",
+			},
+			{
+				Columns: []string{"invoice_id"}, Table: `"public"."invoices"`, ReferencedColumns: []string{"id"},
+				Referencing: "many", Referenced: "zeroOrOne", State: "inferred",
 			},
 		},
 		Constraints: 2,
@@ -256,7 +260,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 		want    string
 	}{
 		{
-			name:    "列・足した索引・外部キーを持つ",
+			name:    "列・足した索引・関連の線を持つ",
 			diagram: []usecase.DiagramTableOutput{orders},
 			want: `[{"id":"\"public\".\"orders\"","schema":"public","name":"orders","comment":"注文",` +
 				`"kind":"table","status":"changed","data":"",` +
@@ -269,7 +273,10 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`"typeBefore":"integer","inKeys":true,"tenant":false}],` +
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
 				`"foreignKeys":[{"columns":["customer_id"],"table":"\"public\".\"customers\"",` +
-				`"referencedColumns":["id"],"referencing":"zeroOrOne","referenced":"one","dropped":true}],` +
+				`"referencedColumns":["id"],"referencing":"zeroOrOne","referenced":"one","dropped":true,` +
+				`"state":"confirmed"},` +
+				`{"columns":["invoice_id"],"table":"\"public\".\"invoices\"","referencedColumns":["id"],` +
+				`"referencing":"many","referenced":"zeroOrOne","dropped":false,"state":"inferred"}],` +
 				`"constraints":2,` +
 				`"triggers":["trg_orders_updated_at"],` +
 				`"changes":[{"kind":"column_type_changed","name":"amount","before":"integer","after":"bigint"},` +

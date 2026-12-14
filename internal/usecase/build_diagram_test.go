@@ -53,10 +53,14 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 		Definition: "CREATE INDEX ix_orders_amount ON public.orders USING btree (amount, lower(x))",
 	}}
 
+	// order_items.order_id は外部キーが無く、列名から orders.id を指すと推定される。
+	items := table(3, "order_items", "注文の明細", column(1, "id", "bigint"), column(2, "order_id", "bigint"))
+	items.Constraints = []domain.ConstraintParams{pk("order_items_pkey")}
+
 	db := newFakeDB()
 	db.schemas = []domain.SchemaParams{
-		{Tables: []domain.TableParams{customers, orders}},
-		{Tables: []domain.TableParams{customers, changedOrders}},
+		{Tables: []domain.TableParams{customers, orders, items}},
+		{Tables: []domain.TableParams{customers, changedOrders, items}},
 	}
 
 	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
@@ -83,7 +87,7 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 	ordersFK := []usecase.ForeignKeyOutput{
 		{
 			Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"},
-			Referencing: "many", Referenced: "zeroOrOne",
+			Referencing: "many", Referenced: "zeroOrOne", State: "confirmed",
 		},
 	}
 	want := []usecase.DiagramTableOutput{
@@ -122,6 +126,19 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 			Columns:     []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true}},
 			Constraints: 1,
 		},
+		{
+			ID: `"public"."order_items"`, Schema: "public", Name: "order_items", Comment: "注文の明細", Kind: "table",
+			Status: "neighbor",
+			Columns: []usecase.DiagramColumnOutput{
+				{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true},
+				{Name: "order_id", Type: "bigint", InKeys: true},
+			},
+			ForeignKeys: []usecase.ForeignKeyOutput{{
+				Columns: []string{"order_id"}, Table: `"public"."orders"`, ReferencedColumns: []string{"id"},
+				Referencing: "many", Referenced: "zeroOrOne", State: "inferred",
+			}},
+			Constraints: 1,
+		},
 	}
 
 	if len(got.Versions) != 2 {
@@ -132,7 +149,7 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 		t.Errorf("diagram = %+v, want %+v", got.Versions[1].Diagram, want)
 	}
 
-	wantSummaries := [][2]any{{"tablesAdded", 2}, {"tablesChanged", 1}}
+	wantSummaries := [][2]any{{"tablesAdded", 3}, {"tablesChanged", 1}}
 	for i, w := range wantSummaries {
 		v := got.Versions[i]
 		if v.SchemaSummary != w[0] || v.SummaryTables != w[1] {

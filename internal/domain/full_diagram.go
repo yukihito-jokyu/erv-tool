@@ -21,14 +21,15 @@ const (
 )
 
 // UnchangedTables は、after のテーブルのうち shown に無いものを、版で変わっていないテーブルとして名前の順に返す。
-// shown と合わせると、ER 図「全体」に出す版のテーブルになる。
+// shown と合わせると、ER 図「全体」に出す版のテーブルになる。外部キーの制約の無い関連の線は、shown を作ったときの関連から決める。
 func UnchangedTables(after Schema, shown DiffDiagram) []DiagramTable {
 	in := map[TableName]bool{}
 	for _, t := range shown.tables {
 		in[t.table.name] = true
 	}
 
-	ends := referencedColumns(after.tables)
+	ends := linkEnds(referencedColumns(after.tables), shown.links)
+	afterTables := indexBy(after.tables, Table.Name)
 
 	var out []DiagramTable
 
@@ -44,6 +45,7 @@ func UnchangedTables(after Schema, shown DiffDiagram) []DiagramTable {
 				return DiagramColumn{}
 			}),
 			foreignKeys: diagramForeignKeys(t),
+			relations:   diagramRelations(t, shown.links, afterTables),
 			ends:        maps.Clone(ends[t.name]),
 		})
 	}
@@ -52,7 +54,8 @@ func UnchangedTables(after Schema, shown DiffDiagram) []DiagramTable {
 }
 
 // InKeys は、列の表示が「主キーと変更」のとき、列 c を箱に出すかを返す。足したテーブルと消したテーブルはすべての列を、
-// ほかは主キー・外部キーと変わった列と、関連の線が入る列（外部キーに指される列と、版で消えた外部キーの列）を出す。
+// ほかは主キー・外部キーと変わった列と、関連の線が入る列（外部キーに指される列、版で消えた外部キーの列、外部キーの制約の無い
+// 確認済みと推定の関連の両端の列）を出す。推定の関連を隠しても、その列は出したままにし、箱の高さを変えない。
 // 画面はこの答えで列を絞るので、出す列の決まりはここにだけ置く。
 func (t DiagramTable) InKeys(c DiagramColumn) bool {
 	return t.status == DiagramTableAdded || t.status == DiagramTableDropped ||
