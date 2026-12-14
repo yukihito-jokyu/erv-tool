@@ -53,6 +53,11 @@ function percent(): string {
   return screen.getByRole("button", { name: /等倍に戻す/u }).textContent ?? "";
 }
 
+function scrollOfDiagram(): { left: number; top: number } {
+  const view = screen.getByRole("region", { name: "ER 図" });
+  return { left: view.scrollLeft, top: view.scrollTop };
+}
+
 function versionLink(): string {
   const list = screen.getByRole("navigation", { name: "版(古い順)" });
   return (
@@ -115,13 +120,13 @@ describe("ER 図「全体」の倍率とスクロールの位置を、# に載�
   });
 
   it("開いたまま # の倍率と位置を書き換えると、図に効かせる", () => {
-    const view = renderAt("#view=full");
+    renderAt("#view=full");
     act(() => {
       globalThis.history.replaceState(null, "", "/#view=full&zoom=150&x=30&y=40");
       globalThis.dispatchEvent(new HashChangeEvent("hashchange"));
     });
     expect(percent()).toBe("150%");
-    expect({ left: view.scrollLeft, top: view.scrollTop }).toStrictEqual({ left: 30, top: 40 });
+    expect(scrollOfDiagram()).toStrictEqual({ left: 30, top: 40 });
   });
 
   it("スクロールが止まる前に # を左上の別の倍率へ書き換えると、左上へ戻し、古い位置で # を書き換えない", () => {
@@ -134,7 +139,7 @@ describe("ER 図「全体」の倍率とスクロールの位置を、# に載�
       globalThis.dispatchEvent(new HashChangeEvent("hashchange"));
     });
     expect(percent()).toBe("150%");
-    expect({ left: view.scrollLeft, top: view.scrollTop }).toStrictEqual({ left: 0, top: 0 });
+    expect(scrollOfDiagram()).toStrictEqual({ left: 0, top: 0 });
     act(() => {
       vi.advanceTimersByTime(afterScroll);
     });
