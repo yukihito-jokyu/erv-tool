@@ -4,6 +4,7 @@
 // 画面の幅を変えて撮る画像の場面は、viewport に { width, height } を書く。省くと capture.mjs の幅で撮る。
 
 import { tenantScenes } from "./tenant-scenes.mjs";
+import { zoomReviewScenes } from "./zoom-review-scenes.mjs";
 import { zoomScenes } from "./zoom-scenes.mjs";
 
 const maxBackSteps = 2;
@@ -243,6 +244,7 @@ export const scenes = {
     corner: "bottom-left",
   },
   ...zoomScenes,
+  ...zoomReviewScenes,
   // デザインの全体と同じ 1440px の幅。① は表示範囲の切り替え、② は列の切り替え、③ は未分類の帯
   "er-full": {
     page: fullPage,

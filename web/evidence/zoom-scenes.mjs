@@ -1,15 +1,15 @@
 // ER 図の拡大・縮小の場面（#23）。scenes.mjs が scenes に入れる。札は、凡例・パネル・右下の操作と重ならない左下に置く
 
 // examples/postgres の V1_0_22（scenes.mjs の diffVersionPage と同じ）
-const diffVersionPage = "er-1.0.22.html";
-const fullPage = `${diffVersionPage}#view=full`;
+export const diffVersionPage = "er-1.0.22.html";
+export const fullPage = `${diffVersionPage}#view=full`;
 
 // zoomControls は、図の右下の拡大・縮小の操作（#23）
-function zoomControls(page) {
+export function zoomControls(page) {
   return page.getByRole("group", { name: "表示の大きさ" });
 }
 
-async function clickTimes(locator, pause, times) {
+export async function clickTimes(locator, pause, times) {
   for (let i = 0; i < times; i++) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- 順に押す
     await locator.click();
@@ -19,13 +19,13 @@ async function clickTimes(locator, pause, times) {
 }
 
 const dragSteps = 12;
-const half = 2;
-const zoomInTimes = 2;
-const zoomOutTimes = 3;
+export const half = 2;
+export const zoomInTimes = 2;
+export const zoomOutTimes = 3;
 const arrowTimes = 4;
-const drag = { dx: -240, dy: -160 };
+export const drag = { dx: -240, dy: -160 };
 
-async function dragDiagram(page) {
+export async function dragDiagram(page) {
   const box = await page.getByRole("region", { name: "ER 図" }).boundingBox();
   const x = box.x + box.width / half;
   const y = box.y + box.height / half;
@@ -47,7 +47,7 @@ async function zoomAndDrag(page, pause) {
   await clickTimes(controls.getByRole("button", { name: /等倍に戻す/u }), pause, 1);
 }
 
-async function pressTimes(page, pause, key, times) {
+export async function pressTimes(page, pause, key, times) {
   for (let i = 0; i < times; i++) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- 順に押す
     await page.keyboard.press(key);
@@ -174,7 +174,7 @@ async function rewriteHashBeforeSettle(page, pause) {
   await pause();
 }
 
-const narrow = { width: 400, height: 800 };
+export const narrow = { width: 400, height: 800 };
 
 // narrowWindow は、広い幅で開いた画面を、版の一覧が横 1 列になる幅に狭める
 async function narrowWindow(page, pause) {
@@ -192,60 +192,6 @@ async function narrowPage(page, pause) {
   }, narrow.width);
   await pause();
 }
-
-const slowSteps = 20;
-// 1 歩ごとの間。位置を書く 200ms より短くし、ドラッグの途中では書かせない
-const slowStepMs = 40;
-
-// slowDragDiagram は、dragDiagram と同じだけ、動画で見えるようにゆっくりドラッグする
-async function slowDragDiagram(page) {
-  const box = await page.getByRole("region", { name: "ER 図" }).boundingBox();
-  const x = box.x + box.width / half;
-  const y = box.y + box.height / half;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  for (let i = 1; i <= slowSteps; i++) {
-    // oxlint-disable-next-line eslint/no-await-in-loop -- 順に動かす
-    await page.mouse.move(x + (drag.dx * i) / slowSteps, y + (drag.dy * i) / slowSteps);
-    // oxlint-disable-next-line eslint/no-await-in-loop -- 順に動かす
-    await page.waitForTimeout(slowStepMs);
-  }
-  await page.mouse.up();
-}
-
-// dragThenStep は、全体の図を 2 段拡大してドラッグし、位置を # に書く前に次の版を押す。移った版でもドラッグした位置で開く
-async function dragThenStep(page, pause) {
-  await pause();
-  await clickTimes(zoomControls(page).getByRole("button", { name: "拡大" }), pause, zoomInTimes);
-  // 位置を書く 200ms より前に押すよう、リンクの場所を先に測り、ドラッグを終えたらすぐマウスで押す
-  const next = await page.getByRole("link", { name: "次の版" }).boundingBox();
-  await slowDragDiagram(page);
-  await page.mouse.click(next.x + next.width / half, next.y + next.height / half);
-  await page.waitForURL(/er-1\.0\.23\.html/u);
-  await pause();
-}
-
-const nearMax = "view=full&zoom=175";
-
-// zoomInToMaxByKeys は、175% で「拡大」にフォーカスし、= で 200% にしてから、- を 2 回押す。上限でもフォーカスが残り、- が効く
-async function zoomInToMaxByKeys(page, pause) {
-  await pause();
-  await zoomControls(page).getByRole("button", { name: "拡大" }).focus();
-  await pause();
-  await pressTimes(page, pause, "=", 1);
-  await pressTimes(page, pause, "-", zoomOutTimes - 1);
-}
-
-// fitThenDrag は、全体を表示で図を収めてから、図を上へドラッグする。収まっているので動かない
-async function fitThenDrag(page, pause) {
-  await pause();
-  await clickTimes(zoomControls(page).getByRole("button", { name: "全体を表示" }), pause, 1);
-  await dragDiagram(page);
-  await pause();
-}
-
-// examples/postgres の 11 の版の真ん中（1.0.20）
-const middleVersionPage = "er-1.0.20.html";
 
 export const zoomScenes = {
   // ER 図の拡大・縮小（#23）。① は右下の操作。札は、凡例・パネル・右下の操作と重ならない左下に置く
@@ -378,34 +324,6 @@ export const zoomScenes = {
     page: "er-1.0.15.html#view=full&zoom=100&x=0&y=200",
     video: true,
     act: (page, pause) => clickTimes(page.getByRole("link", { name: "次の版" }), pause, nextVersionTimes),
-    corner: "bottom-left",
-  },
-  // 4 回目の見直しの 1。全体の図をドラッグした直後（位置を # に書く前）に次の版を押す。移った版でもドラッグした位置で開く
-  "er-full-drag-then-step": {
-    page: fullPage,
-    video: true,
-    act: (page, pause) => dragThenStep(page, pause),
-    corner: "bottom-left",
-  },
-  // 4 回目の見直しの 2。「拡大」にフォーカスしたまま = で 200% にし、- を 2 回押す。上限でもフォーカスが残り、- で縮む
-  "er-zoom-max-keys-step": {
-    page: `${diffVersionPage}#${nearMax}`,
-    video: true,
-    act: (page, pause) => zoomInToMaxByKeys(page, pause),
-    corner: "bottom-left",
-  },
-  // 4 回目の見直しの 3。幅 400px で真ん中の版を開いたところ。① は開いている版で、一覧の真ん中に来る
-  "er-list-narrow-open": {
-    page: middleVersionPage,
-    viewport: narrow,
-    marks: (page) => [page.getByRole("navigation", { name: "版(古い順)" }).locator('[aria-current="page"]')],
-    corner: "bottom-left",
-  },
-  // 4 回目の見直しの 4。全体の図を全体を表示で収めてから、上へドラッグする。収まっているので動かない
-  "er-full-fit-drag-step": {
-    page: fullPage,
-    video: true,
-    act: (page, pause) => fitThenDrag(page, pause),
     corner: "bottom-left",
   },
 };
