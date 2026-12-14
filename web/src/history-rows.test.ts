@@ -3,23 +3,15 @@ import { describe, expect, it } from "vitest";
 import { changeRow, dataRow } from "./history-rows";
 import type { HistoryChange, HistoryData } from "./page-data";
 
-function change(fields: Partial<HistoryChange> & Pick<HistoryChange, "kind">): HistoryChange {
-  return {
-    schema: "public",
-    table: "",
-    name: "",
-    before: "",
-    after: "",
-    ...fields,
-    tableLabel: fields.tableLabel ?? fields.table ?? "",
-  };
+function change(fields: Partial<HistoryChange> & Pick<HistoryChange, "kind" | "label">): HistoryChange {
+  return { schema: "public", table: "", name: "", before: "", after: "", ...fields };
 }
 
 describe("changeRow", () => {
   it.each([
     {
       name: "足したテーブルは、public を付けずにテーブルの名前だけ",
-      change: change({ kind: "table_added", table: "invoices" }),
+      change: change({ kind: "table_added", table: "invoices", label: "invoices" }),
       want: { tone: "added", badge: "+ テーブル追加", target: "invoices", values: null, note: "" },
     },
     {
@@ -28,13 +20,13 @@ describe("changeRow", () => {
         kind: "table_dropped",
         schema: "billing",
         table: "legacy_bills",
-        tableLabel: "billing.legacy_bills",
+        label: "billing.legacy_bills",
       }),
       want: { tone: "dropped", badge: "− テーブル削除", target: "billing.legacy_bills", values: null, note: "" },
     },
     {
       name: "足した列はテーブルと列の名前",
-      change: change({ kind: "column_added", table: "orders", name: "invoiced_at" }),
+      change: change({ kind: "column_added", table: "orders", name: "invoiced_at", label: "orders.invoiced_at" }),
       want: { tone: "added", badge: "+ 列追加", target: "orders.invoiced_at", values: null, note: "" },
     },
     {
@@ -43,6 +35,7 @@ describe("changeRow", () => {
         kind: "column_type_changed",
         table: "orders",
         name: "amount",
+        label: "orders.amount",
         before: "integer",
         after: "bigint",
       }),
@@ -56,7 +49,14 @@ describe("changeRow", () => {
     },
     {
       name: "列の名前の変更は前の名前で指し、前後の名前を出す",
-      change: change({ kind: "column_renamed", table: "contacts", name: "phone", before: "tel", after: "phone" }),
+      change: change({
+        kind: "column_renamed",
+        table: "contacts",
+        name: "phone",
+        before: "tel",
+        after: "phone",
+        label: "contacts.tel",
+      }),
       want: {
         tone: "changed",
         badge: "~ 名前変更",
@@ -67,7 +67,14 @@ describe("changeRow", () => {
     },
     {
       name: "列のコメントの変更は前後のコメントを出す",
-      change: change({ kind: "column_comment_changed", table: "orders", name: "status", before: "a", after: "b" }),
+      change: change({
+        kind: "column_comment_changed",
+        table: "orders",
+        name: "status",
+        before: "a",
+        after: "b",
+        label: "orders.status",
+      }),
       want: {
         tone: "changed",
         badge: "~ コメント変更",
@@ -82,6 +89,7 @@ describe("changeRow", () => {
         kind: "function_changed",
         schema: "",
         name: "public.set_updated_at()",
+        label: "public.set_updated_at()",
         before: "x",
         after: "y",
       }),
@@ -89,19 +97,24 @@ describe("changeRow", () => {
     },
     {
       name: "名前に「.」のあるテーブルも割らずに出す",
-      change: change({ kind: "index_added", schema: "", table: "a.b", tableLabel: "`a.b`", name: "ix" }),
+      change: change({ kind: "index_added", schema: "", table: "a.b", name: "ix", label: "`a.b`.ix" }),
       want: { tone: "added", badge: "+ 索引追加", target: "`a.b`.ix", values: null, note: "" },
     },
     {
-      name: "テーブルは Go の書いた名前で出し、public の「.」のある名前とスキーマを付けた名前を見分ける",
+      name: "Go の書いた名前で出し、public の「.」のある名前とスキーマを付けた名前を見分ける",
       change: change({
         kind: "column_added",
         schema: "public",
         table: "audit.parent",
-        tableLabel: '"audit.parent"',
         name: "note",
+        label: '"audit.parent".note',
       }),
       want: { tone: "added", badge: "+ 列追加", target: '"audit.parent".note', values: null, note: "" },
+    },
+    {
+      name: "列の名前に「.」があっても、Go の書いた名前で出し、テーブルの名前と混ざらない",
+      change: change({ kind: "column_added", table: "t", name: "a.b", label: 't."a.b"' }),
+      want: { tone: "added", badge: "+ 列追加", target: 't."a.b"', values: null, note: "" },
     },
   ])("$name", ({ change: c, want }) => {
     expect(changeRow(c)).toStrictEqual(want);

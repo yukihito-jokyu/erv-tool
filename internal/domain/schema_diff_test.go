@@ -151,7 +151,7 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
-			name:   "親の名前は、そのまま書けない部分だけを引用符で囲み、「.」のある別の親と混ざらない",
+			name:   "親の名前は、「.」か引用符の字を含む部分だけを囲み、「.」のある別の親と混ざらない",
 			format: domain.MigrationFormatFlyway,
 			schemas: func() []domain.SchemaParams {
 				schema := func(kind domain.ParentKind, namespace, name string) domain.SchemaParams {
@@ -590,7 +590,7 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
-			name:   "列挙型・シーケンス・関数の名前は、そのまま書けない部分だけを引用符で囲み、「.」のある別のものと混ざらない",
+			name:   "列挙型・シーケンス・関数の名前は、「.」か引用符の字を含む部分だけを囲み、「.」のある別のものと混ざらない",
 			format: domain.MigrationFormatFlyway,
 			schemas: []domain.SchemaParams{
 				{},
@@ -599,6 +599,7 @@ func TestSnapshotsDiffs(t *testing.T) {
 						{Namespace: "public", Name: "a.e", Values: []string{"x"}},
 						{Namespace: "public.a", Name: "e", Values: []string{"x"}},
 						{Namespace: "public", Name: "Mood", Values: []string{"x"}},
+						{Namespace: "public", Name: `a"e`, Values: []string{"x"}},
 					},
 					Sequences: []domain.SequenceParams{
 						{Namespace: "public", Name: "a.s", Definition: "AS bigint"},
@@ -612,13 +613,14 @@ func TestSnapshotsDiffs(t *testing.T) {
 				},
 			},
 			want: [][]string{nil, {
-				`enum_added public."Mood"`,
+				`enum_added public.Mood`,
+				`enum_added public."a""e"`,
 				`enum_added public."a.e"`,
 				`enum_added "public.a".e`,
 				`sequence_added public."a.s"`,
 				`sequence_added "public.a".s`,
 				`function_added public."a.f"()`,
-				`function_added public."select"()`,
+				`function_added public.select()`,
 				`function_added "public.a".f()`,
 			}},
 		},

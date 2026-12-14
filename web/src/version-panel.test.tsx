@@ -89,7 +89,9 @@ describe("版の説明のパネル", () => {
   });
 
   it("関数・拡張と、テーブルのトリガーの変更を、下の「関数・トリガー・拡張」に出す", () => {
-    const orders = table("orders", { changes: [change("trigger_added", "trg_orders_updated_at")] });
+    const orders = table("orders", {
+      changes: [{ ...change("trigger_added", "trg_orders_updated_at"), label: "orders.trg_orders_updated_at" }],
+    });
     renderPanel(
       {
         ...panel,
@@ -114,10 +116,14 @@ describe("版の説明のパネル", () => {
     renderPanel(panel, [
       table("customers", {
         status: "added",
-        triggers: ["trg_customers_set_updated_at"],
+        triggers: [{ name: "trg_customers_set_updated_at", label: "customers.trg_customers_set_updated_at" }],
         changes: [change("table_added")],
       }),
-      table("tmp_imports", { status: "dropped", triggers: ["trg_tmp"], changes: [change("table_dropped")] }),
+      table("tmp_imports", {
+        status: "dropped",
+        triggers: [{ name: "trg_tmp", label: "tmp_imports.trg_tmp" }],
+        changes: [change("table_dropped")],
+      }),
     ]);
 
     const items = within(screen.getByRole("list", { name: "関数・トリガー・拡張の変更" })).getAllByRole("listitem");
@@ -125,6 +131,20 @@ describe("版の説明のパネル", () => {
       "+ トリガー customers.trg_customers_set_updated_at",
       "− トリガー tmp_imports.trg_tmp",
     ]);
+  });
+
+  it("トリガーは Go の書いた名前で出し、「.」のあるトリガーの名前とテーブルの名前が混ざらない", () => {
+    renderPanel(panel, [
+      table("t", { changes: [{ ...change("trigger_added", "a.b"), label: 't."a.b"' }] }),
+      table("u", {
+        status: "added",
+        triggers: [{ name: "c.d", label: 'u."c.d"' }],
+        changes: [change("table_added")],
+      }),
+    ]);
+
+    const items = within(screen.getByRole("list", { name: "関数・トリガー・拡張の変更" })).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toStrictEqual(['+ トリガー t."a.b"', '+ トリガー u."c.d"']);
   });
 
   it("テーブルの変更を、見出しごとに決まった順で出す", () => {
