@@ -78,6 +78,21 @@ func TestPlanSQLStagesParts(t *testing.T) {
 			},
 			clause: "UNION",
 		},
+		{
+			name:   "括弧で包んだ集合演算の外の ORDER BY・LIMIT は、括弧を外して全体を並べて絞る",
+			sql:    "(SELECT a.id FROM a UNION ALL SELECT b.id FROM b)\nORDER BY id LIMIT 2",
+			want:   []string{"arm  1-1:read/select", "arm  1-1:read/select", "- combine/order"},
+			clause: "UNION ALL",
+		},
+		{
+			name: "CTE の中の WITH は、その CTE の中の部分にする",
+			sql: "WITH r AS (SELECT a.id FROM a), s AS (WITH q AS (SELECT r.id FROM r) SELECT q.id FROM q)\n" +
+				"SELECT s.id FROM s",
+			want: []string{
+				"cte r 1-1:read/select", "cte s 1-1:read/select", "> cte q 1-1:read/select", "- read/select",
+			},
+			clause: "",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -159,6 +174,66 @@ func TestPlanSQLStagesPartQueries(t *testing.T) {
 	}
 }
 
+// TestPlanSQLStagesPartQueriesNested は、部分が WITH で始まるときと、括弧で包んだ集合演算の、部分と段階の SQL を確かめる。
+func TestPlanSQLStagesPartQueriesNested(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		// want は、部分を単独で流す SQL を書いた順に並べ、続けて部分の外の段階の SQL を並べたもの。
+		want []string
+	}{
+		{
+			name: "CTE の中の WITH は、前の CTE と 1 つの WITH にまとめて流す",
+			sql: "WITH r AS (SELECT a.id FROM a), s AS (WITH q AS (SELECT r.id FROM r) SELECT q.id FROM q)\n" +
+				"SELECT s.id FROM s",
+			want: []string{
+				"SELECT a.id FROM a",
+				"WITH r AS (SELECT a.id FROM a) , q AS (SELECT r.id FROM r) SELECT q.id FROM q",
+				"WITH r AS (SELECT a.id FROM a), s AS (WITH q AS (SELECT r.id FROM r) SELECT q.id FROM q) " +
+					"SELECT s.*, NULL AS \"erv:end\" FROM s",
+				"WITH r AS (SELECT a.id FROM a), s AS (WITH q AS (SELECT r.id FROM r) SELECT q.id FROM q) " +
+					"SELECT s.id FROM s",
+			},
+		},
+		{
+			name: "前の CTE が無ければ、CTE の中の WITH をそのまま流す",
+			sql:  "WITH s AS (WITH q AS (SELECT a.id FROM a) SELECT q.id FROM q) SELECT s.id FROM s",
+			want: []string{
+				"WITH q AS (SELECT a.id FROM a) SELECT q.id FROM q",
+				"WITH s AS (WITH q AS (SELECT a.id FROM a) SELECT q.id FROM q) SELECT s.*, NULL AS \"erv:end\" FROM s",
+				"WITH s AS (WITH q AS (SELECT a.id FROM a) SELECT q.id FROM q) SELECT s.id FROM s",
+			},
+		},
+		{
+			name: "括弧で包んだ集合演算は、括弧の中で合わせ、括弧の外の句で全体を並べて絞る",
+			sql:  "(SELECT a.id FROM a UNION ALL SELECT b.id FROM b) ORDER BY id LIMIT 2",
+			want: []string{
+				"SELECT a.id FROM a",
+				"SELECT b.id FROM b",
+				"SELECT a.id FROM a UNION ALL SELECT b.id FROM b",
+				"(SELECT a.id FROM a UNION ALL SELECT b.id FROM b) ORDER BY id",
+				"(SELECT a.id FROM a UNION ALL SELECT b.id FROM b) ORDER BY id LIMIT 2",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
+			if !plan.Split() {
+				t.Fatalf("unsplit: %v", plan.Unsplit())
+			}
+
+			if got := planQueryTexts(plan); !slices.Equal(got, tt.want) {
+				t.Errorf("queries =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
 func TestPlanSQLStagesPartsUnsplit(t *testing.T) {
 	t.Parallel()
 
@@ -181,6 +256,32 @@ func TestPlanSQLStagesPartsUnsplit(t *testing.T) {
 		{name: "分けられない腕", sql: "SELECT 1 UNION SELECT b.id FROM b", want: "no FROM"},
 		{name: "末尾の FETCH", sql: "SELECT a.id FROM a UNION SELECT b.id FROM b FETCH FIRST 1 ROWS ONLY", want: "FETCH"},
 		{name: "CTE の本体が UPDATE", sql: "WITH r AS (SELECT a.id FROM a) UPDATE a SET k = 1", want: "not a plain SELECT"},
+		{
+			name: "ASCII でない字を U& で書いた CTE の名前は、本体の読む表と照らせない（#12）",
+			sql:  `WITH U&"\00E9" AS (SELECT a.id FROM a) SELECT 0 AS id FROM "é"`,
+			want: "name",
+		},
+		{
+			name: "CTE があるときに、ASCII でない字を U& で書いた表を読む（#12）",
+			sql:  `WITH "é" AS (SELECT a.id FROM a) SELECT 0 AS id FROM U&"\00E9"`,
+			want: "name",
+		},
+		{
+			name: "CTE の中の WITH が、前の CTE と同じ名前を定める",
+			sql: "WITH r AS (SELECT a.id FROM a), s AS (WITH r AS (SELECT b.id FROM b) SELECT r.id FROM r) " +
+				"SELECT s.id FROM s",
+			want: "shadows",
+		},
+		{
+			name: "括弧の中の集合演算に ORDER BY・LIMIT があり、括弧の外にもある",
+			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 LIMIT 1) ORDER BY 1",
+			want: "parenthesized",
+		},
+		{
+			name: "括弧で包んだ集合演算の外の FETCH",
+			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b) FETCH FIRST 1 ROWS ONLY",
+			want: "FETCH",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -518,4 +619,20 @@ func checkCombined(t *testing.T, stages domain.SQLStages, want []string, arms []
 	if len(parts) != len(arms) || describe(parts[1].Stages())[1] != "select ["+strings.Join(arms[1], " ")+"]" {
 		t.Errorf("parts = %+v", parts)
 	}
+}
+
+// planQueryTexts は、部分を単独で流す SQL と、部分の外の段階の SQL を、空白を詰めて並べる。
+func planQueryTexts(plan domain.SQLStagePlan) []string {
+	var out []string
+	for _, p := range plan.Parts() {
+		out = append(out, strings.Join(strings.Fields(p.Query().SQL()), " "))
+	}
+
+	for _, s := range plan.Stages() {
+		for _, q := range s.Queries() {
+			out = append(out, strings.Join(strings.Fields(q.SQL()), " "))
+		}
+	}
+
+	return out
 }

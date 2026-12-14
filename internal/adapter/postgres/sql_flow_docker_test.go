@@ -728,6 +728,31 @@ func TestSQLFlowShapes(t *testing.T) {
 			whole:  true,
 		},
 		{
+			name:   "ASCII でない字を U& で書いた CTE の名前は、本体の読んだ行と照らせないので 1 段階に落とす（#82）",
+			sql:    `WITH U&"\00E9" AS (SELECT a.id FROM a) SELECT "é".id FROM "é"`,
+			stages: "whole:3",
+			whole:  true,
+			reason: "name",
+		},
+		{
+			name: "CTE の中の WITH は、前の CTE と 1 つの WITH にまとめて流す（#82）",
+			sql: "WITH r AS (SELECT a.id FROM a),\n" +
+				"s AS (WITH q AS (SELECT r.id FROM r WHERE r.id > 1) SELECT q.id FROM q)\n" +
+				"SELECT s.id FROM s",
+			parts:  "cte r read:3/select:3 | cte s read:2/select:2",
+			stages: "read:2/select:2",
+			count:  "2",
+		},
+		{
+			name:    "括弧で包んだ集合演算の外の ORDER BY・LIMIT は、合わせた後に全体を並べて絞る（#82）",
+			sql:     "(SELECT a.id FROM a UNION ALL SELECT b.id FROM b) ORDER BY id DESC LIMIT 3",
+			parts:   "arm  read:3/select:3 | arm  read:2/select:2",
+			stages:  "combine:5/order:3",
+			dropped: "1 outside-limit, 1 outside-limit",
+			values:  "combine:1 1 2 3 4/order:2 3 4",
+			count:   "3",
+		},
+		{
 			name:    "全く同じ値の行を全部、同じ値に書き換えるなら分ける（#38）",
 			sql:     "UPDATE dup d SET k = 9 WHERE d.id = 1",
 			stages:  "read:3/filter:2/update:2",
