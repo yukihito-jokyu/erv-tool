@@ -139,6 +139,15 @@ function StageList({ flow, move }: { flow: SqlFlow; move: Move }) {
 }
 
 function ResultSummary({ flow, stage }: { flow: SqlFlow; stage: number }) {
+  if (flow.stages.length === 0) {
+    // 段階が無いのは、SQL の動きを流す実装の無い DB の種類（MySQL。#39）で、SQL を流していない。
+    return (
+      <section className="sql-section sql-result">
+        <h2 className="sql-heading">結果</h2>
+        <p className="sql-muted">SQL を流していません{flow.unsplit !== null && `（${flow.unsplit}）`}</p>
+      </section>
+    );
+  }
   const last = stage === flow.stages.length - 1;
   return (
     <section className="sql-section sql-result">
