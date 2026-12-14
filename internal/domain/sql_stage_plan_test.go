@@ -336,6 +336,18 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 1,
 		},
 		{
+			name: "括弧の結合の中の ON からは、その後で定める別名を引かず、前の項目の列を使う（#107）",
+			sql: "SELECT t.id, g FROM lt t," +
+				" generate_series(1, (SELECT max(a.n) FROM (lt a JOIN lt b ON b.id = t.id JOIN lt t ON true))) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(a.n) FROM (lt a JOIN lt b ON b.id = t.id JOIN lt t ON true))) g",
+				"t.id, g",
+			},
+			reads: 1,
+		},
+		{
 			name: "LATERAL は読む段階に出さない。副問い合わせと関数",
 			sql: "SELECT * FROM (SELECT 1 AS id) s CROSS JOIN LATERAL (SELECT s.id) l" +
 				" JOIN generate_series(1, 2) ON true",

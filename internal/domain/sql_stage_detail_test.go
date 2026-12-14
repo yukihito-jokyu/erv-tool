@@ -134,6 +134,14 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			columns: []string{"", "", "", ""},
 		},
 		{
+			name: "FROM を読めない副問い合わせの中の「別名.列」は、外の項目の列にしない（#107）",
+			sql: "SELECT o.id\nFROM orders o\n" +
+				"WHERE EXISTS (SELECT 1 FROM items o TABLESAMPLE BERNOULLI (100) WHERE o.order_id = 1)",
+			want:    []string{"read 2-2 [] -", "filter 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{"o:id"},
+			columns: []string{"", "", ""},
+		},
+		{
 			name: "分けない SQL は前後の空白を除いた行",
 			sql:  "\nSELECT 1\nUNION SELECT 2\n",
 			want: []string{"whole 2-3 [] -"},
