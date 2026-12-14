@@ -1,5 +1,5 @@
 import type { Selection } from "./er-diff";
-import type { ErPageData } from "./page-data";
+import type { ErPageData, ForeignKey } from "./page-data";
 import { RecordButtons } from "./record-buttons";
 import type { Line } from "./relation-lines";
 import { columnsText, multiplicityText, stateNames } from "./relation-lines";
@@ -68,9 +68,19 @@ export function RelationPanel({ line, version, onBack }: { line: Line; version: 
   );
 }
 
-// lineId は、線 line を見分ける文字列。両端のテーブルと列、状態で決まる。
-function lineId({ relation: { from, foreignKey, to } }: Line): string {
-  return JSON.stringify([from.id, foreignKey.columns, to.id, foreignKey.referencedColumns, foreignKey.state]);
+// panelKeys は、線の外部キーごとに振った、関連の詳細を作り直す鍵。線を選ぶときと同じく、外部キーそのもので線を見分ける。
+// 両端の列の組では見分けない（同じ列の組に外部キーの制約が 2 つあると、別の制約の線を同じ線とみなしてしまう）。
+const panelKeys = new WeakMap<ForeignKey, string>();
+let keyCount = 0;
+
+function panelKey(foreignKey: ForeignKey): string {
+  let key = panelKeys.get(foreignKey);
+  if (key === undefined) {
+    keyCount += 1;
+    key = String(keyCount);
+    panelKeys.set(foreignKey, key);
+  }
+  return key;
 }
 
 // SidePanel は、ER 図の画面の右のパネル。選んだ関連の線 line を描いていれば関連の詳細を、そうでなければ版の説明（#20）を出す。
@@ -87,7 +97,9 @@ export function SidePanel({
 }) {
   if (line !== undefined && data.version !== null) {
     // 別の線を選んだら、前の線でコピーした知らせを消すよう、線ごとに作り直す
-    return <RelationPanel key={lineId(line)} line={line} version={data.version} onBack={onBack} />;
+    return (
+      <RelationPanel key={panelKey(line.relation.foreignKey)} line={line} version={data.version} onBack={onBack} />
+    );
   }
   if (data.panel === null) {
     return null;
