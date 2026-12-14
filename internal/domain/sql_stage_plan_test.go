@@ -692,7 +692,7 @@ func TestPlanSQLStages(t *testing.T) {
 		},
 		{
 			name: "キーワードの LAST・ROWS・WITHOUT・END・NULL は、前の項目と同じ綴りでも引かないので、関数を単独で読む段階に出す（#107）",
-			sql: `SELECT s.last, g.n FROM (VALUES (1, 2, 3, 4)) AS s (last, rows, without, "end"),` +
+			sql: `SELECT "null".last, g.n FROM (VALUES (1, 2, 3, 4)) AS "null" (last, rows, without, "end"),` +
 				` generate_series(1, (SELECT x.n FROM (VALUES (2)) AS x (n) ORDER BY x.n NULLS LAST LIMIT 1)` +
 				` + (SELECT count(*) OVER (ORDER BY x.n ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` +
 				` FROM (VALUES (1)) AS x (n))::int` +
@@ -706,7 +706,7 @@ func TestPlanSQLStages(t *testing.T) {
 					` FROM (VALUES (1)) AS x (n))::int` +
 					` + extract(year FROM CAST('0002-01-01' AS timestamp without time zone))::int` +
 					` + CASE WHEN true THEN 2 ELSE 1 END + coalesce(null, 2) + coalesce(null::int, 2)) AS g (n)`,
-				`s.last, g.n`,
+				`"null".last, g.n`,
 			},
 			reads: 2,
 		},
