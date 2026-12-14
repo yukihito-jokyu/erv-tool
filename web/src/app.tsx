@@ -90,7 +90,16 @@ function ErMain({
           />
         </div>
       </div>
-      <ErFull groups={data.groups} tables={tables} columns={view.columns} selection={selection} />
+      <ErFull
+        groups={data.groups}
+        tables={tables}
+        columns={view.columns}
+        selection={selection}
+        zoom={view.zoom}
+        onZoom={(zoom) => {
+          setView({ ...view, zoom });
+        }}
+      />
     </main>
   );
 }

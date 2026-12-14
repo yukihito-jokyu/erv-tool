@@ -1,12 +1,15 @@
 import type { MouseEvent, PointerEvent, ReactNode, RefObject } from "react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { canZoomIn, canZoomOut, fitZoom, keepAnchor, percentText, zoomIn, zoomOut } from "./zoom";
+import type { Zoom } from "./zoom";
+import { canZoomIn, canZoomOut, fitZoom, homeZoom, keepAnchor, percentText, zoomIn, zoomOut } from "./zoom";
 
 // ドラッグとみなす動きの大きさ（px）。これより小さい動きは、箱を押すクリックのまま扱う
 const dragThreshold = 4;
 const half = 2;
+// スクロールが止まったとみなし、位置を知らせるまでの時間（ms）
+const scrollSettle = 200;
 
 type Drag = { pointerId: number; x: number; y: number; left: number; top: number; moved: boolean };
 
@@ -181,26 +184,79 @@ function keyZoom(event: KeyboardEvent, scale: number): number | null {
   }
 }
 
+// useZoomReport は、開いたときに start のスクロールの位置へ移り、スクロールが止まるたびに、倍率と位置を onChange に知らせる。
+// 返す report は、倍率を変えた直後に呼んで知らせる。
+function useZoomReport(
+  viewRef: RefObject<HTMLElement | null>,
+  start: Zoom,
+  onChange: ((zoom: Zoom) => void) | undefined,
+) {
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const { left, top } = start;
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (view !== null) {
+      view.scrollLeft = left;
+      view.scrollTop = top;
+    }
+  }, [viewRef, left, top]);
+
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  const report = (scale: number) => {
+    const view = viewRef.current;
+    if (view !== null && onChange !== undefined) {
+      onChange({ scale, left: view.scrollLeft, top: view.scrollTop });
+    }
+  };
+
+  const onScroll = (scale: number) => {
+    if (onChange === undefined) {
+      return;
+    }
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      report(scale);
+    }, scrollSettle);
+  };
+
+  return { report, onScroll };
+}
+
 // ZoomView は、width x height の図 children を、拡大・縮小とドラッグで動かして見せる（#23）。
 // 図はスクロールする場所に入れ、倍率を掛けた大きさの入れ物の中で transform で縮める。動かすのはスクロールなので、
 // ホイール・スクロールバー・矢印のキー（図にフォーカスがあるとき）でも動く。
 // 右下の操作とキー（+ と = で拡大、- で縮小、0 で 100%）は、図か操作にフォーカスがあるときに効く。
-// 倍率は画面を開くたびに 100% から始める。版はそれぞれ別の HTML なので、版を切り替えると 100% と左上に戻る。
+// start は開いたときの倍率とスクロールの位置で、省くと 100%・左上。onChange には、倍率を変えたときと、スクロールが止まったときに知らせる。
+// 版はそれぞれ別の HTML なので、持ち越すなら呼ぶ側が start に渡す。diagramClassName は、図の入れ物に足す class。
 export function ZoomView({
   width,
   height,
   label,
+  start = homeZoom,
+  onChange,
+  diagramClassName = "",
   children,
 }: {
   width: number;
   height: number;
   label: string;
+  start?: Zoom;
+  onChange?: (zoom: Zoom) => void;
+  diagramClassName?: string;
   children: ReactNode;
 }) {
-  const [scale, setScale] = useState(1);
+  const [scale, setScale] = useState(start.scale);
   const frameRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLElement>(null);
   const { panning, ...panHandlers } = usePan(viewRef);
+  const { report, onScroll } = useZoomReport(viewRef, start, onChange);
 
   // moveTo は、倍率を next にして描き直してから、scroll が返す位置へスクロールする
   const moveTo = (next: number, scroll: (view: HTMLElement) => { left: number; top: number }) => {
@@ -214,6 +270,7 @@ export function ZoomView({
     });
     view.scrollLeft = target.left;
     view.scrollTop = target.top;
+    report(next);
   };
 
   // zoomTo は、表示の場所の真ん中に同じ所が残るよう、倍率を next にする
@@ -258,10 +315,16 @@ export function ZoomView({
         aria-label={label}
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- スクロールする図は、矢印のキーで動かせるよう、フォーカスできる必要がある
         tabIndex={0}
+        onScroll={() => {
+          onScroll(scale);
+        }}
         {...panHandlers}
       >
         <div className="diagram-sizer" style={{ width: width * scale, height: height * scale }}>
-          <div className="diagram" style={{ width, height, transform: `scale(${scale})` }}>
+          <div
+            className={diagramClassName === "" ? "diagram" : `diagram ${diagramClassName}`}
+            style={{ width, height, transform: `scale(${scale})` }}
+          >
             {children}
           </div>
         </div>
