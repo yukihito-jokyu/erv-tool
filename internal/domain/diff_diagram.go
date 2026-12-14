@@ -67,6 +67,8 @@ type DiagramTable struct {
 	indexChanged bool
 	foreignKeys  []DiagramForeignKey
 	changes      []Change
+	// ends は、関連の線が入る列の名前。外部キーに指される列と、版で消えた外部キーの列。
+	ends map[string]bool
 }
 
 // DiagramForeignKey は、図に出すテーブルの外部キー 1 つと、その両端の多重度。
@@ -102,13 +104,15 @@ func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges) Dif
 		}
 	}
 
-	for _, name := range neighbors(shown, after.tables) {
+	for _, name := range neighbors(shown, after.tables, beforeTables) {
 		shown[name] = diagramEntry{table: afterTables[name], status: DiagramTableNeighbor}
 	}
 
+	ends := referencedColumns(before.tables, after.tables)
+
 	tables := make([]DiagramTable, 0, len(shown))
 	for name, e := range shown {
-		tables = append(tables, newDiagramTable(e, changes[name], beforeTables[name]))
+		tables = append(tables, newDiagramTable(e, changes[name], beforeTables[name], ends[name]))
 	}
 
 	slices.SortFunc(tables, func(a, b DiagramTable) int {
@@ -156,7 +160,8 @@ func (t DiagramTable) IndexChanged() bool {
 	return t.indexChanged
 }
 
-// ForeignKeys は、外部キーを制約の順に返す。消したテーブルでは前の版のもの。
+// ForeignKeys は、外部キーを制約の順に返す。消したテーブルでは前の版のもの。ほかのテーブルでは、
+// 版で消えた外部キー（Dropped）を後ろに続ける。
 func (t DiagramTable) ForeignKeys() []DiagramForeignKey {
 	return slices.Clone(t.foreignKeys)
 }
@@ -267,8 +272,9 @@ func dataByTable(data DataChanges) map[TableName]DataSummary {
 }
 
 // neighbors は、shown のテーブルが外部キーで指すテーブルと、shown のテーブルを外部キーで指すテーブルのうち、
-// shown に無く after にあるものを返す。消したテーブルが指していたものは、前の版の外部キーで見る。
-func neighbors(shown map[TableName]diagramEntry, after []Table) []TableName {
+// shown に無く after にあるものを返す。shown のテーブルが前の版の外部キーで指していたもの（消したテーブルの外部キーと、
+// 版で消えた外部キー）も含める。
+func neighbors(shown map[TableName]diagramEntry, after []Table, beforeTables map[TableName]Table) []TableName {
 	inAfter := indexBy(after, Table.Name)
 	found := map[TableName]bool{}
 
@@ -279,8 +285,8 @@ func neighbors(shown map[TableName]diagramEntry, after []Table) []TableName {
 		}
 	}
 
-	for _, e := range shown {
-		for _, target := range referencedTables(e.table) {
+	for name, e := range shown {
+		for _, target := range append(referencedTables(e.table), referencedTables(beforeTables[name])...) {
 			add(target)
 		}
 	}
@@ -308,10 +314,24 @@ func referencedTables(t Table) []TableName {
 
 // newDiagramTable は、e のテーブルの変更 changes から、列の変わり方と索引の変更を決める。
 // before は前の版のテーブル（無ければゼロ値）で、消した列を取り出すのに使う。
-func newDiagramTable(e diagramEntry, changes []Change, before Table) DiagramTable {
+// ends は、外部キーに指される列の名前。
+func newDiagramTable(e diagramEntry, changes []Change, before Table, ends map[string]bool) DiagramTable {
 	t := DiagramTable{table: e.table, status: e.status, data: e.data, changes: slices.Clone(changes)}
 	t.addedIndexes, t.indexChanged = indexChanges(e.table, changes)
 	t.foreignKeys = diagramForeignKeys(e.table)
+	t.ends = maps.Clone(ends)
+
+	if e.status != DiagramTableDropped {
+		for _, fk := range diagramForeignKeys(before) {
+			if slices.ContainsFunc(t.foreignKeys, fk.sameLink) {
+				continue
+			}
+
+			fk.dropped = true
+			t.foreignKeys = append(t.foreignKeys, fk)
+			t.ends = markEnds(t.ends, fk.constraint.columns)
+		}
+	}
 
 	if e.status == DiagramTableAdded {
 		t.addedIndexes = slices.Clone(e.table.indexes)
@@ -361,6 +381,44 @@ func diagramForeignKeys(table Table) []DiagramForeignKey {
 	}
 
 	return out
+}
+
+// sameLink は、f と g が同じ列から同じテーブルの同じ列を指すかを返す。制約の名前は見ない。
+func (f DiagramForeignKey) sameLink(g DiagramForeignKey) bool {
+	a, b := f.constraint, g.constraint
+
+	return a.referencedTable == b.referencedTable && slices.Equal(a.columns, b.columns) &&
+		slices.Equal(a.referencedColumns, b.referencedColumns)
+}
+
+// referencedColumns は、schemas のテーブルの外部キーが指す列の名前を、指されるテーブルごとに返す。
+func referencedColumns(schemas ...[]Table) map[TableName]map[string]bool {
+	out := map[TableName]map[string]bool{}
+
+	for _, tables := range schemas {
+		for _, t := range tables {
+			for _, c := range t.constraints {
+				if c.kind == ConstraintKindForeignKey {
+					out[c.referencedTable] = markEnds(out[c.referencedTable], c.referencedColumns)
+				}
+			}
+		}
+	}
+
+	return out
+}
+
+// markEnds は、ends に names を足して返す。ends が nil なら作る。
+func markEnds(ends map[string]bool, names []string) map[string]bool {
+	if ends == nil {
+		ends = map[string]bool{}
+	}
+
+	for _, name := range names {
+		ends[name] = true
+	}
+
+	return ends
 }
 
 func uniqueKeys(table Table) [][]string {

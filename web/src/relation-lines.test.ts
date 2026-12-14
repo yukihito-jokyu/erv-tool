@@ -14,6 +14,7 @@ function fk(columns: string[], target: string, extra: Partial<ForeignKey> = {}):
     referencedColumns: ["id"],
     referencing: "many",
     referenced: "one",
+    dropped: false,
     ...extra,
   };
 }

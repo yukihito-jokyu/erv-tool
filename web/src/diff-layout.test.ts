@@ -104,6 +104,7 @@ describe("layoutDiff", () => {
           referencedColumns: ["id"],
           referencing: "many",
           referenced: "one",
+          dropped: false,
         },
       ],
     });
@@ -134,12 +135,20 @@ describe("layoutDiff", () => {
           referencedColumns: ["id"],
           referencing: "many",
           referenced: "one",
+          dropped: false,
         },
       ],
     });
     const self = table("tree", {
       foreignKeys: [
-        { columns: ["id"], table: "public.tree", referencedColumns: ["id"], referencing: "many", referenced: "one" },
+        {
+          columns: ["id"],
+          table: "public.tree",
+          referencedColumns: ["id"],
+          referencing: "many",
+          referenced: "one",
+          dropped: false,
+        },
       ],
     });
 
@@ -159,7 +168,14 @@ describe("layoutDiff", () => {
         column("b_id", "bigint", { foreignKey: true, inKeys: true }),
       ],
       foreignKeys: [
-        { columns: ["b_id"], table: "public.b", referencedColumns: ["id"], referencing: "many", referenced: "one" },
+        {
+          columns: ["b_id"],
+          table: "public.b",
+          referencedColumns: ["id"],
+          referencing: "many",
+          referenced: "one",
+          dropped: false,
+        },
       ],
     });
     const b = table("b", {
@@ -169,7 +185,14 @@ describe("layoutDiff", () => {
         column("a_id", "bigint", { foreignKey: true, inKeys: true }),
       ],
       foreignKeys: [
-        { columns: ["a_id"], table: "public.a", referencedColumns: ["id"], referencing: "many", referenced: "one" },
+        {
+          columns: ["a_id"],
+          table: "public.a",
+          referencedColumns: ["id"],
+          referencing: "many",
+          referenced: "one",
+          dropped: false,
+        },
       ],
     });
 
@@ -185,8 +208,22 @@ describe("layoutDiff", () => {
         column("b_id", "bigint", { foreignKey: true, inKeys: true }),
       ],
       foreignKeys: [
-        { columns: ["a_id"], table: "public.a", referencedColumns: ["id"], referencing: "many", referenced: "one" },
-        { columns: ["b_id"], table: "public.b", referencedColumns: ["id"], referencing: "many", referenced: "one" },
+        {
+          columns: ["a_id"],
+          table: "public.a",
+          referencedColumns: ["id"],
+          referencing: "many",
+          referenced: "one",
+          dropped: false,
+        },
+        {
+          columns: ["b_id"],
+          table: "public.b",
+          referencedColumns: ["id"],
+          referencing: "many",
+          referenced: "one",
+          dropped: false,
+        },
       ],
     });
 
@@ -219,6 +256,7 @@ describe("layoutDiff", () => {
           referencedColumns: ["code"],
           referencing: "many",
           referenced: "one",
+          dropped: false,
         },
       ],
     });

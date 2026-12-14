@@ -236,7 +236,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 		ForeignKeys: []usecase.ForeignKeyOutput{
 			{
 				Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"},
-				Referencing: "zeroOrOne", Referenced: "one",
+				Referencing: "zeroOrOne", Referenced: "one", Dropped: true,
 			},
 		},
 		Constraints: 2,
@@ -269,7 +269,8 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`"typeBefore":"integer","inKeys":true}],` +
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
 				`"foreignKeys":[{"columns":["customer_id"],"table":"\"public\".\"customers\"",` +
-				`"referencedColumns":["id"],"referencing":"zeroOrOne","referenced":"one"}],"constraints":2,` +
+				`"referencedColumns":["id"],"referencing":"zeroOrOne","referenced":"one","dropped":true}],` +
+				`"constraints":2,` +
 				`"triggers":["trg_orders_updated_at"],` +
 				`"changes":[{"kind":"column_type_changed","name":"amount","before":"integer","after":"bigint"},` +
 				`{"kind":"index_added","name":"ix_orders_amount","before":"","after":""}]}]`,

@@ -34,6 +34,7 @@ const orders: DiagramTable = {
       referencedColumns: ["id"],
       referencing: "many",
       referenced: "one",
+      dropped: false,
     },
   ],
   constraints: 2,

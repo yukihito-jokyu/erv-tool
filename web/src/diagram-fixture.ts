@@ -37,6 +37,7 @@ const toCustomers: ForeignKey = {
   referencedColumns: ["id"],
   referencing: "many",
   referenced: "one",
+  dropped: false,
 };
 
 export const v1022: DiagramTable[] = [
