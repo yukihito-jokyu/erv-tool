@@ -168,6 +168,22 @@ export const sqlFlowScenes = {
     marks: (page) => [page.locator(".sql-result")],
     corner: "bottom-left",
   },
+  // 上の 8 つの動きの設定に、tree_nodes（自己参照の外部キーが ON DELETE CASCADE）を作る版 1.0.27 を足し、9 つ目に
+  // UPDATE orders o SET status = 'billed' FROM invoices i RIGHT JOIN customers c ON … WHERE …（invoices は 0 行）、10 個目に
+  // 子を持つ節を消す DELETE FROM tree_nodes n WHERE n.id = $1 の動きを足して書き出したサイトで開く（PR #148 の見直し 1 回目の直し）。
+  // 1 つ目の ① は対象の読む行のカード、2 つ目の ① は結果のカード。1 段階に落ちたときは、どちらも ① は「この SQL の行は出せません。」
+  "sql-flow-right-join-update": {
+    page: "sql-flow.html#flow=9&stage=6",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [page.locator(".sql-card--read, .sql-main .sql-empty").first()],
+    corner: "bottom-left",
+  },
+  "sql-flow-self-cascade-delete": {
+    page: "sql-flow.html#flow=10&stage=3",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [page.locator(".sql-card--result, .sql-main .sql-empty").first()],
+    corner: "bottom-left",
+  },
   "sql-flow-update-step": {
     page: "sql-flow.html#flow=2&stage=1",
     video: true,
