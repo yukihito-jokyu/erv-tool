@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { Selection } from "./er-diff";
-import { ErDiff } from "./er-diff";
-import { Legend } from "./legend";
+import { ErDiff, Legend } from "./er-diff";
 import { ErFull } from "./er-full";
 import { ErHeader, SubHeader } from "./header";
 import { HistoryPage } from "./history";

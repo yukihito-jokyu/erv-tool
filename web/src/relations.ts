@@ -40,13 +40,23 @@ function linkedIds(tables: DiagramTable[]): Set<string> {
   return new Set(relations(tables).flatMap((r) => [r.from.id, r.to.id]));
 }
 
-// diffTables は、ER 図「差分のみ」に出すテーブル。inferred が偽なら推定の線を除き、推定の線だけで変わったテーブルと
-// 関わっていたテーブルも出さない。線の無い関わるテーブル（Go が線の端を決められなかったもの）は、そのまま出す。
-export function diffTables(tables: DiagramTable[], inferred: boolean): DiagramTable[] {
-  const shown = withInferred(tables, inferred);
-  if (shown === tables) {
-    return tables;
-  }
+function isTenant(table: DiagramTable | undefined, name: string | undefined): boolean {
+  return table?.columns.some((c) => c.name === name && c.tenant) === true;
+}
+
+// tenantOnly は、線 fk の列の対が、どれもテナントの列を端に持つか。from は指す側、to は指される側のテーブル。
+function tenantOnly(fk: ForeignKey, from: DiagramTable, to: DiagramTable | undefined): boolean {
+  return fk.columns.every((name, i) => isTenant(from, name) || isTenant(to, fk.referencedColumns[i]));
+}
+
+// diffTables は、ER 図「差分のみ」に出すテーブル。描かない線（inferred が偽なら推定の線、tenants が偽なら隠したテナントの列
+// だけを結ぶ線）を除き、描かない線だけで変わったテーブルと関わっていたテーブルも出さない。線の無い関わるテーブル（Go が線の端を
+// 決められなかったもの）は、そのまま出す。
+export function diffTables(tables: DiagramTable[], inferred: boolean, tenants = false): DiagramTable[] {
+  const byId = new Map(tables.map((t) => [t.id, t]));
+  const drawn = (fk: ForeignKey, from: DiagramTable) =>
+    (inferred || fk.state !== "inferred") && (tenants || !tenantOnly(fk, from, byId.get(fk.table)));
+  const shown = tables.map((t) => ({ ...t, foreignKeys: t.foreignKeys.filter((fk) => drawn(fk, t)) }));
   const before = linkedIds(tables);
   const after = linkedIds(shown);
   return shown.filter((t) => t.status !== "neighbor" || !before.has(t.id) || after.has(t.id));

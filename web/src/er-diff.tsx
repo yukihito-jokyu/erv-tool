@@ -12,6 +12,9 @@ import { diffTables, relations } from "./relations";
 import { dataNames } from "./version-summary";
 import { ZoomView } from "./zoom-view";
 
+// Legend は、差分のみの見出しに並べる凡例。画面の部品は er-diff から取り込む。
+export { Legend } from "./legend";
+
 const marks: Record<TableStatus, string> = {
   added: "+ ",
   changed: "~ ",
@@ -243,7 +246,7 @@ export function TableBox({
 // ErDiff は、ER 図「差分のみ」を描く。関連の線は箱の下に描き、線の両端の列を強調する（#22）。
 // 変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。拡大・縮小とドラッグは ZoomView に任せる（#23）。
 // 関わるだけのテーブルはパネルにカードが無いので選べない。tenants は、テナントの列を箱に出すか。inferred は、推定の関連を描くか
-// （#28）。隠すと、推定の関連だけで関わるテーブルも出さず、箱を並べ直す。
+// （#28）。描かない線（推定と、隠したテナントの列の線）だけで関わるテーブルは出さず、箱を並べ直す。
 export function ErDiff({
   tables,
   tenants,
@@ -258,7 +261,7 @@ export function ErDiff({
   if (tables.length === 0) {
     return <p className="diagram-empty">この版で変わったテーブルはありません。</p>;
   }
-  const shown = diffTables(tables, inferred);
+  const shown = diffTables(tables, inferred, tenants);
   const layout = layoutDiff(shown, tenants);
   const lines = routeLines(relations(shown), layout.boxes, boxWidth);
   const links = linkedRows(lines);

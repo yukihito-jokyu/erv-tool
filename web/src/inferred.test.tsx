@@ -78,7 +78,7 @@ describe("relations：推定の関連を隠す", () => {
     const lonely = table("lonely", { status: "neighbor" });
     const tables = [...diagram, lonely];
 
-    expect(diffTables(tables, true)).toBe(tables);
+    expect(diffTables(tables, true)).toStrictEqual(tables);
     expect(diffTables(tables, false).map((t) => t.name)).toStrictEqual([
       "invoices",
       "orders",
@@ -86,6 +86,27 @@ describe("relations：推定の関連を隠す", () => {
       "customers",
       "lonely",
     ]);
+  });
+
+  it("テナントの列を隠すと、テナントの列だけを結ぶ線を除き、その線だけで関わっていたテーブルを出さない", () => {
+    const tenants = table("tenants", { status: "neighbor" });
+    const customers = table("customers", {
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("tenant_id", "bigint", { inKeys: true, tenant: true }),
+      ],
+      foreignKeys: [
+        {
+          ...toOrders,
+          columns: ["tenant_id"],
+          columnLabels: ["tenant_id"],
+          table: "public.tenants",
+        },
+      ],
+    });
+
+    expect(diffTables([customers, tenants], true, false).map((t) => t.name)).toStrictEqual(["customers"]);
+    expect(diffTables([customers, tenants], true, true).map((t) => t.name)).toStrictEqual(["customers", "tenants"]);
   });
 
   it("全体では、隠すと推定の線だけを除き、テーブルはそのまま", () => {
