@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { Selection } from "./er-diff";
 import { ErDiff, Legend } from "./er-diff";
@@ -18,18 +18,24 @@ const columnOptions: ReadonlyArray<{ value: ColumnMode; text: string }> = [
 
 // useViewState は、URL の # に載せた表示の切り替え。変えたら # を書き換え、版のリンクで持ち越せるようにする。
 // 利用者が # を書き換えたとき（アドレス欄や戻る）も読み直す。
-function useViewState(): [ViewState, (next: ViewState) => void] {
+// 変えるときは、今の表示から次の表示を作る関数を渡す。スクロールが止まってから位置を知らせるときのように、
+// 前に描いたときの表示を持つ関数から呼ばれても、その後の切り替えを消さない。
+function useViewState(): [ViewState, (update: (current: ViewState) => ViewState) => void] {
   const [view, setView] = useState(() => readViewState(globalThis.location.hash));
+  const latest = useRef(view);
   useEffect(() => {
     const onHash = () => {
-      setView(readViewState(globalThis.location.hash));
+      latest.current = readViewState(globalThis.location.hash);
+      setView(latest.current);
     };
     globalThis.addEventListener("hashchange", onHash);
     return () => {
       globalThis.removeEventListener("hashchange", onHash);
     };
   }, []);
-  const change = (next: ViewState) => {
+  const change = (update: (current: ViewState) => ViewState) => {
+    const next = update(latest.current);
+    latest.current = next;
     setView(next);
     const { pathname, search } = globalThis.location;
     globalThis.history.replaceState(null, "", pathname + search + viewHash(next));
@@ -55,7 +61,7 @@ function ErMain({
   data: ErPageData;
   version: string;
   view: ViewState;
-  setView: (next: ViewState) => void;
+  setView: (update: (current: ViewState) => ViewState) => void;
   selection: Selection;
 }) {
   if (view.view === "diff") {
@@ -84,7 +90,7 @@ function ErMain({
             options={columnOptions}
             value={view.columns}
             onChange={(next) => {
-              setView({ ...view, columns: next });
+              setView((current) => ({ ...current, columns: next }));
             }}
             className="seg--columns"
           />
@@ -97,7 +103,7 @@ function ErMain({
         selection={selection}
         zoom={view.zoom}
         onZoom={(zoom) => {
-          setView({ ...view, zoom });
+          setView((current) => ({ ...current, zoom }));
         }}
       />
     </main>
@@ -128,7 +134,7 @@ function ErPage({ data }: { data: ErPageData }) {
         data={data}
         view={view}
         onView={(next) => {
-          setView({ ...view, view: next });
+          setView((current) => ({ ...current, view: next }));
         }}
       />
       <div className="er-body">
