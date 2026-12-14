@@ -93,6 +93,33 @@ describe("ER 図「差分のみ」の関連の線", () => {
     expect(linkOf("live_parent（変更）", "code")).toBe("diagram-row--link-left diagram-row--link-dropped");
   });
 
+  it.each([
+    { tenants: false, want: [] },
+    { tenants: true, want: ["customers.tenant_id から tenants.id へ、外部キー、N:1・必須"] },
+  ])("テナントの列を出すのが $tenants なら、テナントの列から出る線は $want", ({ tenants, want }) => {
+    const tenantsTable = table("tenants", { status: "neighbor" });
+    const customers = table("customers", {
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("tenant_id", "bigint", { foreignKey: true, inKeys: true, tenant: true }),
+        column("code", "text", { change: "added", inKeys: true }),
+      ],
+      foreignKeys: [
+        {
+          columns: ["tenant_id"],
+          table: "public.tenants",
+          referencedColumns: ["id"],
+          referencing: "many",
+          referenced: "one",
+          dropped: false,
+        },
+      ],
+    });
+    render(<ErDiff tables={[customers, tenantsTable]} tenants={tenants} selection={selection} />);
+
+    expect(screen.queryAllByRole("img").map((line) => line.getAttribute("aria-label"))).toStrictEqual(want);
+  });
+
   it("凡例に多重度の記号を並べる", () => {
     render(<Legend />);
 

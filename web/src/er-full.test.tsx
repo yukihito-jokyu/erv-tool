@@ -129,7 +129,7 @@ describe("ER 図「全体」", () => {
     expect([invoices.left, invoices.top]).toStrictEqual(["560px", orders.top]);
   });
 
-  it("版の外部キーをすべて線で描き、消したテーブルへの線と版で消えた外部キーは描かない。線の両端は強調しない", () => {
+  it("版の外部キーをすべて線で描き、消したテーブルへの線と版で消えた外部キーと隠したテナントの列から出る線は描かない。線の両端は強調しない", () => {
     const toTenants: ForeignKey = {
       columns: ["tenant_id"],
       table: "public.tenants",
@@ -148,11 +148,15 @@ describe("ER 図「全体」", () => {
     render(<App data={{ ...data, diagram }} />);
     fireEvent.click(screen.getByRole("button", { name: "全体" }));
 
+    const tenantLine = "customers.tenant_id から tenants.id へ、外部キー、N:1・任意";
     expect(screen.getAllByRole("img").map((line) => line.getAttribute("aria-label"))).toStrictEqual([
       "invoices.customer_id から customers.id へ、外部キー、N:1・必須",
       "orders.customer_id から customers.id へ、外部キー、N:1・任意",
-      "customers.tenant_id から tenants.id へ、外部キー、N:1・任意",
     ]);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));
+
+    expect(screen.getAllByRole("img").map((line) => line.getAttribute("aria-label"))).toContain(tenantLine);
     expect(document.querySelectorAll('[class*="diagram-row--link"]')).toHaveLength(0);
   });
 
