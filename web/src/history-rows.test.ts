@@ -79,6 +79,11 @@ describe("changeRow", () => {
       change: change({ kind: "index_added", schema: "", table: "a.b", name: "ix" }),
       want: { tone: "added", badge: "+ 索引追加", target: "a.b.ix", values: null, note: "" },
     },
+    {
+      name: "テーブルは Go の書いた名前で出し、public の「.」のある名前とスキーマを付けた名前を見分ける",
+      change: change({ kind: "column_added", schema: "public", table: "audit.parent", tableLabel: '"audit.parent"', name: "note" }),
+      want: { tone: "added", badge: "+ 列追加", target: '"audit.parent".note', values: null, note: "" },
+    },
   ])("$name", ({ change: c, want }) => {
     expect(changeRow(c)).toStrictEqual(want);
   });
@@ -105,6 +110,11 @@ describe("dataRow", () => {
       name: "どう変えたかが分からない",
       data: { kind: "unknown", schema: "public", table: "orders", rows: null },
       want: { tone: "data", badge: "データの変更", target: "orders", values: null, note: "行数不明" },
+    },
+    {
+      name: "テーブルは Go の書いた名前で出す",
+      data: { kind: "insert", schema: "public", table: "audit.parent", tableLabel: '"audit.parent"', rows: 1 },
+      want: { tone: "data", badge: "データ投入", target: '"audit.parent"', values: null, note: "1 行" },
     },
   ])("$name", ({ data, want }) => {
     expect(dataRow(data)).toStrictEqual(want);

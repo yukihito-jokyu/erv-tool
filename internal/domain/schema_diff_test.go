@@ -590,6 +590,39 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
+			name:   "列挙型・シーケンス・関数の名前は、そのまま書けない部分だけを引用符で囲み、「.」のある別のものと混ざらない",
+			format: domain.MigrationFormatFlyway,
+			schemas: []domain.SchemaParams{
+				{},
+				{
+					Enums: []domain.EnumParams{
+						{Namespace: "public", Name: "a.e", Values: []string{"x"}},
+						{Namespace: "public.a", Name: "e", Values: []string{"x"}},
+						{Namespace: "public", Name: "Mood", Values: []string{"x"}},
+					},
+					Sequences: []domain.SequenceParams{
+						{Namespace: "public", Name: "a.s", Definition: "AS bigint"},
+						{Namespace: "public.a", Name: "s", Definition: "AS bigint"},
+					},
+					Functions: []domain.FunctionParams{
+						{Namespace: "public", Name: "a.f", Definition: "RETURN 1"},
+						{Namespace: "public.a", Name: "f", Definition: "RETURN 1"},
+						{Namespace: "public", Name: "select", Definition: "RETURN 1"},
+					},
+				},
+			},
+			want: [][]string{nil, {
+				`enum_added public."Mood"`,
+				`enum_added public."a.e"`,
+				`enum_added "public.a".e`,
+				`sequence_added public."a.s"`,
+				`sequence_added "public.a".s`,
+				`function_added public."a.f"()`,
+				`function_added public."select"()`,
+				`function_added "public.a".f()`,
+			}},
+		},
+		{
 			name:   "変更は、テーブル・列挙型・シーケンス・関数・拡張の順",
 			format: domain.MigrationFormatFlyway,
 			schemas: []domain.SchemaParams{

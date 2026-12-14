@@ -204,6 +204,17 @@ describe("ER 図「差分のみ」の見出し", () => {
     expect(screen.getByRole("article", { name: "audit.events（追加）" })).toBeDefined();
   });
 
+  it("public の「.」のある名前と、スキーマを付けた名前は、Go の書いた名前で見分ける", () => {
+    const diagram = [
+      table("audit.parent", { id: '"public"."audit.parent"', label: '"audit.parent"', status: "added" }),
+      table("parent", { id: '"audit"."parent"', schema: "audit", label: "audit.parent", status: "added" }),
+    ];
+    render(<App data={erPage({ version: "1", diagram })} />);
+
+    expect(screen.getByRole("article", { name: '"audit.parent"（追加）' })).toBeDefined();
+    expect(screen.getByRole("article", { name: "audit.parent（追加）" })).toBeDefined();
+  });
+
   it("見出しの名前とコメントは、省いたときも全体を title で見せる", () => {
     const diagram = [
       table("invoice_line_items", {
