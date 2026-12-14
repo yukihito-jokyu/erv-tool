@@ -1,0 +1,198 @@
+/* リレーション定義の画面（#31）。デザインの Relations と、部品 st-search・st-table・st-badge から取った */
+.relations {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--space-2xl) 32px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.relations-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-lg);
+}
+
+.seg--state {
+  width: 480px;
+  max-width: 100%;
+}
+
+.relations-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 300px;
+  max-width: 100%;
+  height: 44px;
+  padding: 0 4px 0 14px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  color: var(--muted);
+}
+
+.relations-search:focus-within {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px var(--brand);
+}
+
+.relations-search input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 40px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+  color: var(--ink);
+  padding: 0;
+}
+
+.relations-search input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.relations-search input:focus {
+  outline: none;
+}
+
+.relations-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.relations-card {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  overflow-x: auto;
+}
+
+.relations-table {
+  width: 100%;
+  min-width: 980px;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.relations-table th {
+  text-align: left;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.relations-table td {
+  padding: 8px 16px;
+  height: 36px;
+  border-bottom: 1px solid var(--hairline);
+  overflow-wrap: anywhere;
+}
+
+.relations-table tr:last-child td {
+  border-bottom: 0;
+}
+
+/* 行のどこを押しても、指している列のリンクで移る */
+.relations-row--linked {
+  position: relative;
+}
+
+.relations-row--linked:hover {
+  background: var(--tint);
+}
+
+.relations-from {
+  font-weight: 700;
+}
+
+.relations-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.relations-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.relations-link:focus-visible {
+  outline: none;
+}
+
+.relations-row--linked:focus-within {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
+.relations-grounds {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.relations-muted {
+  color: var(--muted);
+}
+
+.relations-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--space-sm);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.relations-badge--confirmed {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.relations-badge--inferred {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.relations-badge--excluded {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.relations-comparison--missed {
+  color: var(--warning);
+  font-weight: 700;
+}
+
+.relations-comparison--wrong {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.relations-empty {
+  margin: 0;
+  padding: var(--space-lg);
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.relations-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}

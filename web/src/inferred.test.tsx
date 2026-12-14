@@ -12,6 +12,7 @@ afterEach(() => {
 });
 
 const toOrders: ForeignKey = {
+  key: "",
   columns: ["order_id"],
   columnLabels: ["order_id"],
   table: "public.orders",

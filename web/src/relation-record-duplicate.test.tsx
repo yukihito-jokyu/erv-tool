@@ -17,6 +17,7 @@ const nodes = table("nodes", {
 });
 
 const fk = (constraint: string): ForeignKey => ({
+  key: "",
   columns: ["node_id"],
   columnLabels: ["node_id"],
   table: "public.nodes",

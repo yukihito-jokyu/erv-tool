@@ -40,6 +40,7 @@ const orders: DiagramTable = {
   indexChanged: true,
   foreignKeys: [
     {
+      key: "",
       columns: ["customer_id"],
       columnLabels: ["customer_id"],
       table: "public.customers",
@@ -179,11 +180,6 @@ const readCases = [
       groups: [],
       tenantColumns: true,
     },
-  },
-  {
-    name: "ほかの画面は版を持たない",
-    text: JSON.stringify({ screen: "relations", version: "1_0_22", links }),
-    want: { screen: "relations", links },
   },
 ];
 

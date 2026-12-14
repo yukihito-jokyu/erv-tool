@@ -22,6 +22,7 @@ function describeRow(row: Row): string {
 // toId は、columns から target の id を指す、0 以上と必ず 1 の外部キー。
 function toId(columns: string, target: string): ForeignKey {
   return {
+    key: "",
     columns: [columns],
     columnLabels: [columns],
     table: `public.${target}`,

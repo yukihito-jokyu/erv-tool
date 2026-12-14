@@ -46,6 +46,7 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
 // newForeignKey は、確認済みで必須の、詳細の無い関連の線 1 つ（id を指す）。extra で上書きする。
 export function newForeignKey(extra: Partial<ForeignKey> = {}): ForeignKey {
   return {
+    key: "",
     columns: [],
     columnLabels: [],
     table: "",

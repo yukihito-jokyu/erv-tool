@@ -8,6 +8,7 @@ import { relations } from "./relations";
 
 function fk(extra: Partial<ForeignKey>): ForeignKey {
   return {
+    key: "",
     columns: ["customer_id"],
     columnLabels: ["customer_id"],
     table: "public.customers",

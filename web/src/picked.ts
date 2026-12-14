@@ -7,18 +7,36 @@ import { chosenLine } from "./relation-focus";
 import type { Line } from "./relation-lines";
 import type { RelationSelection } from "./relation-svg";
 import type { ViewState } from "./view-state";
+import { readRelationKey, readViewState, viewHash } from "./view-state";
 
 // Picked は、図とパネルで選んだもの。テーブル（#20）か関連の線（#29）のどちらか 1 つで、選んでいなければ null。
 // 関連は線の外部キーで見分ける。# には載せない（テーブルの選択と同じ）。
 type Picked = { kind: "table"; id: string } | { kind: "relation"; foreignKey: ForeignKey } | null;
 
-// usePicked は、ER 図の画面で選んだテーブルか関連を持つ。同じものをもう一度選ぶか、Esc で外す。line は選んだ関連の線で、
+// linkedPick は、リレーション定義の画面の行から開いたとき（URL の # の relation）に選ぶ関連。鍵が同じで、版で消えて
+// いない線を選ぶ。無ければ何も選ばない。
+function linkedPick(data: ErPageData, hash: string): Picked {
+  const key = readRelationKey(hash);
+  const foreignKey = [...data.diagram, ...data.unchanged]
+    .flatMap((t) => t.foreignKeys)
+    .find((fk) => fk.key === key && !fk.dropped);
+  return foreignKey === undefined ? null : { kind: "relation", foreignKey };
+}
+
+// usePicked は、ER 図の画面で選んだテーブルか関連を持つ。リレーション定義の画面の行から開いたときは、その関連を選んで始め、
+// # から relation を消す（選んだものは # に残さない。#29）。同じものをもう一度選ぶか、Esc で外す。line は選んだ関連の線で、
 // view の表示でその線を描かなくなれば外して undefined にする（版の説明に戻す）。clear は選んだものを外す。
 export function usePicked(
   data: ErPageData,
   view: ViewState,
 ): { selection: Selection; relationSelection: RelationSelection; line: Line | undefined; clear: () => void } {
-  const [picked, setPicked] = useState<Picked>(null);
+  const [picked, setPicked] = useState<Picked>(() => linkedPick(data, globalThis.location.hash));
+  useEffect(() => {
+    const { hash, pathname, search } = globalThis.location;
+    if (readRelationKey(hash) !== null) {
+      globalThis.history.replaceState(null, "", pathname + search + viewHash(readViewState(hash)));
+    }
+  }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {

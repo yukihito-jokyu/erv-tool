@@ -12,6 +12,7 @@ describe("routeLines の読み上げの名前", () => {
       columns: [column("id", "bigint", { primaryKey: true, inKeys: true }), column("p.id", "bigint", { inKeys: true })],
       foreignKeys: [
         {
+          key: "",
           columns: ["p.id"],
           columnLabels: ['"p.id"'],
           table: "public.p",
