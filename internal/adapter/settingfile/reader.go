@@ -129,6 +129,25 @@ var domainDescriptions = map[error]string{
 	domain.ErrColumnPatternTooLong: "must be at most " + strconv.Itoa(
 		domain.MaxColumnPatternLength,
 	) + " characters",
+	domain.ErrRelationRecordsTooMany: "must have at most " + strconv.Itoa(
+		domain.MaxRelationRecords,
+	) + " items",
+	domain.ErrRelationRecordStateInvalid:       "must be confirmed or excluded",
+	domain.ErrRelationRecordNameHasControlChar: noInvisible,
+	domain.ErrRelationRecordNameTooLong: "must be at most " + strconv.Itoa(
+		domain.MaxRelationRecordNameLen,
+	) + " characters",
+	domain.ErrRelationRecordReasonHasControlChar: noInvisible,
+	domain.ErrRelationRecordReasonTooLong: "must be at most " + strconv.Itoa(
+		domain.MaxRelationRecordReasonLen,
+	) + " characters",
+	domain.ErrRelationRecordTableNotFound:  "must be a table in the schema of the last version",
+	domain.ErrRelationRecordTableAmbiguous: "is in more than one schema; write schema or referencedSchema",
+	domain.ErrRelationRecordColumnNotFound: "must be a column of the table in the schema of the last version",
+	domain.ErrRelationRecordDuplicate: "must be unique among relations " +
+		"(the same column and referenced column)",
+	domain.ErrRelationRecordExcludedForeignKey: "must not be excluded; the relation has a foreign key " +
+		"in the schema of the last version",
 }
 
 var syntaxLine = regexp.MustCompile(`^yaml: line (\d+): (.*)$`)
@@ -247,7 +266,9 @@ type walker struct {
 	typeErrored map[string]bool
 	sqlFlows    []domain.SQLFlowParams
 	tableGroups []domain.TableGroupParams
-	diagnostics []Diagnostic
+	// relationRecords は、関連の記録ファイルの記録。設定ファイルでは使わない。
+	relationRecords []domain.RelationRecordParams
+	diagnostics     []Diagnostic
 }
 
 // walk は設定ファイルの YAML を読み、項目の値と場所を集める。YAML として読めなければ、その誤りを返す。
