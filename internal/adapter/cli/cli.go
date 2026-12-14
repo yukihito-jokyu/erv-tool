@@ -160,12 +160,8 @@ func (c *CLI) printDataChanges(v usecase.VersionOutput) {
 	}
 }
 
-// printRelationCounts は、版の関連の数を、すべて・確認済み・推定・除外の順に出す。関連の無い版は何も出さない。
+// printRelationCounts は、版の関連の数を、すべて・確認済み・推定・除外の順に出す。関連の無い版も 0 で出す。
 func (c *CLI) printRelationCounts(n usecase.RelationCountsOutput) {
-	if n.All == 0 {
-		return
-	}
-
 	c.printfIgnoringWriteError(c.stdout, "erv build:   relations: all %d, confirmed %d, inferred %d, excluded %d\n",
 		n.All, n.Confirmed, n.Inferred, n.Excluded)
 }

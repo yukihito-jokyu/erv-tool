@@ -13,6 +13,9 @@ import (
 
 var errBuild = errors.New("disk full")
 
+// noRelations は、関連の無い版の件数の行。
+const noRelations = "erv build:   relations: all 0, confirmed 0, inferred 0, excluded 0\n"
+
 const buildStdout = "erv build: read 2 versions from db/migration\n" +
 	"erv build: applied 1.0.15 (V1_0_15__a.sql) in 1.235ms: tables 9, columns 52, constraints 12, indexes 3, " +
 	"triggers 1, functions 1, extensions 0\n" +
@@ -20,6 +23,7 @@ const buildStdout = "erv build: read 2 versions from db/migration\n" +
 	"erv build:   column_renamed public.contacts.phone: \"tel\" -> \"phone\"\n" +
 	"erv build:   function_changed public.set_updated_at()\n" +
 	"erv build:   extension_changed pgcrypto: \"1.3\" -> \"1.4\"\n" +
+	noRelations +
 	"erv build: applied 1.0.16 (V1_0_16__b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
 	"triggers 0, functions 0, extensions 0\n" +
 	"erv build:   data summary: update\n" +
@@ -27,6 +31,7 @@ const buildStdout = "erv build: read 2 versions from db/migration\n" +
 	"erv build:   data delete: (table unknown), rows unknown\n" +
 	"erv build:   data unknown: public.categories, 2 rows\n" +
 	"erv build:   data unknown: (table unknown), rows unknown\n" +
+	noRelations +
 	"erv build: wrote out/site\n"
 
 type fakeBuilder struct {
@@ -190,6 +195,7 @@ func TestCLIRunEscapesPaths(t *testing.T) {
 			want: "erv build: read 1 versions from db/マイグレーション 1\n" +
 				"erv build: applied 1 (V1__a b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
 				"triggers 0, functions 0, extensions 0\n" +
+				noRelations +
 				"erv build: wrote out/site\n",
 		},
 		{
@@ -201,6 +207,7 @@ func TestCLIRunEscapesPaths(t *testing.T) {
 			want: `erv build: read 1 versions from db/"a\b"` + "\n" +
 				`erv build: applied 1 (V1__"a\nb".sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, ` +
 				"triggers 0, functions 0, extensions 0\n" +
+				noRelations +
 				`erv build: wrote out/"s\t"` + "\n",
 		},
 		{
@@ -212,6 +219,7 @@ func TestCLIRunEscapesPaths(t *testing.T) {
 			want: `erv build: read 1 versions from "db/a\u202eb"` + "\n" +
 				`erv build: applied 1 ("V1__a\u200bb.sql") in 0s: tables 0, columns 0, constraints 0, ` +
 				"indexes 0, triggers 0, functions 0, extensions 0\n" +
+				noRelations +
 				`erv build: wrote "out/\xff"` + "\n",
 		},
 		{
@@ -223,6 +231,7 @@ func TestCLIRunEscapesPaths(t *testing.T) {
 			want: `erv build: read 1 versions from "db\nerv build: wrote /evil"` + "\n" +
 				`erv build: applied 4 ("V4__x\nerv build: wrote evil.sql") in 0s: tables 0, columns 0, ` +
 				"constraints 0, indexes 0, triggers 0, functions 0, extensions 0\n" +
+				noRelations +
 				`erv build: wrote "out\nerv build: wrote /evil"` + "\n",
 		},
 	}
@@ -290,6 +299,7 @@ func TestCLIRunEscapesNames(t *testing.T) {
 				"erv build:   table_added " + tt.want + "\n" +
 				"erv build:   data summary: update\n" +
 				"erv build:   data delete: " + tt.want + ", 1 rows\n" +
+				noRelations +
 				"erv build: wrote out/site\n"
 
 			var stdout, stderr bytes.Buffer
@@ -317,6 +327,7 @@ func TestCLIRunWritesUnknownTable(t *testing.T) {
 		"triggers 0, functions 0, extensions 0\n" +
 		"erv build:   data summary: update\n" +
 		"erv build:   data delete: (table unknown), 1 rows\n" +
+		noRelations +
 		"erv build: wrote out/site\n"
 
 	var stdout, stderr bytes.Buffer
@@ -343,7 +354,7 @@ func TestCLIRunWritesRelationCounts(t *testing.T) {
 	want := "erv build: read 2 versions from db\n" +
 		"erv build: applied 1 (V1__a.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
 		"triggers 0, functions 0, extensions 0\n" +
-		"erv build:   relations: all 0, confirmed 0, inferred 0, excluded 0\n" +
+		noRelations +
 		"erv build: applied 2 (V2__b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
 		"triggers 0, functions 0, extensions 0\n" +
 		"erv build:   relations: all 9, confirmed 4, inferred 4, excluded 1\n" +
