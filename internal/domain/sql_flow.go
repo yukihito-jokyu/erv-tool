@@ -218,6 +218,19 @@ func (s BuildSetting) CheckSQLFlowVersions(ms Migrations) error {
 	return errors.Join(errs...)
 }
 
+// ParamMarker は、SQL のパラメータの書き方を返す。PostgreSQL は $（$1 から番号を付ける）、MySQL は ?（出てくる順に値を
+// 当てる）。ほかの DB の種類では空。
+func (d Dialect) ParamMarker() string {
+	switch d {
+	case DialectPostgres:
+		return "$"
+	case DialectMySQL:
+		return "?"
+	default:
+		return ""
+	}
+}
+
 // countPlaceholders は、SQL のパラメータの数を返す。PostgreSQL は $n の n の最大、MySQL は ? の数。
 // 文字列・引用符で囲んだ名前・コメント・PostgreSQL のドル引用符の中は数えない。MySQL の実行コメント（/*! */）の中は数える。
 // dialect が対応していなければ ok は false。

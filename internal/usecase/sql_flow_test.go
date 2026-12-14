@@ -228,7 +228,9 @@ func TestSQLFlowUsecaseCollectParams(t *testing.T) {
 	runner := &fakeQueryRunner{answers: []answer{{res: idRow}, {res: partRow}, {res: partRow}, {res: idRow}}}
 
 	uc := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner)
-	if _, err := uc.Collect(t.Context(), flowInput(t, flowSQL)); err != nil {
+
+	out, err := uc.Collect(t.Context(), flowInput(t, flowSQL))
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -240,8 +242,49 @@ func TestSQLFlowUsecaseCollectParams(t *testing.T) {
 		flowSQL + " [5]",
 	}
 
-	if !slices.Equal(runner.queries, want) {
-		t.Errorf("queries = %q, want %q", runner.queries, want)
+	if !slices.Equal(runner.queries, want) || out.ParamMarker != "$" {
+		t.Errorf("queries = %q, marker %q; want %q, $", runner.queries, out.ParamMarker, want)
+	}
+}
+
+// MySQL は、パラメータを ? で書き、段階の SQL にも ? のまま、その SQL に入った ? の値を渡す。画面には ? の書き方を渡す。
+func TestSQLFlowUsecaseCollectMySQLParams(t *testing.T) {
+	t.Parallel()
+
+	const sql = "SELECT o.id FROM orders o WHERE o.id > ?"
+
+	idRow := queryResult(t, []string{"id"}, "6")
+	partRow := queryResult(t, []string{"id", "erv:end"}, "6|NULL")
+	runner := &fakeQueryRunner{answers: []answer{{res: idRow}, {res: partRow}, {res: partRow}, {res: idRow}}}
+
+	url, err := domain.NewDatabaseURL(domain.DialectMySQL, "mysql://db/erv_work")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "mysql", OutputDir: "out",
+		SQLFlows: []domain.SQLFlowParams{{
+			Name: "q", Version: "1", SQL: sql, Params: []domain.SQLParam{domain.SQLParamText("5")},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner).Collect(t.Context(), usecase.CollectSQLFlowInput{
+		Database: url, Dialect: domain.DialectMySQL, Flow: setting.SQLFlows()[0], Rows: domain.SampleRows{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parts := "SELECT o.*, NULL AS \"erv:end\"\nFROM orders o"
+	want := []string{sql + " [5]", parts + " []", parts + "\nWHERE (o.id > ?) [5]", sql + " [5]"}
+
+	if !slices.Equal(runner.queries, want) || out.ParamMarker != "?" || out.Stages[1].Clause != "o.id > ?" {
+		t.Errorf("queries = %q, marker %q, clause %q; want %q, ?, o.id > ?", runner.queries, out.ParamMarker,
+			out.Stages[1].Clause, want)
 	}
 }
 
