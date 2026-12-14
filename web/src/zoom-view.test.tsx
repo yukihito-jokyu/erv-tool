@@ -201,6 +201,30 @@ describe("ZoomView のドラッグ", () => {
     expect(selectedBoxes()).toStrictEqual(["orders 注文（変更）"]);
   });
 
+  it.each([
+    {
+      end: "図の外でボタンを離して戻る",
+      finish: (button: HTMLElement) => {
+        fireEvent.pointerMove(button, { pointerType: "mouse", buttons: 0, clientX: 150, clientY: 100 });
+      },
+    },
+    {
+      end: "ブラウザが取り消す",
+      finish: (button: HTMLElement) => {
+        fireEvent.pointerCancel(button, { pointerType: "mouse" });
+      },
+    },
+  ])("ドラッグが「$end」で終わった後も、キーボードで押した箱を選ぶ", ({ finish }) => {
+    renderV1022();
+    const button = screen.getByRole("button", { name: "orders を選ぶ" });
+
+    fireEvent.pointerDown(button, { pointerType: "mouse", button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(button, { pointerType: "mouse", buttons: 1, clientX: 140, clientY: 100 });
+    finish(button);
+    fireEvent.click(button);
+    expect(selectedBoxes()).toStrictEqual(["orders 注文（変更）"]);
+  });
+
   it("少しだけ動いたクリックは、ドラッグにせず箱を選ぶ", () => {
     const view = renderV1022();
     setScroll({ left: 300, top: 200 });

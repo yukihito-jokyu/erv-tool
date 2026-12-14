@@ -28,7 +28,10 @@ const data: ErPageData = {
   unchanged: [],
   tenantColumns: true,
   groups: [
-    { name: "取引先", tables: [{ id: "public.customers", keyRows: 2, allRows: 8, keyRowsNoTenant: 2, allRowsNoTenant: 8 }] },
+    {
+      name: "取引先",
+      tables: [{ id: "public.customers", keyRows: 2, allRows: 8, keyRowsNoTenant: 2, allRowsNoTenant: 8 }],
+    },
     {
       name: "注文と請求",
       tables: [
@@ -119,6 +122,36 @@ describe("ER 図「全体」の倍率とスクロールの位置を、# に載�
     });
     expect(percent()).toBe("150%");
     expect({ left: view.scrollLeft, top: view.scrollTop }).toStrictEqual({ left: 30, top: 40 });
+  });
+
+  it("スクロールが止まる前に # を左上の別の倍率へ書き換えると、左上へ戻し、古い位置で # を書き換えない", () => {
+    vi.useFakeTimers();
+    const view = renderAt("#view=full");
+    view.scrollTop = 250;
+    fireEvent.scroll(view);
+    act(() => {
+      globalThis.history.replaceState(null, "", "/#view=full&zoom=150");
+      globalThis.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(percent()).toBe("150%");
+    expect({ left: view.scrollLeft, top: view.scrollTop }).toStrictEqual({ left: 0, top: 0 });
+    act(() => {
+      vi.advanceTimersByTime(afterScroll);
+    });
+    expect(globalThis.location.hash).toBe("#view=full&zoom=150");
+  });
+
+  it("スクロールが止まる前にテナントの列を出しても、位置とテナントの列を両方 # に載せる", () => {
+    vi.useFakeTimers();
+    const view = renderAt("#view=full&zoom=150");
+    view.scrollTop = 100;
+    fireEvent.scroll(view);
+    fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));
+    act(() => {
+      vi.advanceTimersByTime(afterScroll);
+    });
+    expect(globalThis.location.hash).toBe("#view=full&tenants=shown&zoom=150&y=100");
+    expect(versionLink()).toBe("er-1_0_21.html#view=full&tenants=shown&zoom=150&y=100");
   });
 
   it("差分のみに切り替えると、倍率を載せず、差分のみは 100% で開く", () => {
