@@ -21,6 +21,7 @@ const toOrders: ForeignKey = {
   referenced: "zeroOrOne",
   dropped: false,
   state: "inferred",
+  detail: null,
 };
 
 // orderItems は、V1_0_22 で変わった orders を、外部キーの無い order_id で指すと推定した、関わるだけのテーブル（デザインの差分のみ）。

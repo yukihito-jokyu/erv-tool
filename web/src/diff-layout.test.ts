@@ -31,6 +31,7 @@ function toId(columns: string, target: string): ForeignKey {
     referenced: "one",
     dropped: false,
     state: "confirmed",
+    detail: null,
   };
 }
 

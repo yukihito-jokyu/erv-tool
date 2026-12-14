@@ -63,10 +63,15 @@ export type Multiplicity = "many" | "zeroOrOne" | "one";
 // 除外した関連は Go が出さない。
 export type RelationState = "confirmed" | "inferred";
 
+// RelationDetail は、ER 図で線を選んだとき右に出す詳細（#29）。文は Go の domain.RelationDetail が決める。inference は
+// 「erv の推定」、grounds は「確かめた根拠」（外部キーの制約、記録の根拠の順。無ければ空）、since は列を足した版（分からなければ空）。
+export type RelationDetail = { inference: string; grounds: string[]; since: string };
+
 // ForeignKey は、テーブルから出る関連の線 1 つ。外部キーと、外部キーの制約の無い確認済みか推定の関連（#28）。
 // table は指す先の DiagramTable.id。columnLabels・referencedColumnLabels は、columns・referencedColumns を画面に出す形にしたもの
 // （Go の domain.Dialect.DisplayName）。referencing・referenced は指す側・指される側の端の多重度で、Go が決める。
-// dropped は、版で消えた外部キー（前の版にあって版に無い）。state は確認済みか推定か。
+// dropped は、版で消えた外部キー（前の版にあって版に無い）。state は確認済みか推定か。detail は選んだときに出す詳細で、
+// 版で消えた外部キーと消したテーブルの外部キーでは Go が省くので null。
 export type ForeignKey = {
   columns: string[];
   columnLabels: string[];
@@ -75,6 +80,7 @@ export type ForeignKey = {
   referencedColumnLabels: string[];
   dropped: boolean;
   state: RelationState;
+  detail: RelationDetail | null;
 } & Record<"referencing" | "referenced", Multiplicity>;
 
 // Change は、スキーマの変更 1 つ。name は変わったものの名前で、テーブルそのものの変更では空。label は画面に出す変わったもの
@@ -231,6 +237,20 @@ function parseChanges(value: unknown, key: string): Change[] {
   }));
 }
 
+function parseDetail(value: unknown): RelationDetail | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    throw new PageDataError("detail must be an object");
+  }
+  return {
+    inference: stringField(value, "inference"),
+    grounds: texts(value.grounds, "grounds"),
+    since: stringField(value, "since"),
+  };
+}
+
 function parseTable(t: Record<string, unknown>): DiagramTable {
   return {
     id: stringField(t, "id"),
@@ -257,6 +277,7 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
       referenced: oneOf(multiplicities, fk.referenced, "multiplicity"),
       dropped: boolField(fk, "dropped"),
       state: oneOf(relationStates, fk.state, "relation state"),
+      detail: parseDetail(fk.detail),
     })),
     constraints: count(t.constraints, "constraints"),
     triggers: records(t.triggers, "triggers").map((tr) => ({

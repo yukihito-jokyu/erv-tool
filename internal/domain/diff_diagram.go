@@ -57,8 +57,8 @@ const (
 // DiffDiagram は、ER 図「差分のみ」に出すテーブル。版で変わったテーブルと、それを外部キーで指すか、それに指されるテーブル。
 type DiffDiagram struct {
 	tables []DiagramTable
-	// links は、版の関連のうち、外部キーの制約が無く図に線を描くもの。UnchangedTables が使う。
-	links []Relation
+	// relations は、版の関連（Snapshots.Relations の版の分）。UnchangedTables が使う。
+	relations []Relation
 }
 
 // DiagramTable は、図に出すテーブル 1 つ。
@@ -82,6 +82,9 @@ type DiagramForeignKey struct {
 	referencing Multiplicity
 	referenced  Multiplicity
 	dropped     bool
+	// detail は、ER 図で選んだときに出す詳細。detailed が偽なら持たない（版で消えた外部キーと、消したテーブルの外部キー）。
+	detail   RelationDetail
+	detailed bool
 }
 
 // DiagramRelation は、図に線を描く、外部キーの制約の無い関連 1 つ（関連の記録で確認済みとした関連と、列名からの推定）と、
@@ -134,6 +137,7 @@ func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges, rel
 			t.foreignKeys = match.droppedTableForeignKeys(t.foreignKeys)
 		} else {
 			t.relations = diagramRelations(t.table, links, afterTables)
+			t.foreignKeys = withDetails(t.table, t.foreignKeys, relations)
 			dropped := match.droppedForeignKeys(t, beforeTables[name])
 			t.foreignKeys = append(t.foreignKeys, dropped...)
 
@@ -152,7 +156,7 @@ func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges, rel
 		)
 	})
 
-	return DiffDiagram{tables: tables, links: links}
+	return DiffDiagram{tables: tables, relations: slices.Clone(relations)}
 }
 
 // Tables は、図に出すテーブルを返す。
@@ -216,6 +220,11 @@ func (f DiagramForeignKey) Dropped() bool {
 	return f.dropped
 }
 
+// Detail は、ER 図で選んだ外部キーの線の右に出す詳細を返す。版で消えた外部キーと、消したテーブルの外部キーでは ok が偽。
+func (f DiagramForeignKey) Detail() (RelationDetail, bool) {
+	return f.detail, f.detailed
+}
+
 // Relations は、テーブルから出る、外部キーの制約の無い関連の線（関連の記録で確認済みとした関連と、列名からの推定）を、
 // Snapshots.Relations の順に返す。消したテーブルでは空。
 func (t DiagramTable) Relations() []DiagramRelation {
@@ -225,6 +234,11 @@ func (t DiagramTable) Relations() []DiagramRelation {
 // Relation は、関連を返す。状態は確認済みか推定。
 func (r DiagramRelation) Relation() Relation {
 	return r.relation
+}
+
+// Detail は、ER 図で選んだ関連の線の右に出す詳細を返す。
+func (r DiagramRelation) Detail() RelationDetail {
+	return r.relation.Detail()
 }
 
 // Referencing は、指す側の端の多重度を返す。指す列が一意なら 0 か 1、そうでなければ 0 以上。

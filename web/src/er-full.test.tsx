@@ -140,6 +140,7 @@ describe("ER 図「全体」", () => {
       referenced: "zeroOrOne",
       dropped: false,
       state: "confirmed",
+      detail: null,
     };
     const foreignKeys: Record<string, ForeignKey[]> = {
       customers: [toTenants],

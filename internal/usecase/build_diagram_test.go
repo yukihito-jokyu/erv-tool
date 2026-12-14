@@ -90,6 +90,11 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 			Columns: []string{"customer_id"}, ColumnLabels: []string{"customer_id"}, Table: `"public"."customers"`,
 			ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 			Referencing: "many", Referenced: "zeroOrOne", State: "confirmed",
+			Detail: &usecase.RelationDetailOutput{
+				Inference: "列名 customer_id から customers を指すと推定",
+				Grounds:   []string{"外部キーの制約 fk_orders_customer_id"},
+				Since:     "1",
+			},
 		},
 	}
 	want := []usecase.DiagramTableOutput{
@@ -158,6 +163,7 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 				Columns: []string{"order_id"}, ColumnLabels: []string{"order_id"}, Table: `"public"."orders"`,
 				ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 				Referencing: "many", Referenced: "zeroOrOne", State: "inferred",
+				Detail: &usecase.RelationDetailOutput{Inference: "列名 order_id から orders を指すと推定", Since: "1"},
 			}},
 			Constraints: 1,
 		},
@@ -594,6 +600,9 @@ func TestBuildUsecaseBuildNameLabels(t *testing.T) {
 		Columns: []string{"p.id"}, ColumnLabels: []string{`"p.id"`}, Table: `"audit"."parent"`,
 		ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 		Referencing: "many", Referenced: "zeroOrOne", State: "confirmed",
+		Detail: &usecase.RelationDetailOutput{
+			Inference: "列名からはこの関連を推定していません", Grounds: []string{"外部キーの制約 fk"}, Since: "2",
+		},
 	}}
 	if fk := labels[`"audit.parent"`].ForeignKeys; !reflect.DeepEqual(fk, wantFK) {
 		t.Errorf("foreign keys = %+v, want %+v", fk, wantFK)
