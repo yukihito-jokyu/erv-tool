@@ -6,6 +6,8 @@ import type { HistoryVersion } from "./history-data";
 import type { RelationDetail } from "./relation-detail";
 import { parseDetail } from "./relation-detail";
 import { parseHistory } from "./history-data";
+import type { RelationCounts, RelationRow } from "./relations-data";
+import { parseRelationCounts, parseRelations } from "./relations-data";
 import {
   boolField,
   count,
@@ -22,6 +24,7 @@ import { parseSqlFlows } from "./sql-flow-data";
 
 export type { ChangeKind } from "./change-kind";
 export type { HistoryChange, HistoryData, HistoryDataKind, HistoryVersion } from "./history-data";
+export type { RelationComparison, RelationCounts, RelationRow, RelationRowState } from "./relations-data";
 export { PageDataError } from "./read-json";
 
 export type ScreenId = "er" | "relations" | "history" | "sqlFlow";
@@ -69,14 +72,18 @@ export type RelationState = "confirmed" | "inferred";
 // table は指す先の DiagramTable.id。columnLabels・referencedColumnLabels は、columns・referencedColumns を画面に出す形にしたもの
 // （Go の domain.Dialect.DisplayName）。referencing・referenced は指す側・指される側の端の多重度で、Go が決める。
 // dropped は、版で消えた外部キー（前の版にあって版に無い）。state は確認済みか推定か。detail は選んだときに出す詳細で、
-// 版で消えた外部キーと消したテーブルの外部キーでは Go が省くので null。
+// 版で消えた外部キーと消したテーブルの外部キーでは Go が省くので null。key は関連の鍵で、リレーション定義の画面の行
+// （RelationRow.key）から選ぶ線を探すのに使う（#31）。inFull は、ER 図「全体」にこの線を描くかで、Go が決める（リレーション
+// 定義の画面の行を押せるか RelationRow.drawn と同じ規則）。
 export type ForeignKey = {
+  key: string;
   columns: string[];
   columnLabels: string[];
   table: string;
   referencedColumns: string[];
   referencedColumnLabels: string[];
   dropped: boolean;
+  inFull: boolean;
   state: RelationState;
   detail: RelationDetail | null;
 } & Record<"referencing" | "referenced", Multiplicity>;
@@ -167,15 +174,14 @@ export type HistoryPageData = {
   versions: HistoryVersion[];
 };
 
-export type OtherPageData = {
-  screen: Exclude<ScreenId, "er" | "history" | "sqlFlow">;
-  links: Links;
-};
+// RelationsPageData は、リレーション定義の画面（#31）。relations は最後の版の関連を、列を足した版の新しい順に並べたもの
+// （Go が並べる）で、Go は無ければ省くので、無ければ空にする。counts は最後の版の状態ごとの数。
+export type RelationsPageData = { screen: "relations"; links: Links; relations: RelationRow[]; counts: RelationCounts };
 
 // SqlFlowPageData は、SQL の動きの画面。flows は設定に書いた順の SQL で、Go は無ければ省くので、無ければ空にする。
 export type SqlFlowPageData = { screen: "sqlFlow"; links: Links; flows: SqlFlow[] };
 
-export type PageData = ErPageData | HistoryPageData | OtherPageData | SqlFlowPageData;
+export type PageData = ErPageData | HistoryPageData | RelationsPageData | SqlFlowPageData;
 
 const screenIds: readonly ScreenId[] = ["er", "relations", "history", "sqlFlow"];
 const tableStatuses: readonly TableStatus[] = ["added", "changed", "data", "dropped", "neighbor", "unchanged"];
@@ -252,6 +258,7 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
     })),
     indexChanged: boolField(t, "indexChanged"),
     foreignKeys: records(t.foreignKeys, "foreignKeys").map((fk) => ({
+      key: stringField(fk, "key"),
       columns: texts(fk.columns, "columns"),
       columnLabels: texts(fk.columnLabels, "columnLabels"),
       table: stringField(fk, "table"),
@@ -260,6 +267,7 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
       referencing: oneOf(multiplicities, fk.referencing, "multiplicity"),
       referenced: oneOf(multiplicities, fk.referenced, "multiplicity"),
       dropped: boolField(fk, "dropped"),
+      inFull: boolField(fk, "inFull"),
       state: oneOf(relationStates, fk.state, "relation state"),
       detail: parseDetail(fk.detail),
     })),
@@ -362,5 +370,10 @@ export function parsePageData(text: string): PageData {
   if (screen === "sqlFlow") {
     return { screen, links, flows: parseSqlFlows(value.sqlFlows) };
   }
-  return { screen, links };
+  return {
+    screen,
+    links,
+    relations: parseRelations(value.relations),
+    counts: parseRelationCounts(value.relationCounts),
+  };
 }

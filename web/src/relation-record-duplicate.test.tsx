@@ -17,6 +17,7 @@ const nodes = table("nodes", {
 });
 
 const fk = (constraint: string): ForeignKey => ({
+  key: "",
   columns: ["node_id"],
   columnLabels: ["node_id"],
   table: "public.nodes",
@@ -25,6 +26,7 @@ const fk = (constraint: string): ForeignKey => ({
   referencing: "many",
   referenced: "zeroOrOne",
   dropped: false,
+  inFull: true,
   state: "confirmed",
   detail: {
     inference: "列名 node_id から nodes を指すと推定",

@@ -45,10 +45,13 @@ describe("relations", () => {
     expect(relations([c, a, b]).map((r) => `${r.from.name} -> ${r.to.name}`)).toStrictEqual(["c -> a"]);
   });
 
-  it("全体では、関わるだけのテーブルどうしも含めて描き、版で消えた外部キーと図に無いテーブルを指すものは描かない", () => {
-    const a = table("a", { status: "neighbor", foreignKeys: [fk(["b_id"], "b"), fk(["x_id"], "x")] });
+  it("全体では、関わるだけのテーブルどうしも含めて、Go が全体に描くとした線（inFull）だけを描く", () => {
+    const a = table("a", {
+      status: "neighbor",
+      foreignKeys: [fk(["b_id"], "b"), fk(["x_id"], "x", { inFull: false })],
+    });
     const b = table("b", { status: "unchanged" });
-    const c = table("c", { foreignKeys: [fk(["a_id"], "a"), fk(["old_b_id"], "b", { dropped: true })] });
+    const c = table("c", { foreignKeys: [fk(["a_id"], "a"), fk(["old_b_id"], "b", { dropped: true, inFull: false })] });
 
     expect(fullRelations([c, a, b]).map((r) => `${r.from.name} -> ${r.to.name}`)).toStrictEqual(["c -> a", "a -> b"]);
   });

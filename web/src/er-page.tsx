@@ -3,18 +3,19 @@ import { useEffect, useRef, useState } from "react";
 import { ErMain } from "./er-main";
 import { ErHeader } from "./header";
 import type { ErPageData } from "./page-data";
-import { usePicked } from "./picked";
+import { linkedView, usePicked } from "./picked";
 import { SidePanel } from "./relation-panel";
 import { VersionList } from "./version-list";
 import type { ViewState } from "./view-state";
 import { readViewState, viewHash } from "./view-state";
 
 // useViewState は、URL の # に載せた表示の切り替え。変えたら # を書き換え、版のリンクで持ち越せるようにする。
+// リレーション定義の画面の行から開いたときは、選ぶ関連を描く表示で始める（linkedView）。
 // 利用者が # を書き換えたとき（アドレス欄や戻る）も読み直し、読み直した回数 reads を数える。
 // 変えるときは、今の表示から次の表示を作る関数を渡す。スクロールが止まってから位置を知らせるときのように、
 // 前に描いたときの表示を持つ関数から呼ばれても、その後の切り替えを消さない。
-function useViewState(): [ViewState, (update: (current: ViewState) => ViewState) => void, number] {
-  const [view, setView] = useState(() => readViewState(globalThis.location.hash));
+function useViewState(data: ErPageData): [ViewState, (update: (current: ViewState) => ViewState) => void, number] {
+  const [view, setView] = useState(() => linkedView(data, globalThis.location.hash));
   const [reads, setReads] = useState(0);
   const latest = useRef(view);
   useEffect(() => {
@@ -40,7 +41,7 @@ function useViewState(): [ViewState, (update: (current: ViewState) => ViewState)
 
 // ErPage は、ER 図の画面。図とパネルで選んだテーブルか関連（usePicked）と、表示の切り替えを持つ。
 export function ErPage({ data }: { data: ErPageData }) {
-  const [view, setView, hashReads] = useViewState();
+  const [view, setView, hashReads] = useViewState(data);
   const { selection, relationSelection, line, clear } = usePicked(data, view);
   return (
     <div className="page">

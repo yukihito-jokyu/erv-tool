@@ -87,6 +87,7 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 
 	ordersFK := []usecase.ForeignKeyOutput{
 		{
+			Key:     `"public"."orders" "fk_orders_customer_id"`,
 			Columns: []string{"customer_id"}, ColumnLabels: []string{"customer_id"}, Table: `"public"."customers"`,
 			ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 			Referencing: "many", Referenced: "zeroOrOne", State: "confirmed",
@@ -161,6 +162,7 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 				{Name: "order_id", Type: "bigint", InKeys: true},
 			},
 			ForeignKeys: []usecase.ForeignKeyOutput{{
+				Key:     `"public"."order_items" ("order_id") "public"."orders" ("id")`,
 				Columns: []string{"order_id"}, ColumnLabels: []string{"order_id"}, Table: `"public"."orders"`,
 				ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 				Referencing: "many", Referenced: "zeroOrOne", State: "inferred",
@@ -609,6 +611,7 @@ func TestBuildUsecaseBuildNameLabels(t *testing.T) {
 	}
 
 	wantFK := []usecase.ForeignKeyOutput{{
+		Key:     `"public"."audit.parent" "fk"`,
 		Columns: []string{"p.id"}, ColumnLabels: []string{`"p.id"`}, Table: `"audit"."parent"`,
 		ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 		Referencing: "many", Referenced: "zeroOrOne", State: "confirmed",

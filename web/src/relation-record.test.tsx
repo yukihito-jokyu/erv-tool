@@ -16,6 +16,7 @@ const excludeText = "order_items.order_id を除外する依頼文\n";
 
 // toOrders は、推定の線。確認済みにする・除外するの両方を頼める。
 const toOrders: ForeignKey = {
+  key: "",
   columns: ["order_id"],
   columnLabels: ["order_id"],
   table: "public.orders",
@@ -24,6 +25,7 @@ const toOrders: ForeignKey = {
   referencing: "many",
   referenced: "zeroOrOne",
   dropped: false,
+  inFull: true,
   state: "inferred",
   detail: {
     inference: "列名 order_id から orders を指すと推定",

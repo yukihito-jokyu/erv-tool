@@ -107,7 +107,15 @@ describe("ER 図の画面", () => {
 
 describe("ER 図のほかの画面", () => {
   const cases: Array<{ data: PageData; title: string }> = [
-    { data: { screen: "relations", links }, title: "リレーション定義" },
+    {
+      data: {
+        screen: "relations",
+        links,
+        relations: [],
+        counts: { all: 0, confirmed: 0, inferred: 0, excluded: 0 },
+      },
+      title: "リレーション定義",
+    },
     { data: { screen: "history", links, versions: [] }, title: "変更履歴" },
     { data: { screen: "sqlFlow", links, flows: [] }, title: "SQL の動き" },
   ];

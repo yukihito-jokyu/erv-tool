@@ -25,6 +25,7 @@ function foreignKey(
   referenced: Multiplicity = "one",
 ): ForeignKey {
   return {
+    key: "",
     columns: [own],
     columnLabels: [own],
     table: `public.${target}`,
@@ -33,6 +34,7 @@ function foreignKey(
     referencing: "many",
     referenced,
     dropped: false,
+    inFull: true,
     state: "confirmed",
     detail: null,
   };
