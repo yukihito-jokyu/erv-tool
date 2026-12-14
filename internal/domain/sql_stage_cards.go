@@ -96,7 +96,8 @@ func (c SQLCard) Total() int {
 // 途中の段階なら段階の行のカードを、最後の段階なら結果のカードを続ける。カードの行は limit までにする。
 //
 // 読む行のカードの行は、段階 i までの結合で外れたら「外れた」、段階 i の行（列を選ぶ前の最後の段階の行）がどれも元に
-// していなければ「対象外」、段階 i が条件でその条件がその項目を使えば「条件に合う」にする。
+// していなければ「対象外」、段階 i が条件でその条件がその項目を使えば「条件に合う」にする。段階 i の行がその項目の
+// どの行を元にしたか見分けられないときは、対象外とも条件に合うとも言い切らない。
 // 段階の行のカードでは、条件の段階で残った行を「条件に合う」、ほかの段階の行を「途中でできた」にし、
 // 段階 i で外れた前の段階の行（読む段階の行を除く）を後ろに足す。
 func (s SQLStages) Cards(i, limit int) []SQLCard {
@@ -147,7 +148,8 @@ func (s SQLStages) readCard(i, setIndex, limit int) SQLCard {
 		switch d, ok := dropped[r]; {
 		case ok:
 			out.state, out.drop, out.clause = SQLRowDropped, d.kind, d.clause
-		case traced && !referenced[r]:
+		case !traced:
+		case !referenced[r]:
 			out.state = SQLRowExcluded
 		case matches:
 			out.state = SQLRowMatched
