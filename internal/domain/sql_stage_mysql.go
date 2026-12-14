@@ -8,6 +8,53 @@ import (
 	"strings"
 )
 
+// SQLMode は、SQL を流す MySQL の接続の sql_mode（@@SESSION.sql_mode）のうち、SQL の字句の読み方を変えるもの。
+// erv は既定の sql_mode の読み方（" は文字列を囲み、文字列の中の \ は次の文字を逃がす）で字句に分けるので、
+// 読み方の変わる文字を含む SQL は段階に分けない（check）。PostgreSQL ではゼロ値。
+//
+// https://dev.mysql.com/doc/refman/9.7/en/sql-mode.html の sql_mode のうち、字句の読み方を変えるのは次の 2 つ。
+//   - ANSI_QUOTES：" を、文字列でなく名前を囲む引用符にする。ANSI は ANSI_QUOTES を含み、@@SESSION.sql_mode には
+//     中のモードに広げて出る。
+//   - NO_BACKSLASH_ESCAPES：文字列の中の \ を、逃がしでなくただの文字にする。
+//
+// ほかは字句の読み方を変えない。PIPES_AS_CONCAT（|| を文字をつなぐ演算子にする）は、|| を OR と同じく条件を分けない印に
+// する（lexMySQLSelect）ので、句を分けずに 1 つの条件として流す。HIGH_NOT_PRECEDENCE・IGNORE_SPACE は式の読み方を
+// 変えるが、段階の SQL は元の SQL の句をそのまま同じ接続で流すので、元の SQL と同じに読まれる。
+type SQLMode struct {
+	ansiQuotes         bool
+	noBackslashEscapes bool
+}
+
+// NewSQLMode は、@@SESSION.sql_mode の値（モードの名前を , でつないだもの）から SQLMode を作る。
+func NewSQLMode(text string) SQLMode {
+	var m SQLMode
+
+	for name := range strings.SplitSeq(text, ",") {
+		switch strings.ToUpper(strings.TrimSpace(name)) {
+		case "ANSI_QUOTES", "ANSI":
+			m.ansiQuotes = true
+		case "NO_BACKSLASH_ESCAPES":
+			m.noBackslashEscapes = true
+		}
+	}
+
+	return m
+}
+
+// check は、sql が、sql_mode で読み方の変わる文字（ANSI_QUOTES の "、NO_BACKSLASH_ESCAPES の \）を含めば誤りにする。
+// 含まなければ、字句の読み方は既定の sql_mode と同じ。段階の SQL に erv が足す "erv:end" は、どちらで読んでも列の名前に
+// なる（"…" の文字列も、AS の後では列の名前）。
+func (m SQLMode) check(sql string) error {
+	switch {
+	case m.ansiQuotes && strings.Contains(sql, `"`):
+		return fmt.Errorf("%w: sql_mode ANSI_QUOTES reads \" as a quote of names", ErrSQLStageUnsupported)
+	case m.noBackslashEscapes && strings.Contains(sql, `\`):
+		return fmt.Errorf("%w: sql_mode NO_BACKSLASH_ESCAPES reads \\ as an ordinary character", ErrSQLStageUnsupported)
+	default:
+		return nil
+	}
+}
+
 // planMySQL は、MySQL の SELECT・UPDATE・DELETE を、PostgreSQL と同じ段階に分ける。MySQL の書き方の違いはここで扱う。
 //
 //   - パラメータは ? で、出てくる順に値を当てる。段階の SQL は元の SQL の一部を並べ直すので、? を出てくる順の番号の $k に
@@ -19,7 +66,11 @@ import (
 //
 // PostgreSQL の読み方のままでは誤って分ける形（FULL は別名で FULL JOIN は無い、DELETE の USING は消す表の並び など）は、
 // 理由を付けて 1 段階にする。
-func planMySQL(sql string, params []SQLParam) (SQLStagePlan, error) {
+func planMySQL(sql string, params []SQLParam, mode SQLMode) (SQLStagePlan, error) {
+	if err := mode.check(sql); err != nil {
+		return SQLStagePlan{}, err
+	}
+
 	toks := lexMySQL(sql, MySQLVersion{})
 	if err := checkMySQLText(sql, toks); err != nil {
 		return SQLStagePlan{}, err
@@ -133,7 +184,7 @@ func isMySQLParam(sql string, t sqlToken) bool {
 //   - 最後の「;」を落とす。
 //   - 「.」の直後に空白なしで続く語（c.left）は名前なので、語として読まない。
 //   - || と XOR は、AND より弱く結び付くので、OR と同じく条件を AND で分けない印にする（MySQL の既定の sql_mode では
-//     || は OR。PIPES_AS_CONCAT で文字をつなぐときも、分けないだけなので誤らない）。
+//     || は OR。sql_mode の PIPES_AS_CONCAT で文字をつなぐときも、条件を分けずに 1 つの段階で流すだけなので誤らない）。
 func lexMySQLSelect(sql string) []sqlToken {
 	toks := lexMySQL(sql, MySQLVersion{})
 	for len(toks) > 0 && toks[len(toks)-1].kind == sqlTokenSemicolon {

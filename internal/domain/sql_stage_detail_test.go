@@ -193,7 +193,7 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(1))
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, params(1))
 
 			if got := describePlanned(plan); !slices.Equal(got, tt.want) {
 				t.Errorf("stages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
@@ -214,7 +214,7 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 func TestSQLStagesCards(t *testing.T) {
 	t.Parallel()
 
-	plan := domain.PlanSQLStages(domain.DialectPostgres, designSQL, params(1))
+	plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, designSQL, params(1))
 	results := designResults(t)
 
 	stages, err := domain.CollectSQLStages(plan, results[5][1], results)
@@ -298,7 +298,7 @@ func TestSQLStagesCardsAlignDroppedRows(t *testing.T) {
 	t.Parallel()
 
 	sql := "SELECT a.id FROM a JOIN b ON b.id = a.id JOIN c ON c.id = b.id"
-	plan := domain.PlanSQLStages(domain.DialectPostgres, sql, nil)
+	plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, nil)
 	aCols, bCols, cCols := []string{"id", "erv:end"}, []string{"id", "erv:end"}, []string{"id", "erv:end"}
 	results := [][]domain.SQLQueryResult{
 		{result(t, aCols, "1|NULL", "2|NULL"), result(t, bCols, "1|NULL", "2|NULL"), result(t, cCols, "1|NULL")},
@@ -422,7 +422,7 @@ func TestSQLStagesCardsAllNullRows(t *testing.T) {
 			t.Parallel()
 
 			results := tt.results(t)
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
 
 			stages, err := domain.CollectSQLStages(plan, results[len(results)-1][0], results)
 			if err != nil {
@@ -473,7 +473,7 @@ func TestSQLStagesCardsFilterWithoutJoin(t *testing.T) {
 				{result(t, cols, "101|NULL")},
 				{result(t, []string{"id"}, "101")},
 			}
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
 
 			stages, err := domain.CollectSQLStages(plan, results[2][0], results)
 			if err != nil {

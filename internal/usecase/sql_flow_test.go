@@ -36,6 +36,7 @@ func (f *fakeRowsWriter) Write(_ context.Context, url domain.DatabaseURL, _ doma
 type fakeQueryRunner struct {
 	connectErr error
 	closeErr   error
+	sqlMode    domain.SQLMode
 	answers    []answer
 	// queries は、流された SQL とパラメータを「<SQL> <パラメータ>」の形で持つ。
 	queries []string
@@ -90,6 +91,7 @@ func (f *fakeQueryRunner) Connect(_ context.Context, _ domain.DatabaseURL) (usec
 
 			return f.closeErr
 		},
+		SQLMode: f.sqlMode,
 	}, nil
 }
 
@@ -343,6 +345,54 @@ func TestSQLFlowUsecaseCollectMySQL(t *testing.T) {
 
 			if out.Stages[1].Clause != tt.clause {
 				t.Errorf("clause = %q, want %q", out.Stages[1].Clause, tt.clause)
+			}
+
+			if !slices.Equal(runner.queries, tt.queries) {
+				t.Errorf("queries =\n%s\nwant\n%s", strings.Join(runner.queries, "\n"), strings.Join(tt.queries, "\n"))
+			}
+		})
+	}
+}
+
+// TestSQLFlowUsecaseCollectMySQLSQLMode は、接続の sql_mode で読み方の変わる文字を含む SQL を、段階の SQL を流さずに
+// 1 段階に落とすことを確かめる。
+func TestSQLFlowUsecaseCollectMySQLSQLMode(t *testing.T) {
+	t.Parallel()
+
+	const quoted = `SELECT "o".id FROM orders o WHERE "o".id > ?`
+
+	tests := []struct {
+		name    string
+		mode    string
+		unsplit string
+		queries []string
+	}{
+		{
+			name: "ANSI_QUOTES の接続では \" を含む SQL を分けない", mode: "ANSI_QUOTES,ONLY_FULL_GROUP_BY",
+			unsplit: "sql_mode ANSI_QUOTES", queries: []string{quoted + " [5]"},
+		},
+		{
+			name: "既定の sql_mode の接続では分ける", mode: "ONLY_FULL_GROUP_BY",
+			queries: []string{
+				quoted + " [5]", "SELECT o.*, NULL AS \"erv:end\"\nFROM orders o []",
+				"SELECT o.*, NULL AS \"erv:end\"\nFROM orders o\nWHERE (\"o\".id > ?) [5]", quoted + " [5]",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			runner := &fakeQueryRunner{answers: mysqlSelectAnswers(t), sqlMode: domain.NewSQLMode(tt.mode)}
+
+			out, err := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner).
+				Collect(t.Context(), mysqlFlowInput(t, quoted))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !strings.Contains(out.Unsplit, tt.unsplit) || (tt.unsplit == "") != (out.Unsplit == "") {
+				t.Errorf("unsplit = %q, want %q", out.Unsplit, tt.unsplit)
 			}
 
 			if !slices.Equal(runner.queries, tt.queries) {

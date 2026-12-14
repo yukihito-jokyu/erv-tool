@@ -203,7 +203,7 @@ func collectStages(ctx context.Context, session SQLQuerySession, in CollectSQLFl
 		return domain.SQLStages{}, fmt.Errorf("run sql: %w", err)
 	}
 
-	plan := domain.PlanSQLStages(in.Dialect, in.Flow.SQL(), in.Flow.Params())
+	plan := domain.PlanSQLStages(in.Dialect, session.SQLMode, in.Flow.SQL(), in.Flow.Params())
 	if !plan.Split() {
 		return domain.WholeSQLStages(in.Flow.SQL(), original, plan.Unsplit()), nil
 	}

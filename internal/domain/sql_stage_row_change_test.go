@@ -114,7 +114,7 @@ func TestPlanSQLStagesRowChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(2))
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, params(2))
 			if err := plan.Unsplit(); err != nil {
 				t.Fatalf("unsplit: %v", err)
 			}
@@ -141,7 +141,7 @@ func TestPlanSQLStagesRowChange(t *testing.T) {
 func TestPlanSQLStagesRowChangeQueries(t *testing.T) {
 	t.Parallel()
 
-	plan := domain.PlanSQLStages(domain.DialectPostgres, billSQL, params(2))
+	plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, billSQL, params(2))
 	mark := func(ref string) string {
 		return "CASE WHEN (" + ref + ".*) IS DISTINCT FROM NULL THEN 1 END AS \"erv:end\""
 	}
@@ -277,7 +277,7 @@ func TestPlanSQLStagesRowChangeUnsplit(t *testing.T) {
 				dialect = domain.DialectPostgres
 			}
 
-			plan := domain.PlanSQLStages(dialect, tt.sql, nil)
+			plan := domain.PlanSQLStages(dialect, domain.SQLMode{}, tt.sql, nil)
 
 			err := plan.Unsplit()
 			if !errors.Is(err, domain.ErrSQLStageUnsupported) || !strings.Contains(err.Error(), tt.want) {
@@ -392,7 +392,7 @@ func TestCollectSQLStagesRowChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(2))
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, params(2))
 			results := tt.results(t)
 			changed := len(results[len(results)-1][0].Rows())
 
@@ -415,7 +415,7 @@ func TestSQLStagesCardsUpdatedValues(t *testing.T) {
 	t.Parallel()
 
 	sql := "UPDATE orders o SET status = o.status, customer_id = 12 WHERE o.id = 101"
-	plan := domain.PlanSQLStages(domain.DialectPostgres, sql, nil)
+	plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, nil)
 	results := [][]domain.SQLQueryResult{
 		{result(t, targetCols, read(targetRows...)...)},
 		{result(t, targetCols, read(targetRows[0])...)},
@@ -483,7 +483,7 @@ func TestCollectSQLStagesRowChangeMismatch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, nil)
 			results := [][]domain.SQLQueryResult{
 				{result(t, targetCols, read(targetRows...)...)},
 				{result(t, targetCols, read(targetRows[:2]...)...)},
@@ -524,7 +524,7 @@ func TestCollectSQLStagesRowChangeCount(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, nil)
 			if _, err := domain.CollectSQLStages(plan, command(t, tt.affected), results); !errors.Is(err, tt.want) {
 				t.Errorf("err = %v, want %v", err, tt.want)
 			}
@@ -572,7 +572,7 @@ func TestCollectSQLStagesRowChangeIdentical(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
 			results := [][]domain.SQLQueryResult{
 				{result(t, cols, read("0", "0")...)},
 				{result(t, cols, tt.filtered...)},
@@ -654,7 +654,7 @@ func TestCollectSQLStagesRowChangeAfterTable(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
 			results := [][]domain.SQLQueryResult{
 				{result(t, targetCols, read(targetRows...)...)},
 				{result(t, targetCols, tt.filtered...)},
@@ -714,7 +714,7 @@ func TestWholeSQLStagesRowChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
 
 			stages, err := domain.CollectSQLStages(plan, result(t, tt.cols, tt.rows...), nil)
 			if err != nil {

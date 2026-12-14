@@ -158,7 +158,8 @@ func (p SQLStagePlan) Split() bool {
 // 読む → 結合（JOIN 1 つごと）→ 条件（WHERE のトップレベルの AND 1 つごと）→ まとめる（GROUP BY・HAVING）か列を選ぶ
 // → 並べて絞る（ORDER BY・LIMIT・OFFSET）の順にする。分けられない形は、理由を付けて 1 段階にする。
 // params は SQL の $1 から順の値で、段階の SQL には、その SQL で使うものだけを振り直して渡す。
-func PlanSQLStages(dialect Dialect, sql string, params []SQLParam) SQLStagePlan {
+// mode は、MySQL の SQL を流す接続の sql_mode。PostgreSQL では使わない。
+func PlanSQLStages(dialect Dialect, mode SQLMode, sql string, params []SQLParam) SQLStagePlan {
 	var (
 		plan SQLStagePlan
 		err  error
@@ -172,7 +173,7 @@ func PlanSQLStages(dialect Dialect, sql string, params []SQLParam) SQLStagePlan 
 		}
 
 	case DialectMySQL:
-		plan, err = planMySQL(sql, params)
+		plan, err = planMySQL(sql, params, mode)
 	default:
 		err = fmt.Errorf("%w: dialect %s", ErrSQLStageUnsupported, dialect)
 	}

@@ -104,7 +104,7 @@ func TestPlanSQLStagesMySQL(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectMySQL, tt.sql, params(1))
+			plan := domain.PlanSQLStages(domain.DialectMySQL, domain.SQLMode{}, tt.sql, params(1))
 			if err := plan.Unsplit(); err != nil {
 				t.Fatalf("unsplit = %v", err)
 			}
@@ -158,7 +158,7 @@ func TestPlanSQLStagesMySQLUses(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(tt.dialect, tt.sql, nil)
+			plan := domain.PlanSQLStages(tt.dialect, domain.SQLMode{}, tt.sql, nil)
 			if got := describePlanned(plan); !slices.Equal(got, tt.want) {
 				t.Errorf("stages = %q, want %q", got, tt.want)
 			}
@@ -170,7 +170,7 @@ func TestPlanSQLStagesMySQLUses(t *testing.T) {
 func TestPlanSQLStagesMySQLSeparator(t *testing.T) {
 	t.Parallel()
 
-	plan := domain.PlanSQLStages(domain.DialectMySQL, designMySQLSQL, params(1))
+	plan := domain.PlanSQLStages(domain.DialectMySQL, domain.SQLMode{}, designMySQLSQL, params(1))
 
 	join := plan.Stages()[1].Queries()[0].SQL()
 	want := "SELECT o.*, NULL AS \"erv:end\", c.*, NULL AS \"erv:end\"\n" +
@@ -187,7 +187,7 @@ func TestPlanSQLStagesMySQLParams(t *testing.T) {
 
 	sql := "SELECT o.id, ? AS x FROM orders o WHERE o.a = ? AND o.b = '?' AND o.c = ? AND o.d = \"?\" " +
 		"ORDER BY o.id LIMIT ?"
-	plan := domain.PlanSQLStages(domain.DialectMySQL, sql, params(4))
+	plan := domain.PlanSQLStages(domain.DialectMySQL, domain.SQLMode{}, sql, params(4))
 
 	if err := plan.Unsplit(); err != nil {
 		t.Fatalf("unsplit = %v", err)
@@ -346,7 +346,7 @@ func TestPlanSQLStagesMySQLUnsplit(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectMySQL, tt.sql, params(1))
+			plan := domain.PlanSQLStages(domain.DialectMySQL, domain.SQLMode{}, tt.sql, params(1))
 
 			err := plan.Unsplit()
 			if !errors.Is(err, domain.ErrSQLStageUnsupported) || !strings.Contains(err.Error(), tt.want) {
@@ -355,6 +355,64 @@ func TestPlanSQLStagesMySQLUnsplit(t *testing.T) {
 
 			if len(plan.Stages()) != 1 || plan.Stages()[0].Kind() != domain.SQLStageWhole {
 				t.Errorf("stages = %d, want 1 whole stage", len(plan.Stages()))
+			}
+		})
+	}
+}
+
+// 字句の読み方を変える sql_mode（ANSI_QUOTES・NO_BACKSLASH_ESCAPES）の接続では、読み方の変わる文字を含む SQL を 1 段階に
+// 落とす。含まない SQL と、ほかの sql_mode は分ける。
+func TestPlanSQLStagesMySQLSQLMode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		mode string
+		sql  string
+		// want は、1 段階に落とした理由に含む文字。空なら分ける。
+		want string
+	}{
+		{
+			name: "NO_BACKSLASH_ESCAPES の \\", mode: "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES",
+			sql:  `SELECT o.id FROM orders o WHERE o.note = 'a\' OR o.id = 1 /* ' */ AND o.k = 1`,
+			want: "sql_mode NO_BACKSLASH_ESCAPES",
+		},
+		{
+			name: "ANSI_QUOTES の \"", mode: "ANSI_QUOTES",
+			sql: `SELECT "o".id FROM orders o WHERE "o".k = 1`, want: "sql_mode ANSI_QUOTES",
+		},
+		{
+			name: "ANSI は ANSI_QUOTES を含む", mode: "ansi",
+			sql: `SELECT o.id FROM orders o WHERE o.note = "x"`, want: "sql_mode ANSI_QUOTES",
+		},
+		{name: "ANSI_QUOTES でも \" が無ければ分ける", mode: "ANSI_QUOTES", sql: "SELECT o.id FROM orders o WHERE o.k = 'x'"},
+		{
+			name: "NO_BACKSLASH_ESCAPES でも \\ が無ければ分ける", mode: "NO_BACKSLASH_ESCAPES",
+			sql: `SELECT o.id FROM orders o WHERE o.k = "x"`,
+		},
+		{
+			name: "既定の sql_mode の \" と \\", mode: "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+			sql: `SELECT o.id FROM orders o WHERE o.note = "a\"" AND o.k = 1`,
+		},
+		{name: "PIPES_AS_CONCAT", mode: "PIPES_AS_CONCAT", sql: "SELECT o.id FROM orders o WHERE o.a || 'x' = 'yx'"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectMySQL, domain.NewSQLMode(tt.mode), tt.sql, nil)
+
+			err := plan.Unsplit()
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("unsplit = %v, want split", err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, domain.ErrSQLStageUnsupported) || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("unsplit = %v, want %v with %q", err, domain.ErrSQLStageUnsupported, tt.want)
 			}
 		})
 	}
@@ -375,7 +433,7 @@ func TestCollectSQLStagesMySQLSetColumns(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectMySQL, tt.sql, params(1))
+			plan := domain.PlanSQLStages(domain.DialectMySQL, domain.SQLMode{}, tt.sql, params(1))
 			if err := plan.Unsplit(); err != nil {
 				t.Fatalf("unsplit = %v", err)
 			}
@@ -445,7 +503,7 @@ func TestPlanSQLStagesMySQLRowChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectMySQL, tt.sql, params(3))
+			plan := domain.PlanSQLStages(domain.DialectMySQL, domain.SQLMode{}, tt.sql, params(3))
 			if err := plan.Unsplit(); err != nil {
 				t.Fatalf("unsplit = %v", err)
 			}
@@ -469,7 +527,7 @@ func TestCollectSQLStagesMySQLOuterJoin(t *testing.T) {
 	t.Parallel()
 
 	sql := "SELECT o.id FROM orders o LEFT JOIN customers c ON c.id = o.customer_id"
-	plan := domain.PlanSQLStages(domain.DialectMySQL, sql, nil)
+	plan := domain.PlanSQLStages(domain.DialectMySQL, domain.SQLMode{}, sql, nil)
 
 	o := []string{"101|11|NULL", "104|14|NULL"}
 	c := []string{"11|青葉商事|7", "13|南風物産|9"}
@@ -573,7 +631,7 @@ func TestCollectSQLStagesMySQLAllNullRows(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(tt.dialect, tt.sql, nil)
+			plan := domain.PlanSQLStages(tt.dialect, domain.SQLMode{}, tt.sql, nil)
 			if err := plan.Unsplit(); err != nil {
 				t.Fatalf("unsplit = %v", err)
 			}
@@ -668,7 +726,7 @@ func TestCollectSQLStagesMySQLRowChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectMySQL, tt.sql, params(1))
+			plan := domain.PlanSQLStages(domain.DialectMySQL, domain.SQLMode{}, tt.sql, params(1))
 
 			stages, err := domain.CollectSQLStages(plan, command(t, 2), tt.results(t))
 			if err != nil {
@@ -749,7 +807,7 @@ func TestCollectSQLStagesMySQLRowChangeMismatch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectMySQL, tt.sql, params(1))
+			plan := domain.PlanSQLStages(domain.DialectMySQL, domain.SQLMode{}, tt.sql, params(1))
 			results := [][]domain.SQLQueryResult{
 				{result(t, targetCols, read(targetRows...)...)},
 				{result(t, targetCols, read(targetRows[:2]...)...)},
@@ -769,7 +827,7 @@ func TestCollectSQLStagesMySQLDeleteIdentical(t *testing.T) {
 	t.Parallel()
 
 	rows := []string{"1|1|a", "1|1|a", "2|2|b"}
-	plan := domain.PlanSQLStages(domain.DialectMySQL, "DELETE FROM orders WHERE id = 1", nil)
+	plan := domain.PlanSQLStages(domain.DialectMySQL, domain.SQLMode{}, "DELETE FROM orders WHERE id = 1", nil)
 	results := [][]domain.SQLQueryResult{
 		{result(t, targetCols, read(rows...)...)},
 		{result(t, targetCols, read(rows[0])...)},

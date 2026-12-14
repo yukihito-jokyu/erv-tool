@@ -65,6 +65,15 @@ func (*SQLQueryRunner) Connect(ctx context.Context, url domain.DatabaseURL) (use
 		return usecase.SQLQuerySession{}, fmt.Errorf("mysql: connect to %s: %w", url, err)
 	}
 
+	// sql_mode は、URL の sql_mode の指定と、サーバーの既定のどちらで決まっても、この接続の値を読む。
+	var sqlMode string
+	if err := conn.QueryRowContext(ctx, "SELECT @@SESSION.sql_mode").Scan(&sqlMode); err != nil {
+		_ = conn.Close()
+		_ = db.Close()
+
+		return usecase.SQLQuerySession{}, fmt.Errorf("mysql: %s: read sql_mode: %w", url, err)
+	}
+
 	if _, err := conn.ExecContext(ctx, "START TRANSACTION"); err != nil {
 		_ = conn.Close()
 		_ = db.Close()
@@ -93,6 +102,7 @@ func (*SQLQueryRunner) Connect(ctx context.Context, url domain.DatabaseURL) (use
 
 			return nil
 		},
+		SQLMode: domain.NewSQLMode(sqlMode),
 	}, nil
 }
 
