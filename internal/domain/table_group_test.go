@@ -60,6 +60,14 @@ func TestNewBuildSettingTableGroups(t *testing.T) {
 			},
 		},
 		{
+			name:   "名前と型が見えない結合文字（U+034F）を含む",
+			groups: []domain.TableGroupParams{{Name: "a\u034f", Tables: []string{"x\u034fy"}}},
+			want: []wantErr{
+				{"groups[0].name", domain.ErrTableGroupNameHasControlChar},
+				{"groups[0].tables[0]", domain.ErrTablePatternHasControlChar},
+			},
+		},
+		{
 			name: "同じ名前のグループ",
 			groups: []domain.TableGroupParams{
 				{Name: "a", Tables: []string{"t"}},
