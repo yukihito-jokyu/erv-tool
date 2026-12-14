@@ -116,6 +116,7 @@ func (c SQLCard) Total() int {
 // 書き換える・消す段階では、対象の読む行のカードの書き換えた・消した行を「書き換えた」「消した」にし（値は書き換える前のまま）、
 // 結果のカードを対象の書き換えた後のテーブルにする（changedTableCard）。
 // 段階に分けなかった UPDATE・DELETE では、元の文の結果が書き換えた・消した行ではないので、カードを出さない。
+// 行を返さない文（RETURNING の無い INSERT・MERGE など）も、結果の行が無いのは返さないからなので、カードを出さない。
 func (s SQLStages) Cards(i, limit int) []SQLCard {
 	if i < 0 || i >= len(s.stages) || s.uncounted {
 		return nil

@@ -260,7 +260,8 @@ type SQLStages struct {
 	sources []SQLSource
 	stages  []SQLStage
 	unsplit error
-	// uncounted は、段階に分けなかった UPDATE・DELETE で、元の文の結果が書き換えた・消した行ではないこと。
+	// uncounted は、段階に分けなかった文の結果の行が、行数として出せないこと。UPDATE・DELETE では結果の行が書き換えた・
+	// 消した行ではなく、行を返さない文（RETURNING の無い INSERT・MERGE など）では行が無いのは返さないからである。
 	uncounted bool
 }
 
@@ -280,7 +281,8 @@ func (s SQLStages) Unsplit() error {
 }
 
 // ResultRowCount は、最後の段階の行の数（SQL の結果の行数）を返す。UPDATE・DELETE を段階に分けたものでは、
-// 書き換えた・消した行の数。段階に分けなかった UPDATE・DELETE は、結果の行が書き換えた・消した行ではないので false。
+// 書き換えた・消した行の数。段階に分けなかった UPDATE・DELETE と、行を返さない文（RETURNING の無い INSERT・MERGE など）は
+// false。
 func (s SQLStages) ResultRowCount() (int, bool) {
 	if s.uncounted {
 		return 0, false
@@ -294,7 +296,11 @@ func (s SQLStages) ResultRowCount() (int, bool) {
 }
 
 // WholeSQLStages は、段階に分けず、元の SQL の結果を 1 段階にしたものを返す。reason は分けなかった理由。
+// 種類を見分けられない文（INSERT・MERGE・SHOW など）は、結果に列が無ければ行を返さない文とみなし、行数を出さない。
+// 列の無い SELECT（SELECT FROM t）は行を返すので数える。
 func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages {
+	kind := sqlStatementOf(sql)
+
 	return SQLStages{
 		stages: []SQLStage{{
 			kind:   SQLStageWhole,
@@ -303,8 +309,9 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 			sets:   []SQLRowSet{shapedSet(original)},
 			lines:  trimmedLines(sql),
 		}},
-		unsplit:   reason,
-		uncounted: slices.Contains([]SQLStatementKind{SQLStatementUpdate, SQLStatementDelete}, sqlStatementOf(sql)),
+		unsplit: reason,
+		uncounted: kind == SQLStatementUpdate || kind == SQLStatementDelete ||
+			kind == SQLStatementOther && len(original.columns) == 0,
 	}
 }
 

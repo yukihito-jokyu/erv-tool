@@ -32,7 +32,8 @@ type SQLFlowOutput struct {
 	// Stages は段階を、SQL が処理する順に並べたもの。
 	Stages []SQLStageOutput
 	// ResultRowCount は、最後の段階の行の数（SQL の結果の行数）。UPDATE・DELETE を段階に分けたものでは、
-	// 書き換えた・消した行の数。分けなかった UPDATE・DELETE と、SQL を流していないものでは nil。
+	// 書き換えた・消した行の数。分けなかった UPDATE・DELETE と、行を返さない文（RETURNING の無い INSERT・MERGE など）と、
+	// SQL を流していないものでは nil。
 	ResultRowCount *int
 	// Unsplit は、段階に分けず 1 段階で流した理由。分けたら空。
 	Unsplit string
