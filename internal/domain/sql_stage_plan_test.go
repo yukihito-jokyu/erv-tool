@@ -822,7 +822,7 @@ func TestPlanSQLStages(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(9))
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, params(9))
 			if plan.Unsplit() != nil {
 				t.Fatalf("unsplit: %v", plan.Unsplit())
 			}
@@ -879,7 +879,7 @@ func TestPlanSQLStagesOrderQueries(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			stages := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(2)).Stages()
+			stages := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, params(2)).Stages()
 
 			order := stages[len(stages)-1]
 			if order.Kind() != domain.SQLStageOrder {
@@ -941,7 +941,12 @@ func TestPlanSQLStagesUnsplit(t *testing.T) {
 			sql:  "SELECT h FROM LATERAL generate_series(1, 3) g, LATERAL generate_series(1, g) h",
 			want: "no FROM item can be read alone",
 		},
-		{name: "MySQL", dialect: domain.DialectMySQL, sql: "SELECT a FROM t", want: "dialect mysql"},
+		{
+			name:    "SQL の動きを流せない DB の種類",
+			dialect: domain.Dialect("oracle"),
+			sql:     "SELECT a FROM t",
+			want:    "dialect oracle",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -952,7 +957,7 @@ func TestPlanSQLStagesUnsplit(t *testing.T) {
 				dialect = domain.DialectPostgres
 			}
 
-			plan := domain.PlanSQLStages(dialect, tt.sql, nil)
+			plan := domain.PlanSQLStages(dialect, domain.SQLMode{}, tt.sql, nil)
 
 			err := plan.Unsplit()
 			if !errors.Is(err, domain.ErrSQLStageUnsupported) || !strings.Contains(err.Error(), tt.want) {
@@ -971,7 +976,7 @@ func TestPlanSQLStagesParams(t *testing.T) {
 	t.Parallel()
 
 	sql := "SELECT o.id, $3 AS x FROM orders o WHERE o.a = $2 AND o.b = '$1' AND o.c = $1::int"
-	plan := domain.PlanSQLStages(domain.DialectPostgres, sql, params(3))
+	plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, params(3))
 
 	tests := []struct {
 		stage  int

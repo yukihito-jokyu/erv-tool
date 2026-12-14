@@ -1899,6 +1899,9 @@ func fullName(sql string, tok sqlToken) (string, bool) {
 	// 閉じていない「"」の名前は、閉じた形でないので、書いたまま返す。
 	case tok.kind == sqlTokenQuoted && len(text) >= len(`""`) && strings.HasSuffix(text, `"`):
 		return strings.ReplaceAll(text[1:len(text)-1], `""`, `"`), true
+	case tok.kind == sqlTokenQuoted && len(text) >= len("``") && strings.HasPrefix(text, "`") &&
+		strings.HasSuffix(text, "`"):
+		return strings.ReplaceAll(text[1:len(text)-1], "``", "`"), true
 	}
 
 	b := []byte(text)
