@@ -70,6 +70,7 @@ function erPage(version: string | null, list: VersionItem[]): ErPageData {
     panel: null,
     unchanged: [],
     groups: [],
+    tenantColumns: false,
   };
 }
 

@@ -10,17 +10,19 @@ export function ErFull({
   groups,
   tables,
   columns,
+  tenants,
   selection,
 }: {
   groups: DiagramGroup[];
   tables: DiagramTable[];
   columns: ColumnMode;
+  tenants: boolean;
   selection: Selection;
 }) {
   if (tables.length === 0) {
     return <p className="diagram-empty">この版にテーブルはありません。</p>;
   }
-  const layout = layoutFull(groups, tables, columns);
+  const layout = layoutFull(groups, tables, columns, tenants);
   return (
     <div className="diagram-scroll">
       <div className="diagram diagram--full" style={{ width: layout.width, height: layout.height }}>

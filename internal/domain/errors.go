@@ -62,6 +62,14 @@ var (
 	)
 	// ErrTablePatternTooLong は、テーブルの型が MaxTablePatternLength 文字より長いことを表す。
 	ErrTablePatternTooLong = errors.New("build setting: table pattern is too long")
+	// ErrTenantColumnsTooMany は、テナントの列の型（tenantColumns）が MaxTenantColumns より多いことを表す。
+	ErrTenantColumnsTooMany = errors.New("build setting: too many tenant columns")
+	// ErrColumnPatternHasControlChar は、列の型が改行などの見えない文字を含むことを表す。
+	ErrColumnPatternHasControlChar = errors.New(
+		"build setting: column pattern must not contain control or invisible characters",
+	)
+	// ErrColumnPatternTooLong は、列の型が MaxColumnPatternLength 文字より長いことを表す。
+	ErrColumnPatternTooLong = errors.New("build setting: column pattern is too long")
 
 	// ErrDatabaseURLInvalid は、接続先が DB の種類の scheme を持つ URL でないことを表す。
 	ErrDatabaseURLInvalid = errors.New("database url: must be a URL with the scheme of the dialect and a host")

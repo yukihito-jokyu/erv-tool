@@ -99,6 +99,11 @@ func TestNewBuildSettingSQLFlows(t *testing.T) {
 			want:  []wantErr{{"sqlFlows[0].name", domain.ErrSQLFlowNameHasControlChar}},
 		},
 		{
+			name:  "名前に見えない結合文字（U+034F）がある",
+			flows: []domain.SQLFlowParams{flow("a\u034fb", "1", "SELECT 1")},
+			want:  []wantErr{{"sqlFlows[0].name", domain.ErrSQLFlowNameHasControlChar}},
+		},
+		{
 			name:  "名前がちょうど上限の文字数",
 			flows: []domain.SQLFlowParams{flow(strings.Repeat("名", domain.MaxSQLFlowNameLen), "1", "SELECT 1")},
 		},

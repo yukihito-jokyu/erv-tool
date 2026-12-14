@@ -8,18 +8,21 @@ import type { DiagramGroup, DiagramTable } from "./page-data";
 const groups: DiagramGroup[] = [
   {
     name: "取引先",
-    tables: [{ id: "public.customers", keyRows: 2, allRows: 8 }],
+    tables: [{ id: "public.customers", keyRows: 2, allRows: 8, keyRowsNoTenant: 2, allRowsNoTenant: 8 }],
   },
   {
     name: "注文と請求",
     tables: [
-      { id: "public.orders", keyRows: 6, allRows: 10 },
-      { id: "public.order_items", keyRows: 3, allRows: 5 },
-      { id: "public.legacy_bills", keyRows: 3, allRows: 3 },
-      { id: "public.invoices", keyRows: 6, allRows: 6 },
+      { id: "public.orders", keyRows: 6, allRows: 10, keyRowsNoTenant: 6, allRowsNoTenant: 10 },
+      { id: "public.order_items", keyRows: 3, allRows: 5, keyRowsNoTenant: 3, allRowsNoTenant: 5 },
+      { id: "public.legacy_bills", keyRows: 3, allRows: 3, keyRowsNoTenant: 3, allRowsNoTenant: 3 },
+      { id: "public.invoices", keyRows: 6, allRows: 6, keyRowsNoTenant: 6, allRowsNoTenant: 6 },
     ],
   },
-  { name: "未分類", tables: [{ id: "public.tenants", keyRows: 2, allRows: 2 }] },
+  {
+    name: "未分類",
+    tables: [{ id: "public.tenants", keyRows: 2, allRows: 2, keyRowsNoTenant: 2, allRowsNoTenant: 2 }],
+  },
 ];
 
 const unchanged = (

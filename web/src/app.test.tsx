@@ -26,6 +26,7 @@ function erPage(extra: Partial<ErPageData> = {}): ErPageData {
     panel: null,
     unchanged: [],
     groups: [],
+    tenantColumns: false,
     ...extra,
   };
 }

@@ -3,6 +3,8 @@
 // 札が見せたい所と重なる場面は、corner で空いている隅（top-left・bottom-right・bottom-left）に移す。
 // 画面の幅を変えて撮る画像の場面は、viewport に { width, height } を書く。省くと capture.mjs の幅で撮る。
 
+import { tenantScenes } from "./tenant-scenes.mjs";
+
 const maxBackSteps = 2;
 
 // 押せる「前の版」があるうちだけ left 歩まで戻り、戻った歩数を返す。版が少ないサイトでも、押せないリンクを押して止まらない
@@ -317,6 +319,7 @@ export const scenes = {
     act: (page, pause) => fullStep(page, pause),
     corner: "bottom-left",
   },
+  ...tenantScenes,
   relations: {
     page: "relations.html",
     marks: (page) => [page.getByRole("link", { name: "ER 図" })],

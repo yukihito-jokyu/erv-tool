@@ -53,15 +53,18 @@ function VersionStep({ href, label, path }: { href: string | null; label: string
   );
 }
 
-// ErHeader は、ER 図の画面のヘッダ。前後の版へのリンクは、表示 view を持ち越す。版があれば表示範囲の切り替えを出す。
+// ErHeader は、ER 図の画面のヘッダ。前後の版へのリンクは、表示 view を持ち越す。版があれば表示範囲の切り替えを出し、
+// 設定にテナントの列の型があれば「テナントの列」の切り替えも出す。
 export function ErHeader({
   data,
   view,
   onView,
+  onTenants,
 }: {
   data: ErPageData;
   view: ViewState;
   onView: (view: ViewMode) => void;
+  onTenants: (shown: boolean) => void;
 }) {
   const step = (href: string | null) => (href === null ? null : withView(href, view));
   return (
@@ -74,6 +77,18 @@ export function ErHeader({
       </div>
       {data.version !== null && (
         <Segmented label="表示範囲" options={viewOptions} value={view.view} onChange={onView} className="seg--view" />
+      )}
+      {data.version !== null && data.tenantColumns && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={view.tenants}
+            onChange={(event) => {
+              onTenants(event.target.checked);
+            }}
+          />
+          テナントの列
+        </label>
       )}
       <div className="spacer" />
       <nav className="screen-links" aria-label="ほかの画面">

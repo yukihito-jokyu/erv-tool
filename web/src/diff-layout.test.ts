@@ -69,6 +69,28 @@ describe("visibleRows", () => {
   ])("$name", ({ table: t, want }) => {
     expect(visibleRows(t).map((row) => describeRow(row))).toStrictEqual(want);
   });
+
+  const added = table("t", {
+    status: "added",
+    columns: [
+      column("id", "bigint", { primaryKey: true, inKeys: true }),
+      column("tenant_id", "bigint", { inKeys: true, tenant: true }),
+      column("name", "text", { inKeys: true }),
+    ],
+  });
+
+  it.each([
+    {
+      name: "既定はテナントの列を隠し、「ほか N 列」に数える",
+      columns: "keys",
+      tenants: false,
+      want: ["id", "name", "ほか 1 列"],
+    },
+    { name: "テナントの列を出す", columns: "keys", tenants: true, want: ["id", "tenant_id", "name"] },
+    { name: "すべての列でも隠す", columns: "all", tenants: false, want: ["id", "name", "ほか 1 列"] },
+  ] as const)("$name", ({ columns, tenants, want }) => {
+    expect(visibleRows(added, columns, tenants).map((row) => describeRow(row))).toStrictEqual(want);
+  });
 });
 
 // positions は、箱ごとの「<名前> x=<左> y=<上> h=<高さ>」を名前の順に並べ、最後に図の大きさを置く。
