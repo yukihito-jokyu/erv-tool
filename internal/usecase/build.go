@@ -1,7 +1,6 @@
 package usecase
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -143,7 +142,7 @@ type DiagramColumnOutput struct {
 // DiagramIndexOutput は、索引 1 つ。
 type DiagramIndexOutput struct {
 	Name string
-	// Keys は、キーの列の名前か式。キーの順に並ぶ。
+	// Keys は、キーの列の名前（domain.Dialect.DisplayNameInList）か式。キーの順に並ぶ。
 	Keys []string
 }
 
@@ -155,7 +154,7 @@ type TriggerOutput struct {
 
 // ForeignKeyOutput は、関連の線 1 つ。外部キーか、外部キーの制約の無い確認済みか推定の関連。
 // ColumnLabels・ReferencedColumnLabels は、Columns・ReferencedColumns を画面に出す形
-// （domain.Dialect.DisplayName）にしたもの。
+// （domain.Dialect.DisplayNameInList）にしたもの。
 type ForeignKeyOutput struct {
 	// Key は、線の関連の鍵。版の関連のうち同じ関連の RelationOutput.Key と同じ値になる。
 	Key          string
@@ -704,7 +703,12 @@ func diagramTableOutput(
 	for _, ix := range dt.AddedIndexes() {
 		keys := make([]string, 0, len(ix.Keys()))
 		for _, k := range ix.Keys() {
-			keys = append(keys, cmp.Or(k.Column(), k.Expression()))
+			key := k.Expression()
+			if k.Column() != "" {
+				key = dialect.DisplayNameInList(k.Column())
+			}
+
+			keys = append(keys, key)
 		}
 
 		o.AddedIndexes = append(o.AddedIndexes, DiagramIndexOutput{Name: ix.Name(), Keys: keys})
@@ -850,11 +854,11 @@ func subLabel(table string, dialect domain.Dialect, name string) string {
 	return table + "." + dialect.DisplayName(name)
 }
 
-// displayNames は、names を 1 つずつ表示の形（domain.Dialect.DisplayName）にする。
+// displayNames は、列の並び names を 1 つずつ表示の形（domain.Dialect.DisplayNameInList）にする。
 func displayNames(dialect domain.Dialect, names []string) []string {
 	out := make([]string, 0, len(names))
 	for _, n := range names {
-		out = append(out, dialect.DisplayName(n))
+		out = append(out, dialect.DisplayNameInList(n))
 	}
 
 	return out

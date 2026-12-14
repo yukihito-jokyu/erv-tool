@@ -10,11 +10,14 @@ export type RelationComparison = "" | "agreed" | "missed" | "wrong";
 
 // RelationRow は、最後の版の関連 1 つ。key は ER 図の線（ForeignKey.key）と同じ鍵。grounds は確かめた根拠（外部キーの制約、
 // 記録の根拠の順。推定では空）。since は列を足した版で、分からなければ空。drawn は、最後の版の ER 図「全体」に線を描くか。
+// tableName・referencedTableName は、テーブルの実際の名前（表示の名前は引用符を重ねることがある）。
 export type RelationRow = {
   key: string;
   tableLabel: string;
+  tableName: string;
   columnLabels: string[];
   referencedTableLabel: string;
+  referencedTableName: string;
   referencedColumnLabels: string[];
   state: RelationRowState;
   comparison: RelationComparison;
@@ -37,8 +40,10 @@ export function parseRelations(value: unknown): RelationRow[] {
   return records(value, "relations").map((r) => ({
     key: stringField(r, "key"),
     tableLabel: stringField(r, "tableLabel"),
+    tableName: stringField(r, "tableName"),
     columnLabels: texts(r.columnLabels, "columnLabels"),
     referencedTableLabel: stringField(r, "referencedTableLabel"),
+    referencedTableName: stringField(r, "referencedTableName"),
     referencedColumnLabels: texts(r.referencedColumnLabels, "referencedColumnLabels"),
     state: oneOf(rowStates, r.state, "relation state"),
     comparison: oneOf(comparisons, r.comparison, "relation comparison"),
@@ -63,13 +68,18 @@ export function parseRelationCounts(value: unknown): RelationCounts {
 // StateFilter は、リレーション定義の画面の、状態で絞るボタン。all は絞らない。
 export type StateFilter = "all" | RelationRowState;
 
-// shownRows は、rows のうち、状態が filter で、指している列か指されている先のテーブルの名前に query を含むもの。
-// 名前は大文字と小文字を区別せずに比べ、query の前後の空白は無視する。
+// fold は、大文字と小文字を区別せずに比べるための形。小文字にしてから大文字にする。大文字から小文字にすると、語末の
+// Σ が ς になり、σ や Σ で探せない。
+function fold(text: string): string {
+  return text.toLowerCase().toUpperCase();
+}
+
+// shownRows は、rows のうち、状態が filter で、指している列か指されている先のテーブルの、表示の名前か実際の名前に query を
+// 含むもの。名前は大文字と小文字を区別せずに比べ、query の前後の空白は無視する。
 export function shownRows(rows: RelationRow[], filter: StateFilter, query: string): RelationRow[] {
-  const q = query.trim().toLowerCase();
+  const q = fold(query.trim());
+  const names = (r: RelationRow) => [r.tableLabel, r.tableName, r.referencedTableLabel, r.referencedTableName];
   return rows.filter(
-    (r) =>
-      (filter === "all" || r.state === filter) &&
-      (r.tableLabel.toLowerCase().includes(q) || r.referencedTableLabel.toLowerCase().includes(q)),
+    (r) => (filter === "all" || r.state === filter) && names(r).some((name) => fold(name).includes(q)),
   );
 }

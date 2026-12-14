@@ -18,7 +18,7 @@ type RelationOutput struct {
 	ReferencedTable   string
 	ReferencedColumns []string
 	// TableLabel・ReferencedTableLabel は、画面に出すテーブルの名前（DiagramTableOutput.Label と同じ決まり）。
-	// ColumnLabels・ReferencedColumnLabels は、画面に出す列の名前（domain.Dialect.DisplayName）。
+	// ColumnLabels・ReferencedColumnLabels は、画面に出す列の名前（domain.Dialect.DisplayNameInList）。
 	TableLabel             string
 	ColumnLabels           []string
 	ReferencedTableLabel   string
@@ -72,7 +72,8 @@ func relationOutputs(relations []domain.Relation, dialect domain.Dialect) []Rela
 			TableLabel: r.Table().Label(dialect), ColumnLabels: displayNames(dialect, r.Columns()),
 			ReferencedTableLabel:   r.ReferencedTable().Label(dialect),
 			ReferencedColumnLabels: displayNames(dialect, r.ReferencedColumns()),
-			State:                  string(r.State()), Comparison: string(r.Comparison()), Constraint: r.Constraint(),
+			TableName:              r.Table().Name(), ReferencedTableName: r.ReferencedTable().Name(),
+			State: string(r.State()), Comparison: string(r.Comparison()), Constraint: r.Constraint(),
 			Rule: string(r.Rule()), Reason: r.Reason(), Evidence: r.Evidence(), Since: r.Since().String(),
 		}
 		if grounds := r.Detail().Grounds(); len(grounds) > 0 {

@@ -14,10 +14,13 @@ type relationRow struct {
 	ColumnLabels           []string `json:"columnLabels"`
 	ReferencedTableLabel   string   `json:"referencedTableLabel"`
 	ReferencedColumnLabels []string `json:"referencedColumnLabels"`
-	State                  string   `json:"state"`
-	Comparison             string   `json:"comparison"`
-	Grounds                []string `json:"grounds"`
-	Since                  string   `json:"since"`
+	// TableName・ReferencedTableName は、テーブルの実際の名前。テーブル名で絞るとき、表示の名前と一緒に探す。
+	TableName           string   `json:"tableName"`
+	ReferencedTableName string   `json:"referencedTableName"`
+	State               string   `json:"state"`
+	Comparison          string   `json:"comparison"`
+	Grounds             []string `json:"grounds"`
+	Since               string   `json:"since"`
 	// Drawn は、最後の版の ER 図「全体」に、同じ鍵の線を描くか。行を押して ER 図で選べるのは描く関連だけ。
 	Drawn bool `json:"drawn"`
 }
@@ -50,6 +53,7 @@ func relationsPage(versions []usecase.VersionOutput) pageData {
 		d.Relations = append(d.Relations, relationRow{
 			Key: r.Key, TableLabel: r.TableLabel, ColumnLabels: nonNil(r.ColumnLabels),
 			ReferencedTableLabel: r.ReferencedTableLabel, ReferencedColumnLabels: nonNil(r.ReferencedColumnLabels),
+			TableName: r.TableName, ReferencedTableName: r.ReferencedTableName,
 			State: r.State, Comparison: r.Comparison, Grounds: nonNil(r.Grounds), Since: r.Since,
 			Drawn: r.State != "excluded" && drawn[r.Key],
 		})

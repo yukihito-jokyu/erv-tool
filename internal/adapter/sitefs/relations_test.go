@@ -19,6 +19,7 @@ func TestWriterWriteRelations(t *testing.T) {
 		return usecase.RelationOutput{
 			Key: key, TableLabel: "orders", ColumnLabels: []string{"customer_id"},
 			ReferencedTableLabel: "customers", ReferencedColumnLabels: []string{"id"},
+			TableName: "orders", ReferencedTableName: "customers",
 			State: state, Since: "1.0.2",
 		}
 	}
@@ -45,7 +46,8 @@ func TestWriterWriteRelations(t *testing.T) {
 	}
 	row := func(key, state, comparison, grounds, since string, drawn bool) string {
 		return `{"key":"` + key + `","tableLabel":"orders","columnLabels":["customer_id"],` +
-			`"referencedTableLabel":"customers","referencedColumnLabels":["id"],"state":"` + state +
+			`"referencedTableLabel":"customers","referencedColumnLabels":["id"],` +
+			`"tableName":"orders","referencedTableName":"customers","state":"` + state +
 			`","comparison":"` + comparison + `","grounds":` + grounds + `,"since":"` + since +
 			`","drawn":` + strconv.FormatBool(drawn) + `}`
 	}

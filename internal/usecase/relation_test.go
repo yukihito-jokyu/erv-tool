@@ -582,12 +582,14 @@ func recordUsecase(
 	)
 }
 
-// withoutDisplay は、relations から画面に出す名前と線の鍵を除いた写しを返す。名前と鍵は TestBuildUsecaseBuildRelationDisplay で見る。
+// withoutDisplay は、relations から画面に出す名前・テーブルの実際の名前・線の鍵を除いた写しを返す。名前と鍵は
+// TestBuildUsecaseBuildRelationDisplay と TestBuildUsecaseBuildColumnListLabels で見る。
 func withoutDisplay(relations []usecase.RelationOutput) []usecase.RelationOutput {
 	out := slices.Clone(relations)
 	for i := range out {
 		out[i].Key, out[i].TableLabel, out[i].ReferencedTableLabel = "", "", ""
 		out[i].ColumnLabels, out[i].ReferencedColumnLabels = nil, nil
+		out[i].TableName, out[i].ReferencedTableName = "", ""
 	}
 
 	return out
