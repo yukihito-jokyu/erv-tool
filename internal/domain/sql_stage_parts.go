@@ -1,0 +1,681 @@
+package domain
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// SQLStageCombine は、UNION・INTERSECT・EXCEPT で腕の行を合わせる段階。
+const SQLStageCombine SQLStageKind = "combine"
+
+// SQLCardPart は、合わせる段階で、腕 1 つの最後の段階の行（腕の結果）を出すカード。
+const SQLCardPart SQLCardKind = "part"
+
+// SQLPartKind は、SELECT の中で、本体の前に段階に分ける部分の種類。
+type SQLPartKind string
+
+const (
+	// SQLPartCTE は、WITH の問い合わせ 1 つ（再帰でないもの）。
+	SQLPartCTE SQLPartKind = "cte"
+	// SQLPartArm は、UNION・INTERSECT・EXCEPT の腕 1 つ。
+	SQLPartArm SQLPartKind = "arm"
+)
+
+// SQLPlanPart は、流す前の部分 1 つ。部分は、それだけで 1 つの SELECT として段階に分ける。
+type SQLPlanPart struct {
+	kind SQLPartKind
+	// name は、CTE の名前を SQL に書いたとおりに持つ。腕では空。key は、CTE の名前を PostgreSQL が引く名前にしたもの。
+	name  string
+	key   string
+	lines SQLLines
+	// query は、部分を単独で流す SQL。部分の最後の段階と照らす。
+	query SQLStageSQL
+	plan  SQLStagePlan
+}
+
+// Kind は部分の種類を返す。
+func (p SQLPlanPart) Kind() SQLPartKind {
+	return p.kind
+}
+
+// Name は、CTE の名前を SQL に書いたとおりに返す。腕では空。
+func (p SQLPlanPart) Name() string {
+	return p.name
+}
+
+// Lines は、部分が SQL の何行目から何行目にあるかを返す。
+func (p SQLPlanPart) Lines() SQLLines {
+	return p.lines
+}
+
+// Query は、部分を単独で流す SQL を返す。前の CTE を WITH で付けてある。
+func (p SQLPlanPart) Query() SQLStageSQL {
+	return p.query
+}
+
+// Plan は、部分を段階に分けたものを返す。
+func (p SQLPlanPart) Plan() SQLStagePlan {
+	return p.plan
+}
+
+// Parts は、本体の前に段階に分ける部分（CTE を書いた順、続けて腕を書いた順）を返す。部分が無ければ空。
+func (p SQLStagePlan) Parts() []SQLPlanPart {
+	return slices.Clone(p.parts)
+}
+
+// SQLStagePart は、段階に分けた部分 1 つ。
+type SQLStagePart struct {
+	kind   SQLPartKind
+	name   string
+	key    string
+	lines  SQLLines
+	stages SQLStages
+}
+
+// Kind は部分の種類を返す。
+func (p SQLStagePart) Kind() SQLPartKind {
+	return p.kind
+}
+
+// Name は、CTE の名前を SQL に書いたとおりに返す。腕では空。
+func (p SQLStagePart) Name() string {
+	return p.name
+}
+
+// Lines は、部分が SQL の何行目から何行目にあるかを返す。
+func (p SQLStagePart) Lines() SQLLines {
+	return p.lines
+}
+
+// Stages は、部分の段階ごとの行を返す。
+func (p SQLStagePart) Stages() SQLStages {
+	return p.stages
+}
+
+// Parts は、本体の前に段階に分けた部分を返す。部分が無ければ空。
+func (s SQLStages) Parts() []SQLStagePart {
+	return slices.Clone(s.parts)
+}
+
+// CollectSQLStageParts は、CollectSQLStages と同じく段階ごとの行を集め、plan の部分ごとに集めたもの parts を付ける。
+// parts は plan.Parts() の順で、部分を単独で流した結果で集めたもの。部分が 1 段階に落ちていたら、ErrSQLStageMismatch を返す。
+// 合わせる段階の行が、腕の最後の段階の行を UNION・INTERSECT・EXCEPT の決まりで合わせたものと違うか、
+// 読む段階で CTE を読んだ行が、その CTE の最後の段階の行と違えば、ErrSQLStageMismatch を返す。
+func CollectSQLStageParts(
+	plan SQLStagePlan, original SQLQueryResult, results [][]SQLQueryResult, parts []SQLStages,
+) (SQLStages, error) {
+	if len(parts) != len(plan.parts) {
+		return SQLStages{}, fmt.Errorf("%w: %d parts for %d", ErrSQLStageMismatch, len(parts), len(plan.parts))
+	}
+
+	stages, err := CollectSQLStages(plan, original, results)
+	if err != nil || !plan.Split() {
+		return stages, err
+	}
+
+	for k, p := range plan.parts {
+		if parts[k].unsplit != nil {
+			return SQLStages{}, fmt.Errorf("%w: part %d: %w", ErrSQLStageMismatch, k+1, parts[k].unsplit)
+		}
+
+		stages.parts = append(stages.parts,
+			SQLStagePart{kind: p.kind, name: p.name, key: p.key, lines: p.lines, stages: parts[k]})
+	}
+
+	if len(plan.setOps) > 0 {
+		if err := stages.checkCombine(plan.setOps); err != nil {
+			return SQLStages{}, err
+		}
+	}
+
+	if err := stages.checkCTEs(map[string]SQLRowSet{}); err != nil {
+		return SQLStages{}, err
+	}
+
+	return stages, nil
+}
+
+// lastSet は、最後の段階の行の集まりを返す。
+func (s SQLStages) lastSet() SQLRowSet {
+	return s.stages[len(s.stages)-1].sets[0]
+}
+
+// checkCombine は、合わせる段階（最初の段階）の行が、腕の最後の段階の行を ops で合わせたものと、行の多重集合で同じかを確かめる。
+// INTERSECT は UNION・EXCEPT より先に合わせ、ほかは左から順に合わせる。
+func (s SQLStages) checkCombine(ops []string) error {
+	var arms []map[string]int
+
+	for _, p := range s.parts {
+		if p.kind == SQLPartArm {
+			arms = append(arms, rowCounts(p.stages.lastSet()))
+		}
+	}
+
+	if len(arms) != len(ops)+1 {
+		return fmt.Errorf("%w: %d arms for %d set operations", ErrSQLStageMismatch, len(arms), len(ops))
+	}
+
+	terms := []map[string]int{arms[0]}
+
+	var joins []string
+
+	for k, op := range ops {
+		if strings.HasPrefix(op, wordIntersect) {
+			terms[len(terms)-1] = combineRows(op, terms[len(terms)-1], arms[k+1])
+
+			continue
+		}
+
+		terms = append(terms, arms[k+1])
+		joins = append(joins, op)
+	}
+
+	want := terms[0]
+	for k, op := range joins {
+		want = combineRows(op, want, terms[k+1])
+	}
+
+	got := rowCounts(s.stages[0].sets[0])
+	if len(got) != len(want) {
+		return fmt.Errorf("%w: the combined rows differ from the rows of the arms", ErrSQLStageMismatch)
+	}
+
+	for key, n := range want {
+		if got[key] != n {
+			return fmt.Errorf("%w: the combined rows differ from the rows of the arms", ErrSQLStageMismatch)
+		}
+	}
+
+	return nil
+}
+
+func rowCounts(set SQLRowSet) map[string]int {
+	out := map[string]int{}
+	for _, r := range set.rows {
+		out[valuesKey(r.values)]++
+	}
+
+	return out
+}
+
+// setCounts は、集合演算ごとに、左と右の同じ値の行の数から、合わせた後の数を出す。
+var setCounts = map[string]func(a, b int) int{
+	wordUnion:     func(a, b int) int { return a + b },
+	wordIntersect: func(a, b int) int { return min(a, b) },
+	wordExcept:    func(a, b int) int { return a - b },
+}
+
+// combineRows は、行の多重集合 a と b を、集合演算 op（UNION・INTERSECT・EXCEPT と、その ALL）で合わせる。
+// ALL の無いものは、左と右の数を有る（1）・無い（0）にしてから合わせ、残る行を 1 つにする。
+func combineRows(op string, a, b map[string]int) map[string]int {
+	word, all := strings.CutSuffix(op, " ALL")
+	count := setCounts[word]
+	out := map[string]int{}
+
+	for _, key := range slices.Concat(slices.Collect(maps.Keys(a)), slices.Collect(maps.Keys(b))) {
+		x, y := a[key], b[key]
+		if !all {
+			x, y = min(x, 1), min(y, 1)
+		}
+
+		n := count(x, y)
+		if n <= 0 {
+			continue
+		}
+
+		if !all {
+			n = 1
+		}
+
+		out[key] = n
+	}
+
+	return out
+}
+
+// checkCTEs は、読む段階で CTE の名前の表を読んだ行が、その CTE の最後の段階の行と同じかを確かめる。scope は、
+// 外の WITH で前に定めた CTE の名前から、その最後の段階の行を引く。部分の中も、その部分より前に定めた CTE で確かめる。
+func (s SQLStages) checkCTEs(scope map[string]SQLRowSet) error {
+	inner := maps.Clone(scope)
+
+	for _, p := range s.parts {
+		if err := p.stages.checkCTEs(inner); err != nil {
+			return err
+		}
+
+		if p.kind == SQLPartCTE && p.key != "" {
+			inner[p.key] = p.stages.lastSet()
+		}
+	}
+
+	if len(s.stages) == 0 || s.stages[0].kind != SQLStageRead {
+		return nil
+	}
+
+	for _, set := range s.stages[0].sets {
+		want, ok := inner[s.sources[set.source].table]
+		if ok && s.sources[set.source].table != "" && !sameRows(set, want) {
+			return fmt.Errorf("%w: the rows read from %s differ from the rows of the cte",
+				ErrSQLStageMismatch, s.sources[set.source].relation)
+		}
+	}
+
+	return nil
+}
+
+// planNested は、WITH・UNION・INTERSECT・EXCEPT を含む SELECT と、括弧で包んだ SELECT を、部分と本体の段階に分ける。
+func planNested(sql string, params []SQLParam) (SQLStagePlan, error) {
+	plan, err := planQuery(sql, 0, len(sql), nil)
+	if err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	renumberPlan(&plan, params)
+
+	return plan, nil
+}
+
+// nestedQuery は、字句 toks の SELECT が、部分に分ける形（WITH で始まる・括弧で始まる・括弧の外に集合演算がある）かを返す。
+func nestedQuery(toks []sqlToken) bool {
+	return len(toks) > 0 && (toks[0].word == wordWith || toks[0].kind == sqlTokenOpen || len(setOperations(toks)) > 0)
+}
+
+func renumberPlan(plan *SQLStagePlan, params []SQLParam) {
+	renumberStageParams(plan.stages, params)
+
+	for k := range plan.parts {
+		p := &plan.parts[k]
+		p.query.sql, p.query.params = renumberParams(p.query.sql, params)
+		renumberPlan(&p.plan, params)
+	}
+}
+
+// maskSQL は、sql の start から end（バイトの位置）の外を、改行を残して空白にする。字句の位置と行は元の SQL と同じになる。
+func maskSQL(sql string, start, end int) string {
+	b := []byte(sql)
+	for i := range b {
+		if (i < start || i >= end) && b[i] != '\n' {
+			b[i] = ' '
+		}
+	}
+
+	return string(b)
+}
+
+// withPrefix は、前に定めた CTE（「名前 AS (…)」）を、段階の SQL の前に付ける WITH にする。無ければ空。
+func withPrefix(ctes []string) string {
+	if len(ctes) == 0 {
+		return ""
+	}
+
+	return "WITH " + strings.Join(ctes, ", ") + "\n"
+}
+
+// planQuery は、sql の start から end までの問い合わせを段階に分ける。ctes は、外の WITH で前に定めた CTE で、
+// 段階の SQL の前に付ける。$n は振り直さない（planNested が最後にまとめて振り直す）。
+func planQuery(sql string, start, end int, ctes []string) (SQLStagePlan, error) {
+	masked := maskSQL(sql, start, end)
+	toks := lexSelect(masked)
+
+	switch {
+	case len(toks) == 0:
+		return SQLStagePlan{}, fmt.Errorf("%w: empty query", ErrSQLStageUnsupported)
+	case slices.ContainsFunc(toks, func(t sqlToken) bool { return t.kind == sqlTokenSemicolon }):
+		return SQLStagePlan{}, fmt.Errorf("%w: more than one statement", ErrSQLStageUnsupported)
+	case toks[0].word == wordWith:
+		return planWith(sql, masked, toks, ctes)
+	case len(setOperations(toks)) > 0:
+		return planSetOperation(sql, masked, toks, ctes)
+	case toks[0].kind == sqlTokenOpen && matchClose(toks, 0) == len(toks)-1:
+		return planParenthesized(sql, toks, ctes)
+	}
+
+	plan, err := planSelect(masked, toks)
+	if err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	prefix := withPrefix(ctes)
+
+	for i := range plan.stages {
+		for j := range plan.stages[i].queries {
+			plan.stages[i].queries[j].sql = prefix + plan.stages[i].queries[j].sql
+		}
+	}
+
+	return plan, nil
+}
+
+// planParenthesized は、括弧で包んだ問い合わせの、括弧の中を段階に分ける。括弧の中の LIMIT・OFFSET・FETCH は、
+// 単独で流すと、腕の中で選ぶ行と同じ行を選ぶと言い切れないので、分けない。
+func planParenthesized(sql string, toks []sqlToken, ctes []string) (SQLStagePlan, error) {
+	last := len(toks) - 1 - 1
+	if last < 1 {
+		return SQLStagePlan{}, fmt.Errorf("%w: empty parentheses", ErrSQLStageUnsupported)
+	}
+
+	limits := []string{clauseLimit, clauseOffset, wordFetch}
+
+	if i := wordAtDepth0(toks, 1, last, func(w string) bool { return slices.Contains(limits, w) }, -1); i >= 0 {
+		return SQLStagePlan{}, fmt.Errorf("%w: %s in parentheses", ErrSQLStageUnsupported, toks[i].word)
+	}
+
+	return planQuery(sql, toks[1].start, toks[last].end, ctes)
+}
+
+// setOperations は、括弧の外の UNION・INTERSECT・EXCEPT の字句の番号を返す。
+func setOperations(toks []sqlToken) []int {
+	var out []int
+
+	depth := 0
+	for i, t := range toks {
+		depth += depthDelta(t)
+		if depth == 0 && slices.Contains([]string{wordUnion, wordIntersect, wordExcept}, t.word) {
+			out = append(out, i)
+		}
+	}
+
+	return out
+}
+
+// planSetOperation は、UNION・INTERSECT・EXCEPT で合わせる問い合わせを、腕ごとの部分と、合わせる段階と、
+// 末尾の ORDER BY・LIMIT・OFFSET で並べて絞る段階に分ける。末尾の句は、最後の腕でなく全体にかかる。
+func planSetOperation(sql, masked string, toks []sqlToken, ctes []string) (SQLStagePlan, error) {
+	split, err := splitArms(toks)
+	if err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	ops, tail := split.ops, split.tail
+	plan := SQLStagePlan{sql: masked, statement: SQLStatementSelect, setOps: ops}
+
+	for _, a := range split.arms {
+		from, to := toks[a[0]].start, toks[a[1]].end
+
+		arm, err := planQuery(sql, from, to, ctes)
+		if err != nil {
+			return SQLStagePlan{}, err
+		}
+
+		plan.parts = append(plan.parts, SQLPlanPart{
+			kind: SQLPartArm, lines: linesOf(sql, from, to), plan: arm,
+			query: SQLStageSQL{sql: withPrefix(ctes) + maskSQL(sql, from, to)},
+		})
+	}
+
+	setEnd := toks[tail-1].end
+	plan.stages = []SQLPlannedStage{{
+		kind: SQLStageCombine, clause: strings.Join(slices.Compact(slices.Clone(ops)), ", "), joined: -1,
+		lines:   linesOf(sql, toks[0].start, setEnd),
+		queries: []SQLStageSQL{{sql: withPrefix(ctes) + maskSQL(sql, toks[0].start, setEnd)}},
+	}}
+
+	if tail < len(toks) {
+		order, names, err := trailingOrder(sql, masked, toks, tail, ctes)
+		if err != nil {
+			return SQLStagePlan{}, err
+		}
+
+		plan.stages = append(plan.stages, order)
+		plan.ordered = slices.Contains(names, clauseOrder)
+		plan.limited = slices.Contains(names, clauseLimit) || slices.Contains(names, clauseOffset)
+	}
+
+	return plan, nil
+}
+
+// setArms は、集合演算を腕に分けたもの。arms は腕の最初と最後の字句、ops は腕の間の集合演算（UNION ALL など）、
+// tail は末尾の句の最初の字句（無ければ字句の数）。
+type setArms struct {
+	arms [][2]int
+	ops  []string
+	tail int
+}
+
+// splitArms は、集合演算を腕に分ける。末尾の FETCH・FOR と、空の腕は分けない。
+func splitArms(toks []sqlToken) (setArms, error) {
+	var (
+		arms [][2]int
+		ops  []string
+	)
+
+	start := 0
+
+	for _, i := range setOperations(toks) {
+		arms = append(arms, [2]int{start, i - 1})
+		op := toks[i].word
+		start = i + 1
+
+		if start < len(toks) && (toks[start].word == wordAll || toks[start].word == wordDistinct) {
+			if toks[start].word == wordAll {
+				op += " ALL"
+			}
+
+			start++
+		}
+
+		ops = append(ops, op)
+	}
+
+	last := len(toks) - 1
+	ends := slices.Concat(setOperationEnds, []string{wordFor})
+
+	tail := wordAtDepth0(toks, start, last, func(w string) bool { return slices.Contains(ends, w) }, last+1)
+	if tail <= last && (toks[tail].word == wordFetch || toks[tail].word == wordFor) {
+		return setArms{}, fmt.Errorf("%w: %s", ErrSQLStageUnsupported, toks[tail].word)
+	}
+
+	arms = append(arms, [2]int{start, tail - 1})
+
+	for _, a := range arms {
+		if a[0] > a[1] {
+			return setArms{}, fmt.Errorf("%w: empty arm of a set operation", ErrSQLStageUnsupported)
+		}
+	}
+
+	return setArms{arms: arms, ops: ops, tail: tail}, nil
+}
+
+// trailingOrder は、集合演算の末尾の ORDER BY・LIMIT・OFFSET（字句 tail から）で並べて絞る段階を作る。
+// SELECT 1 つの並べて絞る段階と同じく、ORDER BY と LIMIT・OFFSET の両方があれば、LIMIT・OFFSET の前までの SQL を先に置く。
+// 段階と、末尾にある句の名前を返す。
+func trailingOrder(
+	sql, masked string, toks []sqlToken, tail int, ctes []string,
+) (SQLPlannedStage, []string, error) {
+	clauses, err := trailingClauses(toks, tail)
+	if err != nil {
+		return SQLPlannedStage{}, nil, err
+	}
+
+	s := selectSQL{sql: masked, toks: toks, clauses: clauses}
+	last := len(toks) - 1
+	prefix := withPrefix(ctes)
+	order := SQLPlannedStage{
+		kind: SQLStageOrder, clause: s.text(tail, last), joined: -1,
+		lines:   linesOf(sql, toks[tail].start, toks[last].end),
+		queries: []SQLStageSQL{{sql: prefix + masked[:toks[last].end]}},
+	}
+	order.order, order.ordered = parseOrder(s)
+
+	if s.has(clauseOrder) && (s.has(clauseLimit) || s.has(clauseOffset)) {
+		order.queries = slices.Insert(order.queries, 0, SQLStageSQL{sql: prefix + s.upTo(clauseOrder)})
+	}
+
+	return order, slices.Collect(maps.Keys(clauses)), nil
+}
+
+// trailingClauses は、字句 tail から後ろの、括弧の外の ORDER BY・LIMIT・OFFSET の句を探す（findClauses と同じ形）。
+func trailingClauses(toks []sqlToken, tail int) (map[string]sqlClause, error) {
+	clauses := map[string]sqlClause{}
+	prev := ""
+	depth := 0
+
+	for i := tail; i < len(toks); i++ {
+		depth += depthDelta(toks[i])
+		if depth != 0 || toks[i].kind != sqlTokenWord {
+			continue
+		}
+
+		name, first, err := clauseAt(toks, i)
+		if err != nil || name == "" {
+			if err != nil {
+				return nil, err
+			}
+
+			continue
+		}
+
+		if !clauseInOrder(clauses, prev, name) {
+			return nil, fmt.Errorf("%w: clause %s out of order", ErrSQLStageUnsupported, name)
+		}
+
+		if c, ok := clauses[prev]; ok {
+			c.last = i - 1
+			clauses[prev] = c
+		}
+
+		clauses[name] = sqlClause{kw: i, first: first, last: len(toks) - 1}
+		prev = name
+	}
+
+	if err := checkClausesNotEmpty(clauses); err != nil {
+		return nil, err
+	}
+
+	return clauses, nil
+}
+
+// planWith は、WITH の CTE ごとの部分と、本体を段階に分ける。本体の部分（腕）は、CTE の後に続ける。
+// RECURSIVE と、SELECT・VALUES・TABLE で始まらない CTE（データを変えるもの）は分けない。
+func planWith(sql, masked string, toks []sqlToken, ctes []string) (SQLStagePlan, error) {
+	if len(toks) > 1 && toks[1].word == "RECURSIVE" {
+		return SQLStagePlan{}, fmt.Errorf("%w: WITH RECURSIVE", ErrSQLStageUnsupported)
+	}
+
+	own := slices.Clone(ctes)
+
+	var parts []SQLPlanPart
+
+	i := 1
+
+	for {
+		part, next, err := planCTE(sql, masked, toks, i, own)
+		if err != nil {
+			return SQLStagePlan{}, err
+		}
+
+		parts = append(parts, part)
+		own = append(own, masked[toks[i].start:toks[next-1].end])
+
+		i = next
+		if i < len(toks) && toks[i].kind == sqlTokenComma {
+			i++
+
+			continue
+		}
+
+		break
+	}
+
+	if i >= len(toks) {
+		return SQLStagePlan{}, fmt.Errorf("%w: WITH without a body", ErrSQLStageUnsupported)
+	}
+
+	body, err := planQuery(sql, toks[i].start, toks[len(toks)-1].end, own)
+	if err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	body.parts = append(parts, body.parts...)
+
+	return body, nil
+}
+
+// wordMaterialized は、CTE の AS の後に書ける MATERIALIZED。
+const wordMaterialized = "MATERIALIZED"
+
+// planCTE は、字句 i から始まる CTE 1 つ（名前 [(列, …)] AS [NOT] [MATERIALIZED] (問い合わせ)）を部分にし、
+// その後ろの字句の番号を返す。ctes は、この CTE より前に定めた CTE。
+func planCTE(sql, masked string, toks []sqlToken, i int, ctes []string) (SQLPlanPart, int, error) {
+	open, err := cteBody(toks, i)
+	if err != nil {
+		return SQLPlanPart{}, 0, err
+	}
+
+	closing := matchClose(toks, open)
+	if closing >= len(toks) || closing == open+1 {
+		return SQLPlanPart{}, 0, fmt.Errorf("%w: WITH", ErrSQLStageUnsupported)
+	}
+
+	if !startsQuery(toks, open+1) {
+		return SQLPlanPart{}, 0, fmt.Errorf("%w: WITH %s is not a query", ErrSQLStageUnsupported, toks[open+1].word)
+	}
+
+	from, to := toks[open+1].start, toks[closing-1].end
+
+	plan, err := planQuery(sql, from, to, ctes)
+	if err != nil {
+		return SQLPlanPart{}, 0, err
+	}
+
+	name := toks[i]
+
+	return SQLPlanPart{
+		kind: SQLPartCTE, name: masked[name.start:name.end], key: sourceName(masked, name),
+		lines: linesOf(sql, from, to), plan: plan,
+		query: SQLStageSQL{sql: withPrefix(ctes) + maskSQL(sql, from, to)},
+	}, closing + 1, nil
+}
+
+// cteBody は、字句 i から始まる CTE の、問い合わせを囲む「(」の字句の番号を返す。
+func cteBody(toks []sqlToken, i int) (int, error) {
+	bad := fmt.Errorf("%w: WITH", ErrSQLStageUnsupported)
+	if i >= len(toks) || !isName(toks[i]) {
+		return 0, bad
+	}
+
+	j := i + 1
+	if j < len(toks) && toks[j].kind == sqlTokenOpen {
+		j = matchClose(toks, j) + 1
+	}
+
+	if j >= len(toks) || toks[j].word != "AS" {
+		return 0, bad
+	}
+
+	j++
+	for j < len(toks) && (toks[j].word == wordNot || toks[j].word == wordMaterialized) {
+		j++
+	}
+
+	if j >= len(toks) || toks[j].kind != sqlTokenOpen {
+		return 0, bad
+	}
+
+	return j, nil
+}
+
+// partCards は、合わせる段階に出す、腕ごとの最後の段階の行のカードを返す。行の状態は付けない。腕の行のどれが合わせた行に
+// 残ったかは、UNION で重なる行のどれを残したかを見分けられないため。
+func (s SQLStages) partCards(limit int) []SQLCard {
+	var cards []SQLCard
+
+	for k, p := range s.parts {
+		if p.kind != SQLPartArm {
+			continue
+		}
+
+		set := p.stages.lastSet()
+		card := SQLCard{kind: SQLCardPart, source: k, columns: set.Columns(), total: len(set.rows)}
+
+		for _, row := range set.rows[:min(len(set.rows), limit)] {
+			card.rows = append(card.rows, SQLCardRow{values: row.Values(), state: SQLRowPlain})
+		}
+
+		cards = append(cards, card)
+	}
+
+	return cards
+}

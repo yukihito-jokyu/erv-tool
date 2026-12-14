@@ -907,12 +907,8 @@ func TestPlanSQLStagesUnsplit(t *testing.T) {
 		sql     string
 		want    string
 	}{
-		{
-			name: "UNION と INTERSECT（Q32）",
-			sql:  "SELECT a FROM t UNION SELECT a FROM u INTERSECT SELECT a FROM v",
-			want: "UNION",
-		},
-		{name: "CTE", sql: "WITH x AS (SELECT 1) SELECT * FROM x", want: "not a plain SELECT"},
+		{name: "FROM の無い腕のある UNION", sql: "SELECT 1 UNION SELECT a FROM u", want: "no FROM"},
+		{name: "再帰の CTE", sql: "WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x", want: "WITH RECURSIVE"},
 		{name: "FETCH FIRST", sql: "SELECT a FROM t FETCH FIRST 1 ROWS ONLY", want: "FETCH"},
 		{name: "FOR UPDATE", sql: "SELECT a FROM t FOR UPDATE", want: "FOR"},
 		{name: "括弧で包んだ結合", sql: "SELECT * FROM a JOIN (b JOIN c ON true) ON true", want: "parenthesized join"},

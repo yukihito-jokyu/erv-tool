@@ -260,6 +260,8 @@ type SQLStages struct {
 	sources []SQLSource
 	stages  []SQLStage
 	unsplit error
+	// parts は、本体の前に段階に分けた CTE と腕。
+	parts []SQLStagePart
 	// uncounted は、段階に分けなかった文の結果の行が、行数として出せないこと。UPDATE・DELETE では結果の行が書き換えた・
 	// 消した行ではなく、行を返さない文（RETURNING の無い INSERT・MERGE など）では行が無いのは返さないからである。
 	uncounted bool
@@ -564,7 +566,7 @@ func (c *collector) drops(i int, ps SQLPlannedStage, stage SQLStage) ([]SQLDropp
 		return c.subsetDrops(i, stage.sets[0], SQLDropHaving, ps.clause)
 	case SQLStageOrder:
 		return c.subsetDrops(i, stage.sets[0], SQLDropOutsideLimit, ps.clause)
-	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole, SQLStageUpdate, SQLStageDelete:
+	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole, SQLStageUpdate, SQLStageDelete, SQLStageCombine:
 		return nil, nil
 	}
 

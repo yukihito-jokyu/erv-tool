@@ -1,0 +1,457 @@
+package domain_test
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+func TestPlanSQLStagesParts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		want []string
+		// clause は、部分の外の最初の段階の句。
+		clause string
+	}{
+		{
+			name:   "UNION ALL の腕を、それぞれ段階に分け、最後に合わせる",
+			sql:    "SELECT a.id FROM a WHERE a.k = 1\nUNION ALL\nSELECT b.id FROM b",
+			want:   []string{"arm  1-1:read/filter/select", "arm  3-3:read/select", "- combine"},
+			clause: "UNION ALL",
+		},
+		{
+			name:   "末尾の ORDER BY・LIMIT は、最後の腕でなく全体にかかる",
+			sql:    "SELECT a.id FROM a UNION SELECT b.id FROM b\nORDER BY 1 LIMIT 2",
+			want:   []string{"arm  1-1:read/select", "arm  1-1:read/select", "- combine/order"},
+			clause: "UNION",
+		},
+		{
+			name: "INTERSECT と EXCEPT を混ぜても、腕を並べて 1 つの段階で合わせる（#33 の Q32）",
+			sql: "SELECT a.id FROM a UNION SELECT b.id FROM b INTERSECT SELECT c.id FROM c " +
+				"EXCEPT ALL SELECT d.id FROM d",
+			want: []string{
+				"arm  1-1:read/select", "arm  1-1:read/select", "arm  1-1:read/select", "arm  1-1:read/select",
+				"- combine",
+			},
+			clause: "UNION, INTERSECT, EXCEPT ALL",
+		},
+		{
+			name:   "括弧で包んだ腕は、括弧の中を分ける",
+			sql:    "(SELECT a.id FROM a ORDER BY a.id) UNION ALL (SELECT b.id FROM b)",
+			want:   []string{"arm  1-1:read/select/order", "arm  1-1:read/select", "- combine"},
+			clause: "UNION ALL",
+		},
+		{
+			name: "括弧の中の集合演算は、腕の中の部分にする",
+			sql:  "(SELECT a.id FROM a EXCEPT SELECT b.id FROM b) UNION ALL SELECT c.id FROM c",
+			want: []string{
+				"arm  1-1:combine", "> arm  1-1:read/select", "> arm  1-1:read/select", "arm  1-1:read/select",
+				"- combine",
+			},
+			clause: "UNION ALL",
+		},
+		{
+			name:   "CTE を本体の前に分け、本体は CTE を表として読む",
+			sql:    "WITH r AS (\n  SELECT a.id, a.k FROM a WHERE a.k = 1\n)\nSELECT r.id FROM r JOIN b ON b.id = r.id",
+			want:   []string{"cte r 2-2:read/filter/select", "- read/join/select"},
+			clause: "",
+		},
+		{
+			name: "CTE は MATERIALIZED と列の名前を書いても分け、後の CTE は前の CTE を読める",
+			sql: "WITH r (x) AS NOT MATERIALIZED (SELECT a.id FROM a), s AS MATERIALIZED (SELECT r.x FROM r)\n" +
+				"SELECT s.x FROM s",
+			want:   []string{"cte r 1-1:read/select", "cte s 1-1:read/select", "- read/select"},
+			clause: "",
+		},
+		{
+			name: "本体が UNION なら、CTE の後に腕を置く",
+			sql:  "WITH r AS (SELECT a.id FROM a)\nSELECT r.id FROM r\nUNION\nSELECT b.id FROM b",
+			want: []string{
+				"cte r 1-1:read/select", "arm  2-2:read/select", "arm  4-4:read/select", "- combine",
+			},
+			clause: "UNION",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			if !plan.Split() {
+				t.Fatalf("unsplit: %v", plan.Unsplit())
+			}
+
+			if got := describePlan(plan); !slices.Equal(got, tt.want) {
+				t.Errorf("plan = %q, want %q", got, tt.want)
+			}
+
+			if got := plan.Stages()[0].Clause(); got != tt.clause {
+				t.Errorf("clause = %q, want %q", got, tt.clause)
+			}
+		})
+	}
+}
+
+// TestPlanSQLStagesPartQueries は、部分を単独で流す SQL と、部分と本体の段階の SQL に、前の CTE を付けることを確かめる。
+func TestPlanSQLStagesPartQueries(t *testing.T) {
+	t.Parallel()
+
+	sql := "WITH r AS (SELECT a.id FROM a WHERE a.k = $2), s AS (SELECT r.id FROM r)\n" +
+		"SELECT s.id FROM s WHERE s.id > $1 UNION ALL SELECT b.id FROM b ORDER BY 1 LIMIT 1"
+	plan := domain.PlanSQLStages(domain.DialectPostgres, sql, params(2))
+
+	if !plan.Split() {
+		t.Fatalf("unsplit: %v", plan.Unsplit())
+	}
+
+	query := func(q domain.SQLStageSQL) string {
+		ps := make([]string, 0, len(q.Params()))
+		for _, p := range q.Params() {
+			ps = append(ps, p.Text())
+		}
+
+		return strings.Join(strings.Fields(q.SQL()), " ") + " " + fmt.Sprint(ps)
+	}
+
+	var got []string
+	for _, p := range plan.Parts() {
+		got = append(got, query(p.Query()))
+	}
+
+	for _, s := range plan.Stages() {
+		for _, q := range s.Queries() {
+			got = append(got, query(q))
+		}
+	}
+
+	with := func(n string) string {
+		return "WITH r AS (SELECT a.id FROM a WHERE a.k = $" + n + "), s AS (SELECT r.id FROM r) "
+	}
+	arm := with("2") + "SELECT s.id FROM s WHERE s.id > $1"
+	want := []string{
+		"SELECT a.id FROM a WHERE a.k = $1 [p2]",
+		"WITH r AS (SELECT a.id FROM a WHERE a.k = $1) SELECT r.id FROM r [p2]",
+		arm + " [p1 p2]",
+		with("1") + "SELECT b.id FROM b [p2]",
+		arm + " UNION ALL SELECT b.id FROM b [p1 p2]",
+		arm + " UNION ALL SELECT b.id FROM b ORDER BY 1 [p1 p2]",
+		arm + " UNION ALL SELECT b.id FROM b ORDER BY 1 LIMIT 1 [p1 p2]",
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("queries =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	first := plan.Parts()[2].Plan().Stages()
+	if q := query(first[1].Queries()[0]); !strings.HasPrefix(q, "WITH r AS") || !strings.HasSuffix(q, "[p1 p2]") {
+		t.Errorf("filter of the first arm = %q, want the ctes before it", q)
+	}
+
+	if o, ok := plan.Stages()[1].Order(); !ok || o.Limit() != "1" {
+		t.Errorf("order = %+v %v, want LIMIT 1", o, ok)
+	}
+}
+
+func TestPlanSQLStagesPartsUnsplit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		want string
+	}{
+		{name: "再帰の CTE", sql: "WITH RECURSIVE r AS (SELECT 1 AS n) SELECT r.n FROM r", want: "RECURSIVE"},
+		{
+			name: "データを変える CTE",
+			sql:  "WITH d AS (DELETE FROM a RETURNING id) SELECT d.id FROM d",
+			want: "not a query",
+		},
+		{
+			name: "腕に LIMIT がある",
+			sql:  "(SELECT a.id FROM a LIMIT 1) UNION SELECT b.id FROM b",
+			want: "LIMIT",
+		},
+		{name: "分けられない腕", sql: "SELECT 1 UNION SELECT b.id FROM b", want: "no FROM"},
+		{name: "末尾の FETCH", sql: "SELECT a.id FROM a UNION SELECT b.id FROM b FETCH FIRST 1 ROWS ONLY", want: "FETCH"},
+		{name: "CTE の本体が UPDATE", sql: "WITH r AS (SELECT a.id FROM a) UPDATE a SET k = 1", want: "not a plain SELECT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+
+			err := plan.Unsplit()
+			if !errors.Is(err, domain.ErrSQLStageUnsupported) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("unsplit = %v, want %v with %q", err, domain.ErrSQLStageUnsupported, tt.want)
+			}
+
+			if len(plan.Parts()) != 0 {
+				t.Errorf("parts = %d, want none", len(plan.Parts()))
+			}
+		})
+	}
+}
+
+func TestCollectSQLStageParts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		sql      string
+		arms     [][]string
+		combined []string
+		// want は、部分の外の段階を describe したもの。空なら ErrSQLStageMismatch を待つ。
+		want []string
+	}{
+		{
+			name: "UNION ALL は腕の行をすべて残す", sql: "SELECT a.id FROM a UNION ALL SELECT b.id FROM b",
+			arms: [][]string{{"1", "1"}, {"1", "2"}}, combined: []string{"1", "1", "1", "2"},
+			want: []string{"combine [1 1 1 2]"},
+		},
+		{
+			name: "UNION は重なる行を 1 つにする", sql: "SELECT a.id FROM a UNION SELECT b.id FROM b",
+			arms: [][]string{{"1", "1"}, {"1", "2"}}, combined: []string{"2", "1"},
+			want: []string{"combine [2 1]"},
+		},
+		{
+			name: "EXCEPT ALL は右の数だけ引く", sql: "SELECT a.id FROM a EXCEPT ALL SELECT b.id FROM b",
+			arms: [][]string{{"1", "1", "2"}, {"1"}}, combined: []string{"1", "2"},
+			want: []string{"combine [1 2]"},
+		},
+		{
+			name: "INTERSECT は UNION より先に合わせる（#33 の Q32）",
+			sql:  "SELECT a.id FROM a UNION SELECT b.id FROM b INTERSECT SELECT c.id FROM c",
+			arms: [][]string{{"1"}, {"2", "3"}, {"3"}}, combined: []string{"1", "3"},
+			want: []string{"combine [1 3]"},
+		},
+		{
+			name: "左から順に合わせたものと比べ、優先順位を取り違えていれば合わない",
+			sql:  "SELECT a.id FROM a UNION SELECT b.id FROM b INTERSECT SELECT c.id FROM c",
+			arms: [][]string{{"1"}, {"2", "3"}, {"3"}}, combined: []string{"3"},
+		},
+		{
+			name: "腕の行から合わせたものが、合わせる段階の行と違えば合わない",
+			sql:  "SELECT a.id FROM a UNION SELECT b.id FROM b",
+			arms: [][]string{{"1"}, {"2"}}, combined: []string{"1", "2", "3"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			combined := result(t, []string{"id"}, tt.combined...)
+
+			stages, err := collectParts(t, plan, tt.arms, combined, []domain.SQLQueryResult{combined})
+			if tt.want == nil {
+				if !errors.Is(err, domain.ErrSQLStageMismatch) {
+					t.Fatalf("err = %v, want %v", err, domain.ErrSQLStageMismatch)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			checkCombined(t, stages, tt.want, tt.arms)
+		})
+	}
+}
+
+func TestCollectSQLStagePartsOrder(t *testing.T) {
+	t.Parallel()
+
+	plan := domain.PlanSQLStages(domain.DialectPostgres,
+		"SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 DESC LIMIT 2", nil)
+	combined := result(t, []string{"id"}, "1", "3", "2")
+	sorted := result(t, []string{"id"}, "3", "2", "1")
+	limited := result(t, []string{"id"}, "3", "2")
+
+	stages, err := collectParts(t, plan, [][]string{{"1", "2"}, {"3"}}, limited,
+		[]domain.SQLQueryResult{combined}, []domain.SQLQueryResult{sorted, limited})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"combine [1 3 2]", "order [3 2] × [0/0/0 1 outside-limit ORDER BY 1 DESC LIMIT 2]"}
+	if got := describe(stages); !slices.Equal(got, want) {
+		t.Errorf("stages = %q, want %q", got, want)
+	}
+
+	if n, ok := stages.ResultRowCount(); !ok || n != 2 {
+		t.Errorf("result rows = %d %v, want 2", n, ok)
+	}
+}
+
+func TestCollectSQLStagePartsCTE(t *testing.T) {
+	t.Parallel()
+
+	plan := domain.PlanSQLStages(domain.DialectPostgres, "WITH r AS (SELECT a.id FROM a) SELECT r.id FROM r", nil)
+
+	tests := []struct {
+		name string
+		// read は、本体の読む段階で r を読んだ行。CTE の行は 1・2。
+		read []string
+		err  error
+	}{
+		{name: "本体が読んだ CTE の行が、CTE の最後の段階の行と同じ", read: []string{"2", "1"}},
+		{name: "本体が読んだ CTE の行が、CTE の最後の段階の行と違えば合わない", read: []string{"1"}, err: domain.ErrSQLStageMismatch},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			body, original := armResults(t, tt.read...)
+
+			stages, err := collectParts(t, plan, [][]string{{"1", "2"}}, original, body...)
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("err = %v, want %v", err, tt.err)
+			}
+
+			if err == nil && (len(stages.Parts()) != 1 || stages.Parts()[0].Name() != "r" ||
+				stages.Parts()[0].Kind() != domain.SQLPartCTE) {
+				t.Errorf("parts = %+v, want the cte r", stages.Parts())
+			}
+		})
+	}
+}
+
+func TestCollectSQLStagePartsUnsplitPart(t *testing.T) {
+	t.Parallel()
+
+	plan := domain.PlanSQLStages(domain.DialectPostgres, "SELECT a.id FROM a UNION ALL SELECT b.id FROM b", nil)
+	whole := domain.WholeSQLStages("SELECT a.id FROM a", result(t, []string{"id"}, "1"), domain.ErrSQLStageUnsupported)
+	_, alone := armResults(t, "2")
+	results, _ := armResults(t, "2")
+
+	arm, err := domain.CollectSQLStageParts(plan.Parts()[1].Plan(), alone, results, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	combined := result(t, []string{"id"}, "1", "2")
+
+	_, err = domain.CollectSQLStageParts(plan, combined, [][]domain.SQLQueryResult{{combined}},
+		[]domain.SQLStages{whole, arm})
+	if !errors.Is(err, domain.ErrSQLStageMismatch) {
+		t.Errorf("err = %v, want %v", err, domain.ErrSQLStageMismatch)
+	}
+}
+
+func TestSQLStagesCardsCombine(t *testing.T) {
+	t.Parallel()
+
+	plan := domain.PlanSQLStages(domain.DialectPostgres, "SELECT a.id FROM a UNION SELECT b.id FROM b", nil)
+	combined := result(t, []string{"id"}, "1", "2")
+
+	stages, err := collectParts(t, plan, [][]string{{"1", "1"}, {"2"}}, combined, []domain.SQLQueryResult{combined})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+
+	for _, c := range stages.Cards(0, 100) {
+		var rows []string
+		for _, r := range c.Rows() {
+			rows = append(rows, text(r.Values()[0])+" "+string(r.State()))
+		}
+
+		got = append(got, fmt.Sprintf("%s %d %v", c.Kind(), c.Source(), rows))
+	}
+
+	want := []string{"part 0 [1 plain 1 plain]", "part 1 [2 plain]", "result -1 [1 plain 2 plain]"}
+	if !slices.Equal(got, want) {
+		t.Errorf("cards = %q, want %q", got, want)
+	}
+}
+
+// describePlan は、段階に分けたものを「部分の種類 名前 行:段階の種類/…」の並びにする。部分の中の部分は、前に「>」を付けて続ける。
+// 最後は、部分の外の段階（UNION なら合わせる段階、CTE なら本体の段階）を「- 段階の種類/…」で置く。
+func describePlan(plan domain.SQLStagePlan) []string {
+	var out []string
+
+	for _, p := range plan.Parts() {
+		out = append(out, fmt.Sprintf("%s %s %d-%d:%s", p.Kind(), p.Name(), p.Lines().First(), p.Lines().Last(),
+			plannedKinds(p.Plan())))
+
+		for _, inner := range describePlan(p.Plan()) {
+			if !strings.HasPrefix(inner, "- ") {
+				out = append(out, "> "+inner)
+			}
+		}
+	}
+
+	return append(out, "- "+plannedKinds(plan))
+}
+
+func plannedKinds(plan domain.SQLStagePlan) string {
+	kinds := make([]string, 0, len(plan.Stages()))
+	for _, s := range plan.Stages() {
+		kinds = append(kinds, string(s.Kind()))
+	}
+
+	return strings.Join(kinds, "/")
+}
+
+// armResults は、「SELECT x.id FROM x」の腕の段階（読む・列を選ぶ）を、値 ids で流した結果と、腕を単独で流した結果。
+func armResults(t *testing.T, ids ...string) ([][]domain.SQLQueryResult, domain.SQLQueryResult) {
+	t.Helper()
+
+	return [][]domain.SQLQueryResult{
+		{result(t, []string{"id", "erv:end"}, read(ids...)...)},
+		{result(t, []string{"id"}, ids...)},
+	}, result(t, []string{"id"}, ids...)
+}
+
+// collectParts は、plan の部分ごとに、腕の結果 arms を CollectSQLStageParts で集め、部分の外を combine と rest で集める。
+func collectParts(
+	t *testing.T, plan domain.SQLStagePlan, arms [][]string, original domain.SQLQueryResult,
+	rest ...[]domain.SQLQueryResult,
+) (domain.SQLStages, error) {
+	t.Helper()
+
+	planParts := plan.Parts()
+	if len(planParts) != len(arms) {
+		t.Fatalf("parts = %d, want %d", len(planParts), len(arms))
+	}
+
+	parts := make([]domain.SQLStages, 0, len(arms))
+
+	for k, p := range planParts {
+		results, alone := armResults(t, arms[min(k, len(arms)-1)]...)
+
+		st, err := domain.CollectSQLStageParts(p.Plan(), alone, results, nil)
+		if err != nil {
+			t.Fatalf("part %d: %v", k, err)
+		}
+
+		parts = append(parts, st)
+	}
+
+	return domain.CollectSQLStageParts(plan, original, rest, parts)
+}
+
+// checkCombined は、部分の外の段階が want で、2 つ目の腕の列を選ぶ段階の行が arms[1] であることを確かめる。
+func checkCombined(t *testing.T, stages domain.SQLStages, want []string, arms [][]string) {
+	t.Helper()
+
+	if got := describe(stages); !slices.Equal(got, want) {
+		t.Errorf("stages = %q, want %q", got, want)
+	}
+
+	parts := stages.Parts()
+	if len(parts) != len(arms) || describe(parts[1].Stages())[1] != "select ["+strings.Join(arms[1], " ")+"]" {
+		t.Errorf("parts = %+v", parts)
+	}
+}

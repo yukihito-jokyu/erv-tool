@@ -565,7 +565,7 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 func TestCollectSQLStagesUnsplit(t *testing.T) {
 	t.Parallel()
 
-	sql := "SELECT a FROM t UNION SELECT a FROM u"
+	sql := "SELECT a FROM t FETCH FIRST 2 ROWS ONLY"
 	original := result(t, []string{"a"}, "1", "NULL")
 
 	stages, err := domain.CollectSQLStages(domain.PlanSQLStages(domain.DialectPostgres, sql, nil), original, nil)

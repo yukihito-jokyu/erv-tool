@@ -45,6 +45,8 @@ type SQLSource struct {
 	schema string
 	// body は、関数の引数か副問い合わせを囲む括弧の字句の番号。表なら -1。
 	body [2]int
+	// table は、スキーマを付けない名前 1 つの表の、PostgreSQL が引く名前。CTE の名前と照らす。ほかの項目では空。
+	table string
 }
 
 // Relation は書いたもの（customers・(SELECT ...)・generate_series(1, 3) など）を返す。
@@ -133,6 +135,9 @@ type SQLStagePlan struct {
 	statement  SQLStatementKind
 	// unsplit は、段階に分けなかった理由。分けたら nil。
 	unsplit error
+	// parts は、本体の前に段階に分ける CTE と腕。setOps は、腕の間の集合演算（UNION・INTERSECT ALL など）を書いた順に持つ。
+	parts  []SQLPlanPart
+	setOps []string
 }
 
 // Stages は段階を返す。
@@ -242,6 +247,22 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 		return planRowChange(sql, toks, params)
 	}
 
+	if nestedQuery(toks) {
+		return planNested(sql, params)
+	}
+
+	plan, err := planSelect(sql, toks)
+	if err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	renumberStageParams(plan.stages, params)
+
+	return plan, nil
+}
+
+// planSelect は、字句 toks に分けた SELECT 1 つを段階に分ける。$n は振り直さない。
+func planSelect(sql string, toks []sqlToken) (SQLStagePlan, error) {
 	if len(toks) == 0 || toks[0].word != wordSelect {
 		return SQLStagePlan{}, fmt.Errorf("%w: not a plain SELECT", ErrSQLStageUnsupported)
 	}
@@ -283,7 +304,6 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 	markUsedColumns(s, sources)
 
 	stages := buildStages(s, sources, entries)
-	renumberStageParams(stages, params)
 
 	distinct := len(toks) > 1 && toks[1].word == "DISTINCT"
 
@@ -632,6 +652,11 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 	j, alias := scanAlias(s, end+1, last)
 	if j <= last {
 		return SQLSource{}, fmt.Errorf("%w: FROM item %s", ErrSQLStageUnsupported, s.text(first, last))
+	}
+
+	// 本体が字句 1 つなら、名前 1 つの表（括弧で始まる副問い合わせは、閉じる括弧まで続く）。
+	if i == end {
+		src.table = sourceName(s.sql, toks[i])
 	}
 
 	switch {
