@@ -65,15 +65,19 @@ func TestProviderSkipsOrphanItCannotRemove(t *testing.T) {
 	}
 }
 
+// TestProviderFailsWhenContainerStops は、DB が接続を受けるのを待つ間にコンテナが止まったら、待つ時間の上限（2 分）まで
+// 待たずに返ることを確かめる。待たなかったことは、経過時間でなく、命令の記録で exec と inspect が 1 回ずつで終わることと
+// 誤りの文面で確かめる。経過時間には偽の docker を起こす時間が入り、CPU を取り合うと数秒から数十秒に延びるからである。
 func TestProviderFailsWhenContainerStops(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		env  []string
+		name    string
+		env     []string
+		wantMsg string
 	}{
-		{name: "待つ間にコンテナが消えた", env: []string{"FAKE_GONE=1"}},
-		{name: "待つ間にコンテナが止まった", env: []string{"FAKE_STATUS=exited"}},
+		{name: "待つ間にコンテナが消えた", env: []string{"FAKE_GONE=1"}, wantMsg: "No such object"},
+		{name: "待つ間にコンテナが止まった", env: []string{"FAKE_STATUS=exited"}, wantMsg: "is exited"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -83,16 +87,14 @@ func TestProviderFailsWhenContainerStops(t *testing.T) {
 			p := NewProvider(f.docker, append([]string{"FAKE_LOG=" + f.log, "FAKE_EXEC_FAILS=1"}, tt.env...),
 				testUnitOwner(t), func(int) bool { return true })
 
-			start := time.Now()
-
 			_, err := p.Provide(t.Context(), usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
-			if !errors.Is(err, ErrContainerStopped) {
-				t.Fatalf("err = %v, want %v", err, ErrContainerStopped)
+			if !errors.Is(err, ErrContainerStopped) || !strings.Contains(err.Error(), tt.wantMsg) {
+				t.Fatalf("err = %v, want %v containing %q", err, ErrContainerStopped, tt.wantMsg)
 			}
 
-			// 待つ時間の上限（2 分）まで待たずに返る。
-			if elapsed := time.Since(start); elapsed > 10*time.Second {
-				t.Errorf("Provide took %v, want to fail at once", elapsed)
+			want := []string{"ps", "image", "run", "run-finished", "exec", "inspect", "rm"}
+			if got := f.calls(t); !slices.Equal(got, want) {
+				t.Errorf("calls = %v, want %v", got, want)
 			}
 		})
 	}
