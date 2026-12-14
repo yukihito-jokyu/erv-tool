@@ -130,6 +130,9 @@ async function zoomOutAtHome(page, pause) {
   await clickTimes(page.getByRole("link", { name: "次の版" }), pause, 1);
 }
 
+// nextVersionTimes は、# の位置で開いた全体の図から次の版を押す回数
+const nextVersionTimes = 5;
+
 const hashZoom = "view=full&zoom=150&x=600&y=300";
 
 // rewriteHash は、全体の図を開いたまま、アドレス欄の # を倍率と位置を変えたものに書き換える
@@ -314,6 +317,13 @@ export const zoomScenes = {
     page: diffVersionPage,
     video: true,
     act: (page, pause) => narrowPage(page, pause),
+    corner: "bottom-left",
+  },
+  // 3 回目の見直しの 1。全体の図を # の y=200 で開き、次の版を 5 回押す。中身の行の位置が変わっても、位置は 200 のまま
+  "er-full-y200-step": {
+    page: "er-1.0.15.html#view=full&zoom=100&x=0&y=200",
+    video: true,
+    act: (page, pause) => clickTimes(page.getByRole("link", { name: "次の版" }), pause, nextVersionTimes),
     corner: "bottom-left",
   },
 };
