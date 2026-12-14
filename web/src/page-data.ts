@@ -2,6 +2,8 @@
 
 import type { ChangeKind } from "./change-kind";
 import { changeKinds } from "./change-kind";
+import type { SqlFlow } from "./sql-flow-data";
+import { parseSqlFlows } from "./sql-flow-data";
 
 export type { ChangeKind } from "./change-kind";
 
@@ -122,11 +124,14 @@ export type ErPageData = {
 };
 
 export type OtherPageData = {
-  screen: Exclude<ScreenId, "er">;
+  screen: Exclude<ScreenId, "er" | "sqlFlow">;
   links: Links;
 };
 
-export type PageData = ErPageData | OtherPageData;
+// SqlFlowPageData は、SQL の動きの画面。flows は設定に書いた順の SQL で、Go は無ければ省くので、無ければ空にする。
+export type SqlFlowPageData = { screen: "sqlFlow"; links: Links; flows: SqlFlow[] };
+
+export type PageData = ErPageData | OtherPageData | SqlFlowPageData;
 
 const screenIds: readonly ScreenId[] = ["er", "relations", "history", "sqlFlow"];
 const tableStatuses: readonly TableStatus[] = ["added", "changed", "data", "dropped", "neighbor", "unchanged"];
@@ -363,6 +368,9 @@ export function parsePageData(text: string): PageData {
       groups: parseGroups(value.groups),
       tenantColumns: value.tenantColumns === undefined ? false : boolField(value, "tenantColumns"),
     };
+  }
+  if (screen === "sqlFlow") {
+    return { screen, links, flows: parseSqlFlows(value.sqlFlows) };
   }
   return { screen, links };
 }

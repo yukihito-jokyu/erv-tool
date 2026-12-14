@@ -6,6 +6,7 @@ import { ErFull } from "./er-full";
 import { ErHeader, SubHeader } from "./header";
 import type { ErPageData, OtherPageData, PageData } from "./page-data";
 import { Segmented } from "./segmented";
+import { SqlFlowPage } from "./sql-flow";
 import { VersionList } from "./version-list";
 import { VersionPanel } from "./version-panel";
 import type { ColumnMode, ViewState } from "./view-state";
@@ -48,7 +49,6 @@ function useViewState(): [ViewState, (update: (current: ViewState) => ViewState)
 const titles: Record<OtherPageData["screen"], string> = {
   relations: "リレーション定義",
   history: "変更履歴",
-  sqlFlow: "SQL の動き",
 };
 
 // ErMain は、版の ER 図。表示範囲が全体なら版にある全部のテーブルを帯ごとに、差分のみなら変わったテーブルを出す。
@@ -176,6 +176,9 @@ function ErPage({ data }: { data: ErPageData }) {
 export function App({ data }: { data: PageData }) {
   if (data.screen === "er") {
     return <ErPage data={data} />;
+  }
+  if (data.screen === "sqlFlow") {
+    return <SqlFlowPage data={data} />;
   }
   return (
     <div className="page">

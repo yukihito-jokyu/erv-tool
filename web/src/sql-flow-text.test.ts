@@ -1,0 +1,90 @@
+import { describe, expect, it } from "vitest";
+
+import type { Card, SqlSource, Stage } from "./sql-flow-data";
+import { parseSqlFlows } from "./sql-flow-data";
+import fixture from "./sql-flow-fixture.json";
+import { cardTitle, dropLabel, stageName, visibleColumns } from "./sql-flow-text";
+
+const [flow] = parseSqlFlows(fixture);
+const sources = flow?.sources ?? [];
+
+function stage(kind: Stage["kind"], extra: Partial<Stage> = {}): Stage {
+  return { kind, clause: "", joined: -1, firstLine: 1, lastLine: 1, columns: [], order: null, cards: [], ...extra };
+}
+
+describe("stageName", () => {
+  it("デザインの段階の一覧と同じ名前にする", () => {
+    expect(flow?.stages.map((s) => stageName(s, sources))).toStrictEqual([
+      "orders と customers を読む",
+      "customers を結合する",
+      "条件 c.tenant_id = $1",
+      "条件 o.invoiced_at IS NULL",
+      "c.name でまとめる",
+      "total の大きい順に 10 件に絞る",
+    ]);
+  });
+
+  const orders: Array<{ order: Stage["order"]; clause: string; want: string }> = [
+    {
+      order: {
+        keys: [
+          { expr: "a", desc: false },
+          { expr: "b", desc: true },
+        ],
+        limit: "",
+        offset: "",
+      },
+      clause: "",
+      want: "a の小さい順、b の大きい順に並べる",
+    },
+    { order: { keys: [], limit: "5", offset: "10" }, clause: "", want: "10 件を飛ばして 5 件に絞る" },
+    { order: { keys: [], limit: "", offset: "2" }, clause: "", want: "2 件を飛ばす" },
+    { order: null, clause: "ORDER BY a NULLS FIRST", want: "並べて絞る ORDER BY a NULLS FIRST" },
+  ];
+
+  it.each(orders)("並べて絞る段階は $want", ({ order, clause, want }) => {
+    expect(stageName(stage("order", { order, clause }), sources)).toBe(want);
+  });
+
+  it("副問い合わせは別名で呼ぶ", () => {
+    const sub: SqlSource[] = [{ relation: "(SELECT 1 AS id)", alias: "q", columns: [] }];
+    const read: Card = { kind: "read", source: 0, columns: [], rows: [], total: 0 };
+
+    expect(stageName(stage("read", { cards: [read] }), sub)).toBe("q を読む");
+  });
+});
+
+function names(card: Card | undefined, all: boolean): Array<string | undefined> {
+  const stage3 = flow?.stages[2];
+  return card === undefined || stage3 === undefined
+    ? []
+    : visibleColumns(card, stage3, sources, all).map((i) => card.columns[i]?.name);
+}
+
+describe("cardTitle と visibleColumns", () => {
+  const stage3 = flow?.stages[2];
+  const cards = stage3?.cards ?? [];
+
+  it("段階 3 は、読む行の 2 つのカードと、o と c を結合した行のカード", () => {
+    expect(cards.map((c) => (stage3 === undefined ? "" : cardTitle(c, stage3, sources)))).toStrictEqual([
+      "orders o",
+      "customers c",
+      "o と c を結合した行",
+    ]);
+  });
+
+  it("読む行は FROM の項目の最初の列と SQL が使う列を、途中の行は最初の列と段階の句が使う列を出す", () => {
+    expect(names(cards[0], false)).toStrictEqual(["id", "customer_id", "amount", "invoiced_at"]);
+    expect(names(cards[1], false)).toStrictEqual(["id", "tenant_id", "name"]);
+    expect(names(cards[1], true)).toHaveLength(cards[1]?.columns.length ?? -1);
+    expect(names(cards[2], false)).toStrictEqual(["id", "id", "tenant_id"]);
+  });
+});
+
+describe("dropLabel", () => {
+  it("結合の相手が無い行と件数の外の行は言葉に、条件で外れた行は条件の句にする", () => {
+    expect(dropLabel("no-partner", "JOIN customers c ON c.id = o.customer_id")).toBe("結合の相手が無い");
+    expect(dropLabel("outside-limit", "LIMIT 10")).toBe("件数の外");
+    expect(dropLabel("condition", "c.tenant_id = $1")).toBe("c.tenant_id = $1");
+  });
+});
