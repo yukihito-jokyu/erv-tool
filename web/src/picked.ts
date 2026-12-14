@@ -31,7 +31,7 @@ function linkedRelation(data: ErPageData, hash: string): { foreignKey: ForeignKe
   return { foreignKey: found.relation.foreignKey, view: tenantEnd(found.relation) ? shown : view };
 }
 
-// linkedView は、URL の # の表示。行から開いた関連の線を描くのにテナントの列が要れば、テナントの列を出す。
+// linkedView は、URL の # の表示。行から開いた関連の線の端の列にテナントの列があれば、テナントの列を出す。
 export function linkedView(data: ErPageData, hash: string): ViewState {
   return linkedRelation(data, hash)?.view ?? readViewState(hash);
 }
