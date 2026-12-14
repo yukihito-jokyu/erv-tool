@@ -242,6 +242,9 @@ func TestDiagramTableForeignKeys(t *testing.T) {
 		ReferencedNamespace: "public", ReferencedTable: "orders", ReferencedColumns: []string{"id", "line_no"},
 		Definition: "FOREIGN KEY (order_id, line_no) REFERENCES orders(id, line_no)",
 	}
+	periodFK := twoColumnFK
+	periodFK.Period = true
+	periodFK.Definition = "FOREIGN KEY (order_id, PERIOD line_no) REFERENCES orders(id, PERIOD line_no)"
 
 	tests := []struct {
 		name        string
@@ -339,6 +342,20 @@ func TestDiagramTableForeignKeys(t *testing.T) {
 			},
 			constraints: []domain.ConstraintParams{pk("items_pkey", "id"), twoColumnFK},
 			want:        []string{"order_id,line_no -> public.orders: many/one"},
+		},
+		{
+			name: "期間付きの外部キー（PERIOD）は、主キーの列で NOT NULL でも、両端とも 0 以上",
+			columns: []domain.ColumnParams{
+				notNull(col(1, "order_id", "int4range")), notNull(col(2, "line_no", "daterange")),
+			},
+			constraints: []domain.ConstraintParams{
+				{
+					Name: "items_pkey", Kind: domain.ConstraintKindPrimaryKey, Columns: []string{"order_id", "line_no"},
+					Definition: "PRIMARY KEY (order_id, line_no WITHOUT OVERLAPS)",
+				},
+				periodFK,
+			},
+			want: []string{"order_id,line_no -> public.orders: many/many"},
 		},
 	}
 

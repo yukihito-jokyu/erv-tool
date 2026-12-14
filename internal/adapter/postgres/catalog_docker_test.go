@@ -61,6 +61,12 @@ CREATE TABLE multi (c integer) INHERITS (base_b, base_a);
 CREATE TABLE events_2026_q1 PARTITION OF events_2026 FOR VALUES FROM ('2026-01-01') TO ('2026-04-01');
 CREATE TABLE pairs (x integer, y integer, PRIMARY KEY (x, y));
 CREATE TABLE pair_refs (a integer, CONSTRAINT fk_pair_refs_a_a FOREIGN KEY (a, a) REFERENCES pairs (x, y));
+CREATE TABLE rooms (id int4range, valid_at daterange, PRIMARY KEY (id, valid_at WITHOUT OVERLAPS));
+CREATE TABLE bookings (
+    id int4range,
+    valid_at daterange,
+    CONSTRAINT fk_bookings_room FOREIGN KEY (id, PERIOD valid_at) REFERENCES rooms (id, PERIOD valid_at)
+);
 CREATE TABLE sys_checks (
     id integer,
     CONSTRAINT ck_sys_checks_oid CHECK (tableoid <> 0),
@@ -191,6 +197,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "式の索引の列を式で読み、排他制約は索引として読む", check: checkFixtureExpressionIndex},
 		{name: "拡張が入れた表と、それを指す外部キーを含めない", check: checkFixtureExtensionTable},
 		{name: "外部キーの側で同じ列を 2 度使う外部キーを読む", check: checkFixtureRepeatedForeignKeyColumn},
+		{name: "期間付きの外部キー（PERIOD）を見分け、WITHOUT OVERLAPS の主キーとふつうの外部キーには印を付けない", check: checkFixturePeriodForeignKey},
 		{name: "CHECK の列にシステムの列と行全体を含めない", check: checkFixtureSystemColumnCheck},
 		{name: "パーティションに写されたトリガーを、読む親にだけ読む", check: checkFixturePartitionTrigger},
 		{name: "パーティションと継承の親を読み、読まない表の親は含めない", check: checkFixtureParents},
@@ -642,6 +649,7 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 		"public.accounts",
 		"public.base_a",
 		"public.base_b",
+		"public.bookings",
 		"public.event_refs",
 		"public.events",
 		"public.events_2026",
@@ -656,6 +664,7 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 		"public.nullables",
 		"public.pair_refs",
 		"public.pairs",
+		"public.rooms",
 		"public.shop_counts",
 		"public.sys_checks",
 		"public.tickets",
@@ -862,6 +871,21 @@ func checkFixtureRepeatedForeignKeyColumn(t *testing.T, s domain.Schema) {
 	fk := constraint(t, s, "public.pair_refs", "fk_pair_refs_a_a")
 	if !slices.Equal(fk.Columns(), []string{"a", "a"}) || !slices.Equal(fk.ReferencedColumns(), []string{"x", "y"}) {
 		t.Errorf("fk = %v -> %v", fk.Columns(), fk.ReferencedColumns())
+	}
+}
+
+func checkFixturePeriodForeignKey(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	got := map[string]bool{
+		"bookings fk_bookings_room": constraint(t, s, "public.bookings", "fk_bookings_room").Period(),
+		"rooms rooms_pkey":          constraint(t, s, "public.rooms", "rooms_pkey").Period(),
+		"shops fk":                  constraint(t, s, "sales.shops", "shops_country_region_code_fkey").Period(),
+	}
+	want := map[string]bool{"bookings fk_bookings_room": true, "rooms rooms_pkey": false, "shops fk": false}
+
+	if !maps.Equal(got, want) {
+		t.Errorf("period = %v, want %v", got, want)
 	}
 }
 
