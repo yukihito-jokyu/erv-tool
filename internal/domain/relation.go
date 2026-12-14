@@ -159,7 +159,8 @@ type columnSince map[TableName]map[string]MigrationVersion
 
 // next は、版 snap の列を足した版を返す。diff は前の版との違い。
 // 足したテーブルの列と足した列は snap の版にし、名前を変えた列は前の名前の版を引き継ぐ。前の版に同じ名前の列があれば
-// 引き継ぎ、無ければ（親から伝わった変更で、子に変更が出ないものなど）snap の版にする。
+// 引き継ぎ、無ければ snap の版にする。パーティションと継承の子の列は、親から伝わった変更（差分の表示では親にだけ出すもの）
+// でも追う。
 func (c columnSince) next(snap Snapshot, diff SchemaDiff) columnSince {
 	events := newColumnEvents(diff)
 	out := columnSince{}
@@ -198,14 +199,20 @@ func newColumnEvents(diff SchemaDiff) columnEvents {
 	e := columnEvents{tables: map[TableName]bool{}, columns: map[[2]string]bool{}, renamedFrom: map[[2]string]string{}}
 
 	for _, ch := range diff.changes {
-		switch ch.kind {
-		case ChangeTableAdded:
+		if ch.kind == ChangeTableAdded {
 			e.tables[ch.table] = true
-		case ChangeColumnAdded:
-			e.columns[[2]string{ch.table.Key(), ch.name}] = true
-		case ChangeColumnRenamed:
-			e.renamedFrom[[2]string{ch.table.Key(), ch.name}] = ch.before
-		default:
+		}
+	}
+
+	for _, changes := range diff.columns {
+		for _, ch := range changes {
+			switch ch.kind {
+			case ChangeColumnAdded:
+				e.columns[[2]string{ch.table.Key(), ch.name}] = true
+			case ChangeColumnRenamed:
+				e.renamedFrom[[2]string{ch.table.Key(), ch.name}] = ch.before
+			default:
+			}
 		}
 	}
 

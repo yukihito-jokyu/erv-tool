@@ -174,6 +174,8 @@ func (c Change) After() string {
 type SchemaDiff struct {
 	version MigrationVersion
 	changes []Change
+	// columns は、前と後の両方にある同じ名前・同じ種類のテーブルの、列の変更。changes と違い、親から伝わった変更も子に持つ。
+	columns map[TableName][]Change
 }
 
 // Version は版を返す。
@@ -238,14 +240,14 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 	var before Schema
 
 	for _, snap := range s.items {
-		diffs = append(diffs, SchemaDiff{version: snap.version, changes: rules.diffSchemas(before, snap)})
+		diffs = append(diffs, rules.diffSchemas(before, snap))
 		before = snap.schema
 	}
 
 	return diffs
 }
 
-func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
+func (r diffRules) diffSchemas(before Schema, snap Snapshot) SchemaDiff {
 	var changes []Change
 
 	after := snap.schema
@@ -300,7 +302,9 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 	changes = append(changes, r.diffSequences(before, after)...)
 	changes = append(changes, diffFunctions(before.functions, after.functions)...)
 
-	return append(changes, diffExtensions(before.extensions, after.extensions)...)
+	changes = append(changes, diffExtensions(before.extensions, after.extensions)...)
+
+	return SchemaDiff{version: snap.version, changes: changes, columns: columns.named}
 }
 
 // columnRenames は、テーブルごとの、列の前の名前から後の名前への対応。
