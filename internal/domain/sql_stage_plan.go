@@ -130,6 +130,8 @@ type SQLStagePlan struct {
 	statement  SQLStatementKind
 	// unsplit は、段階に分けなかった理由。分けたら nil。
 	unsplit error
+	// dialect は、段階の SQL を流す DB の種類。分けなかったら空。
+	dialect Dialect
 }
 
 // Stages は段階を返す。
@@ -152,11 +154,24 @@ func (p SQLStagePlan) Split() bool {
 // → 並べて絞る（ORDER BY・LIMIT・OFFSET）の順にする。分けられない形は、理由を付けて 1 段階にする。
 // params は SQL の $1 から順の値で、段階の SQL には、その SQL で使うものだけを振り直して渡す。
 func PlanSQLStages(dialect Dialect, sql string, params []SQLParam) SQLStagePlan {
-	if dialect != DialectPostgres {
-		return wholePlan(sql, fmt.Errorf("%w: dialect %s", ErrSQLStageUnsupported, dialect))
+	var (
+		plan SQLStagePlan
+		err  error
+	)
+
+	switch dialect {
+	case DialectPostgres:
+		plan, err = planStatement(sql, lexSelect(sql), DialectPostgres)
+		if err == nil {
+			renumberStageParams(plan.stages, params)
+		}
+
+	case DialectMySQL:
+		plan, err = planMySQL(sql, params)
+	default:
+		err = fmt.Errorf("%w: dialect %s", ErrSQLStageUnsupported, dialect)
 	}
 
-	plan, err := planPostgres(sql, params)
 	if err != nil {
 		return wholePlan(sql, err)
 	}
@@ -182,11 +197,12 @@ type sqlClause struct {
 	last  int
 }
 
-// selectSQL は、字句に分けた SELECT 1 つ。
+// selectSQL は、字句に分けた SELECT 1 つ。dialect は、段階の SQL を書く DB の種類。
 type selectSQL struct {
 	sql     string
 	toks    []sqlToken
 	clauses map[string]sqlClause
+	dialect Dialect
 }
 
 func (s selectSQL) text(first, last int) string {
@@ -232,10 +248,10 @@ func qualifies(sql string, t sqlToken) bool {
 	}
 }
 
-func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
-	toks := lexSelect(sql)
+// planStatement は、字句に分けた SQL toks を段階に分ける。段階の SQL のパラメータは、元の SQL の番号のまま残す。
+func planStatement(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, error) {
 	if len(toks) > 0 && (toks[0].word == wordUpdate || toks[0].word == wordDelete) {
-		return planRowChange(sql, toks, params)
+		return planRowChange(sql, toks, dialect)
 	}
 
 	if len(toks) == 0 || toks[0].word != wordSelect {
@@ -251,7 +267,7 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 		return SQLStagePlan{}, err
 	}
 
-	s := selectSQL{sql: sql, toks: toks, clauses: clauses}
+	s := selectSQL{sql: sql, toks: toks, clauses: clauses, dialect: dialect}
 
 	from, ok := clauses[clauseFrom]
 	if !ok || from.kw == 1 {
@@ -276,7 +292,6 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 	markUsedColumns(s, sources)
 
 	stages := buildStages(s, sources, entries)
-	renumberStageParams(stages, params)
 
 	distinct := len(toks) > 1 && toks[1].word == "DISTINCT"
 
@@ -284,6 +299,7 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 		sql:        sql,
 		sources:    sources,
 		stages:     stages,
+		dialect:    dialect,
 		statement:  SQLStatementSelect,
 		ordered:    s.has(clauseOrder),
 		limited:    s.has(clauseLimit) || s.has(clauseOffset),
@@ -833,13 +849,14 @@ func conditionCuts(toks []sqlToken, first, last int) ([]int, bool) {
 // sourceColumns は、FROM の項目 0 から upTo までの列を、項目ごとに区切りの列を挟んで並べた SELECT の列を返す。
 // 項目が 2 つ以上なら、区切りの列は、その項目の行があれば 1、外部結合で NULL で埋めた側なら NULL にする。
 // 行全体（o.*）が NULL かで見分けるので、全部の列が NULL の行も、行があれば 1 になる。
-func sourceColumns(sources []SQLSource, upTo int) (string, []int) {
+// MySQL には行全体が NULL かを見る書き方が無いので、区切りの列はいつも NULL にする（collector.rowSet）。
+func (s selectSQL) sourceColumns(sources []SQLSource, upTo int) (string, []int) {
 	cols := make([]string, 0, upTo+1)
 	idx := make([]int, 0, upTo+1)
 
 	for i := 0; i <= upTo; i++ {
 		mark := "NULL"
-		if len(sources) > 1 {
+		if len(sources) > 1 && s.dialect != DialectMySQL {
 			mark = "CASE WHEN (" + sources[i].ref + ".*) IS DISTINCT FROM NULL THEN 1 END"
 		}
 
@@ -857,7 +874,7 @@ func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPla
 
 	for k := 1; k < len(entries); k++ {
 		e := entries[k]
-		cols, idx := sourceColumns(sources, k)
+		cols, idx := s.sourceColumns(sources, k)
 
 		op := e.op
 		if s.toks[e.op].kind == sqlTokenComma {
@@ -886,7 +903,7 @@ func filterStages(s selectSQL, sources []SQLSource, fromText string) []SQLPlanne
 		return nil
 	}
 
-	cols, idx := sourceColumns(sources, len(sources)-1)
+	cols, idx := s.sourceColumns(sources, len(sources)-1)
 	ranges := splitConditions(s, where.first, where.last)
 	conds := make([]string, 0, len(ranges))
 

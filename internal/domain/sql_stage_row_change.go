@@ -75,7 +75,7 @@ func (p SQLStagePlan) Statement() SQLStatementKind {
 // planRowChange は、UPDATE と DELETE を段階に分ける。FROM（DELETE は USING）の項目は、対象の後ろに並べる。
 // 読む（対象と FROM の項目ごと）→ 結合（FROM の項目 1 つごと。対象と最初の項目はカンマ区切りの結合）→ 条件（WHERE の
 // トップレベルの AND 1 つごと）→ 書き換える・消す（文そのものに RETURNING を足したもの）の順にする。
-func planRowChange(sql string, toks []sqlToken, params []SQLParam) (SQLStagePlan, error) {
+func planRowChange(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, error) {
 	if slices.ContainsFunc(toks, func(t sqlToken) bool { return t.kind == sqlTokenSemicolon }) {
 		return SQLStagePlan{}, fmt.Errorf("%w: more than one statement", ErrSQLStageUnsupported)
 	}
@@ -89,6 +89,14 @@ func planRowChange(sql string, toks []sqlToken, params []SQLParam) (SQLStagePlan
 	s, target, err := rowChangeClauses(sql, toks, statement)
 	if err != nil {
 		return SQLStagePlan{}, err
+	}
+
+	s.dialect = dialect
+
+	// MySQL の UPDATE には FROM が無く、DELETE の USING は、消す表の並びの後に結合を書く（DELETE FROM a USING a JOIN b）。
+	// どちらも、対象の後ろに FROM の項目を並べる PostgreSQL の読み方では読めない。
+	if _, ok := s.clauses[clauseFrom]; ok && dialect == DialectMySQL {
+		return SQLStagePlan{}, fmt.Errorf("%w: multi-table %s", ErrSQLStageUnsupported, statement)
 	}
 
 	entries := []fromEntry{target}
@@ -118,9 +126,8 @@ func planRowChange(sql string, toks []sqlToken, params []SQLParam) (SQLStagePlan
 	markUsedColumns(s, sources)
 
 	stages := rowChangeStages(s, sources, entries, statement)
-	renumberStageParams(stages, params)
 
-	return SQLStagePlan{sql: sql, sources: sources, stages: stages, statement: statement}, nil
+	return SQLStagePlan{sql: sql, sources: sources, stages: stages, statement: statement, dialect: dialect}, nil
 }
 
 // checkRowChangeJoins は、FROM（DELETE は USING）の項目に RIGHT JOIN・FULL JOIN があれば誤りにする。JOIN はカンマより先に
@@ -260,7 +267,7 @@ func rowChangeStages(
 
 		for k := 1; k < len(entries); k++ {
 			e := entries[k]
-			cols, idx := sourceColumns(sources, k)
+			cols, idx := s.sourceColumns(sources, k)
 
 			op := e.op
 			if op < 0 || s.toks[op].kind == sqlTokenComma {
@@ -281,7 +288,7 @@ func rowChangeStages(
 	stages = append(stages, filterStages(s, sources, fromText)...)
 
 	change := changeStage(s, sources, statement)
-	change.queries[0].then = stages[0].queries[0].sql
+	change.queries[len(change.queries)-1].then = stages[0].queries[0].sql
 
 	return append(stages, change)
 }
@@ -290,14 +297,19 @@ func rowChangeStages(
 // rowChangeStages が、同じ savepoint の中で対象を読み直す SQL（読む段階の対象の SQL）を後ろに付ける。
 // UPDATE の RETURNING WITH (OLD …) は PostgreSQL 18 から。17 以前では DB が断るので、1 段階に落ちる。
 // 対象の別名が old・new でも重ならないよう、WITH で名前を付け替える。
+// MySQL には RETURNING が無いので、文をそのまま流す（mysqlChangeQueries）。
 func changeStage(s selectSQL, sources []SQLSource, statement SQLStatementKind) SQLPlannedStage {
 	stmt := s.sql[:s.toks[len(s.toks)-1].end]
 	end := `NULL AS "` + sqlPartEnd + `"`
 
 	if statement == SQLStatementDelete {
+		queries := []SQLStageSQL{{sql: stmt + "\nRETURNING " + sources[0].ref + ".*, " + end, sources: []int{0}}}
+		if s.dialect == DialectMySQL {
+			queries = mysqlChangeQueries(stmt, sources[0], statement)
+		}
+
 		return SQLPlannedStage{
-			kind: SQLStageDelete, joined: -1, lines: s.tokenLines(0, s.clauseStart()-1),
-			queries: []SQLStageSQL{{sql: stmt + "\nRETURNING " + sources[0].ref + ".*, " + end, sources: []int{0}}},
+			kind: SQLStageDelete, joined: -1, lines: s.tokenLines(0, s.clauseStart()-1), queries: queries,
 		}
 	}
 
@@ -313,10 +325,14 @@ func changeStage(s selectSQL, sources []SQLSource, statement SQLStatementKind) S
 		}
 	}
 
+	queries := []SQLStageSQL{{sql: stmt + "\n" + returning, sources: []int{0}}}
+	if s.dialect == DialectMySQL {
+		queries = mysqlChangeQueries(stmt, sources[0], statement)
+	}
+
 	return SQLPlannedStage{
 		kind: SQLStageUpdate, clause: s.text(set.first, set.last), joined: -1,
-		lines: s.tokenLines(set.kw, set.last), columns: columns,
-		queries: []SQLStageSQL{{sql: stmt + "\n" + returning, sources: []int{0}}},
+		lines: s.tokenLines(set.kw, set.last), columns: columns, queries: queries,
 	}
 }
 

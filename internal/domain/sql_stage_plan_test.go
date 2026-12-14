@@ -341,7 +341,12 @@ func TestPlanSQLStagesUnsplit(t *testing.T) {
 			sql:  "SELECT h FROM LATERAL generate_series(1, 3) g, LATERAL generate_series(1, g) h",
 			want: "no FROM item can be read alone",
 		},
-		{name: "MySQL", dialect: domain.DialectMySQL, sql: "SELECT a FROM t", want: "dialect mysql"},
+		{
+			name:    "SQL の動きを流せない DB の種類",
+			dialect: domain.Dialect("oracle"),
+			sql:     "SELECT a FROM t",
+			want:    "dialect oracle",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -180,8 +180,8 @@ func TestPlanSQLStagesRowChangeUnsplit(t *testing.T) {
 			want: "more than one statement", statement: domain.SQLStatementDelete,
 		},
 		{
-			name: "MySQL", dialect: domain.DialectMySQL, sql: "UPDATE a SET b = 1",
-			want: "dialect mysql", statement: domain.SQLStatementUpdate,
+			name: "SQL の動きを流せない DB の種類", dialect: domain.Dialect("oracle"), sql: "UPDATE a SET b = 1",
+			want: "dialect oracle", statement: domain.SQLStatementUpdate,
 		},
 		{
 			name: "INSERT", sql: "INSERT INTO a VALUES (1)",
