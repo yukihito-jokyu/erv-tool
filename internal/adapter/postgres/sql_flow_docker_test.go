@@ -515,10 +515,7 @@ func TestSQLFlowShapes(t *testing.T) {
 			}
 
 			checkShapeCount(t, out, tt.count)
-
-			if !strings.Contains(out.Unsplit, tt.reason) {
-				t.Errorf("unsplit = %q, want it to contain %q", out.Unsplit, tt.reason)
-			}
+			checkUnsplitReason(t, out, tt.reason)
 		})
 	}
 }
@@ -843,6 +840,15 @@ func usedSourceRows(out usecase.SQLFlowOutput, stage, source int) []string {
 }
 
 // checkShapeCount は、結果の行数が count かを確かめる。count が -1 なら、行数もカードも出さないこと。空なら比べない。
+// checkUnsplitReason は、1 段階に落とした理由が reason を含むことを確かめる。reason が空なら何でもよい。
+func checkUnsplitReason(t *testing.T, out usecase.SQLFlowOutput, reason string) {
+	t.Helper()
+
+	if !strings.Contains(out.Unsplit, reason) {
+		t.Errorf("unsplit = %q, want it to contain %q", out.Unsplit, reason)
+	}
+}
+
 func checkShapeCount(t *testing.T, out usecase.SQLFlowOutput, count string) {
 	t.Helper()
 

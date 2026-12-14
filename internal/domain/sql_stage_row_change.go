@@ -99,6 +99,10 @@ func planRowChange(sql string, toks []sqlToken, params []SQLParam) (SQLStagePlan
 			return SQLStagePlan{}, splitErr
 		}
 
+		if joinErr := checkRowChangeJoins(toks, items); joinErr != nil {
+			return SQLStagePlan{}, joinErr
+		}
+
 		entries = append(entries, items...)
 	}
 
@@ -117,6 +121,25 @@ func planRowChange(sql string, toks []sqlToken, params []SQLParam) (SQLStagePlan
 	renumberStageParams(stages, params)
 
 	return SQLStagePlan{sql: sql, sources: sources, stages: stages, statement: statement}, nil
+}
+
+// checkRowChangeJoins は、FROM（DELETE は USING）の項目に RIGHT JOIN・FULL JOIN があれば誤りにする。JOIN はカンマより先に
+// 結び付くので、t, a RIGHT JOIN b は t と (a RIGHT JOIN b) の結合になる。結合の段階は対象と a を先に結合するので、a が 0 行
+// なら、実際には残る対象の行を、結合の相手が無いとして外してしまう。
+func checkRowChangeJoins(toks []sqlToken, items []fromEntry) error {
+	for _, e := range items {
+		if e.op < 0 || toks[e.op].kind == sqlTokenComma {
+			continue
+		}
+
+		for _, t := range toks[e.op:e.first] {
+			if t.word == "RIGHT" || t.word == "FULL" {
+				return fmt.Errorf("%w: %s JOIN after the target", ErrSQLStageUnsupported, t.word)
+			}
+		}
+	}
+
+	return nil
 }
 
 // rowChangeClauses は、UPDATE・DELETE の対象と、括弧の外の SET・FROM（DELETE は USING。FROM の句として持つ）・
