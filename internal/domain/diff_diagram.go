@@ -74,6 +74,7 @@ type DiagramForeignKey struct {
 	constraint  Constraint
 	referencing Multiplicity
 	referenced  Multiplicity
+	dropped     bool
 }
 
 // DiagramColumn は、図に出すテーブルの列 1 つ。
@@ -173,6 +174,11 @@ func (f DiagramForeignKey) Referencing() Multiplicity {
 // Referenced は、指される側の端の多重度を返す。外部キーの列がすべて NOT NULL なら必ず 1、そうでなければ 0 か 1。
 func (f DiagramForeignKey) Referenced() Multiplicity {
 	return f.referenced
+}
+
+// Dropped は、版で消えた外部キー（前の版にあって版に無い）かを返す。
+func (f DiagramForeignKey) Dropped() bool {
+	return f.dropped
 }
 
 // Changes は、版でのテーブルのスキーマの変更を、違いの順に返す。行だけを変えたテーブルと関わるだけのテーブルでは空。
