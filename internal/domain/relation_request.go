@@ -29,6 +29,9 @@ const (
 	noteInherited   = "親のテーブルの外部キーを写した関連なので、ここからは記録できません"
 )
 
+// noteFull は、記録ファイルの記録が上限に達していて、記録を足す下書きを頼めないときに出す文。
+var noteFull = "記録ファイルの記録が上限の " + strconv.Itoa(MaxRelationRecords) + " 件に達しているので、記録を足せません"
+
 // RecordRequest は、選んだ関連を確認済みか除外として記録するよう AI に頼む依頼文と、関連の記録ファイルに貼る下書き（#30）。
 // 下書きは、貼ってから最後の版のスキーマと照らしても誤りにならないものだけを作る（根拠の reason は空で、書いてもらう）。
 type RecordRequest struct {
@@ -143,9 +146,10 @@ func (p RelationRecordParams) Draft() string {
 }
 
 // recordRequests は、版の関連 r を記録するよう頼む依頼と、頼めない操作のわけを返す。last は最後の版のスキーマ、
-// pinned は最後の版に合わせた記録。下書きは、記録ファイルの読み手と同じ検証（NewRelationRecords と、最後の版との Check）に
-// 通るものだけを作る。同じ関連の記録が既にあれば、逆の状態にだけ、置き換える下書きを作る。
-func recordRequests(r Relation, last Schema, pinned []resolvedRecord) ([]RecordRequest, []string) {
+// pinned は最後の版に合わせた記録、count は記録ファイルにある記録の数。下書きは、記録ファイルの読み手と同じ検証
+// （NewRelationRecords の件数と項目、最後の版との Check）に通るものだけを作る。同じ関連の記録が既にあれば、逆の状態にだけ、
+// 置き換える下書きを作る。置き換えは件数が増えないので、記録が上限に達していても頼める。
+func recordRequests(r Relation, last Schema, pinned []resolvedRecord, count int) ([]RecordRequest, []string) {
 	if len(r.columns) != 1 || len(r.referencedColumns) != 1 {
 		return nil, []string{noteMultiColumn}
 	}
@@ -173,6 +177,9 @@ func recordRequests(r Relation, last Schema, pinned []resolvedRecord) ([]RecordR
 	var (
 		out   []RecordRequest
 		notes []string
+		// full は、記録を足す下書きが、記録ファイルの記録の数を上限より多くするか。blocked は、そのために頼めない操作があったか。
+		full    = existing == "" && checkRelationRecordsCount(count+1) != nil
+		blocked bool
 	)
 
 	for _, action := range []RecordAction{RecordConfirm, RecordExclude} {
@@ -204,12 +211,21 @@ func recordRequests(r Relation, last Schema, pinned []resolvedRecord) ([]RecordR
 			notes = append(notes, recordedNote(state))
 
 			continue
+
+		case full:
+			blocked = true
+
+			continue
 		}
 
 		p.Reason = ""
 		out = append(out, RecordRequest{
 			action: action, record: p, from: r.table, to: r.referencedTable, replaces: existing != "",
 		})
+	}
+
+	if blocked {
+		notes = append(notes, noteFull)
 	}
 
 	return out, notes

@@ -187,7 +187,7 @@ func (s Snapshots) Relations(diffs []SchemaDiff, records RelationRecords) [][]Re
 		relations := relationsOf(snap.schema, since, recordsByColumn(pinned, snap.schema))
 
 		for j, r := range relations {
-			relations[j].requests, relations[j].recordNotes = recordRequests(r, last, pinned)
+			relations[j].requests, relations[j].recordNotes = recordRequests(r, last, pinned, len(records.items))
 		}
 
 		out = append(out, relations)
