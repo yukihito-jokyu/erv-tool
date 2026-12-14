@@ -26,8 +26,8 @@ export type Line = {
   label: string;
 };
 
-// LinkedRow は、線がつながる列の行。side は線が出入りする側で、両側なら both。dropped は削除の線だけが、inferred は推定の線だけが
-// つながること。
+// LinkedRow は、線がつながる列の行。side は線が出入りする側で、両側なら both。dropped は削除の線だけがつながること。inferred は、
+// 行の色を決める線（削除でない線があればそれ、無ければ削除の線）がすべて推定であること。
 export type LinkedRow = { side: Side | "both"; dropped: boolean; inferred: boolean };
 
 type PlacedBox = Pick<Box, "table" | "rows" | "x" | "y">;
@@ -232,7 +232,16 @@ export function routeLines(list: Relation[], boxes: PlacedBox[], width: number):
   });
 }
 
-// linkedRows は、線の両端の列の行を、テーブルの id ごと・行ごとに返す。削除でない線が 1 本でもつながる行は、削除にしない。
+// strongest は、同じ行につながる 2 本の線の状態を合わせる。削除でない線は削除の線より強く、確認済みは推定より強い。
+function strongest(a: Omit<LinkedRow, "side">, b: Omit<LinkedRow, "side">): Omit<LinkedRow, "side"> {
+  if (a.dropped !== b.dropped) {
+    return a.dropped ? b : a;
+  }
+  return { dropped: a.dropped, inferred: a.inferred && b.inferred };
+}
+
+// linkedRows は、線の両端の列の行を、テーブルの id ごと・行ごとに返す。行の状態は、つながる線のうち確認済みの生きた線があれば
+// 確認済み、無くて推定の生きた線があれば推定、削除の線だけなら削除にする（#12）。
 export function linkedRows(lines: Line[]): Map<string, Map<Row, LinkedRow>> {
   const out = new Map<string, Map<Row, LinkedRow>>();
   const link = (table: DiagramTable, end: End, { dropped, inferred }: Line) => {
@@ -244,11 +253,7 @@ export function linkedRows(lines: Line[]): Map<string, Map<Row, LinkedRow>> {
         row,
         known === undefined
           ? { side: end.side, dropped, inferred }
-          : {
-              side: known.side === end.side ? end.side : "both",
-              dropped: known.dropped && dropped,
-              inferred: known.inferred && inferred,
-            },
+          : { side: known.side === end.side ? end.side : "both", ...strongest(known, { dropped, inferred }) },
       );
     }
   };
