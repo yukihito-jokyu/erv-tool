@@ -36,10 +36,17 @@ function usePan(viewRef: RefObject<HTMLElement | null>) {
     };
   };
 
-  const onPointerUp = () => {
-    swallowClick.current = drag.current?.moved ?? false;
+  // クリックは pointerup の後にだけ届く。図の外で離して戻ったときと取り消しでは届かないので、捨てる印を立てない
+  const endDrag = (clickFollows: boolean) => {
+    swallowClick.current = clickFollows && (drag.current?.moved ?? false);
     drag.current = null;
     setPanning(false);
+  };
+  const onPointerUp = () => {
+    endDrag(true);
+  };
+  const onPointerCancel = () => {
+    endDrag(false);
   };
 
   const onPointerMove = (event: PointerEvent) => {
@@ -50,7 +57,7 @@ function usePan(viewRef: RefObject<HTMLElement | null>) {
     }
     // 図の外でボタンを離すと、pointerup が届かない。ボタンを押していない動きでは、ドラッグを終える
     if (event.buttons === 0) {
-      onPointerUp();
+      endDrag(false);
       return;
     }
     const dx = event.clientX - current.x;
@@ -79,7 +86,7 @@ function usePan(viewRef: RefObject<HTMLElement | null>) {
     }
   };
 
-  return { panning, onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp, onClickCapture };
+  return { panning, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onClickCapture };
 }
 
 function ZoomOutIcon() {
