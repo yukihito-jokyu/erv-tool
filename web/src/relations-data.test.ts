@@ -9,8 +9,10 @@ const relationCounts = { all: 1, confirmed: 0, inferred: 0, excluded: 1 };
 const relationRow = {
   key: '"public"."contacts" ("customer_id") "public"."customers" ("id")',
   tableLabel: "contacts",
+  tableName: "contacts",
   columnLabels: ["customer_id"],
   referencedTableLabel: "customers",
+  referencedTableName: "customers",
   referencedColumnLabels: ["id"],
   state: "excluded",
   comparison: "wrong",

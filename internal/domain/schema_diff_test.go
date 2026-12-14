@@ -1596,6 +1596,64 @@ func TestDialectDisplayNameDistinct(t *testing.T) {
 	}
 }
 
+func TestDialectDisplayNameInList(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		dialect domain.Dialect
+		in      string
+		want    string
+	}{
+		{name: "そのまま", dialect: domain.DialectPostgres, in: "order_id", want: "order_id"},
+		{name: "空白は囲まない", dialect: domain.DialectPostgres, in: "a b", want: "a b"},
+		{name: "「,」は囲む", dialect: domain.DialectPostgres, in: "a, b", want: `"a, b"`},
+		{name: "「.」は囲む", dialect: domain.DialectPostgres, in: "a.b", want: `"a.b"`},
+		{name: "\" は囲んで重ねる", dialect: domain.DialectPostgres, in: `a",b`, want: `"a"",b"`},
+		{name: "MySQL の「,」は ` で囲む", dialect: domain.DialectMySQL, in: "a, b", want: "`a, b`"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.dialect.DisplayNameInList(tt.in); got != tt.want {
+				t.Errorf("DisplayNameInList = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDialectDisplayNameInListDistinct は、列の並びが違えば、画面と同じく 1 つなら「<列>」、2 つ以上なら「(<列>, <列>)」と
+// つないだ文字列も違うことを、小さな字の集合で作れる列の並びをすべて試して確かめる。「,」と「 」から「, 」もできるので、
+// 同じ並びは何度か出る。
+func TestDialectDisplayNameInListDistinct(t *testing.T) {
+	t.Parallel()
+
+	sequences := nameSequences([]string{"a", ",", ", ", " ", ".", `"`, "`"}, 3)
+
+	for _, dialect := range []domain.Dialect{domain.DialectPostgres, domain.DialectMySQL} {
+		seen := make(map[string][]string, len(sequences))
+
+		for _, columns := range sequences {
+			labels := make([]string, 0, len(columns))
+			for _, c := range columns {
+				labels = append(labels, dialect.DisplayNameInList(c))
+			}
+
+			got := labels[0]
+			if len(labels) > 1 {
+				got = "(" + strings.Join(labels, ", ") + ")"
+			}
+
+			if prev, ok := seen[got]; ok && !slices.Equal(prev, columns) {
+				t.Fatalf("%s: %q と %q が同じ %q になる", dialect, prev, columns, got)
+			}
+
+			seen[got] = columns
+		}
+	}
+}
+
 // assertDiffs は、版ごとの変更が want と同じかを確かめる。版は 1.0.1・1.0.2… の順。
 // 最初の版を空のスキーマと比べたもの（テーブルの追加など）は、want[0] が nil なら確かめない。
 func assertDiffs(t *testing.T, diffs []domain.SchemaDiff, want [][]string) {

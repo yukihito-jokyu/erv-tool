@@ -23,6 +23,9 @@ type RelationOutput struct {
 	ColumnLabels           []string
 	ReferencedTableLabel   string
 	ReferencedColumnLabels []string
+	// TableName・ReferencedTableName は、テーブルの実際の名前（スキーマを除く）。
+	TableName           string
+	ReferencedTableName string
 	// State は "confirmed"（確認済み。外部キーの制約か、記録で確認済みとした）・"inferred"（推定）・
 	// "excluded"（除外。記録で参照ではないとした）のどれか。
 	State string

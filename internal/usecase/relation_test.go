@@ -293,6 +293,65 @@ func TestBuildUsecaseBuildRelationDisplay(t *testing.T) {
 	}
 }
 
+// 列の名前に「, 」がある複合の外部キーと索引でも、関連の一覧・ER 図の線・索引のキーで列の並びを見分けられる。テーブル名で
+// 絞れるよう、関連は表示の名前とは別に、テーブルの実際の名前も持つ。
+func TestBuildUsecaseBuildColumnListLabels(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		dialect   string
+		namespace string
+		want      columnListLabels
+	}{
+		{
+			dialect: "postgres", namespace: "public",
+			want: columnListLabels{
+				Relations: map[string][]string{
+					"fk_left": {`"a, b"`, "c"}, "fk_right": {"a", `"b, c"`}, "fk_quoted": {"parent_id"},
+				},
+				Lines: map[string][]string{
+					"fk_left": {`"a, b"`, "c"}, "fk_right": {"a", `"b, c"`}, "fk_quoted": {"parent_id"},
+				},
+				Indexes: [][]string{{`"a, b"`, "c", "lower(x)"}},
+				Quoted:  [3]string{`"order""items"`, `order"items`, "parents"},
+			},
+		},
+		{
+			dialect: "mysql",
+			want: columnListLabels{
+				Relations: map[string][]string{
+					"fk_left": {"`a, b`", "c"}, "fk_right": {"a", "`b, c`"}, "fk_quoted": {"parent_id"},
+				},
+				Lines: map[string][]string{
+					"fk_left": {"`a, b`", "c"}, "fk_right": {"a", "`b, c`"}, "fk_quoted": {"parent_id"},
+				},
+				Indexes: [][]string{{"`a, b`", "c", "lower(x)"}},
+				Quoted:  [3]string{`order"items`, `order"items`, "parents"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.dialect, func(t *testing.T) {
+			t.Parallel()
+
+			db := newFakeDB()
+			db.schemas = columnListSchemas(tt.namespace)
+
+			got, err := recordUsecase(
+				&fakeReader{setting: recordSetting(t, tt.dialect)}, &fakeProvider{}, db, &fakeWriter{},
+				newMigrations(t, "1", "2"),
+			).Build(t.Context(), usecase.BuildInput{ConfigPath: "/repo/erv.yaml"})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+
+			if labels := labelsOf(got.Versions[1]); !reflect.DeepEqual(labels, tt.want) {
+				t.Errorf("labels = %+v, want %+v", labels, tt.want)
+			}
+		})
+	}
+}
+
 func TestBuildUsecaseBuildRelationRecordsErrors(t *testing.T) {
 	t.Parallel()
 
@@ -382,6 +441,83 @@ func isAll(err error, wants []error) bool {
 	}
 
 	return true
+}
+
+// columnListLabels は、TestBuildUsecaseBuildColumnListLabels で見る名前。Relations と Lines は、制約の名前ごとの、関連の一覧と
+// ER 図の線の指している列。Quoted は fk_quoted の、表示のテーブルの名前・実際の名前・指されている先の実際の名前。
+type columnListLabels struct {
+	Relations map[string][]string
+	Lines     map[string][]string
+	Indexes   [][]string
+	Quoted    [3]string
+}
+
+func labelsOf(v usecase.VersionOutput) columnListLabels {
+	got := columnListLabels{Relations: map[string][]string{}, Lines: map[string][]string{}}
+	names := map[string]string{}
+
+	for _, r := range v.Relations {
+		got.Relations[r.Constraint] = r.ColumnLabels
+		names[r.Key] = r.Constraint
+
+		if r.Constraint == "fk_quoted" {
+			got.Quoted = [3]string{r.TableLabel, r.TableName, r.ReferencedTableName}
+		}
+	}
+
+	for _, d := range append(slices.Clone(v.Diagram), v.Unchanged...) {
+		for _, fk := range d.ForeignKeys {
+			got.Lines[names[fk.Key]] = fk.ColumnLabels
+		}
+
+		for _, ix := range d.AddedIndexes {
+			got.Indexes = append(got.Indexes, ix.Keys)
+		}
+	}
+
+	return got
+}
+
+// columnListSchemas は、2 つの版のスキーマを返す。source は「a, b」と c、a と「b, c」を指す 2 つの複合の外部キーを持ち、
+// 2 つ目の版で「a, b」・c・式の索引を足す。order"items は、引用符を含む名前のテーブル。
+func columnListSchemas(ns string) []domain.SchemaParams {
+	table := func(id uint32, name string, columns ...string) domain.TableParams {
+		p := domain.TableParams{ID: id, Namespace: ns, Name: name, Kind: domain.TableKindTable}
+		for i, c := range columns {
+			p.Columns = append(p.Columns, domain.ColumnParams{Number: i + 1, Name: c, Type: "bigint"})
+		}
+
+		return p
+	}
+	fk := func(name string, columns, referenced []string) domain.ConstraintParams {
+		return domain.ConstraintParams{
+			Name: name, Kind: domain.ConstraintKindForeignKey, Columns: columns, Definition: "FOREIGN KEY",
+			ReferencedNamespace: ns, ReferencedTable: "parents", ReferencedColumns: referenced,
+		}
+	}
+	pair := []string{"id", "region"}
+
+	parents := table(1, "parents", "id", "region")
+	parents.Constraints = []domain.ConstraintParams{{
+		Name: "parents_pair", Kind: domain.ConstraintKindUnique, Columns: pair, Definition: "UNIQUE (id, region)",
+	}}
+	source := table(2, "source", "a, b", "c", "a", "b, c")
+	source.Constraints = []domain.ConstraintParams{
+		fk("fk_left", []string{"a, b", "c"}, pair), fk("fk_right", []string{"a", "b, c"}, pair),
+	}
+	quoted := table(3, `order"items`, "parent_id")
+	quoted.Constraints = []domain.ConstraintParams{fk("fk_quoted", []string{"parent_id"}, []string{"id"})}
+	indexed := source
+	indexed.Indexes = []domain.IndexParams{{
+		Name:       "ix_source",
+		Keys:       []domain.IndexKeyParams{{Column: "a, b"}, {Column: "c"}, {Expression: "lower(x)"}},
+		Definition: "CREATE INDEX ix_source",
+	}}
+
+	return []domain.SchemaParams{
+		{Tables: []domain.TableParams{parents, source, quoted}},
+		{Tables: []domain.TableParams{parents, indexed, quoted}},
+	}
 }
 
 // oneVersion は、版が 1 つのマイグレーションの文を返す。

@@ -10,8 +10,10 @@ function relation(extra: Partial<RelationRow>): RelationRow {
   return {
     key: "",
     tableLabel: "",
+    tableName: "",
     columnLabels: [],
     referencedTableLabel: "",
+    referencedTableName: "",
     referencedColumnLabels: ["id"],
     state: "confirmed",
     comparison: "agreed",
@@ -198,5 +200,50 @@ describe("リレーション定義", () => {
     expect(stateButtons()).toStrictEqual(["すべて 0", "確認済み 0", "推定 0", "除外 0"]);
     expect(screen.getByText("関連がありません。")).toBeTruthy();
     expect(screen.queryByText(/押しても移りません/u)).toBeNull();
+  });
+});
+
+describe("リレーション定義のテーブル名で絞る", () => {
+  // 引用符を含むテーブル（表示は "order""items"）と、語末のシグマのあるテーブル（ΟΣ。小文字にすると ος）
+  const named: RelationRow[] = [
+    relation({
+      key: "quoted",
+      tableLabel: '"order""items"',
+      tableName: 'order"items',
+      columnLabels: ["parent_id"],
+      referencedTableLabel: "parents",
+      referencedTableName: "parents",
+    }),
+    relation({
+      key: "child",
+      tableLabel: "children",
+      tableName: "children",
+      columnLabels: ["item_id"],
+      referencedTableLabel: '"order""items"',
+      referencedTableName: 'order"items',
+    }),
+    relation({
+      key: "greek",
+      tableLabel: "ΟΣ",
+      tableName: "ΟΣ",
+      columnLabels: ["parent_id"],
+      referencedTableLabel: "parents",
+      referencedTableName: "parents",
+    }),
+  ];
+
+  it.each([
+    { query: 'order"items', want: ['"order""items".parent_id', "children.item_id"] },
+    { query: '"order""items"', want: ['"order""items".parent_id', "children.item_id"] },
+    { query: 'ORDER"I', want: ['"order""items".parent_id', "children.item_id"] },
+    { query: "Σ", want: ["ΟΣ.parent_id"] },
+    { query: "σ", want: ["ΟΣ.parent_id"] },
+    { query: "ς", want: ["ΟΣ.parent_id"] },
+    { query: "οσ", want: ["ΟΣ.parent_id"] },
+  ])("テーブルの実際の名前か表示の名前で、大文字と小文字を畳んで絞る（$query）", ({ query, want }) => {
+    render(<App data={{ ...data, relations: named }} />);
+    search(query);
+
+    expect(cells().map((row) => row[0])).toStrictEqual(want);
   });
 });

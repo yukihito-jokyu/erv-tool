@@ -863,6 +863,11 @@ func (d Dialect) DisplayName(names ...string) string {
 	return newNameStyle(d).displayName(names...)
 }
 
+// DisplayNameInList は、列の並びの名前 1 つを画面に出す形にする。
+func (d Dialect) DisplayNameInList(name string) string {
+	return d.DisplayName(name)
+}
+
 // owner は、シーケンスを持つ列を「<テーブル>.<列>」で返す。持つ列が無ければ空。
 func (r diffRules) owner(q Sequence) string {
 	if q.ownerColumn == "" {
