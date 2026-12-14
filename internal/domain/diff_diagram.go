@@ -370,6 +370,15 @@ func diagramForeignKeys(table Table) []DiagramForeignKey {
 
 		fk := DiagramForeignKey{constraint: c, referencing: MultiplicityMany, referenced: MultiplicityOne}
 
+		// 期間付きの外部キーは、範囲が重なる行を指す。指される行は指す行の複数に指され、指す行は指される行の複数に
+		// またがるので、どちらの端も 1 つと言い切らない（#12）。
+		if c.period {
+			fk.referenced = MultiplicityMany
+			out = append(out, fk)
+
+			continue
+		}
+
 		if slices.ContainsFunc(uniqueKeys(table), func(key []string) bool { return containsAll(c.columns, key) }) {
 			fk.referencing = MultiplicityZeroOrOne
 		}
