@@ -7,6 +7,7 @@
 import { historyScenes } from "./history-scenes.mjs";
 import { inferredScenes } from "./inferred-scenes.mjs";
 import { relationScenes } from "./relation-scenes.mjs";
+import { relationsListScenes } from "./relations-list-scenes.mjs";
 import { relationRecordScenes } from "./relation-record-scenes.mjs";
 import { relationSelectScenes } from "./relation-select-scenes.mjs";
 import { sqlFlowScenes } from "./sql-flow-scenes.mjs";
@@ -335,10 +336,7 @@ export const scenes = {
     corner: "bottom-left",
   },
   ...tenantScenes,
-  relations: {
-    page: "relations.html",
-    marks: (page) => [page.getByRole("link", { name: "ER 図" })],
-  },
+  ...relationsListScenes,
   ...historyScenes,
   "sql-flow": {
     page: "sql-flow.html",

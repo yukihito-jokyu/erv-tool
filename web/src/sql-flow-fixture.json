@@ -5,6 +5,7 @@
     "erHref": "er-1.0.25.html",
     "sql": "SELECT c.name, SUM(o.amount) AS total\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nWHERE c.tenant_id = $1\n  AND o.invoiced_at IS NULL\nGROUP BY c.name\nORDER BY total DESC LIMIT 10;\n",
     "params": ["7"],
+    "paramMarker": "$",
     "resultRowCount": 2,
     "sources": [
       {

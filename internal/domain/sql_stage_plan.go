@@ -39,6 +39,8 @@ type SQLSource struct {
 	ref      string
 	refName  string
 	lateral  bool
+	// nullable は、外部結合で NULL で埋めうる項目か。LEFT JOIN の右と、RIGHT JOIN より前の項目。
+	nullable bool
 	columns  []string
 	// schema は、別名の無い表を schema.table と書いたときのスキーマ名。3 つつないだ列の名前（schema.table.列）と照らす。
 	// スキーマを書かない表と、3 つ以上つないだ表の名前では空。
@@ -135,6 +137,8 @@ type SQLStagePlan struct {
 	statement  SQLStatementKind
 	// unsplit は、段階に分けなかった理由。分けたら nil。
 	unsplit error
+	// dialect は、段階の SQL を流す DB の種類。分けなかったら空。
+	dialect Dialect
 	// parts は、本体の前に段階に分ける CTE と腕。setOps は、腕の間の集合演算（UNION・INTERSECT ALL など）を書いた順に持つ。
 	parts  []SQLPlanPart
 	setOps []string
@@ -159,12 +163,26 @@ func (p SQLStagePlan) Split() bool {
 // 読む → 結合（JOIN 1 つごと）→ 条件（WHERE のトップレベルの AND 1 つごと）→ まとめる（GROUP BY・HAVING）か列を選ぶ
 // → 並べて絞る（ORDER BY・LIMIT・OFFSET）の順にする。分けられない形は、理由を付けて 1 段階にする。
 // params は SQL の $1 から順の値で、段階の SQL には、その SQL で使うものだけを振り直して渡す。
-func PlanSQLStages(dialect Dialect, sql string, params []SQLParam) SQLStagePlan {
-	if dialect != DialectPostgres {
-		return wholePlan(sql, fmt.Errorf("%w: dialect %s", ErrSQLStageUnsupported, dialect))
+// mode は、MySQL の SQL を流す接続の sql_mode。PostgreSQL では使わない。
+func PlanSQLStages(dialect Dialect, mode SQLMode, sql string, params []SQLParam) SQLStagePlan {
+	var (
+		plan SQLStagePlan
+		err  error
+	)
+
+	switch dialect {
+	case DialectPostgres:
+		plan, err = planStatement(sql, lexSelect(sql), DialectPostgres)
+		if err == nil {
+			renumberPlan(&plan, params)
+		}
+
+	case DialectMySQL:
+		plan, err = planMySQL(sql, params, mode)
+	default:
+		err = fmt.Errorf("%w: dialect %s", ErrSQLStageUnsupported, dialect)
 	}
 
-	plan, err := planPostgres(sql, params)
 	if err != nil {
 		return wholePlan(sql, err)
 	}
@@ -190,11 +208,12 @@ type sqlClause struct {
 	last  int
 }
 
-// selectSQL は、字句に分けた SELECT 1 つ。
+// selectSQL は、字句に分けた SELECT 1 つ。dialect は、段階の SQL を書く DB の種類。
 type selectSQL struct {
 	sql     string
 	toks    []sqlToken
 	clauses map[string]sqlClause
+	dialect Dialect
 	scopes  sqlScopes
 }
 
@@ -241,28 +260,21 @@ func qualifies(sql string, t sqlToken) bool {
 	}
 }
 
-func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
-	toks := lexSelect(sql)
+// planStatement は、字句に分けた SQL toks を段階に分ける。段階の SQL のパラメータは、元の SQL の番号のまま残す。
+func planStatement(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, error) {
 	if len(toks) > 0 && (toks[0].word == wordUpdate || toks[0].word == wordDelete) {
-		return planRowChange(sql, toks, params)
+		return planRowChange(sql, toks, dialect)
 	}
 
-	if nestedQuery(toks) {
-		return planNested(sql, params)
+	if dialect == DialectPostgres && nestedQuery(toks) {
+		return planQuery(sql, 0, len(sql), nil)
 	}
 
-	plan, err := planSelect(sql, toks)
-	if err != nil {
-		return SQLStagePlan{}, err
-	}
-
-	renumberStageParams(plan.stages, params)
-
-	return plan, nil
+	return planSelect(sql, toks, dialect)
 }
 
-// planSelect は、字句 toks に分けた SELECT 1 つを段階に分ける。$n は振り直さない。
-func planSelect(sql string, toks []sqlToken) (SQLStagePlan, error) {
+// planSelect は、字句 toks に分けた SELECT 1 つを段階に分ける。
+func planSelect(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, error) {
 	if len(toks) == 0 || toks[0].word != wordSelect {
 		return SQLStagePlan{}, fmt.Errorf("%w: not a plain SELECT", ErrSQLStageUnsupported)
 	}
@@ -276,7 +288,7 @@ func planSelect(sql string, toks []sqlToken) (SQLStagePlan, error) {
 		return SQLStagePlan{}, err
 	}
 
-	s := selectSQL{sql: sql, toks: toks, clauses: clauses}
+	s := selectSQL{sql: sql, toks: toks, clauses: clauses, dialect: dialect}
 
 	from, ok := clauses[clauseFrom]
 	if !ok || from.kw == 1 {
@@ -296,9 +308,8 @@ func planSelect(sql string, toks []sqlToken) (SQLStagePlan, error) {
 	s.scopes = newScopes(s)
 	markLateral(s, sources, entries)
 
-	// 読む段階は、LATERAL でない項目を読む。どれも LATERAL なら、読む段階の集まりが無く、後の段階の行と比べられない。
-	if !slices.ContainsFunc(sources, func(src SQLSource) bool { return !src.lateral }) {
-		return SQLStagePlan{}, fmt.Errorf("%w: no FROM item can be read alone", ErrSQLStageUnsupported)
+	if err := checkSources(s, sources); err != nil {
+		return SQLStagePlan{}, err
 	}
 
 	markUsedColumns(s, sources)
@@ -311,11 +322,27 @@ func planSelect(sql string, toks []sqlToken) (SQLStagePlan, error) {
 		sql:        sql,
 		sources:    sources,
 		stages:     stages,
+		dialect:    dialect,
 		statement:  SQLStatementSelect,
 		ordered:    s.has(clauseOrder),
 		limited:    s.has(clauseLimit) || s.has(clauseOffset),
 		groupsKept: s.has(clauseGroup) && !s.has(clauseHaving) && !distinct,
 	}, nil
+}
+
+// checkSources は、FROM の項目を段階に分けられなければ誤りにする。MySQL で大文字と小文字だけが違う名前がある
+// （checkMySQLAliases）か、どの項目も LATERAL なら誤り。読む段階は LATERAL でない項目を読むので、どれも LATERAL なら
+// 読む段階の集まりが無く、後の段階の行と比べられない。
+func checkSources(s selectSQL, sources []SQLSource) error {
+	if err := checkMySQLAliases(s); err != nil {
+		return err
+	}
+
+	if !slices.ContainsFunc(sources, func(src SQLSource) bool { return !src.lateral }) {
+		return fmt.Errorf("%w: no FROM item can be read alone", ErrSQLStageUnsupported)
+	}
+
+	return nil
 }
 
 // renumberStageParams は、段階の SQL の $n を、その SQL で使うものだけに振り直す。
@@ -461,7 +488,7 @@ type fromEntry struct {
 	end   int
 }
 
-var joinWords = []string{"NATURAL", "INNER", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS"}
+var joinWords = []string{"NATURAL", "INNER", wordLeft, wordRight, wordFull, "OUTER", "CROSS"}
 
 // splitFrom は、FROM の中身を、カンマと JOIN で項目に分ける。
 func splitFrom(toks []sqlToken, first, last int) ([]fromEntry, error) {
@@ -554,7 +581,42 @@ func parseSources(s selectSQL, entries []fromEntry) ([]SQLSource, error) {
 		sources = append(sources, src)
 	}
 
+	markNullable(s.toks, entries, sources)
+
 	return sources, nil
+}
+
+// markNullable は、結合の語（LEFT・RIGHT・FULL）から、外部結合で NULL で埋めうる項目に印を付ける。
+func markNullable(toks []sqlToken, entries []fromEntry, sources []SQLSource) {
+	for k, e := range entries {
+		before, joined := outerSides(toks, e)
+		sources[k].nullable = sources[k].nullable || joined
+
+		if !before {
+			continue
+		}
+
+		for i := range k {
+			sources[i].nullable = true
+		}
+	}
+}
+
+// outerSides は、結合 e が、前の項目（RIGHT・FULL）と、付ける項目（LEFT・FULL）を、NULL で埋めうるかを返す。
+func outerSides(toks []sqlToken, e fromEntry) (bool, bool) {
+	before, joined := false, false
+
+	if e.op < 0 || toks[e.op].kind == sqlTokenComma {
+		return before, joined
+	}
+
+	for j := e.op; toks[j].word != wordJoin; j++ {
+		w := toks[j].word
+		before = before || w == wordRight || w == wordFull
+		joined = joined || w == wordLeft || w == wordFull
+	}
+
+	return before, joined
 }
 
 func isFunction(src SQLSource) bool {
@@ -663,19 +725,19 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 	case alias >= 0:
 		src.alias = s.text(alias, alias)
 		src.ref = src.alias
-		src.refName = sourceName(s.sql, toks[alias])
+		src.refName = s.refName(toks[alias])
 
 	case nameLast == end:
 		src.ref = src.relation
-		src.refName = sourceName(s.sql, toks[nameLast])
+		src.refName = s.refName(toks[nameLast])
 
 		if nameLast == i+2 {
-			src.schema = sourceName(s.sql, toks[i])
+			src.schema = s.refName(toks[i])
 		}
 
 	case nameLast >= 0:
 		src.ref = s.text(nameLast, nameLast)
-		src.refName = sourceName(s.sql, toks[nameLast])
+		src.refName = s.refName(toks[nameLast])
 	}
 
 	return src, nil
@@ -750,6 +812,21 @@ func sourceName(sql string, tok sqlToken) string {
 	name, ok := relationName(sql, tok)
 	if !ok || tok.kind == sqlTokenUnicodeQuoted && !isASCII(name) {
 		return ""
+	}
+
+	return name
+}
+
+// refName は、FROM の項目を指す名前（別名・表の名前）の字句 tok を、項目どうしを比べる名前にする。
+// PostgreSQL は、引用符の無い名前だけを小文字にする（sourceName）。
+// MySQL は、` を外した名前で比べ、` の有無で名前を変えない。表の別名の大文字と小文字は、既定では Unix で区別し、
+// Windows・macOS（lower_case_table_names が 1・2）では区別しない
+// （https://dev.mysql.com/doc/refman/9.7/en/identifier-case-sensitivity.html）。どちらでも同じ項目を指すよう小文字に
+// そろえ、大文字と小文字だけが違う項目は checkMySQLAliases で 1 段階に落とす。
+func (s selectSQL) refName(tok sqlToken) string {
+	name := sourceName(s.sql, tok)
+	if s.dialect == DialectMySQL {
+		return strings.ToLower(name)
 	}
 
 	return name
@@ -833,13 +910,14 @@ func conditionCuts(toks []sqlToken, first, last int) ([]int, bool) {
 // sourceColumns は、FROM の項目 0 から upTo までの列を、項目ごとに区切りの列を挟んで並べた SELECT の列を返す。
 // 項目が 2 つ以上なら、区切りの列は、その項目の行があれば 1、外部結合で NULL で埋めた側なら NULL にする。
 // 行全体（o.*）が NULL かで見分けるので、全部の列が NULL の行も、行があれば 1 になる。
-func sourceColumns(sources []SQLSource, upTo int) (string, []int) {
+// MySQL には行全体が NULL かを見る書き方が無いので、区切りの列はいつも NULL にする（collector.rowSet）。
+func (s selectSQL) sourceColumns(sources []SQLSource, upTo int) (string, []int) {
 	cols := make([]string, 0, upTo+1)
 	idx := make([]int, 0, upTo+1)
 
 	for i := 0; i <= upTo; i++ {
 		mark := "NULL"
-		if len(sources) > 1 {
+		if len(sources) > 1 && s.dialect != DialectMySQL {
 			mark = "CASE WHEN (" + sources[i].ref + ".*) IS DISTINCT FROM NULL THEN 1 END"
 		}
 
@@ -857,7 +935,7 @@ func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPla
 
 	for k := 1; k < len(entries); k++ {
 		e := entries[k]
-		cols, idx := sourceColumns(sources, k)
+		cols, idx := s.sourceColumns(sources, k)
 
 		op := e.op
 		if s.toks[e.op].kind == sqlTokenComma {
@@ -886,7 +964,7 @@ func filterStages(s selectSQL, sources []SQLSource, fromText string) []SQLPlanne
 		return nil
 	}
 
-	cols, idx := sourceColumns(sources, len(sources)-1)
+	cols, idx := s.sourceColumns(sources, len(sources)-1)
 	ranges := splitConditions(s, where.first, where.last)
 	conds := make([]string, 0, len(ranges))
 

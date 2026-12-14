@@ -59,10 +59,10 @@ function Controls({ flow, move }: { flow: SqlFlow; move: Move }) {
     <div className="sql-controls">
       <dl className="sql-params">
         {flow.params.map((p, i) => (
-          // パラメータは $1 から順に並び、並びは変わらない。
+          // パラメータは $1（MySQL は 1 番目の ?）から順に並び、並びは変わらない。
           // oxlint-disable-next-line react/no-array-index-key
           <div key={i} className="sql-param">
-            <dt>${i + 1}</dt>
+            <dt>{flow.paramMarker === "?" ? `${i + 1} 番目の ?` : `$${i + 1}`}</dt>
             <dd className={p === null ? "sql-cell--null" : undefined}>{p ?? "NULL"}</dd>
           </div>
         ))}

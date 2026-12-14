@@ -440,7 +440,7 @@ func parseOnlyParenthesized(s selectSQL, e fromEntry) (SQLSource, bool) {
 
 	if alias >= 0 {
 		src.alias, src.ref, src.refName, src.schema = s.text(alias, alias), s.text(alias, alias),
-			sourceName(s.sql, toks[alias]), ""
+			s.refName(toks[alias]), ""
 	}
 
 	return src, true
@@ -477,7 +477,7 @@ func (f *fromScope) addNestedJoin(s selectSQL, k int) bool {
 	f.nested[k] = inner
 
 	if alias >= 0 {
-		src := SQLSource{alias: s.text(alias, alias), refName: sourceName(s.sql, s.toks[alias]), body: [2]int{-1, -1}}
+		src := SQLSource{alias: s.text(alias, alias), refName: s.refName(s.toks[alias]), body: [2]int{-1, -1}}
 		f.items = append(f.items, scopeItem{src: src, entry: k, unsure: src.refName == ""})
 
 		return true
@@ -504,9 +504,14 @@ func readRef(s selectSQL, i int) (sqlRef, bool) {
 		return sqlRef{}, false
 	}
 
+	// 列の前の名前は、FROM の項目の refName と同じ比べ方にする。
 	parts := make([]string, 0, len(names))
-	for _, n := range names {
-		parts = append(parts, sourceName(s.sql, toks[n]))
+	for k, n := range names {
+		if k == len(names)-1 && !star {
+			parts = append(parts, sourceName(s.sql, toks[n]))
+		} else {
+			parts = append(parts, s.refName(toks[n]))
+		}
 	}
 
 	ref := sqlRef{qualifier: parts}

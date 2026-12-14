@@ -10,6 +10,8 @@ type sqlFlow struct {
 	ERHref string    `json:"erHref,omitempty"`
 	SQL    string    `json:"sql"`
 	Params []*string `json:"params"`
+	// ParamMarker は、パラメータの書き方（$ か ?）。
+	ParamMarker string `json:"paramMarker"`
 	// Unsplit は、段階に分けなかった理由。分けたら省く。
 	Unsplit string `json:"unsplit,omitempty"`
 	// ResultRowCount は結果の行数。行数を言い切れなければ null。
@@ -90,9 +92,17 @@ func sqlFlows(flows []usecase.SQLFlowOutput, erFiles map[string]string) []sqlFlo
 
 	for _, f := range flows {
 		d := sqlFlow{
-			Name: f.Name, Version: f.Version, ERHref: erFiles[f.Version], SQL: f.SQL, Params: nonNil(f.Params),
-			Unsplit: f.Unsplit, ResultRowCount: f.ResultRowCount,
-			Sources: sources(f.Sources), Stages: stages(f.Stages), Parts: parts(f.Parts),
+			Name:           f.Name,
+			Version:        f.Version,
+			ERHref:         erFiles[f.Version],
+			SQL:            f.SQL,
+			Params:         nonNil(f.Params),
+			ParamMarker:    f.ParamMarker,
+			Unsplit:        f.Unsplit,
+			ResultRowCount: f.ResultRowCount,
+			Sources:        sources(f.Sources),
+			Stages:         stages(f.Stages),
+			Parts:          parts(f.Parts),
 		}
 
 		out = append(out, d)

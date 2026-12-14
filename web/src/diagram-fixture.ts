@@ -46,6 +46,7 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
 // newForeignKey は、確認済みで必須の、詳細の無い関連の線 1 つ（id を指す）。extra で上書きする。
 export function newForeignKey(extra: Partial<ForeignKey> = {}): ForeignKey {
   return {
+    key: "",
     columns: [],
     columnLabels: [],
     table: "",
@@ -54,6 +55,7 @@ export function newForeignKey(extra: Partial<ForeignKey> = {}): ForeignKey {
     referencing: "many",
     referenced: "one",
     dropped: false,
+    inFull: true,
     state: "confirmed",
     detail: null,
     ...extra,
@@ -120,7 +122,7 @@ export const v1022: DiagramTable[] = [
       column("customer_id", "bigint", { foreignKey: true, inKeys: true }),
       column("amount", "integer", { inKeys: true }),
     ],
-    foreignKeys: [toCustomers],
+    foreignKeys: [{ ...toCustomers, inFull: false }],
     constraints: 2,
     changes: [change("table_dropped")],
   }),

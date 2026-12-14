@@ -342,7 +342,11 @@ func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQ
 
 	for i, ps := range plan.stages {
 		add := c.add
-		if ps.kind == SQLStageUpdate || ps.kind == SQLStageDelete {
+
+		switch {
+		case (ps.kind == SQLStageUpdate || ps.kind == SQLStageDelete) && plan.dialect == DialectMySQL:
+			add = c.addMySQLChange
+		case ps.kind == SQLStageUpdate || ps.kind == SQLStageDelete:
 			add = c.addChange
 		}
 
@@ -492,7 +496,7 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 
 		present := make([]bool, 0, len(marks))
 		for _, m := range marks {
-			present = append(present, len(c.plan.sources) == 1 || !values[m].null)
+			present = append(present, len(c.plan.sources) == 1 || c.plan.dialect == DialectMySQL || !values[m].null)
 		}
 
 		refs, unknown, err := c.sourceRows(set, q.sources, present, r, seen[key])
@@ -533,7 +537,10 @@ func (c *collector) sourceRows(set SQLRowSet, sources []int, present []bool, r, 
 			unknown[src] = isFunction(c.plan.sources[src])
 			loose = true
 
-		case len(rows) == 0:
+		// MySQL は区切りの列で行があるかを示せないので（selectSQL.sourceColumns）、外部結合で NULL で埋めうる項目の値が
+		// 全部 NULL なら、NULL で埋めた側か、全部の列が NULL の行か見分けられない。
+		case len(rows) == 0,
+			c.plan.dialect == DialectMySQL && c.plan.sources[src].nullable && allNull(set.part(r, src)):
 			out[src] = -1
 			unknown[src] = true
 			loose = true

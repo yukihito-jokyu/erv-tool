@@ -1,12 +1,8 @@
 import { ErPage } from "./er-page";
-import { SubHeader } from "./header";
 import { HistoryPage } from "./history";
-import type { OtherPageData, PageData } from "./page-data";
+import type { PageData } from "./page-data";
+import { RelationsPage } from "./relations-page";
 import { SqlFlowPage } from "./sql-flow";
-
-const titles: Record<OtherPageData["screen"], string> = {
-  relations: "リレーション定義",
-};
 
 export function App({ data }: { data: PageData }) {
   if (data.screen === "er") {
@@ -18,12 +14,5 @@ export function App({ data }: { data: PageData }) {
   if (data.screen === "sqlFlow") {
     return <SqlFlowPage data={data} />;
   }
-  return (
-    <div className="page">
-      <SubHeader links={data.links} />
-      <main className="main">
-        <h1 className="title">{titles[data.screen]}</h1>
-      </main>
-    </div>
-  );
+  return <RelationsPage data={data} />;
 }

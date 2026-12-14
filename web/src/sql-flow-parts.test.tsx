@@ -51,6 +51,7 @@ const union: SqlFlow = {
   erHref: null,
   sql: "SELECT a.id FROM a\nUNION\nSELECT b.id FROM b",
   params: [],
+  paramMarker: "$",
   unsplit: null,
   resultRowCount: 3,
   sources: [],

@@ -265,18 +265,6 @@ func (s SQLStages) checkCTEs(scope map[string]SQLRowSet) error {
 	return nil
 }
 
-// planNested は、WITH・UNION・INTERSECT・EXCEPT を含む SELECT と、括弧で包んだ SELECT を、部分と本体の段階に分ける。
-func planNested(sql string, params []SQLParam) (SQLStagePlan, error) {
-	plan, err := planQuery(sql, 0, len(sql), nil)
-	if err != nil {
-		return SQLStagePlan{}, err
-	}
-
-	renumberPlan(&plan, params)
-
-	return plan, nil
-}
-
 // nestedQuery は、字句 toks の SELECT が、部分に分ける形（WITH で始まる・括弧で始まる・括弧の外に集合演算がある）かを返す。
 func nestedQuery(toks []sqlToken) bool {
 	return len(toks) > 0 && (toks[0].word == wordWith || toks[0].kind == sqlTokenOpen || len(setOperations(toks)) > 0)
@@ -314,7 +302,7 @@ func withPrefix(ctes []string) string {
 }
 
 // planQuery は、sql の start から end までの問い合わせを段階に分ける。ctes は、外の WITH で前に定めた CTE で、
-// 段階の SQL の前に付ける。$n は振り直さない（planNested が最後にまとめて振り直す）。
+// 段階の SQL の前に付ける。$n は振り直さない（PlanSQLStages が最後に renumberPlan でまとめて振り直す）。
 func planQuery(sql string, start, end int, ctes []string) (SQLStagePlan, error) {
 	masked := maskSQL(sql, start, end)
 	toks := lexSelect(masked)
@@ -332,7 +320,7 @@ func planQuery(sql string, start, end int, ctes []string) (SQLStagePlan, error) 
 		return planParenthesized(sql, toks, ctes)
 	}
 
-	plan, err := planSelect(masked, toks)
+	plan, err := planSelect(masked, toks, DialectPostgres)
 	if err != nil {
 		return SQLStagePlan{}, err
 	}

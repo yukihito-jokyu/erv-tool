@@ -609,8 +609,8 @@ func splitTokens(toks []sqlToken, sep sqlTokenKind) [][]sqlToken {
 	return out
 }
 
-// lexMySQL は、MySQL の SQL を字句に分ける。文字列（'…' と "…"。\ の次の文字も中の文字）、` で囲んだ名前、
-// コメント（#、後ろが空白か終わりの --、/* */）の読み方は、パラメータを数える countMySQLPlaceholders と同じ。
+// lexMySQL は、MySQL の SQL を既定の sql_mode の読み方で字句に分ける。文字列（'…' と "…"。\ の次の文字も中の文字）、
+// ` で囲んだ名前、コメント（#、後ろが空白か終わりの --、/* */）の読み方は、パラメータを数える countMySQLPlaceholders と同じ。
 // 実行コメント（/*! */ と、版の番号の付いた /*!80000 */）の中は、サーバー server が読むものなら、コメントとせず SQL として読む。
 func lexMySQL(sql string, server MySQLVersion) []sqlToken {
 	var toks []sqlToken

@@ -83,7 +83,7 @@ func TestPlanSQLStagesParts(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
 			if !plan.Split() {
 				t.Fatalf("unsplit: %v", plan.Unsplit())
 			}
@@ -105,7 +105,7 @@ func TestPlanSQLStagesPartQueries(t *testing.T) {
 
 	sql := "WITH r AS (SELECT a.id FROM a WHERE a.k = $2), s AS (SELECT r.id FROM r)\n" +
 		"SELECT s.id FROM s WHERE s.id > $1 UNION ALL SELECT b.id FROM b ORDER BY 1 LIMIT 1"
-	plan := domain.PlanSQLStages(domain.DialectPostgres, sql, params(2))
+	plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, params(2))
 
 	if !plan.Split() {
 		t.Fatalf("unsplit: %v", plan.Unsplit())
@@ -186,7 +186,7 @@ func TestPlanSQLStagesPartsUnsplit(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
 
 			err := plan.Unsplit()
 			if !errors.Is(err, domain.ErrSQLStageUnsupported) || !strings.Contains(err.Error(), tt.want) {
@@ -247,7 +247,7 @@ func TestCollectSQLStageParts(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
 			combined := result(t, []string{"id"}, tt.combined...)
 
 			stages, err := collectParts(t, plan, tt.arms, combined, []domain.SQLQueryResult{combined})
@@ -271,7 +271,7 @@ func TestCollectSQLStageParts(t *testing.T) {
 func TestCollectSQLStagePartsOrder(t *testing.T) {
 	t.Parallel()
 
-	plan := domain.PlanSQLStages(domain.DialectPostgres,
+	plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{},
 		"SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 DESC LIMIT 2", nil)
 	combined := result(t, []string{"id"}, "1", "3", "2")
 	sorted := result(t, []string{"id"}, "3", "2", "1")
@@ -296,7 +296,12 @@ func TestCollectSQLStagePartsOrder(t *testing.T) {
 func TestCollectSQLStagePartsCTE(t *testing.T) {
 	t.Parallel()
 
-	plan := domain.PlanSQLStages(domain.DialectPostgres, "WITH r AS (SELECT a.id FROM a) SELECT r.id FROM r", nil)
+	plan := domain.PlanSQLStages(
+		domain.DialectPostgres,
+		domain.SQLMode{},
+		"WITH r AS (SELECT a.id FROM a) SELECT r.id FROM r",
+		nil,
+	)
 
 	tests := []struct {
 		name string
@@ -329,7 +334,12 @@ func TestCollectSQLStagePartsCTE(t *testing.T) {
 func TestCollectSQLStagePartsUnsplitPart(t *testing.T) {
 	t.Parallel()
 
-	plan := domain.PlanSQLStages(domain.DialectPostgres, "SELECT a.id FROM a UNION ALL SELECT b.id FROM b", nil)
+	plan := domain.PlanSQLStages(
+		domain.DialectPostgres,
+		domain.SQLMode{},
+		"SELECT a.id FROM a UNION ALL SELECT b.id FROM b",
+		nil,
+	)
 	whole := domain.WholeSQLStages("SELECT a.id FROM a", result(t, []string{"id"}, "1"), domain.ErrSQLStageUnsupported)
 	_, alone := armResults(t, "2")
 	results, _ := armResults(t, "2")
@@ -351,7 +361,12 @@ func TestCollectSQLStagePartsUnsplitPart(t *testing.T) {
 func TestSQLStagesCardsCombine(t *testing.T) {
 	t.Parallel()
 
-	plan := domain.PlanSQLStages(domain.DialectPostgres, "SELECT a.id FROM a UNION SELECT b.id FROM b", nil)
+	plan := domain.PlanSQLStages(
+		domain.DialectPostgres,
+		domain.SQLMode{},
+		"SELECT a.id FROM a UNION SELECT b.id FROM b",
+		nil,
+	)
 	combined := result(t, []string{"id"}, "1", "2")
 
 	stages, err := collectParts(t, plan, [][]string{{"1", "1"}, {"2"}}, combined, []domain.SQLQueryResult{combined})

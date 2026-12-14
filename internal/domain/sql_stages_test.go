@@ -22,7 +22,7 @@ var (
 func TestCollectSQLStagesDesign(t *testing.T) {
 	t.Parallel()
 
-	plan := domain.PlanSQLStages(domain.DialectPostgres, designSQL, params(1))
+	plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, designSQL, params(1))
 	results := designResults(t)
 
 	stages, err := domain.CollectSQLStages(plan, results[5][1], results)
@@ -154,7 +154,7 @@ func TestCollectSQLStagesLimitAndOuterJoin(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
 			results := tt.results(t)
 			last := results[len(results)-1][len(results[len(results)-1])-1]
 
@@ -287,7 +287,15 @@ func TestCollectSQLStagesSourceRows(t *testing.T) {
 			results := tt.results(t)
 
 			stages, err := domain.CollectSQLStages(
-				domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil), results[len(results)-1][0], results)
+				domain.PlanSQLStages(
+					domain.DialectPostgres,
+					domain.SQLMode{},
+					tt.sql,
+					nil,
+				),
+				results[len(results)-1][0],
+				results,
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -334,7 +342,15 @@ func TestCollectSQLStagesOrderedGroups(t *testing.T) {
 			results := tt.results(t)
 
 			stages, err := domain.CollectSQLStages(
-				domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil), results[len(results)-1][0], results)
+				domain.PlanSQLStages(
+					domain.DialectPostgres,
+					domain.SQLMode{},
+					tt.sql,
+					nil,
+				),
+				results[len(results)-1][0],
+				results,
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -542,7 +558,7 @@ func TestCollectSQLStagesMismatch(t *testing.T) {
 				sql, ps, results = tt.sql, nil, tt.results(t)
 			}
 
-			plan := domain.PlanSQLStages(domain.DialectPostgres, sql, ps)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, ps)
 			last := results[len(results)-1]
 			original := last[len(last)-1]
 
@@ -568,7 +584,11 @@ func TestCollectSQLStagesUnsplit(t *testing.T) {
 	sql := "SELECT a FROM t FETCH FIRST 2 ROWS ONLY"
 	original := result(t, []string{"a"}, "1", "NULL")
 
-	stages, err := domain.CollectSQLStages(domain.PlanSQLStages(domain.DialectPostgres, sql, nil), original, nil)
+	stages, err := domain.CollectSQLStages(
+		domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, nil),
+		original,
+		nil,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

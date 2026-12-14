@@ -561,6 +561,71 @@ func TestSnapshotsRelationsSince(t *testing.T) {
 	}
 }
 
+func TestNewestRelationsFirst(t *testing.T) {
+	t.Parallel()
+
+	customers := diffTable("customers", col(1, "id", "bigint"))
+	customers.Constraints = []domain.ConstraintParams{pk("customers_pkey", "id")}
+	table := func(name string, columns ...domain.ColumnParams) domain.TableParams {
+		return diffTable(name, append([]domain.ColumnParams{col(1, "id", "bigint")}, columns...)...)
+	}
+	customerID := col(2, "customer_id", "bigint")
+	schema := func(ts ...domain.TableParams) domain.SchemaParams {
+		return domain.SchemaParams{Tables: append([]domain.TableParams{customers}, ts...)}
+	}
+
+	tests := []struct {
+		name     string
+		versions []string
+		schemas  []domain.SchemaParams
+		want     []string
+	}{
+		{
+			name:     "列を足した版の新しい順。版は文字の順でなく版の順で比べ、同じ版の中は元の並び",
+			versions: []string{"1.0.9", "1.0.10"},
+			schemas: []domain.SchemaParams{
+				schema(table("contacts", customerID), table("items", customerID), table("orders")),
+				schema(table("contacts", customerID), table("items", customerID), table("orders", customerID)),
+			},
+			want: []string{"orders 1.0.10", "contacts 1.0.9", "items 1.0.9"},
+		},
+		{
+			name:     "関連が無ければ空",
+			versions: []string{"1"},
+			schemas:  []domain.SchemaParams{schema()},
+			want:     []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			items := make([]domain.Snapshot, 0, len(tt.schemas))
+			for i, p := range tt.schemas {
+				items = append(items, mustSnapshot(t, tt.versions[i], p))
+			}
+
+			snapshots, err := domain.NewSnapshots(items)
+			if err != nil {
+				t.Fatalf("NewSnapshots: %v", err)
+			}
+
+			all := snapshots.Relations(snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres),
+				domain.RelationRecords{})
+			got := []string{}
+
+			for _, r := range domain.NewestRelationsFirst(all[len(all)-1]) {
+				got = append(got, r.Table().Name()+" "+r.Since().String())
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("relations = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // renamedSnapshots は、schemas を 1.0.1 からの版のスナップショットにし、renames の版に SQL の列の名前の変更を添える。
 // MySQL では、テーブルのスキーマを空にする（MySQL のスキーマの読み手と同じ）。
 func renamedSnapshots(

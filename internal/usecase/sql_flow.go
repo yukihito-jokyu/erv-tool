@@ -27,6 +27,8 @@ type SQLFlowOutput struct {
 	// SQL は、設定に書いた SQL。Params は $1 から順の値で、nil は NULL。
 	SQL    string
 	Params []*string
+	// ParamMarker は、SQL のパラメータの書き方。$ なら Params は $1 から順の値、? なら SQL に出てくる ? の順の値。
+	ParamMarker string
 	// Sources は、FROM と JOIN に書いたもの。段階に分けなかったら空。
 	Sources []SQLSourceOutput
 	// Stages は段階を、SQL が処理する順に並べたもの。
@@ -194,7 +196,7 @@ func collectSQLFlow(
 		return SQLFlowOutput{}, fmt.Errorf("sql flow %q: %w", in.Flow.Name(), err)
 	}
 
-	return toSQLFlowOutput(in.Flow, stages), nil
+	return toSQLFlowOutput(in.Flow, in.Dialect, stages), nil
 }
 
 func collectStages(ctx context.Context, session SQLQuerySession, in CollectSQLFlowInput) (domain.SQLStages, error) {
@@ -203,7 +205,7 @@ func collectStages(ctx context.Context, session SQLQuerySession, in CollectSQLFl
 		return domain.SQLStages{}, fmt.Errorf("run sql: %w", err)
 	}
 
-	plan := domain.PlanSQLStages(in.Dialect, in.Flow.SQL(), in.Flow.Params())
+	plan := domain.PlanSQLStages(in.Dialect, session.SQLMode, in.Flow.SQL(), in.Flow.Params())
 	if !plan.Split() {
 		return domain.WholeSQLStages(in.Flow.SQL(), original, plan.Unsplit()), nil
 	}
@@ -264,9 +266,9 @@ func runStages(
 }
 
 // flowOutput は、段階を集める前の SQL の動き（名前・版・SQL・パラメータ）を返す。
-func flowOutput(flow domain.SQLFlow) SQLFlowOutput {
+func flowOutput(flow domain.SQLFlow, dialect domain.Dialect) SQLFlowOutput {
 	out := SQLFlowOutput{
-		Name: flow.Name(), Version: flow.Version().String(), SQL: flow.SQL(),
+		Name: flow.Name(), Version: flow.Version().String(), SQL: flow.SQL(), ParamMarker: dialect.ParamMarker(),
 	}
 
 	for _, p := range flow.Params() {
@@ -284,8 +286,8 @@ func nullable(null bool, text string) *string {
 	return &text
 }
 
-func toSQLFlowOutput(flow domain.SQLFlow, stages domain.SQLStages) SQLFlowOutput {
-	out := flowOutput(flow)
+func toSQLFlowOutput(flow domain.SQLFlow, dialect domain.Dialect, stages domain.SQLStages) SQLFlowOutput {
+	out := flowOutput(flow, dialect)
 
 	if n, ok := stages.ResultRowCount(); ok {
 		out.ResultRowCount = &n

@@ -68,7 +68,12 @@ export type SqlPart = {
   parts: SqlPart[];
 };
 
-// SqlFlow の erHref は version の ER 図のファイル（無ければ null）。params は $1 から順の値で、null は NULL。
+// ParamMarker は SQL のパラメータの書き方。$ は $1 から番号を付ける書き方（PostgreSQL）、? は出てくる順に値を当てる
+// 書き方（MySQL）。
+export type ParamMarker = "$" | "?";
+
+// SqlFlow の erHref は version の ER 図のファイル（無ければ null）。params は、paramMarker が $ なら $1 から順、? なら
+// SQL に出てくる ? の順の値で、null は NULL。
 // unsplit は段階に分けなかった理由（分けたら null）。resultRowCount は結果の行数で、Go が言い切れなければ null。
 export type SqlFlow = {
   name: string;
@@ -76,6 +81,7 @@ export type SqlFlow = {
   erHref: string | null;
   sql: string;
   params: Array<string | null>;
+  paramMarker: ParamMarker;
   unsplit: string | null;
   resultRowCount: number | null;
   sources: SqlSource[];
@@ -108,6 +114,7 @@ const cardKinds: readonly CardKind[] = ["read", "part", "middle", "result"];
 const partKinds: ReadonlyArray<SqlPart["kind"]> = ["cte", "arm"];
 const rowStates: readonly RowState[] = ["plain", "matched", "made", "excluded", "dropped", "updated", "deleted"];
 const dropReasons: readonly DropReason[] = ["", "no-partner", "condition", "having", "outside-limit"];
+const paramMarkers: readonly ParamMarker[] = ["$", "?"];
 
 type Json = Record<string, unknown>;
 
@@ -274,6 +281,7 @@ export function parseSqlFlows(value: unknown): SqlFlow[] {
     erHref: optionalText(f, "erHref"),
     sql: text(f, "sql"),
     params: nullableTexts(f.params, "params"),
+    paramMarker: oneOf(paramMarkers, f, "paramMarker"),
     unsplit: optionalText(f, "unsplit"),
     resultRowCount: nullableInteger(f, "resultRowCount"),
     sources: parseSources(f.sources),

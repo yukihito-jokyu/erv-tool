@@ -217,6 +217,47 @@ export const sqlFlowScenes = {
     act: (page, pause) => stepToEnd(page, pause),
     corner: "bottom-left",
   },
+  // 下の 4 つは、examples/mysql の設定に、2 つ目として ? の UPDATE（UPDATE orders o SET status = ? WHERE o.customer_id = ? …）、
+  // 3 つ目として ? の DELETE（DELETE FROM orders WHERE orders.customer_id = ?）、4 つ目として FULL を別名にした SELECT（段階に
+  // 分けない）の動きを足して書き出したサイトで開く（#39）。1 つ目の ① は「1 番目の ?」のパラメータ、② は段階の一覧、③ は SQL の
+  // 行、④ は customers のカード。2 つ目と 3 つ目の ① は読む行のカード、② は結果のカード、③ は右の行数。4 つ目の ① は右の結果
+  "sql-flow-mysql-stage-3": {
+    page: "sql-flow.html#stage=3",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [
+      page.locator(".sql-param"),
+      page.locator('.sql-stage[aria-current="step"]'),
+      page.locator(".sql-line--active"),
+      page.getByRole("region", { name: "customers c" }),
+    ],
+    corner: "bottom-left",
+  },
+  "sql-flow-mysql-update": {
+    page: "sql-flow.html#flow=2&stage=4",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [
+      page.locator(".sql-card--read").first(),
+      page.getByRole("region", { name: "書き換えた後の orders" }),
+      page.getByText(/^\d+ 行を書き換えた$/u),
+    ],
+    corner: "bottom-left",
+  },
+  "sql-flow-mysql-delete": {
+    page: "sql-flow.html#flow=3&stage=3",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [
+      page.locator(".sql-card--read").first(),
+      page.getByRole("region", { name: "消した後の orders" }),
+      page.getByText(/^\d+ 行を消した$/u),
+    ],
+    corner: "bottom-left",
+  },
+  "sql-flow-mysql-unsplit": {
+    page: "sql-flow.html#flow=4",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [page.locator(".sql-result")],
+    corner: "bottom-left",
+  },
   "sql-flow-update-step": {
     page: "sql-flow.html#flow=2&stage=1",
     video: true,

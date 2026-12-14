@@ -79,6 +79,9 @@ type pageData struct {
 	History []historyVersion `json:"history,omitempty"`
 	// SQLFlows は、SQL の動きの画面に出す SQL。設定に書いた順に並ぶ。SQL の動きの画面だけが持ち、無ければ省く。
 	SQLFlows []sqlFlow `json:"sqlFlows,omitempty"`
+	// Relations・RelationCounts は、リレーション定義の画面に出す最後の版の関連と状態ごとの数。その画面だけが持ち、関連が無ければ Relations を省く。
+	Relations      []relationRow   `json:"relations,omitempty"`
+	RelationCounts *relationCounts `json:"relationCounts,omitempty"`
 }
 
 // historyVersion は、web/src/page-data.ts の HistoryVersion と同じ形。配列は空でも null にしない。
@@ -197,6 +200,8 @@ type trigger struct {
 }
 
 type foreignKey struct {
+	// Key は、線の関連の鍵（usecase.ForeignKeyOutput.Key）。リレーション定義の画面の行から、ER 図で選ぶ線を探すのに使う。
+	Key                    string   `json:"key"`
 	Columns                []string `json:"columns"`
 	ColumnLabels           []string `json:"columnLabels"`
 	Table                  string   `json:"table"`
@@ -205,7 +210,9 @@ type foreignKey struct {
 	Referencing            string   `json:"referencing"`
 	Referenced             string   `json:"referenced"`
 	Dropped                bool     `json:"dropped"`
-	State                  string   `json:"state"`
+	// InFull は、ER 図「全体」にこの線を描くか（drawnInFull）。
+	InFull bool   `json:"inFull"`
+	State  string `json:"state"`
 	// Detail は、ER 図で線を選んだときに出す詳細（#29）。詳細を出さない線（版で消えた外部キーなど）では省く。
 	Detail *relationDetail `json:"detail,omitempty"`
 }
@@ -316,18 +323,20 @@ func files(site usecase.Site) ([]file, error) {
 	bands := groups(site.Groups)
 
 	erPage := func(i int) pageData {
+		full := fullTableIDs(versions[i])
+
 		d := pageData{
 			Screen:   "er",
 			Version:  versions[i].Version,
 			Links:    siteLinks,
-			Diagram:  diagram(versions[i].Diagram),
+			Diagram:  diagram(versions[i].Diagram, full),
 			Versions: list,
 			Panel: &panel{
 				File:          versions[i].File,
 				Description:   versions[i].Description,
 				ObjectChanges: changes(versions[i].ObjectChanges),
 			},
-			Unchanged:     diagram(versions[i].Unchanged),
+			Unchanged:     diagram(versions[i].Unchanged, full),
 			Groups:        bands,
 			TenantColumns: tenantColumns,
 		}
@@ -354,7 +363,7 @@ func files(site usecase.Site) ([]file, error) {
 
 	return append(out,
 		index,
-		file{name: siteLinks.Relations, title: "リレーション定義", data: pageData{Screen: "relations", Links: siteLinks}},
+		file{name: siteLinks.Relations, title: "リレーション定義", data: relationsPage(versions)},
 		file{name: siteLinks.History, title: "変更履歴", data: pageData{
 			Screen: "history", Links: siteLinks, History: history(versions, names),
 		}},
@@ -415,7 +424,8 @@ func groups(gs []usecase.DiagramGroupOutput) []diagramGroup {
 	return out
 }
 
-func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
+// diagram は、tables を画面のデータにする。full は版の fullTableIDs で、線を全体に描くか（drawnInFull）を決めるのに使う。
+func diagram(tables []usecase.DiagramTableOutput, full map[string]bool) []diagramTable {
 	out := make([]diagramTable, 0, len(tables))
 
 	for _, t := range tables {
@@ -451,6 +461,7 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 
 		for _, fk := range t.ForeignKeys {
 			d.ForeignKeys = append(d.ForeignKeys, foreignKey{
+				Key:                    fk.Key,
 				Columns:                nonNil(fk.Columns),
 				ColumnLabels:           nonNil(fk.ColumnLabels),
 				Table:                  fk.Table,
@@ -459,6 +470,7 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 				Referencing:            fk.Referencing,
 				Referenced:             fk.Referenced,
 				Dropped:                fk.Dropped,
+				InFull:                 drawnInFull(full, t, fk),
 				State:                  fk.State,
 				Detail:                 newRelationDetail(fk.Detail),
 			})

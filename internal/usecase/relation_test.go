@@ -3,6 +3,8 @@ package usecase_test
 import (
 	"errors"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -99,11 +101,12 @@ func TestBuildUsecaseBuildRelations(t *testing.T) {
 					Table: id("orders"), Columns: []string{"customer_id"},
 					ReferencedTable: id("customers"), ReferencedColumns: []string{"id"},
 					State: "confirmed", Comparison: "agreed", Constraint: "fk_orders_customer_id",
-					Rule: "plural", Reason: "列名 customer_id から customers を指すと推定", Since: "1",
+					Rule: "plural", Reason: "列名 customer_id から customers を指すと推定",
+					Grounds: []string{"外部キーの制約 fk_orders_customer_id"}, Since: "1",
 				},
 			}
 
-			if !reflect.DeepEqual(got.Versions[1].Relations, want) {
+			if !reflect.DeepEqual(withoutDisplay(got.Versions[1].Relations), want) {
 				t.Errorf("relations = %+v, want %+v", got.Versions[1].Relations, want)
 			}
 
@@ -173,20 +176,21 @@ func TestBuildUsecaseBuildRelationRecords(t *testing.T) {
 					ReferencedTable: id("customers"), ReferencedColumns: []string{"id"},
 					State: "excluded", Comparison: "wrong", Rule: "plural",
 					Reason: "列名 customer_id から customers を指すと推定", Evidence: "取引先の削除後も残す控えで、参照ではない",
-					Since: "1",
+					Grounds: []string{"取引先の削除後も残す控えで、参照ではない"}, Since: "1",
 				},
 				{
 					Table: id("orders"), Columns: []string{"customer_id"},
 					ReferencedTable: id("customers"), ReferencedColumns: []string{"id"},
 					State: "confirmed", Comparison: "agreed", Constraint: "fk_orders_customer_id",
 					Rule: "plural", Reason: "列名 customer_id から customers を指すと推定",
-					Evidence: "OrderService の取引先の取得", Since: "1",
+					Evidence: "OrderService の取引先の取得",
+					Grounds:  []string{"外部キーの制約 fk_orders_customer_id", "OrderService の取引先の取得"}, Since: "1",
 				},
 				{
 					Table: id("orders"), Columns: []string{"billing_ref"},
 					ReferencedTable: id("invoices"), ReferencedColumns: []string{"invoice_no"},
 					State: "confirmed", Comparison: "missed", Evidence: "OrderService で請求書番号から請求書を引く",
-					Since: "1",
+					Grounds: []string{"OrderService で請求書番号から請求書を引く"}, Since: "1",
 				},
 			}
 
@@ -196,7 +200,11 @@ func TestBuildUsecaseBuildRelationRecords(t *testing.T) {
 				Paths     []string
 			}
 
-			gotResult := result{got.Versions[0].Relations, got.Versions[0].RelationCounts, reader.gotRecordPaths}
+			gotResult := result{
+				withoutDisplay(got.Versions[0].Relations),
+				got.Versions[0].RelationCounts,
+				reader.gotRecordPaths,
+			}
 			wantResult := result{
 				want,
 				usecase.RelationCountsOutput{All: 3, Confirmed: 2, Inferred: 0, Excluded: 1},
@@ -205,6 +213,140 @@ func TestBuildUsecaseBuildRelationRecords(t *testing.T) {
 
 			if !reflect.DeepEqual(gotResult, wantResult) {
 				t.Errorf("got %+v, want %+v", gotResult, wantResult)
+			}
+		})
+	}
+}
+
+func TestBuildUsecaseBuildRelationDisplay(t *testing.T) {
+	t.Parallel()
+
+	schema := recordSchema("sales")
+	schema.Tables = append(schema.Tables, domain.TableParams{
+		ID: 5, Namespace: "sales", Name: "payments", Kind: domain.TableKindTable,
+		Columns: []domain.ColumnParams{{Number: 1, Name: "invoice_id", Type: "bigint"}},
+	})
+	db := newFakeDB()
+	db.schemas = []domain.SchemaParams{schema}
+
+	records, err := domain.NewRelationRecords([]domain.RelationRecordParams{
+		{
+			Table: "orders", Column: "billing_ref", ReferencedTable: "invoices", ReferencedColumn: "invoice_no",
+			State: "confirmed", Reason: "r",
+		},
+		{
+			Table: "contacts", Column: "customer_id", ReferencedTable: "customers", ReferencedColumn: "id",
+			State: "excluded", Reason: "r",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRelationRecords: %v", err)
+	}
+
+	got, err := recordUsecase(
+		&fakeReader{setting: recordSetting(t, "postgres"), records: records},
+		&fakeProvider{},
+		db,
+		&fakeWriter{},
+		newMigrationsOf(t, oneVersion(), nil),
+	).
+		Build(t.Context(), usecase.BuildInput{ConfigPath: "/repo/erv.yaml"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	v := got.Versions[0]
+	lines := map[string][]string{}
+
+	for _, table := range append(slices.Clone(v.Diagram), v.Unchanged...) {
+		for _, fk := range table.ForeignKeys {
+			if !fk.Dropped {
+				lines[fk.Key] = append(lines[fk.Key], fk.State)
+			}
+		}
+	}
+
+	type display struct {
+		Labels string
+		Lines  []string
+	}
+
+	gotDisplay := make([]display, 0, len(v.Relations))
+	for _, r := range v.Relations {
+		gotDisplay = append(gotDisplay, display{
+			Labels: r.TableLabel + "." + strings.Join(r.ColumnLabels, ",") + " -> " +
+				r.ReferencedTableLabel + "." + strings.Join(r.ReferencedColumnLabels, ","),
+			Lines: lines[r.Key],
+		})
+	}
+
+	// 確認済みと推定の関連は、同じ鍵の線が図にちょうど 1 本あり、状態も同じ。除外は図に描かないので、線が無い
+	want := []display{
+		{Labels: "sales.contacts.customer_id -> sales.customers.id"},
+		{Labels: "sales.orders.customer_id -> sales.customers.id", Lines: []string{"confirmed"}},
+		{Labels: "sales.orders.billing_ref -> sales.invoices.invoice_no", Lines: []string{"confirmed"}},
+		{Labels: "sales.payments.invoice_id -> sales.invoices.id", Lines: []string{"inferred"}},
+	}
+
+	if !reflect.DeepEqual(gotDisplay, want) {
+		t.Errorf("relations = %+v, want %+v", gotDisplay, want)
+	}
+}
+
+// 列の名前に「, 」がある複合の外部キーと索引でも、関連の一覧・ER 図の線・索引のキーで列の並びを見分けられる。テーブル名で
+// 絞れるよう、関連は表示の名前とは別に、テーブルの実際の名前も持つ。
+func TestBuildUsecaseBuildColumnListLabels(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		dialect   string
+		namespace string
+		want      columnListLabels
+	}{
+		{
+			dialect: "postgres", namespace: "public",
+			want: columnListLabels{
+				Relations: map[string][]string{
+					"fk_left": {`"a, b"`, "c"}, "fk_right": {"a", `"b, c"`}, "fk_quoted": {"parent_id"},
+				},
+				Lines: map[string][]string{
+					"fk_left": {`"a, b"`, "c"}, "fk_right": {"a", `"b, c"`}, "fk_quoted": {"parent_id"},
+				},
+				Indexes: [][]string{{`"a, b"`, "c", "lower(x)"}},
+				Quoted:  [5]string{`"order""items"`, "public", `order"items`, "public", "parents"},
+			},
+		},
+		{
+			dialect: "mysql",
+			want: columnListLabels{
+				Relations: map[string][]string{
+					"fk_left": {"`a, b`", "c"}, "fk_right": {"a", "`b, c`"}, "fk_quoted": {"parent_id"},
+				},
+				Lines: map[string][]string{
+					"fk_left": {"`a, b`", "c"}, "fk_right": {"a", "`b, c`"}, "fk_quoted": {"parent_id"},
+				},
+				Indexes: [][]string{{"`a, b`", "c", "lower(x)"}},
+				Quoted:  [5]string{`order"items`, "", `order"items`, "", "parents"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.dialect, func(t *testing.T) {
+			t.Parallel()
+
+			db := newFakeDB()
+			db.schemas = columnListSchemas(tt.namespace)
+
+			got, err := recordUsecase(
+				&fakeReader{setting: recordSetting(t, tt.dialect)}, &fakeProvider{}, db, &fakeWriter{},
+				newMigrations(t, "1", "2"),
+			).Build(t.Context(), usecase.BuildInput{ConfigPath: "/repo/erv.yaml"})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+
+			if labels := labelsOf(got.Versions[1]); !reflect.DeepEqual(labels, tt.want) {
+				t.Errorf("labels = %+v, want %+v", labels, tt.want)
 			}
 		})
 	}
@@ -301,6 +443,86 @@ func isAll(err error, wants []error) bool {
 	return true
 }
 
+// columnListLabels は、TestBuildUsecaseBuildColumnListLabels で見る名前。Relations と Lines は、制約の名前ごとの、関連の一覧と
+// ER 図の線の指している列。Quoted は fk_quoted の、表示のテーブルの名前と、実際のスキーマ・名前・指されている先の実際の
+// スキーマ・名前。
+type columnListLabels struct {
+	Relations map[string][]string
+	Lines     map[string][]string
+	Indexes   [][]string
+	Quoted    [5]string
+}
+
+func labelsOf(v usecase.VersionOutput) columnListLabels {
+	got := columnListLabels{Relations: map[string][]string{}, Lines: map[string][]string{}}
+	names := map[string]string{}
+
+	for _, r := range v.Relations {
+		got.Relations[r.Constraint] = r.ColumnLabels
+		names[r.Key] = r.Constraint
+
+		if r.Constraint == "fk_quoted" {
+			got.Quoted = [5]string{
+				r.TableLabel, r.TableSchema, r.TableName, r.ReferencedTableSchema, r.ReferencedTableName,
+			}
+		}
+	}
+
+	for _, d := range append(slices.Clone(v.Diagram), v.Unchanged...) {
+		for _, fk := range d.ForeignKeys {
+			got.Lines[names[fk.Key]] = fk.ColumnLabels
+		}
+
+		for _, ix := range d.AddedIndexes {
+			got.Indexes = append(got.Indexes, ix.Keys)
+		}
+	}
+
+	return got
+}
+
+// columnListSchemas は、2 つの版のスキーマを返す。source は「a, b」と c、a と「b, c」を指す 2 つの複合の外部キーを持ち、
+// 2 つ目の版で「a, b」・c・式の索引を足す。order"items は、引用符を含む名前のテーブル。
+func columnListSchemas(ns string) []domain.SchemaParams {
+	table := func(id uint32, name string, columns ...string) domain.TableParams {
+		p := domain.TableParams{ID: id, Namespace: ns, Name: name, Kind: domain.TableKindTable}
+		for i, c := range columns {
+			p.Columns = append(p.Columns, domain.ColumnParams{Number: i + 1, Name: c, Type: "bigint"})
+		}
+
+		return p
+	}
+	fk := func(name string, columns, referenced []string) domain.ConstraintParams {
+		return domain.ConstraintParams{
+			Name: name, Kind: domain.ConstraintKindForeignKey, Columns: columns, Definition: "FOREIGN KEY",
+			ReferencedNamespace: ns, ReferencedTable: "parents", ReferencedColumns: referenced,
+		}
+	}
+	pair := []string{"id", "region"}
+
+	parents := table(1, "parents", "id", "region")
+	parents.Constraints = []domain.ConstraintParams{{
+		Name: "parents_pair", Kind: domain.ConstraintKindUnique, Columns: pair, Definition: "UNIQUE (id, region)",
+	}}
+	source := table(2, "source", "a, b", "c", "a", "b, c")
+	source.Constraints = []domain.ConstraintParams{
+		fk("fk_left", []string{"a, b", "c"}, pair), fk("fk_right", []string{"a", "b, c"}, pair),
+	}
+	quoted := table(3, `order"items`, "parent_id")
+	quoted.Constraints = []domain.ConstraintParams{fk("fk_quoted", []string{"parent_id"}, []string{"id"})}
+	indexed := source
+	indexed.Indexes = []domain.IndexParams{{
+		Name:       "ix_source",
+		Keys:       []domain.IndexKeyParams{{Column: "a, b"}, {Column: "c"}, {Expression: "lower(x)"}},
+		Definition: "CREATE INDEX ix_source",
+	}}
+
+	return []domain.SchemaParams{
+		{Tables: []domain.TableParams{parents, source, quoted}},
+		{Tables: []domain.TableParams{parents, indexed, quoted}},
+	}
+}
+
 // oneVersion は、版が 1 つのマイグレーションの文を返す。
 func oneVersion() map[string][]string {
 	return map[string][]string{"1": {"CREATE TABLE customers (id bigint)"}}
@@ -361,4 +583,17 @@ func recordUsecase(
 		writer,
 		db.now,
 	)
+}
+
+// withoutDisplay は、relations から画面に出す名前・テーブルの実際の名前・線の鍵を除いた写しを返す。名前と鍵は
+// TestBuildUsecaseBuildRelationDisplay と TestBuildUsecaseBuildColumnListLabels で見る。
+func withoutDisplay(relations []usecase.RelationOutput) []usecase.RelationOutput {
+	out := slices.Clone(relations)
+	for i := range out {
+		out[i].Key, out[i].TableLabel, out[i].ReferencedTableLabel = "", "", ""
+		out[i].ColumnLabels, out[i].ReferencedColumnLabels = nil, nil
+		out[i].TableSchema, out[i].TableName, out[i].ReferencedTableSchema, out[i].ReferencedTableName = "", "", "", ""
+	}
+
+	return out
 }

@@ -351,6 +351,24 @@ func TestBuildSettingCheckSQLFlowVersions(t *testing.T) {
 	}
 }
 
+func TestDialectParamMarker(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		dialect domain.Dialect
+		want    string
+	}{
+		{dialect: domain.DialectPostgres, want: "$"},
+		{dialect: domain.DialectMySQL, want: "?"},
+		{dialect: domain.Dialect("oracle"), want: ""},
+	}
+	for _, tt := range tests {
+		if got := tt.dialect.ParamMarker(); got != tt.want {
+			t.Errorf("%s: ParamMarker() = %q, want %q", tt.dialect, got, tt.want)
+		}
+	}
+}
+
 func migrationsOf(t *testing.T, versions ...string) domain.Migrations {
 	t.Helper()
 
