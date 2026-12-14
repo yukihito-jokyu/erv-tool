@@ -187,10 +187,17 @@ function keyZoom(event: KeyboardEvent, scale: number): number | null {
 function useZoomReport(
   viewRef: RefObject<HTMLElement | null>,
   start: Zoom,
+  scale: number,
   onChange: ((zoom: Zoom) => void) | undefined,
 ) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const { left, top } = start;
+  // スクロールが止まるまでの間に倍率を変えることがあるので、知らせるときの倍率を読む
+  const scaleRef = useRef(scale);
+
+  useLayoutEffect(() => {
+    scaleRef.current = scale;
+  }, [scale]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -207,20 +214,20 @@ function useZoomReport(
     [],
   );
 
-  const report = (scale: number) => {
+  const report = (next: number) => {
     const view = viewRef.current;
     if (view !== null && onChange !== undefined) {
-      onChange({ scale, left: view.scrollLeft, top: view.scrollTop });
+      onChange({ scale: next, left: view.scrollLeft, top: view.scrollTop });
     }
   };
 
-  const onScroll = (scale: number) => {
+  const onScroll = () => {
     if (onChange === undefined) {
       return;
     }
     clearTimeout(timer.current);
     timer.current = setTimeout(() => {
-      report(scale);
+      report(scaleRef.current);
     }, scrollSettle);
   };
 
@@ -254,7 +261,7 @@ export function ZoomView({
   const frameRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLElement>(null);
   const { panning, ...panHandlers } = usePan(viewRef);
-  const { report, onScroll } = useZoomReport(viewRef, start, onChange);
+  const { report, onScroll } = useZoomReport(viewRef, start, scale, onChange);
 
   const moveTo = (next: number, scroll: (view: HTMLElement) => { left: number; top: number }) => {
     const view = viewRef.current;
@@ -311,9 +318,7 @@ export function ZoomView({
         aria-label={label}
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- スクロールする図は、矢印のキーで動かせるよう、フォーカスできる必要がある
         tabIndex={0}
-        onScroll={() => {
-          onScroll(scale);
-        }}
+        onScroll={onScroll}
         {...panHandlers}
       >
         <div className="diagram-sizer" style={{ width: width * scale, height: height * scale }}>
