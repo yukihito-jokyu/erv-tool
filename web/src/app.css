@@ -491,7 +491,6 @@ button {
   color: var(--muted);
 }
 
-/* 線の両端の列は、線が出入りする側に縁を引き、薄い地にする。追加・変更・削除の列は、その地のままにする */
 .diagram-row--link-left,
 .diagram-row--link-right,
 .diagram-row--link-both {

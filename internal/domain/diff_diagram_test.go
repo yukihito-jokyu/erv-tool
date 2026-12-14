@@ -244,8 +244,7 @@ func TestDiagramTableForeignKeys(t *testing.T) {
 	}
 
 	tests := []struct {
-		name string
-		// columns・constraints・indexes は、版で列 note を足した items の、note のほかの列・制約・索引。
+		name        string
 		columns     []domain.ColumnParams
 		constraints []domain.ConstraintParams
 		indexes     []domain.IndexParams
@@ -358,8 +357,6 @@ func TestDiagramTableForeignKeys(t *testing.T) {
 	}
 }
 
-// describeForeignKeys は、items と、それが指す orders のスキーマに、items へ列 note を足した版を続け、図の items の外部キーを
-// 「<列> -> <指す先>: <指す側の多重度>/<指される側の多重度>」で返す。
 func describeForeignKeys(t *testing.T, items domain.TableParams) []string {
 	t.Helper()
 

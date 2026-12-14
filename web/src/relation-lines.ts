@@ -31,7 +31,6 @@ export type LinkedRow = { side: Side | "both"; dropped: boolean };
 
 type PlacedBox = Pick<Box, "table" | "rows" | "x" | "y">;
 
-// 箱の外へまっすぐ出す長さと、自分を指す線が箱の外へ膨らむ幅。
 const stub = 12;
 const loop = 24;
 // 多重度の記号の寸法。鳥の足は箱から 10px で開き幅 ±7、縦棒は箱から 5px と 10px で高さ ±6、丸は箱から 14px で半径 4。
@@ -43,13 +42,11 @@ const barHalf = 6;
 const circleAt = 14;
 const halves = 2;
 
-// rowY は、箱の列 name の行の縦の真ん中を返す。行に出ていなければ見出しの真ん中にする。
 function rowY(box: PlacedBox, name: string | undefined): number {
   const i = box.rows.findIndex((r) => r.kind === "column" && r.column.change !== "dropped" && r.column.name === name);
   return i < 0 ? box.y + headerHeight / halves : box.y + headerHeight + i * rowHeight + rowHeight / halves;
 }
 
-// sides は、指す側と指される側の箱の、線が出入りする側を返す。横に並ばない（同じ列の）ときは、どちらも右にする。
 function sides(from: PlacedBox, to: PlacedBox, width: number): [Side, Side] {
   if (from.x + width <= to.x) {
     return ["right", "left"];
@@ -60,7 +57,6 @@ function sides(from: PlacedBox, to: PlacedBox, width: number): [Side, Side] {
   return ["right", "right"];
 }
 
-// outward は、箱の side の縁から外へ向かう向き。
 function outward(side: Side): number {
   return side === "right" ? 1 : -1;
 }
@@ -79,7 +75,6 @@ function bar(x: number, y: number): string {
   return `M${x} ${y - barHalf}V${y + barHalf}`;
 }
 
-// mark は、端 end の多重度の記号の線と、0 か 1 の丸の中心を返す。
 function mark(end: End): { path: string; circle: Point | null } {
   const d = outward(end.side);
   const { x, y } = end;

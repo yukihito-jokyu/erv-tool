@@ -93,7 +93,6 @@ function RowShell({
   );
 }
 
-// linkClass は、関連の線がつながる列の行に付ける class。線が出入りする側に縁を引く。
 function linkClass(link: LinkedRow | undefined): string {
   if (link === undefined) {
     return "";
@@ -218,7 +217,6 @@ function TableBox({
   );
 }
 
-// multiplicityGlyphs は、凡例の多重度の記号。線の右の端に箱がある向きで描く。
 const multiplicityGlyphs = [
   { name: "0 以上(多)", d: "M0 7H28M18 7L28 1M18 7L28 13", circle: false },
   { name: "0 か 1(任意)", d: "M0 7H28M23 1V13", circle: true },
@@ -262,7 +260,6 @@ export function Legend() {
 function RelationLines({ lines, width, height }: { lines: Line[]; width: number; height: number }) {
   return lines.map((line, i) => (
     <svg
-      // 同じ列から同じ先を指す外部キーが 2 つあることもあるので、順番も含める
       key={`${String(i)}:${line.relation.from.id}:${line.relation.foreignKey.columns.join(",")}`}
       role="img"
       aria-label={line.label}

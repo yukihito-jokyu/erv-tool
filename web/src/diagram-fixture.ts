@@ -29,7 +29,6 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
   };
 }
 
-// toCustomers は、customer_id から customers を指す外部キー。invoices と legacy_bills の customer_id は NOT NULL で、orders は NULL を許す。
 const toCustomers: ForeignKey = {
   columns: ["customer_id"],
   table: "public.customers",

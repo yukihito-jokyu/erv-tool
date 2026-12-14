@@ -23,7 +23,6 @@ function lines(tables: DiagramTable[]): Line[] {
   return routeLines(relations(tables), layout.boxes, boxWidth);
 }
 
-// describeLine は、線の読み上げの名前と、両端の箱の側と座標。
 function describeLine(line: Line): string {
   const { from, to } = line;
   return `${line.label} | ${from.side} ${from.x},${from.y} -> ${to.side} ${to.x},${to.y}`;
@@ -41,7 +40,6 @@ describe("relations", () => {
 
 describe("routeLines", () => {
   it("V1_0_22：外部キーの行の右から出て、主キーの行の左に入る。削除したテーブルの線は削除と読む", () => {
-    // 箱の場所は layoutDiff の試験のとおり。customers の id の行は 337 + 52 + 14 = 403
     expect(lines(v1022).map((l) => describeLine(l))).toStrictEqual([
       "invoices.customer_id から customers.id へ、外部キー、N:1・必須 | right 244,162 -> left 314,403",
       "orders.customer_id から customers.id へ、外部キー、N:1・任意 | right 244,394 -> left 314,403",
@@ -88,7 +86,6 @@ describe("routeLines", () => {
   });
 
   it("指す先が左にあるときは、箱の左から出て、指す先の右に入る", () => {
-    // a と b は指し合い、a が左、b が右の列に並ぶ。b から a への線は逆向きになる
     const a = table("a", {
       status: "added",
       columns: [column("id", "bigint", { primaryKey: true }), column("b_id", "bigint", { foreignKey: true })],
@@ -162,7 +159,6 @@ describe("linkedRows", () => {
       foreignKeys: [fk(["tree_id"], "tree")],
     });
 
-    // child は左の列にあり、tree の id には左から child の線が、右から自分の線が入る
     expect(
       linkedRows(lines([tree, child]))
         .get("public.tree")

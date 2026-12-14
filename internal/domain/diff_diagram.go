@@ -331,9 +331,6 @@ func newDiagramTable(e diagramEntry, changes []Change, before Table) DiagramTabl
 	return t
 }
 
-// diagramForeignKeys は、table の外部キーと、NOT NULL と一意のキーから決めた両端の多重度を返す。
-// 一意と言えるのは、主キー・UNIQUE か、部分でなく列だけをキーにする一意の索引の列が、すべて外部キーの列に含まれるときだけ。
-// 決められないときは、弱い方（0 以上・0 か 1）にする。
 func diagramForeignKeys(table Table) []DiagramForeignKey {
 	var out []DiagramForeignKey
 
@@ -360,7 +357,6 @@ func diagramForeignKeys(table Table) []DiagramForeignKey {
 	return out
 }
 
-// uniqueKeys は、table の主キー・UNIQUE と、部分でなく列だけをキーにする一意の索引の、列の名前を返す。
 func uniqueKeys(table Table) [][]string {
 	var out [][]string
 
@@ -388,7 +384,6 @@ func uniqueKeys(table Table) [][]string {
 	return out
 }
 
-// containsAll は、key が空でなく、key の名前がすべて names にあるかを返す。
 func containsAll(names, key []string) bool {
 	return len(key) > 0 && !slices.ContainsFunc(key, func(name string) bool { return !slices.Contains(names, name) })
 }

@@ -8,7 +8,6 @@ afterEach(cleanup);
 
 const selection = { selected: null, onSelect: vi.fn<(id: string) => void>() };
 
-// linkOf は、箱 box の列 name の行に付いた、線の両端の列の class を返す。
 function linkOf(box: string, name: string): string {
   const row = Array.from(screen.getByRole("article", { name: box }).children).find(
     (r) => r.querySelector(".diagram-col-name")?.textContent === name,
