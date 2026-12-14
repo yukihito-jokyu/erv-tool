@@ -73,7 +73,8 @@ export type RelationState = "confirmed" | "inferred";
 // （Go の domain.Dialect.DisplayName）。referencing・referenced は指す側・指される側の端の多重度で、Go が決める。
 // dropped は、版で消えた外部キー（前の版にあって版に無い）。state は確認済みか推定か。detail は選んだときに出す詳細で、
 // 版で消えた外部キーと消したテーブルの外部キーでは Go が省くので null。key は関連の鍵で、リレーション定義の画面の行
-// （RelationRow.key）から選ぶ線を探すのに使う（#31）。
+// （RelationRow.key）から選ぶ線を探すのに使う（#31）。inFull は、ER 図「全体」にこの線を描くかで、Go が決める（リレーション
+// 定義の画面の行を押せるか RelationRow.drawn と同じ規則）。
 export type ForeignKey = {
   key: string;
   columns: string[];
@@ -82,6 +83,7 @@ export type ForeignKey = {
   referencedColumns: string[];
   referencedColumnLabels: string[];
   dropped: boolean;
+  inFull: boolean;
   state: RelationState;
   detail: RelationDetail | null;
 } & Record<"referencing" | "referenced", Multiplicity>;
@@ -265,6 +267,7 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
       referencing: oneOf(multiplicities, fk.referencing, "multiplicity"),
       referenced: oneOf(multiplicities, fk.referenced, "multiplicity"),
       dropped: boolField(fk, "dropped"),
+      inFull: boolField(fk, "inFull"),
       state: oneOf(relationStates, fk.state, "relation state"),
       detail: parseDetail(fk.detail),
     })),

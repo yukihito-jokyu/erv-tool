@@ -1,6 +1,7 @@
 package sitefs
 
 import (
+	"maps"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -12,15 +13,22 @@ import (
 func TestWriterWriteRelations(t *testing.T) {
 	t.Parallel()
 
-	line := func(key string, dropped bool) usecase.ForeignKeyOutput {
-		return usecase.ForeignKeyOutput{Key: key, Dropped: dropped, State: "confirmed"}
+	line := func(key, target string, dropped bool) usecase.ForeignKeyOutput {
+		return usecase.ForeignKeyOutput{Key: key, Table: target, Dropped: dropped, State: "confirmed"}
 	}
 	relation := func(key, state string) usecase.RelationOutput {
 		return usecase.RelationOutput{
-			Key: key, TableLabel: "orders", ColumnLabels: []string{"customer_id"},
-			ReferencedTableLabel: "customers", ReferencedColumnLabels: []string{"id"},
-			TableName: "orders", ReferencedTableName: "customers",
-			State: state, Since: "1.0.2",
+			Key:                    key,
+			TableLabel:             "orders",
+			ColumnLabels:           []string{"customer_id"},
+			ReferencedTableLabel:   "customers",
+			ReferencedColumnLabels: []string{"id"},
+			TableSchema:            "public",
+			TableName:              "orders",
+			ReferencedTableSchema:  "billing",
+			ReferencedTableName:    "customers",
+			State:                  state,
+			Since:                  "1.0.2",
 		}
 	}
 	recorded := relation("fk", "confirmed")
@@ -33,10 +41,10 @@ func TestWriterWriteRelations(t *testing.T) {
 		{
 			Version: "1.0.2",
 			Diagram: []usecase.DiagramTableOutput{
-				{ID: "a", ForeignKeys: []usecase.ForeignKeyOutput{line("fk", false), line("gone", true)}},
+				{ID: "a", ForeignKeys: []usecase.ForeignKeyOutput{line("fk", "b", false), line("gone", "b", true)}},
 			},
 			Unchanged: []usecase.DiagramTableOutput{
-				{ID: "b", ForeignKeys: []usecase.ForeignKeyOutput{line("in", false)}},
+				{ID: "b", ForeignKeys: []usecase.ForeignKeyOutput{line("in", "a", false)}},
 			},
 			Relations: []usecase.RelationOutput{
 				recorded, relation("in", "inferred"), excluded, relation("gone", "confirmed"),
@@ -47,7 +55,8 @@ func TestWriterWriteRelations(t *testing.T) {
 	row := func(key, state, comparison, grounds, since string, drawn bool) string {
 		return `{"key":"` + key + `","tableLabel":"orders","columnLabels":["customer_id"],` +
 			`"referencedTableLabel":"customers","referencedColumnLabels":["id"],` +
-			`"tableName":"orders","referencedTableName":"customers","state":"` + state +
+			`"tableSchema":"public","tableName":"orders","referencedTableSchema":"billing",` +
+			`"referencedTableName":"customers","state":"` + state +
 			`","comparison":"` + comparison + `","grounds":` + grounds + `,"since":"` + since +
 			`","drawn":` + strconv.FormatBool(drawn) + `}`
 	}
@@ -96,5 +105,65 @@ func TestWriterWriteRelations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// ER 図「全体」に線を描くか（ER 図の線の inFull）と、リレーション定義の画面の行を押せるか（drawn）は、同じ規則で決める。
+// 描くのは、消していないテーブルから出て、版で消えておらず、指す先のテーブルが全体にある外部キーだけ。
+func TestWriterWriteDrawnInFull(t *testing.T) {
+	t.Parallel()
+
+	line := func(key, target string, dropped bool) usecase.ForeignKeyOutput {
+		return usecase.ForeignKeyOutput{Key: key, Table: target, Dropped: dropped, State: "confirmed"}
+	}
+	vs := []usecase.VersionOutput{{
+		Version: "1.0.2",
+		Diagram: []usecase.DiagramTableOutput{
+			{ID: "orders", Status: "changed", ForeignKeys: []usecase.ForeignKeyOutput{
+				line("live", "customers", false),
+				line("gone", "customers", true),
+				line("toDropped", "legacy", false),
+				line("toMissing", "nowhere", false),
+			}},
+			{ID: "legacy", Status: "dropped", ForeignKeys: []usecase.ForeignKeyOutput{
+				line("fromDropped", "customers", false),
+			}},
+		},
+		Unchanged: []usecase.DiagramTableOutput{
+			{ID: "customers", Status: "unchanged", ForeignKeys: []usecase.ForeignKeyOutput{
+				line("toChanged", "orders", false),
+			}},
+		},
+	}}
+
+	want := map[string]bool{
+		"live": true, "gone": false, "toDropped": false, "toMissing": false, "fromDropped": false, "toChanged": true,
+	}
+	for key := range want {
+		vs[0].Relations = append(vs[0].Relations, usecase.RelationOutput{Key: key, State: "confirmed"})
+	}
+
+	out := write(t, vs)
+
+	er := readData(t, filepath.Join(out, "index.html"))
+	inFull := map[string]bool{}
+
+	for _, d := range append(er.Diagram, er.Unchanged...) {
+		for _, fk := range d.ForeignKeys {
+			inFull[fk.Key] = fk.InFull
+		}
+	}
+
+	drawn := map[string]bool{}
+	for _, r := range readData(t, filepath.Join(out, "relations.html")).Relations {
+		drawn[r.Key] = r.Drawn
+	}
+
+	if !maps.Equal(inFull, want) {
+		t.Errorf("ER 図の線の inFull = %v, want %v", inFull, want)
+	}
+
+	if !maps.Equal(drawn, want) {
+		t.Errorf("一覧の drawn = %v, want %v", drawn, want)
 	}
 }

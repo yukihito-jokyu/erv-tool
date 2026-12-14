@@ -10,9 +10,11 @@ function relation(extra: Partial<RelationRow>): RelationRow {
   return {
     key: "",
     tableLabel: "",
+    tableSchema: "public",
     tableName: "",
     columnLabels: [],
     referencedTableLabel: "",
+    referencedTableSchema: "public",
     referencedTableName: "",
     referencedColumnLabels: ["id"],
     state: "confirmed",
@@ -230,6 +232,16 @@ describe("リレーション定義のテーブル名で絞る", () => {
       referencedTableLabel: "parents",
       referencedTableName: "parents",
     }),
+    relation({
+      key: "schemas",
+      tableLabel: '"a""b"."c""d"',
+      tableSchema: 'a"b',
+      tableName: 'c"d',
+      columnLabels: ["x_id"],
+      referencedTableLabel: 'billing."e.f"',
+      referencedTableSchema: "billing",
+      referencedTableName: "e.f",
+    }),
   ];
 
   it.each([
@@ -240,10 +252,17 @@ describe("リレーション定義のテーブル名で絞る", () => {
     { query: "σ", want: ["ΟΣ.parent_id"] },
     { query: "ς", want: ["ΟΣ.parent_id"] },
     { query: "οσ", want: ["ΟΣ.parent_id"] },
-  ])("テーブルの実際の名前か表示の名前で、大文字と小文字を畳んで絞る（$query）", ({ query, want }) => {
-    render(<App data={{ ...data, relations: named }} />);
-    search(query);
+    { query: 'a"b', want: ['"a""b"."c""d".x_id'] },
+    { query: 'A"B.C"D', want: ['"a""b"."c""d".x_id'] },
+    { query: "billing.e.f", want: ['"a""b"."c""d".x_id'] },
+    { query: "public.parents", want: ['"order""items".parent_id', "ΟΣ.parent_id"] },
+  ])(
+    "テーブルの実際の名前・実際の「<スキーマ>.<名前>」・表示の名前で、大文字と小文字を畳んで絞る（$query）",
+    ({ query, want }) => {
+      render(<App data={{ ...data, relations: named }} />);
+      search(query);
 
-    expect(cells().map((row) => row[0])).toStrictEqual(want);
-  });
+      expect(cells().map((row) => row[0])).toStrictEqual(want);
+    },
+  );
 });

@@ -313,7 +313,7 @@ func TestBuildUsecaseBuildColumnListLabels(t *testing.T) {
 					"fk_left": {`"a, b"`, "c"}, "fk_right": {"a", `"b, c"`}, "fk_quoted": {"parent_id"},
 				},
 				Indexes: [][]string{{`"a, b"`, "c", "lower(x)"}},
-				Quoted:  [3]string{`"order""items"`, `order"items`, "parents"},
+				Quoted:  [5]string{`"order""items"`, "public", `order"items`, "public", "parents"},
 			},
 		},
 		{
@@ -326,7 +326,7 @@ func TestBuildUsecaseBuildColumnListLabels(t *testing.T) {
 					"fk_left": {"`a, b`", "c"}, "fk_right": {"a", "`b, c`"}, "fk_quoted": {"parent_id"},
 				},
 				Indexes: [][]string{{"`a, b`", "c", "lower(x)"}},
-				Quoted:  [3]string{`order"items`, `order"items`, "parents"},
+				Quoted:  [5]string{`order"items`, "", `order"items`, "", "parents"},
 			},
 		},
 	}
@@ -444,12 +444,13 @@ func isAll(err error, wants []error) bool {
 }
 
 // columnListLabels は、TestBuildUsecaseBuildColumnListLabels で見る名前。Relations と Lines は、制約の名前ごとの、関連の一覧と
-// ER 図の線の指している列。Quoted は fk_quoted の、表示のテーブルの名前・実際の名前・指されている先の実際の名前。
+// ER 図の線の指している列。Quoted は fk_quoted の、表示のテーブルの名前と、実際のスキーマ・名前・指されている先の実際の
+// スキーマ・名前。
 type columnListLabels struct {
 	Relations map[string][]string
 	Lines     map[string][]string
 	Indexes   [][]string
-	Quoted    [3]string
+	Quoted    [5]string
 }
 
 func labelsOf(v usecase.VersionOutput) columnListLabels {
@@ -461,7 +462,9 @@ func labelsOf(v usecase.VersionOutput) columnListLabels {
 		names[r.Key] = r.Constraint
 
 		if r.Constraint == "fk_quoted" {
-			got.Quoted = [3]string{r.TableLabel, r.TableName, r.ReferencedTableName}
+			got.Quoted = [5]string{
+				r.TableLabel, r.TableSchema, r.TableName, r.ReferencedTableSchema, r.ReferencedTableName,
+			}
 		}
 	}
 
@@ -589,7 +592,7 @@ func withoutDisplay(relations []usecase.RelationOutput) []usecase.RelationOutput
 	for i := range out {
 		out[i].Key, out[i].TableLabel, out[i].ReferencedTableLabel = "", "", ""
 		out[i].ColumnLabels, out[i].ReferencedColumnLabels = nil, nil
-		out[i].TableName, out[i].ReferencedTableName = "", ""
+		out[i].TableSchema, out[i].TableName, out[i].ReferencedTableSchema, out[i].ReferencedTableName = "", "", "", ""
 	}
 
 	return out

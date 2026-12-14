@@ -49,6 +49,7 @@ const orders: DiagramTable = {
       referencing: "many",
       referenced: "one",
       dropped: false,
+      inFull: true,
       state: "confirmed",
       detail: null,
     },

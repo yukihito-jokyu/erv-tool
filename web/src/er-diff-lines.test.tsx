@@ -34,6 +34,7 @@ function foreignKey(
     referencing: "many",
     referenced,
     dropped: false,
+    inFull: true,
     state: "confirmed",
     detail: null,
   };

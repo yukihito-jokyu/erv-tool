@@ -210,7 +210,9 @@ type foreignKey struct {
 	Referencing            string   `json:"referencing"`
 	Referenced             string   `json:"referenced"`
 	Dropped                bool     `json:"dropped"`
-	State                  string   `json:"state"`
+	// InFull は、ER 図「全体」にこの線を描くか（drawnInFull）。
+	InFull bool   `json:"inFull"`
+	State  string `json:"state"`
 	// Detail は、ER 図で線を選んだときに出す詳細（#29）。詳細を出さない線（版で消えた外部キーなど）では省く。
 	Detail *relationDetail `json:"detail,omitempty"`
 }

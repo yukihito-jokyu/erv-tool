@@ -298,11 +298,11 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
 				`"foreignKeys":[{"key":"k1","columns":["customer_id"],"columnLabels":["customer_id"],` +
 				`"table":"\"public\".\"customers\"","referencedColumns":["id"],"referencedColumnLabels":["id"],` +
-				`"referencing":"zeroOrOne","referenced":"one","dropped":true,"state":"confirmed"},` +
+				`"referencing":"zeroOrOne","referenced":"one","dropped":true,"inFull":false,"state":"confirmed"},` +
 				`{"key":"k2","columns":["invoice_id"],"columnLabels":["invoice_id"],` +
 				`"table":"\"public\".\"invoices\"",` +
 				`"referencedColumns":["id"],"referencedColumnLabels":["id"],` +
-				`"referencing":"many","referenced":"zeroOrOne","dropped":false,"state":"inferred",` +
+				`"referencing":"many","referenced":"zeroOrOne","dropped":false,"inFull":false,"state":"inferred",` +
 				`"detail":{"inference":"列名 invoice_id から invoices を指すと推定","grounds":[],"since":"1.0.21",` +
 				`"requests":[{"action":"confirm","text":"依頼文"}],"recordNotes":["記録ファイルで除外にしてあります"]}}],` +
 				`"constraints":2,` +

@@ -14,13 +14,16 @@ type relationRow struct {
 	ColumnLabels           []string `json:"columnLabels"`
 	ReferencedTableLabel   string   `json:"referencedTableLabel"`
 	ReferencedColumnLabels []string `json:"referencedColumnLabels"`
-	// TableName・ReferencedTableName は、テーブルの実際の名前。テーブル名で絞るとき、表示の名前と一緒に探す。
-	TableName           string   `json:"tableName"`
-	ReferencedTableName string   `json:"referencedTableName"`
-	State               string   `json:"state"`
-	Comparison          string   `json:"comparison"`
-	Grounds             []string `json:"grounds"`
-	Since               string   `json:"since"`
+	// TableSchema・TableName・ReferencedTableSchema・ReferencedTableName は、テーブルの実際のスキーマと名前。テーブル名で
+	// 絞るとき、表示の名前と一緒に、実際の名前と「<スキーマ>.<名前>」を探す。
+	TableSchema           string   `json:"tableSchema"`
+	TableName             string   `json:"tableName"`
+	ReferencedTableSchema string   `json:"referencedTableSchema"`
+	ReferencedTableName   string   `json:"referencedTableName"`
+	State                 string   `json:"state"`
+	Comparison            string   `json:"comparison"`
+	Grounds               []string `json:"grounds"`
+	Since                 string   `json:"since"`
 	// Drawn は、最後の版の ER 図「全体」に、同じ鍵の線を描くか。行を押して ER 図で選べるのは描く関連だけ。
 	Drawn bool `json:"drawn"`
 }

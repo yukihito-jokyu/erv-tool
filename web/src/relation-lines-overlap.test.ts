@@ -17,6 +17,7 @@ function fk(extra: Partial<ForeignKey>): ForeignKey {
     referencing: "many",
     referenced: "one",
     dropped: false,
+    inFull: true,
     state: "confirmed",
     detail: null,
     ...extra,

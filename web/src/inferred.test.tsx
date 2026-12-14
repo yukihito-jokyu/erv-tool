@@ -21,6 +21,7 @@ const toOrders: ForeignKey = {
   referencing: "many",
   referenced: "zeroOrOne",
   dropped: false,
+  inFull: true,
   state: "inferred",
   detail: null,
 };

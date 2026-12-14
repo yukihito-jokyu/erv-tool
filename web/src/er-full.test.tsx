@@ -140,6 +140,7 @@ describe("ER 図「全体」", () => {
       referencing: "many",
       referenced: "zeroOrOne",
       dropped: false,
+      inFull: true,
       state: "confirmed",
       detail: null,
     };

@@ -10,13 +10,16 @@ export type RelationComparison = "" | "agreed" | "missed" | "wrong";
 
 // RelationRow は、最後の版の関連 1 つ。key は ER 図の線（ForeignKey.key）と同じ鍵。grounds は確かめた根拠（外部キーの制約、
 // 記録の根拠の順。推定では空）。since は列を足した版で、分からなければ空。drawn は、最後の版の ER 図「全体」に線を描くか。
-// tableName・referencedTableName は、テーブルの実際の名前（表示の名前は引用符を重ねることがある）。
+// tableSchema・tableName・referencedTableSchema・referencedTableName は、テーブルの実際のスキーマと名前（表示の名前は引用符を
+// 重ねることがある）。スキーマの無い DB（MySQL）ではスキーマが空。
 export type RelationRow = {
   key: string;
   tableLabel: string;
+  tableSchema: string;
   tableName: string;
   columnLabels: string[];
   referencedTableLabel: string;
+  referencedTableSchema: string;
   referencedTableName: string;
   referencedColumnLabels: string[];
   state: RelationRowState;
@@ -40,9 +43,11 @@ export function parseRelations(value: unknown): RelationRow[] {
   return records(value, "relations").map((r) => ({
     key: stringField(r, "key"),
     tableLabel: stringField(r, "tableLabel"),
+    tableSchema: stringField(r, "tableSchema"),
     tableName: stringField(r, "tableName"),
     columnLabels: texts(r.columnLabels, "columnLabels"),
     referencedTableLabel: stringField(r, "referencedTableLabel"),
+    referencedTableSchema: stringField(r, "referencedTableSchema"),
     referencedTableName: stringField(r, "referencedTableName"),
     referencedColumnLabels: texts(r.referencedColumnLabels, "referencedColumnLabels"),
     state: oneOf(rowStates, r.state, "relation state"),

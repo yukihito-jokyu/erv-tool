@@ -25,6 +25,7 @@ const toOrders: ForeignKey = {
   referencing: "many",
   referenced: "zeroOrOne",
   dropped: false,
+  inFull: true,
   state: "inferred",
   detail: {
     inference: "列名 order_id から orders を指すと推定",

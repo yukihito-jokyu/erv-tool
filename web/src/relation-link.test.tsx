@@ -118,6 +118,38 @@ describe("リレーション定義の行から開く", () => {
     expect(globalThis.location.hash).toBe("#view=full&tenants=shown");
   });
 
+  // dropped は、版で消したテーブル（テナントの列から出る線を持つ）。gone は、指す先が全体に無い外部キー。どちらも Go が全体に
+  // 描かない（inFull が偽）とした線で、端がテナントの列でも、テナントの列を出さずに開く
+  it.each([
+    { name: "版で消したテーブルの外部キー", key: "dropped-key" },
+    { name: "指す先が全体に無い外部キー", key: "gone-key" },
+  ])("$name は全体に線が無いので、何も選ばず、テナントの列も出さない", ({ key }) => {
+    const fromTenant = { columns: ["tenant_id"], columnLabels: ["tenant_id"], inFull: false };
+    const dropped = table("old_temp", {
+      status: "dropped",
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("tenant_id", "bigint", { tenant: true }),
+      ],
+      foreignKeys: [newForeignKey({ ...fromTenant, key: "dropped-key", table: "public.tenants" })],
+    });
+    const gone = table("contacts", {
+      status: "unchanged",
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("tenant_id", "bigint", { tenant: true }),
+      ],
+      foreignKeys: [newForeignKey({ ...fromTenant, key: "gone-key", table: "public.gone" })],
+    });
+    globalThis.history.replaceState(null, "", `/#view=full&relation=${key}`);
+    render(<App data={{ ...data, diagram: [...data.diagram, dropped], unchanged: [...data.unchanged, gone] }} />);
+
+    expect(screen.getByRole("complementary", { name: "版の説明" })).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "関連の詳細" })).toBeNull();
+    expect(tenantsShown()).toBe(false);
+    expect(globalThis.location.hash).toBe("#view=full");
+  });
+
   it("鍵の線が無ければ何も選ばず、版の説明を出す", () => {
     openAt("view=full&relation=missing");
 
