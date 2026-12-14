@@ -471,6 +471,76 @@ func TestWriterWritePanel(t *testing.T) {
 	}
 }
 
+// 変更履歴の画面のデータの history は、web/src/page-data.ts の HistoryVersion と同じ形にする。版は古い順に並べ、
+// 変更とデータの変更は空でも配列にする。テーブルはスキーマと名前を分けて持ち、分からない行数は null にする。
+func TestWriterWriteHistory(t *testing.T) {
+	t.Parallel()
+
+	vs := []usecase.VersionOutput{
+		{
+			Version: "1_0_19", Description: "操作の記録を残せるようにします。",
+			Changes: []usecase.ChangeOutput{
+				{Kind: "table_added", Table: "public.audit_logs", TableSchema: "public", TableName: "audit_logs"},
+				{
+					Kind: "column_renamed", Table: "public.contacts", TableSchema: "public", TableName: "contacts",
+					Name: "phone", Before: "tel", After: "phone",
+				},
+				{Kind: "function_changed", Name: "public.set_updated_at()", Before: "a", After: "b"},
+			},
+		},
+		{
+			Version: "1_0_20",
+			DataChanges: []usecase.DataChangeOutput{
+				{Kind: "update", Table: "public.a.b", TableSchema: "public", TableName: "a.b", Rows: 4},
+				{Kind: "delete"},
+			},
+		},
+		{Version: "1_0_24"},
+	}
+	want := `[{"version":"1_0_19","href":"er-1_0_19.html","description":"操作の記録を残せるようにします。",` +
+		`"changes":[{"kind":"table_added","schema":"public","table":"audit_logs","name":"","before":"","after":""},` +
+		`{"kind":"column_renamed","schema":"public","table":"contacts","name":"phone",` +
+		`"before":"tel","after":"phone"},` +
+		`{"kind":"function_changed","schema":"","table":"","name":"public.set_updated_at()",` +
+		`"before":"a","after":"b"}],` +
+		`"data":[]},` +
+		`{"version":"1_0_20","href":"er-1_0_20.html","description":"","changes":[],` +
+		`"data":[{"kind":"update","schema":"public","table":"a.b","rows":4},` +
+		`{"kind":"delete","schema":"","table":"","rows":null}]},` +
+		`{"version":"1_0_24","href":"er-1_0_24.html","description":"","changes":[],"data":[]}]`
+
+	tests := []struct {
+		name     string
+		versions []usecase.VersionOutput
+		want     map[string]string
+	}{
+		{
+			name:     "変更履歴の画面だけが、全部の版の説明と変更を古い順に持つ",
+			versions: vs,
+			want: map[string]string{
+				"history.html": want, "er-1_0_19.html": "", "index.html": "", "relations.html": "", "sql-flow.html": "",
+			},
+		},
+		{
+			name: "版が無ければ history を省く",
+			want: map[string]string{"history.html": ""},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			out := write(t, tt.versions)
+
+			for name, w := range tt.want {
+				if got := rawField(t, filepath.Join(out, name), "history"); got != w {
+					t.Errorf("%s: history = %s, want %s", name, got, w)
+				}
+			}
+		})
+	}
+}
+
 func versions(names ...string) []usecase.VersionOutput {
 	out := make([]usecase.VersionOutput, 0, len(names))
 	for _, n := range names {
@@ -584,6 +654,10 @@ func dataRefs(t *testing.T, fsys fs.FS) []ref {
 
 		targets := []string{d.Links.ER, d.Links.Relations, d.Links.History, d.Links.SQLFlow, d.Prev, d.Next}
 		for _, v := range d.Versions {
+			targets = append(targets, v.Href)
+		}
+
+		for _, v := range d.History {
 			targets = append(targets, v.Href)
 		}
 

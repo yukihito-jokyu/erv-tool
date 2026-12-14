@@ -75,6 +75,38 @@ type pageData struct {
 	Groups []diagramGroup `json:"groups,omitempty"`
 	// TenantColumns は、設定にテナントの列の型があるか。版の ER 図の画面だけが持ち、無ければ省く。
 	TenantColumns bool `json:"tenantColumns,omitempty"`
+	// History は、変更履歴に出す全部の版。古い順に並ぶ。変更履歴の画面だけが持ち、版が無ければ省く。
+	History []historyVersion `json:"history,omitempty"`
+}
+
+// historyVersion は、web/src/page-data.ts の HistoryVersion と同じ形。配列は空でも null にしない。
+type historyVersion struct {
+	Version string `json:"version"`
+	// Href は、その版の ER 図のファイル。
+	Href        string          `json:"href"`
+	Description string          `json:"description"`
+	Changes     []historyChange `json:"changes"`
+	Data        []historyData   `json:"data"`
+}
+
+// historyChange は、web/src/page-data.ts の HistoryChange と同じ形。Schema・Table は変わったもののテーブルで、
+// テーブルに属さないもの（列挙型・シーケンス・関数・拡張）では空。
+type historyChange struct {
+	Kind   string `json:"kind"`
+	Schema string `json:"schema"`
+	Table  string `json:"table"`
+	Name   string `json:"name"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+// historyData は、web/src/page-data.ts の HistoryData と同じ形。テーブルが分からなければ Schema・Table は空、
+// 行数が分からなければ Rows は null。
+type historyData struct {
+	Kind   string `json:"kind"`
+	Schema string `json:"schema"`
+	Table  string `json:"table"`
+	Rows   *int64 `json:"rows"`
 }
 
 // diagramGroup は、web/src/page-data.ts の DiagramGroup と同じ形。
@@ -289,9 +321,43 @@ func files(site usecase.Site) ([]file, error) {
 	return append(out,
 		index,
 		file{name: siteLinks.Relations, title: "リレーション定義", data: pageData{Screen: "relations", Links: siteLinks}},
-		file{name: siteLinks.History, title: "変更履歴", data: pageData{Screen: "history", Links: siteLinks}},
+		file{name: siteLinks.History, title: "変更履歴", data: pageData{
+			Screen: "history", Links: siteLinks, History: history(versions, names),
+		}},
 		file{name: siteLinks.SQLFlow, title: "SQL の動き", data: pageData{Screen: "sqlFlow", Links: siteLinks}},
 	), nil
+}
+
+// history は、変更履歴に出す版を古い順に並べる。names は版ごとの ER 図のファイル。
+func history(versions []usecase.VersionOutput, names []string) []historyVersion {
+	out := make([]historyVersion, 0, len(versions))
+
+	for i, v := range versions {
+		h := historyVersion{
+			Version: v.Version, Href: names[i], Description: v.Description,
+			Changes: make([]historyChange, 0, len(v.Changes)),
+			Data:    make([]historyData, 0, len(v.DataChanges)),
+		}
+
+		for _, c := range v.Changes {
+			h.Changes = append(h.Changes, historyChange{
+				Kind: c.Kind, Schema: c.TableSchema, Table: c.TableName, Name: c.Name, Before: c.Before, After: c.After,
+			})
+		}
+
+		for _, d := range v.DataChanges {
+			row := historyData{Kind: d.Kind, Schema: d.TableSchema, Table: d.TableName}
+			if d.Rows > 0 {
+				row.Rows = &d.Rows
+			}
+
+			h.Data = append(h.Data, row)
+		}
+
+		out = append(out, h)
+	}
+
+	return out
 }
 
 func groups(gs []usecase.DiagramGroupOutput) []diagramGroup {
