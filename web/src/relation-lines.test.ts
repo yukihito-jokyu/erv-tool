@@ -180,7 +180,7 @@ describe("routeLines：自分を指す線と、消したものにつながる線
     expect(line === undefined ? "" : describeLine(line)).toBe(
       "self_loop.id から self_loop.id へ、外部キー、1:1・必須 | right 244,99 -> right 244,113",
     );
-    expect(line?.path).toBe("M244 99H256C284 89 284 123 256 113H244");
+    expect(line?.path).toBe("M244 99H256C272 89 272 123 256 113H244");
     expect(line?.marks).toBe("M249 93V105 M254 107V119M249 107V119");
   });
 

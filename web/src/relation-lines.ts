@@ -33,10 +33,10 @@ type PlacedBox = Pick<Box, "table" | "rows" | "x" | "y">;
 
 const stub = 12;
 const loop = 24;
-// 同じ行に戻る線は、出る端を上に、入る端を下にずらし、両端の記号を重ねない。輪は箱から loopReach まで出し、
-// 上下に loopBulge ふくらませて、記号の外に見える大きさにする。
+// 同じ行に戻る線は、出る端を上に、入る端を下にずらし、両端の記号を重ねない。輪は上下に loopBulge ふくらませて、
+// 記号の外に見える大きさにする。横は、ほかの輪と同じく箱から loop まで（図の左右の余白の中）に収める。
 const loopSpread = 7;
-const loopReach = 28;
+const loopReach = 16;
 const loopBulge = 10;
 // 多重度の記号の寸法。鳥の足は箱から 10px で開き幅 ±7、縦棒は箱から 5px と 10px で高さ ±6、丸は箱から 14px で半径 4。
 const footLength = 10;
