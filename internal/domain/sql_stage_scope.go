@@ -279,7 +279,6 @@ func readArms(s selectSQL, first, last int) []scopeArm {
 	return append(arms, readArm(s, start, last))
 }
 
-// fromEnds は、FROM の後ろに続く句の語。
 var fromEnds = []string{
 	clauseWhere, clauseGroup, clauseHaving, clauseWindow, clauseOrder, clauseLimit, clauseOffset, wordFetch, wordFor,
 }
@@ -333,7 +332,6 @@ func wordAtDepth0(toks []sqlToken, first, last int, match func(string) bool, non
 	return none
 }
 
-// readFrom は、FROM の中身（字句 first から last）を項目に分ける。
 func readFrom(s selectSQL, first, last int) (fromScope, bool) {
 	if first > last {
 		return fromScope{}, false
