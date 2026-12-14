@@ -78,7 +78,6 @@ const data: RelationsPageData = {
   counts: { all: 5, confirmed: 3, inferred: 1, excluded: 1 },
 };
 
-// cells は、表の行ごとの、欄の文字。
 function cells(): string[][] {
   const [, body] = screen.getAllByRole("rowgroup");
   return within(body as HTMLElement)

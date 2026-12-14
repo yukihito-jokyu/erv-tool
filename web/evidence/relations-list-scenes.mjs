@@ -8,7 +8,6 @@ const row = (page, from) => page.getByRole("row").filter({ has: page.getByRole("
 const panel = (page) => page.getByRole("complementary", { name: "関連の詳細" });
 
 const halves = 2;
-// stateCell は、行の「状態」の欄の位置（0 から数える）
 const stateCell = 2;
 
 async function filter(page, pause) {
