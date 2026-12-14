@@ -369,6 +369,57 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped: "",
 		},
 		{
+			name: "TABLE の後ろの LIMIT の「別名.列」は前の項目の列なので、読む段階に出さない（#107）",
+			sql: "SELECT t.id, g FROM a t," +
+				" generate_series(1, (SELECT count(*) FROM (TABLE a LIMIT t.id) q)::int) g",
+			stages:  "read:3/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name: "WITH の後の TABLE の後ろの OFFSET の「別名.列」も前の項目の列なので、読む段階に出さない（#107）",
+			sql: "SELECT t.id, g FROM a t," +
+				" generate_series(1, (SELECT count(*) FROM (WITH w AS (SELECT 1) TABLE a OFFSET t.id) q)::int) g",
+			stages:  "read:3/join:3/select:3",
+			dropped: "3 no-partner",
+		},
+		{
+			name: "先頭の腕を括弧で囲んだ集合演算の後ろの腕で定めた別名は、前の項目の列にしないので読む段階に出す（#107）",
+			sql: "SELECT t.id, g FROM a t," +
+				" generate_series(1, ((SELECT 1 ORDER BY 1 LIMIT 1) UNION ALL SELECT max(t.k) FROM a t LIMIT 1)) g",
+			stages:  "read:3,1/join:3/select:3",
+			dropped: "",
+		},
+		{
+			name: "RETURNING の後ろの型の名前は前の項目の列にしないので、読む段階に出す（#107）",
+			sql: "SELECT pg_catalog.id, g FROM a pg_catalog," +
+				` generate_series(1, json_value('{"n":2}', '$.n' RETURNING pg_catalog.int4)) g`,
+			stages:  "read:3,2/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name: "JSON_TABLE の COLUMNS (…) の型の名前は前の項目の列にしないので、読む段階に出す（#107）",
+			sql: "SELECT pg_catalog.id, jt.n FROM a pg_catalog," +
+				` json_table('{"n":1}', '$' COLUMNS (n pg_catalog.int4 PATH '$.n')) jt`,
+			stages:  "read:3,1/join:3/select:3",
+			dropped: "",
+		},
+		{
+			name: "カンマの後ろの JOIN の ON は、カンマの前の項目を引かず前の項目の列を使うので、読む段階に出さない（#107）",
+			sql: "SELECT t.id, g FROM a t," +
+				" generate_series(1, (SELECT max(x.id) FROM a t, a x JOIN b y ON y.id = t.id)) g",
+			stages:  "read:3/join:3/select:3",
+			dropped: "2 no-partner, 3 no-partner",
+		},
+		{
+			name: "スキーマを書かない表の中から引く「schema.table.列」は、外の同じ表を指すので読む段階に出さない（#107）",
+			sql: "SELECT lt.id, g FROM s.lt," +
+				" generate_series(1, (SELECT count(*) FROM lt WHERE lt.id = s.lt.id)::int) g",
+			setup: "CREATE SCHEMA s; CREATE TABLE s.lt (id int); INSERT INTO s.lt VALUES (1), (2);" +
+				" CREATE TABLE lt (id int); INSERT INTO lt VALUES (1)",
+			stages:  "read:2/join:1/select:1",
+			dropped: "2 no-partner",
+		},
+		{
 			name:       "FROM の項目が 1 つなら、絞り込んだ後の全部 NULL の行も元の行を指す（#88）",
 			sql:        "SELECT n.id FROM allnull n WHERE n.id IS NULL",
 			stages:     "read:2/filter:1/select:1",

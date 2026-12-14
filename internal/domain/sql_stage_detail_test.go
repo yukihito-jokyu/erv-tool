@@ -150,6 +150,30 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			columns: []string{"", "", ""},
 		},
 		{
+			name: "先頭の腕を括弧で囲んだ集合演算の、後ろの腕で定めた別名の列は使う列にしない（#107）",
+			sql: "SELECT o.id\nFROM orders o\n" +
+				"WHERE EXISTS ((SELECT 1) UNION ALL SELECT 1 FROM items o WHERE o.order_id = 1)",
+			want:    []string{"read 2-2 [] -", "filter 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{"o:id"},
+			columns: []string{"", "", ""},
+		},
+		{
+			name: "RETURNING の後ろの型の名前は、別名と同じ綴りでも使う列・条件の列にしない（#107）",
+			sql: "SELECT o.id\nFROM orders o, dso pg_catalog\n" +
+				`WHERE o.id = json_value('{"n":101}', '$.n' RETURNING pg_catalog.int8)`,
+			want:    []string{"read 2-2 [] -", "join 2-2 [] -", "filter 3-3 [0] -", "select 1-1 [] -"},
+			used:    []string{"o:id", "pg_catalog:"},
+			columns: []string{"", "", "0.id", ""},
+		},
+		{
+			name: "外の同じ表を指しうる「schema.table.列」は、使う列にしない（#107）",
+			sql: "SELECT lt.id\nFROM s.lt\n" +
+				"WHERE EXISTS (SELECT 1 FROM lt WHERE lt.id = s.lt.id)",
+			want:    []string{"read 2-2 [] -", "filter 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{":id"},
+			columns: []string{"", "", ""},
+		},
+		{
 			name: "分けない SQL は前後の空白を除いた行",
 			sql:  "\nSELECT 1\nUNION SELECT 2\n",
 			want: []string{"whole 2-3 [] -"},

@@ -282,6 +282,150 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 1,
 		},
 		{
+			name: "TABLE の後ろの LIMIT の「別名.列」は前の項目の列なので、読む段階に出さない（#107）",
+			sql: "SELECT s.id, g FROM lt s, generate_series(1, (SELECT count(*) FROM (TABLE lt LIMIT s.id) q)::int) " +
+				"g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT count(*) FROM (TABLE lt LIMIT s.id) q)::int) g",
+				"s.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name: "WITH の後の TABLE の後ろの LIMIT の「別名.列」も、前の項目の列にする（#107）",
+			sql: "SELECT s.id, g FROM lt s, generate_series(1, (SELECT count(*) FROM (WITH w AS (SELECT 1) TABLE lt " +
+				"LIMIT s.id) q)::int) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT count(*) FROM (WITH w AS (SELECT 1) TABLE lt LIMIT s.id) q)::int) g",
+				"s.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name: "TABLE の後ろの OFFSET の「別名.列」は前の項目の列なので、読む段階に出さない（#107）",
+			sql: "SELECT s.id, g FROM lt s, generate_series(1, (SELECT count(*) FROM (TABLE lt OFFSET s.id) q)::int) " +
+				"g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT count(*) FROM (TABLE lt OFFSET s.id) q)::int) g",
+				"s.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name: "TABLE の後ろの ORDER BY の「表.列」は、TABLE の表の列で、前の項目の列にしない（#107）",
+			sql: "SELECT lt.id, g FROM lt, generate_series(1, (SELECT count(*) FROM (TABLE lt ORDER BY lt.id) " +
+				"q)::int) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT count(*) FROM (TABLE lt ORDER BY lt.id) q)::int) g",
+				"lt.id, g",
+			},
+			reads: 2,
+		},
+		{
+			name: "先頭の腕を括弧で囲んだ集合演算の、後ろの腕で定めた別名は、前の項目の列にしない（#107）",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, ((SELECT 1 ORDER BY 1 LIMIT 1) UNION ALL " +
+				"SELECT max(t.n) FROM lt t LIMIT 1)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, ((SELECT 1 ORDER BY 1 LIMIT 1) UNION ALL SELECT max(t.n) FROM lt t LIMIT 1)) g",
+				"t.id, g",
+			},
+			reads: 2,
+		},
+		{
+			name: "FROM の中の、先頭の腕を括弧で囲んだ集合演算で定めた別名は、前の項目の列にしない（#107）",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(q.n) FROM ((SELECT 1 AS n) UNION ALL " +
+				"SELECT t.n FROM lt t) q)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(q.n) FROM ((SELECT 1 AS n) UNION ALL SELECT t.n FROM lt t) q)) g",
+				"t.id, g",
+			},
+			reads: 2,
+		},
+		{
+			name: "RETURNING の後ろの型の名前は、別名と同じ綴りでも前の項目の列にしない（#107）",
+			sql: `SELECT pg_catalog.id, g FROM lt pg_catalog, generate_series(1, json_value('{"n":2}', '$.n' ` +
+				`RETURNING pg_catalog.int4)) g`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, json_value('{"n":2}', '$.n' RETURNING pg_catalog.int4)) g`,
+				"pg_catalog.id, g",
+			},
+			reads: 2,
+		},
+		{
+			name: "XMLTABLE の COLUMNS の型の名前は、前の項目の列にしない（#107）",
+			sql: "SELECT pg_catalog.id, xt.n FROM lt pg_catalog, xmltable('/x' PASSING ('<x>1</x>'::xml) " +
+				"COLUMNS n pg_catalog.int4 PATH '.') xt",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"xmltable('/x' PASSING ('<x>1</x>'::xml) COLUMNS n pg_catalog.int4 PATH '.') xt",
+				"pg_catalog.id, xt.n",
+			},
+			reads: 2,
+		},
+		{
+			name: "JSON_TABLE の COLUMNS (…) の型の名前は、前の項目の列にしない（#107）",
+			sql: `SELECT pg_catalog.id, jt.n FROM lt pg_catalog, json_table('{"n":1}', '$' COLUMNS (m int, ` +
+				`n pg_catalog.int4 PATH '$.n')) jt`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`json_table('{"n":1}', '$' COLUMNS (m int, n pg_catalog.int4 PATH '$.n')) jt`,
+				"pg_catalog.id, jt.n",
+			},
+			reads: 2,
+		},
+		{
+			name: "XMLTABLE の COLUMNS の DEFAULT の「別名.列」は、前の項目の列にする（#107）",
+			sql: "SELECT t.id, xt.n FROM lt t, xmltable('/x' PASSING ('<x/>'::xml) COLUMNS n int PATH 'y' " +
+				"DEFAULT t.n) xt",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"xmltable('/x' PASSING ('<x/>'::xml) COLUMNS n int PATH 'y' DEFAULT t.n) xt",
+				"t.id, xt.n",
+			},
+			reads: 1,
+		},
+		{
+			name: "カンマの後ろの JOIN の ON からは、カンマの前の項目を引かず、前の項目の列にする（#107）",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(a.n) FROM lt t, lt a JOIN lt b " +
+				"ON b.id = t.id)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(a.n) FROM lt t, lt a JOIN lt b ON b.id = t.id)) g",
+				"t.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name: "スキーマを書かない表の中から引く「schema.table.列」は、外の同じ表を指しうるので前の項目の列にする（#107）",
+			sql: "SELECT lt.id, g FROM s.lt, generate_series(1, (SELECT lt.n FROM lt WHERE lt.id = s.lt.id " +
+				"LIMIT 1)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT lt.n FROM lt WHERE lt.id = s.lt.id LIMIT 1)) g",
+				"lt.id, g",
+			},
+			reads: 1,
+		},
+		{
 			name:    "括弧の結合の中で同じ別名を定めた列は、前の項目の列にしない（#107）",
 			sql:     "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(t.n) FROM (lt t JOIN lt u ON true))) g",
 			kinds:   "read/join/select",
