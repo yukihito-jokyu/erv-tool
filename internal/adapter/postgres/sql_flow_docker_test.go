@@ -420,6 +420,24 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped: "2 no-partner",
 		},
 		{
+			name:    "(t).列 の t は前の項目の行全体なので、読む段階に出さない（#107）",
+			sql:     "SELECT t.id, g FROM a t, generate_series(1, (t).id) g",
+			stages:  "read:3/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name:    "関数の引数の裸の t は前の項目の行全体なので、読む段階に出さない（#107）",
+			sql:     "SELECT t.id, g FROM a t, generate_series(1, (row_to_json(t)->>'k')::int) g",
+			stages:  "read:3/join:4/select:4",
+			dropped: "",
+		},
+		{
+			name:    "列の別名を付けた表の「別名.列」は前の項目の列なので、読む段階に出さない（#107）",
+			sql:     "SELECT t.x, g FROM a AS t (x, y), generate_series(1, t.y) g",
+			stages:  "read:3/join:4/select:4",
+			dropped: "",
+		},
+		{
 			name:    "先頭の腕を括弧で囲んだ集合演算の副問い合わせも、FROM の項目として分ける（#107）",
 			sql:     "SELECT q.n FROM ((SELECT 1 AS n) UNION ALL SELECT 2) q WHERE q.n > 1",
 			stages:  "read:2/filter:1/select:1",

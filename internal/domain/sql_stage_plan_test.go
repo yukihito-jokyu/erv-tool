@@ -546,6 +546,39 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 1,
 		},
 		{
+			name: "行全体を表す裸の別名（(t).列・関数の引数の t）は前の項目を使うので、読む段階に出さない（#107）",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, (t).id) g," +
+				" generate_series(1, length(row_to_json(t)::text)) h",
+			kinds: "read/join/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (t).id) g",
+				"generate_series(1, length(row_to_json(t)::text)) h",
+				"t.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name: "副問い合わせの中の列の別名と WITH の名前は、前の項目の別名と同じ綴りでも前の項目にしない（#107）",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(t) FROM lt AS x (t))) g," +
+				" generate_series(1, (WITH t AS (SELECT 5 n) SELECT count(*) FROM t)::int) h",
+			kinds: "read/join/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(t) FROM lt AS x (t))) g",
+				"generate_series(1, (WITH t AS (SELECT 5 n) SELECT count(*) FROM t)::int) h",
+				"t.id, g",
+			},
+			reads: 3,
+		},
+		{
+			name:    "列の別名を付けた表の「別名.列」も、前の項目の列なので読む段階に出さない（#107）",
+			sql:     "SELECT t.a, g FROM lt AS t (a, b), generate_series(1, t.a) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, t.a) g", "t.a, g"},
+			reads:   1,
+		},
+		{
 			name: "LATERAL は読む段階に出さない。副問い合わせと関数",
 			sql: "SELECT * FROM (SELECT 1 AS id) s CROSS JOIN LATERAL (SELECT s.id) l" +
 				" JOIN generate_series(1, 2) ON true",
