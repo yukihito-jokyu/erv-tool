@@ -128,6 +128,7 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 		}
 
 		c.printDataChanges(v)
+		c.printRelationCounts(v.RelationCounts)
 	}
 
 	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", quotePath(out.OutputPath))
@@ -157,6 +158,16 @@ func (c *CLI) printDataChanges(v usecase.VersionOutput) {
 
 		c.printfIgnoringWriteError(c.stdout, "erv build:   data %s: %s, %s\n", d.Kind, table, rows)
 	}
+}
+
+// printRelationCounts は、版の関連の数を、すべて・確認済み・推定・除外の順に出す。関連の無い版は何も出さない。
+func (c *CLI) printRelationCounts(n usecase.RelationCountsOutput) {
+	if n.All == 0 {
+		return
+	}
+
+	c.printfIgnoringWriteError(c.stdout, "erv build:   relations: all %d, confirmed %d, inferred %d, excluded %d\n",
+		n.All, n.Confirmed, n.Inferred, n.Excluded)
 }
 
 // changeLine は、変更 1 つを「<種類> <テーブル>.<名前>: "<前>" -> "<後>"」の形にする。

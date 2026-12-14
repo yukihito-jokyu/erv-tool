@@ -327,6 +327,36 @@ func TestCLIRunWritesUnknownTable(t *testing.T) {
 	}
 }
 
+// 関連のある版は、関連の数を状態ごとに出す。関連の無い版は出さない。
+func TestCLIRunWritesRelationCounts(t *testing.T) {
+	t.Parallel()
+
+	out := usecase.BuildOutput{
+		MigrationsPath: "db", OutputPath: "out/site",
+		Versions: []usecase.VersionOutput{
+			{Version: "1", File: "V1__a.sql"},
+			{
+				Version: "2", File: "V2__b.sql",
+				RelationCounts: usecase.RelationCountsOutput{All: 9, Confirmed: 4, Inferred: 4, Excluded: 1},
+			},
+		},
+	}
+	want := "erv build: read 2 versions from db\n" +
+		"erv build: applied 1 (V1__a.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
+		"triggers 0, functions 0, extensions 0\n" +
+		"erv build: applied 2 (V2__b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
+		"triggers 0, functions 0, extensions 0\n" +
+		"erv build:   relations: all 9, confirmed 4, inferred 4, excluded 1\n" +
+		"erv build: wrote out/site\n"
+
+	var stdout, stderr bytes.Buffer
+
+	code := New("v1.2.3", &fakeBuilder{out: out}, &stdout, &stderr).Run(t.Context(), []string{"build"})
+	if code != ExitOK || stdout.String() != want {
+		t.Errorf("code = %d, stdout =\n%s\nwant\n%s", code, stdout.String(), want)
+	}
+}
+
 func TestCLIRunWritesErrorOnOneLine(t *testing.T) {
 	t.Parallel()
 
