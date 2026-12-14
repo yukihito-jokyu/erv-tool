@@ -458,6 +458,17 @@ func (n TableName) Key() string {
 	return strconv.Quote(n.namespace) + "." + strconv.Quote(n.name)
 }
 
+// Label は、画面に出す名前を返す。PostgreSQL の既定の public と、空のスキーマ（MySQL）は省く。スキーマと名前は、
+// 変更の前後の値と同じく、そのまま書けない部分だけを引用符で囲むので、名前に「.」があっても別のテーブルと同じにならない。
+func (n TableName) Label(dialect Dialect) string {
+	namespace := n.namespace
+	if namespace == "public" {
+		namespace = ""
+	}
+
+	return newNameStyle(dialect).qualifiedName(namespace, n.name)
+}
+
 func qualify(namespace, name string) string {
 	if namespace == "" {
 		return name

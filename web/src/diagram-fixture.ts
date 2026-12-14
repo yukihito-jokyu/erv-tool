@@ -27,6 +27,7 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
     id: `public.${name}`,
     schema: "public",
     name,
+    label: name,
     comment: "",
     kind: "table",
     status: "changed",

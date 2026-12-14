@@ -3,7 +3,6 @@ import { useId } from "react";
 import type { Mark, Place } from "./change-places";
 import { cardSections, changedGroups, hasCard, places, sectionNames, triggerChanges } from "./change-places";
 import type { Change, DiagramTable, Panel } from "./page-data";
-import { label } from "./table-label";
 import { dataNames } from "./version-summary";
 
 const markClasses: Record<Mark, string> = { "+": "added", "−": "dropped", "~": "changed" };
@@ -146,13 +145,13 @@ function ChangeCard({
         id={selectId}
         type="button"
         className="change-card-head"
-        aria-label={[label(table), ...tags.map((t) => t.text)].join(" ")}
+        aria-label={[table.label, ...tags.map((t) => t.text)].join(" ")}
         aria-pressed={selected}
         onClick={() => {
           onSelect(table.id);
         }}
       >
-        <span className="change-card-name">{label(table)}</span>
+        <span className="change-card-name">{table.label}</span>
         <span className="panel-badges">
           {tags.map(({ text, tone }) => (
             <span key={text} className={`panel-badge panel-badge--${tone}`}>
@@ -172,7 +171,7 @@ function ObjectChange({ table, change }: { table: DiagramTable | null; change: C
   if (place.where === "trigger" && table !== null) {
     return (
       <li>
-        <MarkView mark={place.mark} /> トリガー {label(table)}.{change.name}
+        <MarkView mark={place.mark} /> トリガー {table.label}.{change.name}
         <PlaceText place={place} change={change} />
       </li>
     );

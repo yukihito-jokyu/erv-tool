@@ -41,15 +41,23 @@ func TestBuildUsecaseBuildDialects(t *testing.T) {
 			dialect: "mysql",
 			v2:      "ALTER TABLE t RENAME COLUMN a TO b",
 			want: []usecase.ChangeOutput{
-				{Kind: "column_renamed", Table: "t", TableName: "t", Name: "b", Before: "a", After: "b"},
+				{
+					Kind:       "column_renamed",
+					Table:      "t",
+					TableName:  "t",
+					TableLabel: "t",
+					Name:       "b",
+					Before:     "a",
+					After:      "b",
+				},
 			},
 		},
 		{
 			name: "MySQL は SQL に名前の変更が無ければ、同じ位置の列も削除と追加にする", dialect: "mysql",
 			v2: "ALTER TABLE t DROP COLUMN a, ADD COLUMN b int",
 			want: []usecase.ChangeOutput{
-				{Kind: "column_dropped", Table: "t", TableName: "t", Name: "a"},
-				{Kind: "column_added", Table: "t", TableName: "t", Name: "b"},
+				{Kind: "column_dropped", Table: "t", TableName: "t", TableLabel: "t", Name: "a"},
+				{Kind: "column_added", Table: "t", TableName: "t", TableLabel: "t", Name: "b"},
 			},
 		},
 		{
@@ -58,15 +66,23 @@ func TestBuildUsecaseBuildDialects(t *testing.T) {
 			server:  "9.7.4",
 			v2:      "/*!90704 ALTER TABLE t RENAME COLUMN a TO b */",
 			want: []usecase.ChangeOutput{
-				{Kind: "column_renamed", Table: "t", TableName: "t", Name: "b", Before: "a", After: "b"},
+				{
+					Kind:       "column_renamed",
+					Table:      "t",
+					TableName:  "t",
+					TableLabel: "t",
+					Name:       "b",
+					Before:     "a",
+					After:      "b",
+				},
 			},
 		},
 		{
 			name: "MySQL はサーバーより新しい版の実行コメントの中の名前の変更を読まない", dialect: "mysql", server: "9.7.4",
 			v2: "ALTER TABLE t DROP COLUMN a, ADD COLUMN b int; /*!90705 ALTER TABLE t RENAME COLUMN a TO b */",
 			want: []usecase.ChangeOutput{
-				{Kind: "column_dropped", Table: "t", TableName: "t", Name: "a"},
-				{Kind: "column_added", Table: "t", TableName: "t", Name: "b"},
+				{Kind: "column_dropped", Table: "t", TableName: "t", TableLabel: "t", Name: "a"},
+				{Kind: "column_added", Table: "t", TableName: "t", TableLabel: "t", Name: "b"},
 			},
 		},
 		{
@@ -74,7 +90,15 @@ func TestBuildUsecaseBuildDialects(t *testing.T) {
 			dialect: "postgres",
 			v2:      "ALTER TABLE t DROP COLUMN a, ADD COLUMN b int",
 			want: []usecase.ChangeOutput{
-				{Kind: "column_renamed", Table: "t", TableName: "t", Name: "b", Before: "a", After: "b"},
+				{
+					Kind:       "column_renamed",
+					Table:      "t",
+					TableName:  "t",
+					TableLabel: "t",
+					Name:       "b",
+					Before:     "a",
+					After:      "b",
+				},
 			},
 		},
 	}

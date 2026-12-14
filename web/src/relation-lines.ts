@@ -5,7 +5,6 @@ import type { Box, Row } from "./diff-layout";
 import { headerHeight, rowHeight } from "./diff-layout";
 import type { DiagramTable, Multiplicity } from "./page-data";
 import type { Relation } from "./relations";
-import { label } from "./table-label";
 
 export type Side = "left" | "right";
 
@@ -113,7 +112,7 @@ function mark(end: End): { path: string; circle: Point | null } {
 
 function columnsText(table: DiagramTable, columns: string[]): string {
   const list = columns.length === 1 ? (columns[0] ?? "") : `(${columns.join(", ")})`;
-  return `${label(table)}.${list}`;
+  return `${table.label}.${list}`;
 }
 
 function countOf(multiplicity: Multiplicity): string {

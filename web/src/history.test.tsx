@@ -9,7 +9,15 @@ const links = { er: "index.html", relations: "relations.html", history: "history
 afterEach(cleanup);
 
 function change(fields: Partial<HistoryChange> & Pick<HistoryChange, "kind">): HistoryChange {
-  return { schema: "public", table: "", name: "", before: "", after: "", ...fields };
+  return {
+    schema: "public",
+    table: "",
+    name: "",
+    before: "",
+    after: "",
+    ...fields,
+    tableLabel: fields.tableLabel ?? fields.table ?? "",
+  };
 }
 
 function version(name: string, fields: Partial<HistoryVersion> = {}): HistoryVersion {
@@ -29,7 +37,7 @@ const versions: HistoryVersion[] = [
   }),
   version("1.0.20", {
     description: "商品の分類名を新しい呼び方にそろえます。",
-    data: [{ kind: "update", schema: "public", table: "categories", rows: 4 }],
+    data: [{ kind: "update", schema: "public", table: "categories", tableLabel: "categories", rows: 4 }],
   }),
   version("1.0.21", {
     description: "更新日時を自動で入れる関数を共通にします。",

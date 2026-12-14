@@ -225,7 +225,13 @@ func TestWriterWriteDiagram(t *testing.T) {
 	t.Parallel()
 
 	orders := usecase.DiagramTableOutput{
-		ID: `"public"."orders"`, Schema: "public", Name: "orders", Comment: "注文", Kind: "table", Status: "changed",
+		ID:      `"public"."orders"`,
+		Schema:  "public",
+		Name:    "orders",
+		Label:   "orders",
+		Comment: "注文",
+		Kind:    "table",
+		Status:  "changed",
 		Columns: []usecase.DiagramColumnOutput{
 			{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true},
 			{Name: "customer_id", Type: "bigint", ForeignKey: true, InKeys: true},
@@ -247,7 +253,13 @@ func TestWriterWriteDiagram(t *testing.T) {
 		},
 	}
 	categories := usecase.DiagramTableOutput{
-		ID: `"public"."categories"`, Schema: "public", Name: "categories", Kind: "view", Status: "data", Data: "insert",
+		ID:     `"public"."categories"`,
+		Schema: "public",
+		Name:   "categories",
+		Label:  "categories",
+		Kind:   "view",
+		Status: "data",
+		Data:   "insert",
 	}
 
 	tests := []struct {
@@ -258,7 +270,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 		{
 			name:    "列・足した索引・外部キーを持つ",
 			diagram: []usecase.DiagramTableOutput{orders},
-			want: `[{"id":"\"public\".\"orders\"","schema":"public","name":"orders","comment":"注文",` +
+			want: `[{"id":"\"public\".\"orders\"","schema":"public","name":"orders","label":"orders","comment":"注文",` +
 				`"kind":"table","status":"changed","data":"",` +
 				`"columns":[` +
 				`{"name":"id","type":"bigint","primaryKey":true,"foreignKey":false,"change":"","typeBefore":"",` +
@@ -278,7 +290,8 @@ func TestWriterWriteDiagram(t *testing.T) {
 		{
 			name:    "無い列・索引・外部キーは空の配列にする",
 			diagram: []usecase.DiagramTableOutput{categories},
-			want: `[{"id":"\"public\".\"categories\"","schema":"public","name":"categories","comment":"",` +
+			want: `[{"id":"\"public\".\"categories\"","schema":"public","name":"categories","label":"categories",` +
+				`"comment":"",` +
 				`"kind":"view","status":"data","data":"insert","columns":[],"addedIndexes":[],"indexChanged":false,` +
 				`"foreignKeys":[],"constraints":0,"triggers":[],"changes":[]}]`,
 		},
@@ -311,7 +324,12 @@ func TestWriterWriteFullDiagram(t *testing.T) {
 	t.Parallel()
 
 	tenants := usecase.DiagramTableOutput{
-		ID: `"public"."tenants"`, Schema: "public", Name: "tenants", Kind: "table", Status: "unchanged",
+		ID:     `"public"."tenants"`,
+		Schema: "public",
+		Name:   "tenants",
+		Label:  "tenants",
+		Kind:   "table",
+		Status: "unchanged",
 		Columns: []usecase.DiagramColumnOutput{
 			{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true},
 			{Name: "tenant_id", Type: "bigint", Tenant: true},
@@ -345,7 +363,8 @@ func TestWriterWriteFullDiagram(t *testing.T) {
 		`"keyRowsNoTenant":2,"allRowsNoTenant":7}]},` +
 		`{"name":"未分類","tables":[{"id":"\"public\".\"tenants\"","keyRows":1,"allRows":2,` +
 		`"keyRowsNoTenant":1,"allRowsNoTenant":2}]}]`
-	wantTenants := `[{"id":"\"public\".\"tenants\"","schema":"public","name":"tenants","comment":"","kind":"table",` +
+	wantTenants := `[{"id":"\"public\".\"tenants\"","schema":"public","name":"tenants","label":"tenants",` +
+		`"comment":"","kind":"table",` +
 		`"status":"unchanged","data":"","columns":[{"name":"id","type":"bigint","primaryKey":true,` +
 		`"foreignKey":false,"change":"","typeBefore":"","inKeys":true,"tenant":false},` +
 		`{"name":"tenant_id","type":"bigint","primaryKey":false,"foreignKey":false,"change":"","typeBefore":"",` +
@@ -480,10 +499,17 @@ func TestWriterWriteHistory(t *testing.T) {
 		{
 			Version: "1_0_19", Description: "操作の記録を残せるようにします。",
 			Changes: []usecase.ChangeOutput{
-				{Kind: "table_added", Table: "public.audit_logs", TableSchema: "public", TableName: "audit_logs"},
+				{
+					Kind:        "table_added",
+					Table:       "public.audit_logs",
+					TableSchema: "public",
+					TableName:   "audit_logs",
+					TableLabel:  "audit_logs",
+				},
 				{
 					Kind: "column_renamed", Table: "public.contacts", TableSchema: "public", TableName: "contacts",
-					Name: "phone", Before: "tel", After: "phone",
+					TableLabel: "contacts",
+					Name:       "phone", Before: "tel", After: "phone",
 				},
 				{Kind: "function_changed", Name: "public.set_updated_at()", Before: "a", After: "b"},
 			},
@@ -491,22 +517,30 @@ func TestWriterWriteHistory(t *testing.T) {
 		{
 			Version: "1_0_20",
 			DataChanges: []usecase.DataChangeOutput{
-				{Kind: "update", Table: "public.a.b", TableSchema: "public", TableName: "a.b", Rows: 4},
+				{
+					Kind:        "update",
+					Table:       "public.a.b",
+					TableSchema: "public",
+					TableName:   "a.b",
+					TableLabel:  `"a.b"`,
+					Rows:        4,
+				},
 				{Kind: "delete"},
 			},
 		},
 		{Version: "1_0_24"},
 	}
 	want := `[{"version":"1_0_19","href":"er-1_0_19.html","description":"操作の記録を残せるようにします。",` +
-		`"changes":[{"kind":"table_added","schema":"public","table":"audit_logs","name":"","before":"","after":""},` +
-		`{"kind":"column_renamed","schema":"public","table":"contacts","name":"phone",` +
+		`"changes":[{"kind":"table_added","schema":"public","table":"audit_logs","tableLabel":"audit_logs",` +
+		`"name":"","before":"","after":""},` +
+		`{"kind":"column_renamed","schema":"public","table":"contacts","tableLabel":"contacts","name":"phone",` +
 		`"before":"tel","after":"phone"},` +
-		`{"kind":"function_changed","schema":"","table":"","name":"public.set_updated_at()",` +
+		`{"kind":"function_changed","schema":"","table":"","tableLabel":"","name":"public.set_updated_at()",` +
 		`"before":"a","after":"b"}],` +
 		`"data":[]},` +
 		`{"version":"1_0_20","href":"er-1_0_20.html","description":"","changes":[],` +
-		`"data":[{"kind":"update","schema":"public","table":"a.b","rows":4},` +
-		`{"kind":"delete","schema":"","table":"","rows":null}]},` +
+		`"data":[{"kind":"update","schema":"public","table":"a.b","tableLabel":"\"a.b\"","rows":4},` +
+		`{"kind":"delete","schema":"","table":"","tableLabel":"","rows":null}]},` +
 		`{"version":"1_0_24","href":"er-1_0_24.html","description":"","changes":[],"data":[]}]`
 
 	tests := []struct {

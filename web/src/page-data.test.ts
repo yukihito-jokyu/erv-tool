@@ -9,6 +9,7 @@ const orders: DiagramTable = {
   id: "public.orders",
   schema: "public",
   name: "orders",
+  label: "orders",
   comment: "注文",
   kind: "table",
   status: "changed",

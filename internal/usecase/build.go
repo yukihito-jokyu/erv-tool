@@ -90,9 +90,11 @@ type DiagramSlotOutput struct {
 type DiagramTableOutput struct {
 	// ID は、スキーマと名前を 1 つずつ引用符で囲んで「.」でつないだもの（"<スキーマ>"."<名前>"）。
 	// 名前に「.」があっても別のテーブルと同じにならない。ForeignKeyOutput.Table が指す。
-	ID      string
-	Schema  string
-	Name    string
+	ID     string
+	Schema string
+	Name   string
+	// Label は、画面に出す名前。public と空のスキーマは省き、そのまま書けない部分だけを引用符で囲む（domain.TableName.Label）。
+	Label   string
 	Comment string
 	// Kind は "table"・"view"・"materialized_view" のどれか。
 	Kind string
@@ -166,6 +168,8 @@ type DataChangeOutput struct {
 	// テーブルが分からなければ両方とも空。
 	TableSchema string
 	TableName   string
+	// TableLabel は、画面に出すテーブルの名前（DiagramTableOutput.Label と同じ決まり）。テーブルが分からなければ空。
+	TableLabel string
 	// Rows は変えた行の数。行数が分からなければ（TRUNCATE、DO・CALL など）0。
 	Rows int64
 }
@@ -180,6 +184,8 @@ type ChangeOutput struct {
 	// 列挙型・シーケンス・関数・拡張では両方とも空。
 	TableSchema string
 	TableName   string
+	// TableLabel は、画面に出すテーブルの名前（DiagramTableOutput.Label と同じ決まり）。テーブルに属さないものでは空。
+	TableLabel string
 	// Name は、変わったもの（列・制約・索引・トリガー・列挙型・シーケンス・関数・拡張）の名前。テーブルそのものの変更では空。
 	// 名前の変更では後の名前。関数は <スキーマ>.<名前>(<引数の型>)。
 	Name string
@@ -492,7 +498,8 @@ func summarize(
 	setting domain.BuildSetting, migrations domain.Migrations, snapshots domain.Snapshots, runs []versionRun,
 ) ([]VersionOutput, []DiagramGroupOutput) {
 	all := migrations.All()
-	diffs := snapshots.Diffs(setting.MigrationsFormat(), setting.Dialect())
+	dialect := setting.Dialect()
+	diffs := snapshots.Diffs(setting.MigrationsFormat(), dialect)
 	relations := snapshots.Relations(diffs)
 	out := make([]VersionOutput, 0, snapshots.Len())
 	full := make([][]domain.DiagramTable, 0, snapshots.Len())
@@ -507,7 +514,7 @@ func summarize(
 		summary := domain.NewVersionSummary(diffs[i], runs[i].data)
 		before = s.Schema()
 
-		changes := changeOutputs(diffs[i].Changes())
+		changes := changeOutputs(diffs[i].Changes(), dialect)
 		v := VersionOutput{
 			Version:       s.Version().String(),
 			File:          relativeFile(setting.MigrationsPath(), all[i].File()),
@@ -519,11 +526,11 @@ func summarize(
 			Changes:       changes,
 			ObjectChanges: objectChanges(changes),
 			DataSummary:   string(summary.Data()),
-			DataChanges:   dataChangeOutputs(runs[i].data),
+			DataChanges:   dataChangeOutputs(runs[i].data, dialect),
 			SchemaSummary: string(summary.Schema()),
 			SummaryTables: summary.Tables(),
-			Diagram:       diagramOutputs(diagram.Tables(), tenants),
-			Unchanged:     diagramOutputs(unchanged, tenants),
+			Diagram:       diagramOutputs(diagram.Tables(), tenants, dialect),
+			Unchanged:     diagramOutputs(unchanged, tenants, dialect),
 			Relations:     relationOutputs(relations[i]),
 		}
 
@@ -563,23 +570,30 @@ func groupOutputs(slots domain.DiagramSlots) []DiagramGroupOutput {
 }
 
 // diagramOutputs は、図に出すテーブルを版の結果の形にする。tenants はテナントの列の型。無ければ nil を返す。
-func diagramOutputs(tables []domain.DiagramTable, tenants domain.TenantColumns) []DiagramTableOutput {
+func diagramOutputs(
+	tables []domain.DiagramTable, tenants domain.TenantColumns, dialect domain.Dialect,
+) []DiagramTableOutput {
 	var out []DiagramTableOutput
 
 	for _, dt := range tables {
-		out = append(out, diagramTableOutput(dt, tenants))
+		out = append(out, diagramTableOutput(dt, tenants, dialect))
 	}
 
 	return out
 }
 
 // diagramTableOutput は、図に出すテーブル 1 つを版の結果の形にする。
-func diagramTableOutput(dt domain.DiagramTable, tenants domain.TenantColumns) DiagramTableOutput {
+func diagramTableOutput(
+	dt domain.DiagramTable,
+	tenants domain.TenantColumns,
+	dialect domain.Dialect,
+) DiagramTableOutput {
 	t := dt.Table()
 	o := DiagramTableOutput{
 		ID:           t.Name().Key(),
 		Schema:       t.Name().Namespace(),
 		Name:         t.Name().Name(),
+		Label:        t.Name().Label(dialect),
 		Comment:      t.Comment(),
 		Kind:         string(t.Kind()),
 		Status:       string(dt.Status()),
@@ -593,7 +607,7 @@ func diagramTableOutput(dt domain.DiagramTable, tenants domain.TenantColumns) Di
 	}
 
 	if changes := dt.Changes(); len(changes) > 0 {
-		o.Changes = changeOutputs(changes)
+		o.Changes = changeOutputs(changes, dialect)
 	}
 
 	for _, c := range dt.Columns() {
@@ -632,7 +646,7 @@ func diagramTableOutput(dt domain.DiagramTable, tenants domain.TenantColumns) Di
 }
 
 // dataChangeOutputs は、data を版の結果の形にする。無ければ nil を返す。
-func dataChangeOutputs(data domain.DataChanges) []DataChangeOutput {
+func dataChangeOutputs(data domain.DataChanges, dialect domain.Dialect) []DataChangeOutput {
 	var out []DataChangeOutput
 
 	for _, c := range data.All() {
@@ -640,6 +654,7 @@ func dataChangeOutputs(data domain.DataChanges) []DataChangeOutput {
 
 		if table, ok := c.Table(); ok {
 			o.Table, o.TableSchema, o.TableName = table.String(), table.Namespace(), table.Name()
+			o.TableLabel = table.Label(dialect)
 		}
 
 		if rows, ok := c.Rows(); ok {
@@ -665,12 +680,13 @@ func objectChanges(changes []ChangeOutput) []ChangeOutput {
 	return out
 }
 
-func changeOutputs(changes []domain.Change) []ChangeOutput {
+func changeOutputs(changes []domain.Change, dialect domain.Dialect) []ChangeOutput {
 	out := make([]ChangeOutput, 0, len(changes))
 	for _, c := range changes {
 		o := ChangeOutput{Kind: string(c.Kind()), Name: c.Name(), Before: c.Before(), After: c.After()}
 		if table := c.Table(); table != (domain.TableName{}) {
 			o.Table, o.TableSchema, o.TableName = table.String(), table.Namespace(), table.Name()
+			o.TableLabel = table.Label(dialect)
 		}
 
 		out = append(out, o)

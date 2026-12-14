@@ -206,11 +206,11 @@ const (
 )
 
 type diffRules struct {
+	nameStyle
+
 	tracking columnTracking
 	// lex は、制約・索引の定義を字句に分ける。DB の種類ごとに、文字列や名前の引用符の読み方が違う。
-	lex     func(sql string) []sqlToken
-	quote   byte
-	keyword func(name string) bool
+	lex func(sql string) []sqlToken
 	// prefixLength は、引用符付きの名前の後ろの括弧を、関数の引数でなく、列の前置きの長さ（MySQL の `c`(10)）と読むか。
 	prefixLength bool
 }
@@ -221,7 +221,7 @@ type diffRules struct {
 // 内部の番号で追い、MySQL では版の SQL に書いた名前の変更（NewSnapshotWithColumnRenames）を当てて名前で追う。
 // 版ごとに新しい DB に流した形式と、ビューでは、内部の番号は列の位置でしかないので、列を名前で追う。
 func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
-	rules := diffRules{tracking: trackByName, lex: lexPostgres, quote: '"', keyword: postgresQuotedKeyword}
+	rules := diffRules{tracking: trackByName, lex: lexPostgres, nameStyle: newNameStyle(dialect)}
 
 	switch {
 	case !format.Cumulative():
@@ -233,8 +233,6 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 
 	if dialect == DialectMySQL {
 		rules.lex = func(sql string) []sqlToken { return lexMySQL(sql, MySQLVersion{}) }
-		rules.quote = '`'
-		rules.keyword = func(string) bool { return false }
 		rules.prefixLength = true
 	}
 
@@ -301,9 +299,9 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) SchemaDiff {
 		}
 	}
 
-	changes = append(changes, diffEnums(before.enums, after.enums)...)
+	changes = append(changes, r.diffEnums(before.enums, after.enums)...)
 	changes = append(changes, r.diffSequences(before, after)...)
-	changes = append(changes, diffFunctions(before.functions, after.functions)...)
+	changes = append(changes, r.diffFunctions(before.functions, after.functions)...)
 
 	changes = append(changes, diffExtensions(before.extensions, after.extensions)...)
 
@@ -824,13 +822,27 @@ func (d renamedDefinition) words() []string {
 	return words
 }
 
+// nameStyle は、名前を SQL にそのまま書ける形にする決まり。DB の種類ごとに、引用符とキーワードが違う。
+type nameStyle struct {
+	quote   byte
+	keyword func(name string) bool
+}
+
+func newNameStyle(dialect Dialect) nameStyle {
+	if dialect == DialectMySQL {
+		return nameStyle{quote: '`', keyword: func(string) bool { return false }}
+	}
+
+	return nameStyle{quote: '"', keyword: postgresQuotedKeyword}
+}
+
 // qualifiedName は、名前の並び（スキーマ・テーブル・列）を「.」でつなぐ。空の名前（MySQL のスキーマ）は飛ばす。
 // 名前は identifier で書くので、名前に「.」があっても、別の並びと同じ文字列にならない。
-func (r diffRules) qualifiedName(names ...string) string {
+func (s nameStyle) qualifiedName(names ...string) string {
 	parts := make([]string, 0, len(names))
 	for _, n := range names {
 		if n != "" {
-			parts = append(parts, identifier(n, r.quote, r.keyword))
+			parts = append(parts, identifier(n, s.quote, s.keyword))
 		}
 	}
 
@@ -1091,18 +1103,20 @@ func named[T any](table TableName, name, definition func(T) string, kinds change
 	}
 }
 
-func diffEnums(before, after []Enum) []Change {
+func (r diffRules) diffEnums(before, after []Enum) []Change {
 	return tracker[Enum, [2]string]{
-		key:     func(e Enum) [2]string { return [2]string{e.namespace, e.name} },
-		dropped: func(b Enum) Change { return Change{kind: ChangeEnumDropped, name: qualify(b.namespace, b.name)} },
-		added:   func(a Enum) Change { return Change{kind: ChangeEnumAdded, name: qualify(a.namespace, a.name)} },
+		key: func(e Enum) [2]string { return [2]string{e.namespace, e.name} },
+		dropped: func(b Enum) Change {
+			return Change{kind: ChangeEnumDropped, name: r.qualifiedName(b.namespace, b.name)}
+		},
+		added: func(a Enum) Change { return Change{kind: ChangeEnumAdded, name: r.qualifiedName(a.namespace, a.name)} },
 		changed: func(b, a Enum) []Change {
 			if slices.Equal(b.values, a.values) {
 				return nil
 			}
 
 			return []Change{{
-				kind: ChangeEnumValuesChanged, name: qualify(a.namespace, a.name),
+				kind: ChangeEnumValuesChanged, name: r.qualifiedName(a.namespace, a.name),
 				before: enumValuesText(b.values), after: enumValuesText(a.values),
 			}}
 		},
@@ -1127,14 +1141,14 @@ func (r diffRules) diffSequences(before, after Schema) []Change {
 	for _, b := range before.sequences {
 		a, ok := to.find(b, from)
 		if ok && renamedSequence(from, to, b, a) || !ok && !from.bornOrDiedWithOwner(b, to) {
-			changes = append(changes, Change{kind: ChangeSequenceDropped, name: qualify(b.namespace, b.name)})
+			changes = append(changes, Change{kind: ChangeSequenceDropped, name: r.qualifiedName(b.namespace, b.name)})
 		}
 	}
 
 	for _, a := range after.sequences {
 		b, ok := from.find(a, to)
 		if !ok && !to.bornOrDiedWithOwner(a, from) || ok && renamedSequence(from, to, b, a) {
-			changes = append(changes, Change{kind: ChangeSequenceAdded, name: qualify(a.namespace, a.name)})
+			changes = append(changes, Change{kind: ChangeSequenceAdded, name: r.qualifiedName(a.namespace, a.name)})
 		}
 
 		if ok {
@@ -1146,7 +1160,7 @@ func (r diffRules) diffSequences(before, after Schema) []Change {
 }
 
 func (r diffRules) changedSequence(from, to sequenceSide, b, a Sequence) []Change {
-	name := qualify(a.namespace, a.name)
+	name := r.qualifiedName(a.namespace, a.name)
 
 	var changes []Change
 	if b.definition != a.definition {
@@ -1320,18 +1334,18 @@ func (d sequenceSide) recreatedWithShownNamesake(q Sequence, other sequenceSide)
 
 // diffFunctions は、関数の追加・削除と定義の変更を返す。関数はスキーマ・名前・引数の型の組で追う。
 // 文字列をつないで合わせると、"a.b".c と a."b.c" が同じになるため。
-func diffFunctions(before, after []Function) []Change {
+func (r diffRules) diffFunctions(before, after []Function) []Change {
 	return tracker[Function, [3]string]{
 		key:     func(f Function) [3]string { return [3]string{f.namespace, f.name, f.arguments} },
-		dropped: func(b Function) Change { return Change{kind: ChangeFunctionDropped, name: b.signature()} },
-		added:   func(a Function) Change { return Change{kind: ChangeFunctionAdded, name: a.signature()} },
+		dropped: func(b Function) Change { return Change{kind: ChangeFunctionDropped, name: r.signature(b)} },
+		added:   func(a Function) Change { return Change{kind: ChangeFunctionAdded, name: r.signature(a)} },
 		changed: func(b, a Function) []Change {
 			if b.definition == a.definition {
 				return nil
 			}
 
 			return []Change{
-				{kind: ChangeFunctionChanged, name: a.signature(), before: b.definition, after: a.definition},
+				{kind: ChangeFunctionChanged, name: r.signature(a), before: b.definition, after: a.definition},
 			}
 		},
 	}.diff(before, after)
@@ -1358,8 +1372,9 @@ func diffExtensions(before, after []Extension) []Change {
 }
 
 // signature は「<スキーマ>.<名前>(<引数の型>)」を返す。同じ名前で引数の違う関数を見分ける。スキーマが空なら名前から始める。
-func (f Function) signature() string {
-	return qualify(f.namespace, f.name) + "(" + f.arguments + ")"
+// スキーマと名前は qualifiedName で書く。
+func (r diffRules) signature(f Function) string {
+	return r.qualifiedName(f.namespace, f.name) + "(" + f.arguments + ")"
 }
 
 func indexBy[T any, K comparable](items []T, key func(T) K) map[K]T {

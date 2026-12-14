@@ -802,6 +802,7 @@ func TestBuildUsecaseBuildDataChanges(t *testing.T) {
 						Table:       "public.categories",
 						TableSchema: "public",
 						TableName:   "categories",
+						TableLabel:  "categories",
 						Rows:        4,
 					},
 				}},
@@ -811,6 +812,7 @@ func TestBuildUsecaseBuildDataChanges(t *testing.T) {
 						Table:       "public.categories",
 						TableSchema: "public",
 						TableName:   "categories",
+						TableLabel:  "categories",
 						Rows:        4,
 					},
 				}},
@@ -838,7 +840,14 @@ func TestBuildUsecaseBuildDataChanges(t *testing.T) {
 			retryOnFail:   true,
 			want: map[string]usecase.VersionOutput{
 				"1": {DataSummary: "insert", DataChanges: []usecase.DataChangeOutput{
-					{Kind: "insert", Table: "public.tenants", TableSchema: "public", TableName: "tenants", Rows: 1},
+					{
+						Kind:        "insert",
+						Table:       "public.tenants",
+						TableSchema: "public",
+						TableName:   "tenants",
+						TableLabel:  "tenants",
+						Rows:        1,
+					},
 				}},
 			},
 		},
@@ -1282,7 +1291,7 @@ func tablesAdded(names ...string) []usecase.ChangeOutput {
 	changes := make([]usecase.ChangeOutput, 0, len(names))
 	for _, name := range names {
 		changes = append(changes, usecase.ChangeOutput{
-			Kind: "table_added", Table: "public." + name, TableSchema: "public", TableName: name,
+			Kind: "table_added", Table: "public." + name, TableSchema: "public", TableName: name, TableLabel: name,
 		})
 	}
 
@@ -1294,7 +1303,7 @@ func diagramAdded(names ...string) []usecase.DiagramTableOutput {
 	tables := make([]usecase.DiagramTableOutput, 0, len(names))
 	for _, name := range names {
 		tables = append(tables, usecase.DiagramTableOutput{
-			ID: `"public"."` + name + `"`, Schema: "public", Name: name, Kind: "table", Status: "added",
+			ID: `"public"."` + name + `"`, Schema: "public", Name: name, Label: name, Kind: "table", Status: "added",
 			Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "integer", InKeys: true}},
 			Changes: tablesAdded(name),
 		})
@@ -1308,7 +1317,12 @@ func diagramUnchanged(names ...string) []usecase.DiagramTableOutput {
 	tables := make([]usecase.DiagramTableOutput, 0, len(names))
 	for _, name := range names {
 		tables = append(tables, usecase.DiagramTableOutput{
-			ID: `"public"."` + name + `"`, Schema: "public", Name: name, Kind: "table", Status: "unchanged",
+			ID:      `"public"."` + name + `"`,
+			Schema:  "public",
+			Name:    name,
+			Label:   name,
+			Kind:    "table",
+			Status:  "unchanged",
 			Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "integer"}},
 		})
 	}

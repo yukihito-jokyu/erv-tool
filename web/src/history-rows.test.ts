@@ -4,7 +4,15 @@ import { changeRow, dataRow } from "./history-rows";
 import type { HistoryChange, HistoryData } from "./page-data";
 
 function change(fields: Partial<HistoryChange> & Pick<HistoryChange, "kind">): HistoryChange {
-  return { schema: "public", table: "", name: "", before: "", after: "", ...fields };
+  return {
+    schema: "public",
+    table: "",
+    name: "",
+    before: "",
+    after: "",
+    ...fields,
+    tableLabel: fields.tableLabel ?? fields.table ?? "",
+  };
 }
 
 describe("changeRow", () => {
@@ -16,7 +24,12 @@ describe("changeRow", () => {
     },
     {
       name: "public 以外のスキーマは付ける",
-      change: change({ kind: "table_dropped", schema: "billing", table: "legacy_bills" }),
+      change: change({
+        kind: "table_dropped",
+        schema: "billing",
+        table: "legacy_bills",
+        tableLabel: "billing.legacy_bills",
+      }),
       want: { tone: "dropped", badge: "− テーブル削除", target: "billing.legacy_bills", values: null, note: "" },
     },
     {
@@ -76,12 +89,18 @@ describe("changeRow", () => {
     },
     {
       name: "名前に「.」のあるテーブルも割らずに出す",
-      change: change({ kind: "index_added", schema: "", table: "a.b", name: "ix" }),
-      want: { tone: "added", badge: "+ 索引追加", target: "a.b.ix", values: null, note: "" },
+      change: change({ kind: "index_added", schema: "", table: "a.b", tableLabel: "`a.b`", name: "ix" }),
+      want: { tone: "added", badge: "+ 索引追加", target: "`a.b`.ix", values: null, note: "" },
     },
     {
       name: "テーブルは Go の書いた名前で出し、public の「.」のある名前とスキーマを付けた名前を見分ける",
-      change: change({ kind: "column_added", schema: "public", table: "audit.parent", tableLabel: '"audit.parent"', name: "note" }),
+      change: change({
+        kind: "column_added",
+        schema: "public",
+        table: "audit.parent",
+        tableLabel: '"audit.parent"',
+        name: "note",
+      }),
       want: { tone: "added", badge: "+ 列追加", target: '"audit.parent".note', values: null, note: "" },
     },
   ])("$name", ({ change: c, want }) => {
@@ -93,22 +112,22 @@ describe("dataRow", () => {
   it.each<{ name: string; data: HistoryData; want: ReturnType<typeof dataRow> }>([
     {
       name: "変えた行の数を出す",
-      data: { kind: "update", schema: "public", table: "categories", rows: 4 },
+      data: { kind: "update", schema: "public", table: "categories", tableLabel: "categories", rows: 4 },
       want: { tone: "data", badge: "データ更新", target: "categories", values: null, note: "4 行" },
     },
     {
       name: "足した行",
-      data: { kind: "insert", schema: "public", table: "tenants", rows: 1 },
+      data: { kind: "insert", schema: "public", table: "tenants", tableLabel: "tenants", rows: 1 },
       want: { tone: "data", badge: "データ投入", target: "tenants", values: null, note: "1 行" },
     },
     {
       name: "テーブルと行数が分からなければ、分からないと書く",
-      data: { kind: "delete", schema: "", table: "", rows: null },
+      data: { kind: "delete", schema: "", table: "", tableLabel: "", rows: null },
       want: { tone: "data", badge: "データ削除", target: "テーブル不明", values: null, note: "行数不明" },
     },
     {
       name: "どう変えたかが分からない",
-      data: { kind: "unknown", schema: "public", table: "orders", rows: null },
+      data: { kind: "unknown", schema: "public", table: "orders", tableLabel: "orders", rows: null },
       want: { tone: "data", badge: "データの変更", target: "orders", values: null, note: "行数不明" },
     },
     {

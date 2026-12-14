@@ -198,7 +198,7 @@ describe("ER 図「差分のみ」", () => {
 
 describe("ER 図「差分のみ」の見出し", () => {
   it("public 以外のスキーマのテーブルは、スキーマを付けて出す", () => {
-    const diagram = [table("events", { id: "audit.events", schema: "audit", status: "added" })];
+    const diagram = [table("events", { id: "audit.events", schema: "audit", label: "audit.events", status: "added" })];
     render(<App data={erPage({ version: "1", diagram })} />);
 
     expect(screen.getByRole("article", { name: "audit.events（追加）" })).toBeDefined();
@@ -220,6 +220,7 @@ describe("ER 図「差分のみ」の見出し", () => {
       table("invoice_line_items", {
         id: "billing.invoice_line_items",
         schema: "billing",
+        label: "billing.invoice_line_items",
         comment: "請求書の明細",
         indexChanged: true,
       }),

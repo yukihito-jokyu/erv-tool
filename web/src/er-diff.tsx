@@ -9,7 +9,6 @@ import type { LinkedRow } from "./relation-lines";
 import { linkedRows, routeLines } from "./relation-lines";
 import { RelationLines } from "./relation-svg";
 import { relations } from "./relations";
-import { label } from "./table-label";
 import { dataNames } from "./version-summary";
 import { ZoomView } from "./zoom-view";
 
@@ -58,7 +57,7 @@ function badge(table: DiagramTable): string {
 
 function boxName(table: DiagramTable): string {
   const state = table.status === "data" ? dataNames[table.data] : statusNames[table.status];
-  const name = [label(table), table.comment].filter((s) => s !== "").join(" ");
+  const name = [table.label, table.comment].filter((s) => s !== "").join(" ");
   return state === "" ? name : `${name}（${state}）`;
 }
 
@@ -208,18 +207,18 @@ export function TableBox({
             id={selectId}
             type="button"
             className="diagram-select"
-            aria-label={`${label(table)} を選ぶ`}
+            aria-label={`${table.label} を選ぶ`}
             aria-pressed={selected}
-            title={[label(table), table.comment].filter((s) => s !== "").join("\n")}
+            title={[table.label, table.comment].filter((s) => s !== "").join("\n")}
             onClick={() => {
               selection.onSelect(table.id);
             }}
           />
         )}
         <div className="diagram-title">
-          <div className="diagram-name" title={label(table)}>
+          <div className="diagram-name" title={table.label}>
             {marks[table.status]}
-            {label(table)}
+            {table.label}
           </div>
           {table.comment !== "" && (
             <div className="diagram-comment" title={table.comment}>

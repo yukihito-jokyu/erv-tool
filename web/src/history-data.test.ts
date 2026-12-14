@@ -12,10 +12,20 @@ function historyText(history: unknown[]): string {
 
 describe("parsePageData の変更履歴", () => {
   it("版ごとの説明・スキーマの変更・データの変更を読む", () => {
-    const changes = [{ kind: "column_renamed", schema: "public", table: "a.b", name: "c", before: "b", after: "c" }];
+    const changes = [
+      {
+        kind: "column_renamed",
+        schema: "public",
+        table: "a.b",
+        tableLabel: '"a.b"',
+        name: "c",
+        before: "b",
+        after: "c",
+      },
+    ];
     const data = [
-      { kind: "update", schema: "public", table: "categories", rows: 4 },
-      { kind: "delete", schema: "", table: "", rows: null },
+      { kind: "update", schema: "public", table: "categories", tableLabel: "categories", rows: 4 },
+      { kind: "delete", schema: "", table: "", tableLabel: "", rows: null },
     ];
     const v = { version: "1.0.20", href: "er-1.0.20.html", description: "分類名をそろえます。", changes, data };
 

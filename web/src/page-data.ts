@@ -75,6 +75,9 @@ export type DiagramTable = {
   id: string;
   schema: string;
   name: string;
+  // label は画面に出す名前。public と空のスキーマを省き、そのまま書けない部分だけを引用符で囲んだもの（Go の
+  // domain.TableName.Label）。名前に「.」があっても、別のテーブルと同じ文字にならない。
+  label: string;
   comment: string;
   kind: TableKind;
   status: TableStatus;
@@ -211,6 +214,7 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
     id: stringField(t, "id"),
     schema: stringField(t, "schema"),
     name: stringField(t, "name"),
+    label: stringField(t, "label"),
     comment: stringField(t, "comment"),
     kind: oneOf(tableKinds, t.kind, "table kind"),
     status: oneOf(tableStatuses, t.status, "table status"),

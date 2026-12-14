@@ -89,23 +89,25 @@ type historyVersion struct {
 }
 
 // historyChange は、web/src/page-data.ts の HistoryChange と同じ形。Schema・Table は変わったもののテーブルで、
-// テーブルに属さないもの（列挙型・シーケンス・関数・拡張）では空。
+// TableLabel はその画面に出す名前。テーブルに属さないもの（列挙型・シーケンス・関数・拡張）では空。
 type historyChange struct {
-	Kind   string `json:"kind"`
-	Schema string `json:"schema"`
-	Table  string `json:"table"`
-	Name   string `json:"name"`
-	Before string `json:"before"`
-	After  string `json:"after"`
+	Kind       string `json:"kind"`
+	Schema     string `json:"schema"`
+	Table      string `json:"table"`
+	TableLabel string `json:"tableLabel"`
+	Name       string `json:"name"`
+	Before     string `json:"before"`
+	After      string `json:"after"`
 }
 
-// historyData は、web/src/page-data.ts の HistoryData と同じ形。テーブルが分からなければ Schema・Table は空、
-// 行数が分からなければ Rows は null。
+// historyData は、web/src/page-data.ts の HistoryData と同じ形。TableLabel は画面に出すテーブルの名前。
+// テーブルが分からなければ Schema・Table・TableLabel は空、行数が分からなければ Rows は null。
 type historyData struct {
-	Kind   string `json:"kind"`
-	Schema string `json:"schema"`
-	Table  string `json:"table"`
-	Rows   *int64 `json:"rows"`
+	Kind       string `json:"kind"`
+	Schema     string `json:"schema"`
+	Table      string `json:"table"`
+	TableLabel string `json:"tableLabel"`
+	Rows       *int64 `json:"rows"`
 }
 
 // diagramGroup は、web/src/page-data.ts の DiagramGroup と同じ形。
@@ -156,6 +158,7 @@ type diagramTable struct {
 	ID           string          `json:"id"`
 	Schema       string          `json:"schema"`
 	Name         string          `json:"name"`
+	Label        string          `json:"label"`
 	Comment      string          `json:"comment"`
 	Kind         string          `json:"kind"`
 	Status       string          `json:"status"`
@@ -340,12 +343,13 @@ func history(versions []usecase.VersionOutput, names []string) []historyVersion 
 
 		for _, c := range v.Changes {
 			h.Changes = append(h.Changes, historyChange{
-				Kind: c.Kind, Schema: c.TableSchema, Table: c.TableName, Name: c.Name, Before: c.Before, After: c.After,
+				Kind: c.Kind, Schema: c.TableSchema, Table: c.TableName, TableLabel: c.TableLabel,
+				Name: c.Name, Before: c.Before, After: c.After,
 			})
 		}
 
 		for _, d := range v.DataChanges {
-			row := historyData{Kind: d.Kind, Schema: d.TableSchema, Table: d.TableName}
+			row := historyData{Kind: d.Kind, Schema: d.TableSchema, Table: d.TableName, TableLabel: d.TableLabel}
 			if d.Rows > 0 {
 				row.Rows = &d.Rows
 			}
@@ -382,7 +386,14 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 
 	for _, t := range tables {
 		d := diagramTable{
-			ID: t.ID, Schema: t.Schema, Name: t.Name, Comment: t.Comment, Kind: t.Kind, Status: t.Status, Data: t.Data,
+			ID:           t.ID,
+			Schema:       t.Schema,
+			Name:         t.Name,
+			Label:        t.Label,
+			Comment:      t.Comment,
+			Kind:         t.Kind,
+			Status:       t.Status,
+			Data:         t.Data,
 			Columns:      make([]diagramColumn, 0, len(t.Columns)),
 			AddedIndexes: make([]diagramIndex, 0, len(t.AddedIndexes)),
 			IndexChanged: t.IndexChanged,

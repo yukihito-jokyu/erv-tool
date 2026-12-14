@@ -2,7 +2,6 @@
 // ここでは種類ごとの印・名前と、前後の値を出すかだけを決める。
 
 import type { ChangeKind, HistoryChange, HistoryData, HistoryDataKind } from "./page-data";
-import { label } from "./table-label";
 
 export type Tone = "added" | "dropped" | "changed" | "data";
 
@@ -79,12 +78,11 @@ const marks: Record<Kind["tone"], string> = { added: "+", dropped: "−", change
 
 // target は、変わったもの。テーブルに属すものは「<テーブル>.<名前>」、テーブルそのものはテーブル、属さないものは名前にする。
 // 列の名前の変更は、前の名前で指す（後の名前は前後の値に出る）。
-function target({ kind, schema, table, name, before }: HistoryChange): string {
+function target({ kind, table, tableLabel, name, before }: HistoryChange): string {
   const own = kind === "column_renamed" ? before : name;
   if (table === "") {
     return own;
   }
-  const tableLabel = label({ schema, name: table });
   return own === "" ? tableLabel : `${tableLabel}.${own}`;
 }
 
@@ -107,11 +105,11 @@ const dataNames: Record<HistoryDataKind, string> = {
 };
 
 // dataRow は、データの変更 1 つ。テーブルや行数が分からなければ、推し量らずに分からないと書く（#12）。
-export function dataRow({ kind, schema, table, rows }: HistoryData): HistoryRow {
+export function dataRow({ kind, table, tableLabel, rows }: HistoryData): HistoryRow {
   return {
     tone: "data",
     badge: dataNames[kind],
-    target: table === "" ? "テーブル不明" : label({ schema, name: table }),
+    target: table === "" ? "テーブル不明" : tableLabel,
     values: null,
     note: rows === null ? "行数不明" : `${rows} 行`,
   };
