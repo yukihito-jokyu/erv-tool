@@ -150,6 +150,23 @@ describe("リレーション定義の行から開く", () => {
     expect(globalThis.location.hash).toBe("#view=full");
   });
 
+  // # の表示（差分のみ・推定の関連を隠す）では、テナントの列を出してもその線を描かない。何も選ばないので、表示も変えない（#12）
+  it.each([
+    { name: "差分のみ", hash: "relation=tenant-key", after: "" },
+    {
+      name: "推定の関連を隠した全体",
+      hash: "view=full&inferred=hidden&relation=tenant-key",
+      after: "#view=full&inferred=hidden",
+    },
+  ])("$name の表示で描かない線は、何も選ばず、テナントの列も出さない", ({ hash, after }) => {
+    openAt(hash);
+
+    expect(screen.getByRole("complementary", { name: "版の説明" })).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "関連の詳細" })).toBeNull();
+    expect(tenantsShown()).toBe(false);
+    expect(globalThis.location.hash).toBe(after);
+  });
+
   it("鍵の線が無ければ何も選ばず、版の説明を出す", () => {
     openAt("view=full&relation=missing");
 
