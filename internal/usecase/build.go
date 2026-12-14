@@ -207,6 +207,9 @@ type DialectDatabases struct {
 	Runner MigrationRunner
 	// Schemas は、作業用の DB のスキーマを読む。
 	Schemas SchemaReader
+	// SampleRows・Queries は、SQL の動きの仮の行を入れ、SELECT を流す。SQL の動きを出せない DB の種類では nil。
+	SampleRows SampleRowsWriter
+	Queries    SQLQueryRunner
 }
 
 // releaseTimeout は、使い捨ての DB の後片付けを待つ時間の上限。
@@ -262,9 +265,14 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 
 		versions, groups = summarize(setting, migrations, snapshots, runs)
 
+		flows, flowErr := u.collectSQLFlows(ctx, setting, dbs, server, migrations)
+		if flowErr != nil {
+			return flowErr
+		}
+
 		site := Site{
 			OutputPath: setting.OutputPath(), Versions: versions, Groups: groups,
-			TenantColumns: setting.TenantColumns().Any(),
+			TenantColumns: setting.TenantColumns().Any(), SQLFlows: flows,
 		}
 		if writeErr := u.writer.Write(ctx, site); writeErr != nil {
 			return fmt.Errorf("write site: %w", writeErr)

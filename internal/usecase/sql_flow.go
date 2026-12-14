@@ -22,6 +22,11 @@ type CollectSQLFlowInput struct {
 // SQLFlowOutput は、SQL の動き 1 つの段階ごとの行。
 type SQLFlowOutput struct {
 	Name string
+	// Version は、テーブルの形を取るマイグレーションの版。
+	Version string
+	// SQL は、設定に書いた SQL。Params は $1 から順の値で、nil は NULL。
+	SQL    string
+	Params []*string
 	// Sources は、FROM と JOIN に書いたもの。段階に分けなかったら空。
 	Sources []SQLSourceOutput
 	// Stages は段階を、SQL が処理する順に並べたもの。
@@ -51,6 +56,54 @@ type SQLStageOutput struct {
 	Sets []SQLRowSetOutput
 	// Dropped は、この段階で外れた、前の段階の行。
 	Dropped []SQLDroppedRowOutput
+	// FirstLine・LastLine は、段階の句が SQL の何行目から何行目にあるか（1 から）。
+	FirstLine int
+	LastLine  int
+	// Uses は、条件の段階で、条件が別名を付けて使う FROM の項目の番号。分からなければ空。
+	Uses []int
+	// Order は、並べて絞る段階の並べ方と件数。ほかの段階と、読めなかったときは nil。
+	Order *SQLOrderOutput
+	// Cards は、画面でこの段階に出すテーブルのカード。行は SQLCardRowLimit までにする。
+	Cards []SQLCardOutput
+}
+
+// SQLOrderOutput は、ORDER BY の並べ方と、LIMIT・OFFSET の値（SQL に書いたとおり。無ければ空）。
+type SQLOrderOutput struct {
+	Keys   []SQLOrderKeyOutput
+	Limit  string
+	Offset string
+}
+
+// SQLOrderKeyOutput は、ORDER BY の並べ方 1 つ。
+type SQLOrderKeyOutput struct {
+	Expr string
+	Desc bool
+}
+
+// SQLCardRowLimit は、画面のカード 1 つに出す行の数の上限。カンマ区切りの結合では行の数が掛け算で増えるため。
+const SQLCardRowLimit = 100
+
+// SQLCardOutput は、画面のテーブルのカード 1 つ。
+type SQLCardOutput struct {
+	// Kind は read（FROM の項目を読んだ行）・middle（途中の段階の行）・result（結果）のどれか。
+	Kind string
+	// Source は、read のカードで読んだ FROM の項目の番号。ほかでは -1。
+	Source  int
+	Columns []SQLColumnOutput
+	Rows    []SQLCardRowOutput
+	// Total は、上限で切る前の行の数。
+	Total int
+}
+
+// SQLCardRowOutput は、カードの行 1 つ。
+type SQLCardRowOutput struct {
+	// Values は列の順の値。nil は NULL。
+	Values []*string
+	// State は plain・matched（条件に合う）・made（途中でできた）・excluded（対象外）・dropped（外れた）のどれか。
+	State string
+	// Drop・Clause は、外れた行の理由の種類と句。外れていなければ空。
+	Drop   string
+	Clause string
 }
 
 // SQLRowSetOutput は行の集まり 1 つ。
@@ -102,11 +155,18 @@ func NewSQLFlowUsecase(rows SampleRowsWriter, queries SQLQueryRunner) *SQLFlowUs
 // 段階の SQL を DB が断ったか、段階の行が元の SQL の結果につながらなければ、分けずに 1 段階にし、理由を Unsplit に書く。
 // 元の SQL を DB が断ったときと、接続が切れたなどの誤りは、誤りとして返す。
 func (u *SQLFlowUsecase) Collect(ctx context.Context, in CollectSQLFlowInput) (SQLFlowOutput, error) {
-	if err := u.rows.Write(ctx, in.Database, in.Rows); err != nil {
+	return collectSQLFlow(ctx, u.rows, u.queries, in)
+}
+
+// collectSQLFlow は、SQLFlowUsecase.Collect の中身。erv build も、版の DB ごとにこれを呼ぶ。
+func collectSQLFlow(
+	ctx context.Context, rows SampleRowsWriter, queries SQLQueryRunner, in CollectSQLFlowInput,
+) (SQLFlowOutput, error) {
+	if err := rows.Write(ctx, in.Database, in.Rows); err != nil {
 		return SQLFlowOutput{}, fmt.Errorf("sql flow %q: write sample rows: %w", in.Flow.Name(), err)
 	}
 
-	session, err := u.queries.Connect(ctx, in.Database)
+	session, err := queries.Connect(ctx, in.Database)
 	if err != nil {
 		return SQLFlowOutput{}, fmt.Errorf("sql flow %q: %w", in.Flow.Name(), err)
 	}
@@ -121,7 +181,7 @@ func (u *SQLFlowUsecase) Collect(ctx context.Context, in CollectSQLFlowInput) (S
 		return SQLFlowOutput{}, fmt.Errorf("sql flow %q: %w", in.Flow.Name(), err)
 	}
 
-	return toSQLFlowOutput(in.Flow.Name(), stages), nil
+	return toSQLFlowOutput(in.Flow, stages), nil
 }
 
 func collectStages(ctx context.Context, session SQLQuerySession, in CollectSQLFlowInput) (domain.SQLStages, error) {
@@ -180,8 +240,29 @@ func runStages(
 	return results, nil
 }
 
-func toSQLFlowOutput(name string, stages domain.SQLStages) SQLFlowOutput {
-	out := SQLFlowOutput{Name: name, ResultRowCount: stages.ResultRowCount()}
+// flowOutput は、段階を集める前の SQL の動き（名前・版・SQL・パラメータ）を返す。
+func flowOutput(flow domain.SQLFlow) SQLFlowOutput {
+	out := SQLFlowOutput{Name: flow.Name(), Version: flow.Version().String(), SQL: flow.SQL()}
+
+	for _, p := range flow.Params() {
+		out.Params = append(out.Params, nullable(p.IsNull(), p.Text()))
+	}
+
+	return out
+}
+
+func nullable(null bool, text string) *string {
+	if null {
+		return nil
+	}
+
+	return &text
+}
+
+func toSQLFlowOutput(flow domain.SQLFlow, stages domain.SQLStages) SQLFlowOutput {
+	out := flowOutput(flow)
+
+	out.ResultRowCount = stages.ResultRowCount()
 	if reason := stages.Unsplit(); reason != nil {
 		out.Unsplit = reason.Error()
 	}
@@ -193,8 +274,12 @@ func toSQLFlowOutput(name string, stages domain.SQLStages) SQLFlowOutput {
 		)
 	}
 
-	for _, s := range stages.Stages() {
-		stage := SQLStageOutput{Kind: string(s.Kind()), Clause: s.Clause(), Joined: s.Joined()}
+	for i, s := range stages.Stages() {
+		stage := SQLStageOutput{
+			Kind: string(s.Kind()), Clause: s.Clause(), Joined: s.Joined(),
+			FirstLine: s.Lines().First(), LastLine: s.Lines().Last(), Uses: s.Uses(),
+			Order: orderOutput(s), Cards: cardOutputs(stages.Cards(i, SQLCardRowLimit)),
+		}
 
 		for _, set := range s.Sets() {
 			stage.Sets = append(stage.Sets, toRowSetOutput(set))
@@ -234,6 +319,45 @@ func toRowSetOutput(set domain.SQLRowSet) SQLRowSetOutput {
 		}
 
 		out.Rows = append(out.Rows, row)
+	}
+
+	return out
+}
+
+func orderOutput(s domain.SQLStage) *SQLOrderOutput {
+	o, ok := s.Order()
+	if !ok {
+		return nil
+	}
+
+	out := &SQLOrderOutput{Limit: o.Limit(), Offset: o.Offset()}
+	for _, k := range o.Keys() {
+		out.Keys = append(out.Keys, SQLOrderKeyOutput{Expr: k.Expr(), Desc: k.Desc()})
+	}
+
+	return out
+}
+
+func cardOutputs(cards []domain.SQLCard) []SQLCardOutput {
+	out := make([]SQLCardOutput, 0, len(cards))
+
+	for _, c := range cards {
+		card := SQLCardOutput{Kind: string(c.Kind()), Source: c.Source(), Total: c.Total()}
+
+		for _, col := range c.Columns() {
+			card.Columns = append(card.Columns, SQLColumnOutput{Source: col.Source(), Name: col.Name()})
+		}
+
+		for _, r := range c.Rows() {
+			row := SQLCardRowOutput{State: string(r.State()), Drop: string(r.Drop()), Clause: r.Clause()}
+			for _, v := range r.Values() {
+				row.Values = append(row.Values, nullable(v.IsNull(), v.Text()))
+			}
+
+			card.Rows = append(card.Rows, row)
+		}
+
+		out = append(out, card)
 	}
 
 	return out
