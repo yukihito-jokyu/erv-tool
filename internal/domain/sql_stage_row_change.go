@@ -364,6 +364,8 @@ func (c *collector) addChange(i int, ps SQLPlannedStage, results []SQLQueryResul
 // 1 つ目を書き換える前の対象の行（OLD）、UPDATE なら 2 つ目を書き換えた後の行（NEW）とする。
 // 集まりの列は対象の列で、行は UPDATE なら NEW の値、DELETE なら OLD の値。SourceRows の対象の番号は、OLD の値で
 // 引いた読む段階の行（同じ値の行は出てくる順に別の行）で、ほかの項目は -1。
+// 全く同じ値の対象の行は、一部だけを書き換えた・消したか、別々の値に書き換えたなら、どの行がどうなったか見分けられないので、
+// ErrSQLStageMismatch を返す。
 // OLD の値の行が読む段階に無いか、書き換えた・消した行が、前の結合か条件の段階（無ければ読む段階）の行が指す対象の
 // 読む行と同じ集まりでなければ、ErrSQLStageMismatch を返す。UPDATE … FROM で 1 つの対象の行に相手が 2 つあると、
 // 条件の段階では 2 行に出るが、書き換わるのは 1 回なので、重ならない集まりで比べる。
@@ -384,6 +386,7 @@ func (c *collector) changedRows(i int, kind SQLStageKind, res SQLQueryResult) (S
 
 	set := SQLRowSet{source: -1, columns: slices.Clone(target.columns)}
 	seen := map[string]int{}
+	shownOf := map[string]string{}
 	changed := map[int]bool{}
 
 	for _, values := range res.rows {
@@ -407,9 +410,27 @@ func (c *collector) changedRows(i int, kind SQLStageKind, res SQLQueryResult) (S
 			shown = values[parts[1][0]:parts[1][1]]
 		}
 
+		if prev, ok := shownOf[key]; ok && prev != valuesKey(shown) {
+			return SQLRowSet{}, fmt.Errorf(
+				"%w: identical target rows are changed to different values",
+				ErrSQLStageMismatch,
+			)
+		}
+
+		shownOf[key] = valuesKey(shown)
+
 		set.rows = append(set.rows, SQLStageRow{
 			values: slices.Clone(shown), sourceRows: refs, unknown: make([]bool, len(refs)),
 		})
+	}
+
+	for key, n := range seen {
+		if n < len(c.readRows[0][key]) {
+			return SQLRowSet{}, fmt.Errorf(
+				"%w: only some of the identical target rows are changed",
+				ErrSQLStageMismatch,
+			)
+		}
 	}
 
 	want, ok := c.targetRows(i, target)

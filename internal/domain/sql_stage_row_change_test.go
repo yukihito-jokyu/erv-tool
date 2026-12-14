@@ -485,6 +485,72 @@ func TestCollectSQLStagesRowChangeCount(t *testing.T) {
 	}
 }
 
+// 全く同じ値の対象の行は、一部だけを書き換えた・消したか、別々の値に書き換えたなら、どの行か見分けられないので誤りにする。
+// 全部を同じ値に書き換えたなら、どの行でも同じなので分ける。
+func TestCollectSQLStagesRowChangeIdentical(t *testing.T) {
+	t.Parallel()
+
+	cols := []string{"v", "erv:end"}
+	both := slices.Concat(cols, cols)
+
+	tests := []struct {
+		name     string
+		sql      string
+		filtered []string
+		columns  []string
+		returned []string
+		// cards は、最後の段階のカード。nil なら ErrSQLStageMismatch。
+		cards []string
+	}{
+		{
+			name: "一部だけを書き換えた", sql: "UPDATE t SET v = 9 WHERE t.ctid = '(0,2)'::tid",
+			filtered: read("0"), columns: both, returned: returned("0>9"),
+		},
+		{
+			name: "一部だけを消した", sql: "DELETE FROM t WHERE t.ctid = '(0,1)'::tid",
+			filtered: read("0"), columns: cols, returned: returned("0"),
+		},
+		{
+			name: "全部を別々の値に書き換えた", sql: "UPDATE t SET v = nextval('s') WHERE t.v = 0",
+			filtered: read("0", "0"), columns: both, returned: returned("0>8", "0>9"),
+		},
+		{
+			name: "全部を同じ値に書き換えた", sql: "UPDATE t SET v = 9 WHERE t.v = 0",
+			filtered: read("0", "0"), columns: both, returned: returned("0>9", "0>9"),
+			cards: []string{"read 0^ 0^", "result 9^ 9^"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			results := [][]domain.SQLQueryResult{
+				{result(t, cols, read("0", "0")...)},
+				{result(t, cols, tt.filtered...)},
+				{result(t, tt.columns, tt.returned...)},
+			}
+
+			stages, err := domain.CollectSQLStages(plan, command(t, len(tt.returned)), results)
+			if tt.cards == nil {
+				if !errors.Is(err, domain.ErrSQLStageMismatch) {
+					t.Errorf("err = %v, want %v", err, domain.ErrSQLStageMismatch)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := describeCards(stages.Cards(2, 10)); !slices.Equal(got, tt.cards) {
+				t.Errorf("cards = %q, want %q", got, tt.cards)
+			}
+		})
+	}
+}
+
 // 段階に分けなかった UPDATE・DELETE の元の文の結果は、書き換えた・消した行ではないので、カードも行数も出さない。
 // 文の種類は WITH の本体で決めるので、CTE の名前が update の SELECT は、結果のカードと行数を出す。
 func TestWholeSQLStagesRowChange(t *testing.T) {
