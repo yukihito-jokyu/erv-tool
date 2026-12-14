@@ -38,7 +38,7 @@ type SQLQueryResult struct {
 	columns []string
 	rows    [][]SQLValue
 	// affected は、文が扱った行の数（PostgreSQL のコマンドタグの行の数）。RETURNING の無い UPDATE・DELETE では、
-	// 書き換えた・消した行の数で、返した行の数とは違う。
+	// 書き換えた・消した行の数で、返した行の数とは違う。SHOW・EXPLAIN はコマンドタグに数が無く、行を返しても 0。
 	affected int64
 }
 
@@ -51,7 +51,7 @@ func NewSQLQueryResult(columns []string, rows [][]SQLValue) (SQLQueryResult, err
 }
 
 // NewSQLCommandResult は、NewSQLQueryResult と同じく確かめ、文が扱った行の数を affected にした SQLQueryResult を作る。
-// affected は、返した行の数から maxSQLQueryAffected まで。
+// affected は 0 から maxSQLQueryAffected まで。
 func NewSQLCommandResult(columns []string, rows [][]SQLValue, affected int64) (SQLQueryResult, error) {
 	for i, r := range rows {
 		if len(r) != len(columns) {
@@ -60,8 +60,8 @@ func NewSQLCommandResult(columns []string, rows [][]SQLValue, affected int64) (S
 		}
 	}
 
-	if affected < int64(len(rows)) || affected > maxSQLQueryAffected {
-		return SQLQueryResult{}, fmt.Errorf("%w: %d for %d rows", ErrSQLQueryResultAffected, affected, len(rows))
+	if affected < 0 || affected > maxSQLQueryAffected {
+		return SQLQueryResult{}, fmt.Errorf("%w: %d", ErrSQLQueryResultAffected, affected)
 	}
 
 	out := make([][]SQLValue, 0, len(rows))
