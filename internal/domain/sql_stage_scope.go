@@ -61,7 +61,7 @@ type sqlRef struct {
 }
 
 // sqlResolved は、resolve で引いた結果。sources は SQL 全体の FROM の項目の番号、unsure は、途中に名前を読めない
-// 問い合わせがあり、そこで定めた項目かもしれないか、表に付けた列の別名で元の表のどの列か分からないか。
+// 問い合わせがあり、そこで定めた項目かもしれないか。
 type sqlResolved struct {
 	sources []int
 	column  string
@@ -139,20 +139,10 @@ func (sc *sqlScopes) resolve(s selectSQL, i int) sqlResolved {
 			return sqlResolved{}
 		}
 
-		return sqlResolved{sources: found, column: ref.column, unsure: unsure || renamedColumn(ref, visible, found)}
+		return sqlResolved{sources: found, column: ref.column, unsure: unsure}
 	}
 
 	return sqlResolved{}
-}
-
-// renamedColumn は、ref が、列の別名を付けた表（括弧の結合を含む）の、別名の並びにある列を指すかを返す。domain は表の
-// 列の順を知らないので、元の表の列に戻せない。副問い合わせと関数の別名の並びは、それがそのまま列の名前なので入れない。
-func renamedColumn(ref sqlRef, items []indexedItem, found []int) bool {
-	return slices.ContainsFunc(items, func(it indexedItem) bool {
-		src := it.item.src
-
-		return slices.Contains(found, it.index) && src.body[0] < 0 && slices.Contains(src.aliasColumns, ref.column)
-	})
 }
 
 // scopeLevel は、字句から引ける項目を、問い合わせ 1 つ分まとめたもの。n は問い合わせの番号。
