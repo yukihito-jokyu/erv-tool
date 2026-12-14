@@ -327,6 +327,29 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped:    "1 condition",
 			sourceRows: "read:[0] [1]/filter:[1]/select:",
 		},
+		{
+			name:   "LATERAL の副問い合わせだけを読むなら、1 段階に落とす（#104）",
+			sql:    "SELECT q.id FROM LATERAL (SELECT n.id FROM allnull n) q WHERE q.id IS NULL",
+			stages: "whole:1",
+			whole:  true,
+		},
+		{
+			name:   "LATERAL の関数だけを読むなら、1 段階に落とす（#104）",
+			sql:    "SELECT g FROM LATERAL generate_series(1, 3) g WHERE g > 1",
+			stages: "whole:2",
+			whole:  true,
+		},
+		{
+			name:   "LATERAL の関数だけを読み WHERE が無くても、1 段階に落とす（#104）",
+			sql:    "SELECT g FROM LATERAL generate_series(1, 3) g ORDER BY g",
+			stages: "whole:3",
+			whole:  true,
+		},
+		{
+			name:   "先頭が LATERAL でも、読める項目があれば分ける（#104）",
+			sql:    "SELECT q.v, a.id FROM LATERAL (SELECT 1 AS v) q CROSS JOIN a",
+			stages: "read:3/join:3/select:3",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
