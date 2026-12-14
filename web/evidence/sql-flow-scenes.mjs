@@ -77,6 +77,13 @@ export const sqlFlowScenes = {
     marks: (page) => [page.locator(".sql-card-title").first()],
     corner: "bottom-left",
   },
+  // examples/postgres の設定に、結合の無い SQL（SELECT o.id FROM orders o WHERE o.id = 101）の動きを足して書き出したサイトで開く。
+  // ① は条件で外れた注文 102 の読む行、② は条件の段階の行のカード（PR #142 の見直し 2 回目）
+  "sql-flow-first-filter": {
+    page: "sql-flow.html#flow=2&stage=2",
+    marks: (page) => [page.locator(".sql-card--read .sql-row").nth(1), page.locator(".sql-card--middle")],
+    corner: "bottom-left",
+  },
   "sql-flow-no-stages": {
     page: "sql-flow.html#flow=3",
     marks: (page) => [page.locator(".sql-result")],

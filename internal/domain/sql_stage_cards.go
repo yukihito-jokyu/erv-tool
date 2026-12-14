@@ -95,11 +95,11 @@ func (c SQLCard) Total() int {
 // Cards は、段階 i（0 から）で画面に出すカードを返す。読む段階のある SQL では、FROM の項目ごとの読む行のカードを先に置き、
 // 途中の段階なら段階の行のカードを、最後の段階なら結果のカードを続ける。カードの行は limit までにする。
 //
-// 読む行のカードの行は、段階 i までの結合で外れたら「外れた」、段階 i の行（列を選ぶ前の最後の段階の行）がどれも元に
+// 読む行のカードの行は、段階 i までの結合で相手が無くて外れたら「外れた」、段階 i の行（列を選ぶ前の最後の段階の行）がどれも元に
 // していなければ「対象外」、段階 i が条件でその条件がその項目を使えば「条件に合う」にする。段階 i の行がその項目の
 // どの行を元にしたか見分けられないときは、対象外とも条件に合うとも言い切らない。
 // 段階の行のカードでは、条件の段階で残った行を「条件に合う」、ほかの段階の行を「途中でできた」にし、
-// 段階 i で外れた前の段階の行（読む段階の行を除く）を後ろに足す。
+// 段階 i で外れた前の段階の行（結合の相手が無くて外れた読む段階の行を除く）を後ろに足す。
 func (s SQLStages) Cards(i, limit int) []SQLCard {
 	if i < 0 || i >= len(s.stages) {
 		return nil
@@ -133,7 +133,7 @@ func (s SQLStages) readCard(i, setIndex, limit int) SQLCard {
 
 	for _, st := range s.stages[1 : i+1] {
 		for _, d := range st.dropped {
-			if d.stage == 0 && d.set == setIndex {
+			if d.stage == 0 && d.set == setIndex && d.kind == SQLDropNoPartner {
 				dropped[d.row] = d
 			}
 		}
@@ -220,7 +220,7 @@ func (s SQLStages) stageCard(i int, kind SQLCardKind, limit int) SQLCard {
 	}
 
 	for _, d := range st.dropped {
-		if d.stage == 0 && s.stages[0].kind == SQLStageRead {
+		if d.stage == 0 && d.kind == SQLDropNoPartner && s.stages[0].kind == SQLStageRead {
 			continue
 		}
 

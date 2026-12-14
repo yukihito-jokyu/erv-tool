@@ -333,6 +333,46 @@ func TestSQLStagesCardsAllNullRows(t *testing.T) {
 	}
 }
 
+// 結合の無い SQL の条件の段階のカード。条件で外れた行は段階の行のカードに出し、読む行のカードでは対象外にする。
+func TestSQLStagesCardsFilterWithoutJoin(t *testing.T) {
+	t.Parallel()
+
+	cols := []string{"id", "erv:end"}
+
+	tests := []struct {
+		name string
+		sql  string
+		want []string
+	}{
+		{
+			name: "最初の条件で外れた行は、段階の行のカードに出し、読む行のカードでは対象外にする",
+			sql:  "SELECT o.id FROM orders o WHERE o.id = 101",
+			want: []string{"read 101+ 102-", "middle 101+ 102×condition"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			results := [][]domain.SQLQueryResult{
+				{result(t, cols, "101|NULL", "102|NULL")},
+				{result(t, cols, "101|NULL")},
+				{result(t, []string{"id"}, "101")},
+			}
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+
+			stages, err := domain.CollectSQLStages(plan, results[2][0], results)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := describeCards(stages.Cards(1, 10)); !slices.Equal(got, tt.want) {
+				t.Errorf("cards =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
 func describeCards(cards []domain.SQLCard) []string {
 	marks := map[domain.SQLRowState]string{
 		domain.SQLRowPlain: "", domain.SQLRowMatched: "+", domain.SQLRowMade: "*", domain.SQLRowExcluded: "-",
