@@ -264,9 +264,10 @@ func TestSQLFlowUsecaseCollectMySQL(t *testing.T) {
 		sql  string
 		// answers は、流された SQL の順に返す結果。queries は、流された SQL とパラメータ。
 		answers func(t *testing.T) []answer
-		// want と dropped は checkCollected の形。
+		// want と dropped は checkCollected の形。clause は 2 つ目の段階の句。
 		want    string
 		dropped string
+		clause  string
 		queries []string
 	}{
 		{
@@ -277,7 +278,8 @@ func TestSQLFlowUsecaseCollectMySQL(t *testing.T) {
 
 				return mysqlSelectAnswers(t)
 			},
-			want: "read:1 filter:1 select:1",
+			want:   "read:1 filter:1 select:1",
+			clause: "o.id > ?",
 			queries: []string{
 				"SELECT o.id FROM orders o WHERE o.id > ? [5]", parts + " []", parts + "\nWHERE (o.id > ?) [5]",
 				"SELECT o.id FROM orders o WHERE o.id > ? [5]",
@@ -292,6 +294,7 @@ func TestSQLFlowUsecaseCollectMySQL(t *testing.T) {
 				return mysqlSelectAnswers(t)
 			},
 			want:    "read:1 filter:1 select:1",
+			clause:  "o.id > ?",
 			queries: []string{commented + " [5]", parts + " []", parts + "\nWHERE (o.id > ?) [5]", commented + " [5]"},
 		},
 		{
@@ -312,6 +315,7 @@ func TestSQLFlowUsecaseCollectMySQL(t *testing.T) {
 			},
 			want:    "read:2 filter:1 delete:1",
 			dropped: "0/0/1 condition t.v IS NULL",
+			clause:  "t.v IS NULL",
 			queries: []string{
 				deleteNull + " []", "SELECT t.*, NULL AS \"erv:end\"\nFROM t []",
 				"SELECT t.*, NULL AS \"erv:end\"\nFROM t\nWHERE (t.v IS NULL) []", deleteNull + " []",
@@ -336,6 +340,10 @@ func TestSQLFlowUsecaseCollectMySQL(t *testing.T) {
 			}
 
 			checkCollected(t, out, tt.want, tt.dropped, nil)
+
+			if out.Stages[1].Clause != tt.clause {
+				t.Errorf("clause = %q, want %q", out.Stages[1].Clause, tt.clause)
+			}
 
 			if !slices.Equal(runner.queries, tt.queries) {
 				t.Errorf("queries =\n%s\nwant\n%s", strings.Join(runner.queries, "\n"), strings.Join(tt.queries, "\n"))
