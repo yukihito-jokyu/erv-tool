@@ -16,6 +16,19 @@ type sqlFlow struct {
 	ResultRowCount *int           `json:"resultRowCount"`
 	Sources        []sqlSource    `json:"sources"`
 	Stages         []sqlFlowStage `json:"stages"`
+	// Parts は、Stages の前に段階に分けた CTE と腕。無ければ省く。
+	Parts []sqlFlowPart `json:"parts,omitempty"`
+}
+
+// sqlFlowPart は、本体の前に段階に分けた部分 1 つ。web/src/sql-flow-data.ts の SqlPart と同じ形。
+type sqlFlowPart struct {
+	Kind      string         `json:"kind"`
+	Name      string         `json:"name"`
+	FirstLine int            `json:"firstLine"`
+	LastLine  int            `json:"lastLine"`
+	Sources   []sqlSource    `json:"sources"`
+	Stages    []sqlFlowStage `json:"stages"`
+	Parts     []sqlFlowPart  `json:"parts,omitempty"`
 }
 
 type sqlSource struct {
@@ -79,21 +92,47 @@ func sqlFlows(flows []usecase.SQLFlowOutput, erFiles map[string]string) []sqlFlo
 		d := sqlFlow{
 			Name: f.Name, Version: f.Version, ERHref: erFiles[f.Version], SQL: f.SQL, Params: nonNil(f.Params),
 			Unsplit: f.Unsplit, ResultRowCount: f.ResultRowCount,
-			Sources: make([]sqlSource, 0, len(f.Sources)), Stages: make([]sqlFlowStage, 0, len(f.Stages)),
-		}
-
-		for _, s := range f.Sources {
-			d.Sources = append(d.Sources, sqlSource{Relation: s.Relation, Alias: s.Alias, Columns: nonNil(s.Columns)})
-		}
-
-		for _, s := range f.Stages {
-			d.Stages = append(d.Stages, sqlFlowStage{
-				Kind: s.Kind, Clause: s.Clause, Joined: s.Joined, FirstLine: s.FirstLine, LastLine: s.LastLine,
-				Columns: columns(s.Columns), Order: order(s.Order), Cards: cards(s.Cards),
-			})
+			Sources: sources(f.Sources), Stages: stages(f.Stages), Parts: parts(f.Parts),
 		}
 
 		out = append(out, d)
+	}
+
+	return out
+}
+
+func sources(ss []usecase.SQLSourceOutput) []sqlSource {
+	out := make([]sqlSource, 0, len(ss))
+	for _, s := range ss {
+		out = append(out, sqlSource{Relation: s.Relation, Alias: s.Alias, Columns: nonNil(s.Columns)})
+	}
+
+	return out
+}
+
+func stages(ss []usecase.SQLStageOutput) []sqlFlowStage {
+	out := make([]sqlFlowStage, 0, len(ss))
+	for _, s := range ss {
+		out = append(out, sqlFlowStage{
+			Kind: s.Kind, Clause: s.Clause, Joined: s.Joined, FirstLine: s.FirstLine, LastLine: s.LastLine,
+			Columns: columns(s.Columns), Order: order(s.Order), Cards: cards(s.Cards),
+		})
+	}
+
+	return out
+}
+
+func parts(ps []usecase.SQLFlowPartOutput) []sqlFlowPart {
+	if len(ps) == 0 {
+		return nil
+	}
+
+	out := make([]sqlFlowPart, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, sqlFlowPart{
+			Kind: p.Kind, Name: p.Name, FirstLine: p.FirstLine, LastLine: p.LastLine,
+			Sources: sources(p.Sources), Stages: stages(p.Stages), Parts: parts(p.Parts),
+		})
 	}
 
 	return out
