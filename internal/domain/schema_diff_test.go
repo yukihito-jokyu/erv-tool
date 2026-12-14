@@ -151,6 +151,38 @@ func TestSnapshotsDiffs(t *testing.T) {
 			}},
 		},
 		{
+			name:   "親の名前は、「.」か引用符の字を含む部分だけを囲み、「.」のある別の親と混ざらない",
+			format: domain.MigrationFormatFlyway,
+			schemas: func() []domain.SchemaParams {
+				schema := func(kind domain.ParentKind, namespace, name string) domain.SchemaParams {
+					child := diffTable("child", col(1, "id", "integer"))
+					child.Parents, child.ParentKind = []domain.TableNameParams{{Namespace: namespace, Name: name}}, kind
+
+					return domain.SchemaParams{Tables: []domain.TableParams{
+						diffTable("audit.parent", col(1, "id", "integer")),
+						{
+							Namespace: "public.audit", Name: "parent", Kind: domain.TableKindTable,
+							Columns: []domain.ColumnParams{col(1, "id", "integer")},
+						},
+						child,
+					}}
+				}
+
+				return []domain.SchemaParams{
+					schema(domain.ParentKindInheritance, "public", "audit.parent"),
+					schema(domain.ParentKindInheritance, "public.audit", "parent"),
+					schema(domain.ParentKindPartition, "public.audit", "parent"),
+				}
+			}(),
+			want: [][]string{nil, {
+				`inheritance_dropped public.child "public.\"audit.parent\"" -> ""`,
+				`inheritance_added public.child "" -> "\"public.audit\".parent"`,
+			}, {
+				`inheritance_dropped public.child "\"public.audit\".parent" -> ""`,
+				`partition_attached public.child "" -> "\"public.audit\".parent"`,
+			}},
+		},
+		{
 			name:   "名前を変えた列は、内部の番号で追い、名前の変更にする",
 			format: domain.MigrationFormatFlyway,
 			schemas: []domain.SchemaParams{
@@ -555,6 +587,41 @@ func TestSnapshotsDiffs(t *testing.T) {
 				`table_added public.u`,
 			}, {
 				`table_dropped public.u`,
+			}},
+		},
+		{
+			name:   "列挙型・シーケンス・関数の名前は、「.」か引用符の字を含む部分だけを囲み、「.」のある別のものと混ざらない",
+			format: domain.MigrationFormatFlyway,
+			schemas: []domain.SchemaParams{
+				{},
+				{
+					Enums: []domain.EnumParams{
+						{Namespace: "public", Name: "a.e", Values: []string{"x"}},
+						{Namespace: "public.a", Name: "e", Values: []string{"x"}},
+						{Namespace: "public", Name: "Mood", Values: []string{"x"}},
+						{Namespace: "public", Name: `a"e`, Values: []string{"x"}},
+					},
+					Sequences: []domain.SequenceParams{
+						{Namespace: "public", Name: "a.s", Definition: "AS bigint"},
+						{Namespace: "public.a", Name: "s", Definition: "AS bigint"},
+					},
+					Functions: []domain.FunctionParams{
+						{Namespace: "public", Name: "a.f", Definition: "RETURN 1"},
+						{Namespace: "public.a", Name: "f", Definition: "RETURN 1"},
+						{Namespace: "public", Name: "select", Definition: "RETURN 1"},
+					},
+				},
+			},
+			want: [][]string{nil, {
+				`enum_added public.Mood`,
+				`enum_added public."a""e"`,
+				`enum_added public."a.e"`,
+				`enum_added "public.a".e`,
+				`sequence_added public."a.s"`,
+				`sequence_added "public.a".s`,
+				`function_added public."a.f"()`,
+				`function_added public.select()`,
+				`function_added "public.a".f()`,
 			}},
 		},
 		{
@@ -1120,7 +1187,7 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 		want          []string
 	}{
 		{
-			name:   "持ち主をテーブルと列に分けて比べ、\"a\".\"b.c\" から \"a.b\".\"c\" への付け替えを出す",
+			name:   "持ち主をテーブルと列に分けて比べ、a.\"b.c\" から \"a.b\".c への付け替えを、混ざらない名前で出す",
 			format: domain.MigrationFormatFlyway,
 			before: schema(
 				dotted(1, 2),
@@ -1130,7 +1197,7 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 				dotted(1, 2),
 				seq("public", "q", 10, "a.b", "c"),
 			),
-			want: []string{`sequence_owner_changed public.q "public.a.b.c" -> "public.a.b.c"`},
+			want: []string{`sequence_owner_changed public.q "public.a.\"b.c\"" -> "public.\"a.b\".c"`},
 		},
 		{
 			name:   "宣言型でも、持ち主をテーブルと列に分けて比べる",
@@ -1143,7 +1210,7 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 				dotted(3, 4),
 				seq("public", "q", 11, "a.b", "c"),
 			),
-			want: []string{`sequence_owner_changed public.q "public.a.b.c" -> "public.a.b.c"`},
+			want: []string{`sequence_owner_changed public.q "public.a.\"b.c\"" -> "public.\"a.b\".c"`},
 		},
 		{
 			name:   "テーブルの名前の入れ替えでは、持ち主は変わらない",
@@ -1459,6 +1526,73 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 			).Diffs(tt.format, domain.DialectPostgres)
 			assertDiffs(t, diffs, [][]string{nil, tt.want})
 		})
+	}
+}
+
+func TestDialectDisplayName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		dialect domain.Dialect
+		names   []string
+		want    string
+	}{
+		{
+			name:    "そのままつなぐ",
+			dialect: domain.DialectPostgres,
+			names:   []string{"public", "orders", "id"},
+			want:    "public.orders.id",
+		},
+		{name: "大文字は囲まない", dialect: domain.DialectPostgres, names: []string{"public", "User"}, want: "public.User"},
+		{
+			name:    "キーワードは囲まない",
+			dialect: domain.DialectPostgres,
+			names:   []string{"public", "select"},
+			want:    "public.select",
+		},
+		{
+			name:    "「.」は囲む",
+			dialect: domain.DialectPostgres,
+			names:   []string{"public", "a.b", "c"},
+			want:    `public."a.b".c`,
+		},
+		{name: "\" は囲んで重ねる", dialect: domain.DialectPostgres, names: []string{`a"b`}, want: `"a""b"`},
+		{name: "PostgreSQL の ` は囲まない", dialect: domain.DialectPostgres, names: []string{"a`b"}, want: "a`b"},
+		{name: "空の名前は飛ばす", dialect: domain.DialectMySQL, names: []string{"", "t", "c"}, want: "t.c"},
+		{name: "MySQL の「.」は ` で囲む", dialect: domain.DialectMySQL, names: []string{"a.b", "c"}, want: "`a.b`.c"},
+		{name: "MySQL の ` は囲んで重ねる", dialect: domain.DialectMySQL, names: []string{"a`b"}, want: "`a``b`"},
+		{name: "MySQL の \" は囲まない", dialect: domain.DialectMySQL, names: []string{`a"b`}, want: `a"b`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.dialect.DisplayName(tt.names...); got != tt.want {
+				t.Errorf("DisplayName = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDialectDisplayNameDistinct は、空でない名前の並びが違えば、DisplayName も違う文字列になることを、小さな字の集合で
+// 作れる名前の並びをすべて試して確かめる。
+func TestDialectDisplayNameDistinct(t *testing.T) {
+	t.Parallel()
+
+	sequences := nameSequences([]string{"a", "A", ".", `"`, "`", " "}, 3)
+
+	for _, dialect := range []domain.Dialect{domain.DialectPostgres, domain.DialectMySQL} {
+		seen := make(map[string][]string, len(sequences))
+
+		for _, parts := range sequences {
+			got := dialect.DisplayName(parts...)
+			if prev, ok := seen[got]; ok {
+				t.Fatalf("%s: DisplayName(%q) = DisplayName(%q) = %q", dialect, prev, parts, got)
+			}
+
+			seen[got] = parts
+		}
 	}
 }
 
@@ -1854,4 +1988,33 @@ func inherited(c domain.ColumnParams) domain.ColumnParams {
 	c.Inherited = true
 
 	return c
+}
+
+// nameSequences は、letters の 1 字か 2 字でできる名前を、1 個から most 個まで並べたものをすべて返す。
+func nameSequences(letters []string, most int) [][]string {
+	names := slices.Clone(letters)
+	for _, x := range letters {
+		for _, y := range letters {
+			names = append(names, x+y)
+		}
+	}
+
+	var out [][]string
+
+	last := [][]string{nil}
+
+	for range most {
+		var next [][]string
+
+		for _, prefix := range last {
+			for _, n := range names {
+				next = append(next, append(slices.Clone(prefix), n))
+			}
+		}
+
+		out = append(out, next...)
+		last = next
+	}
+
+	return out
 }

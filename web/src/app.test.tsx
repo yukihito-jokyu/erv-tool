@@ -108,7 +108,7 @@ describe("ER 図の画面", () => {
 describe("ER 図のほかの画面", () => {
   const cases: Array<{ data: PageData; title: string }> = [
     { data: { screen: "relations", links }, title: "リレーション定義" },
-    { data: { screen: "history", links }, title: "変更履歴" },
+    { data: { screen: "history", links, versions: [] }, title: "変更履歴" },
     { data: { screen: "sqlFlow", links, flows: [] }, title: "SQL の動き" },
   ];
 
@@ -198,10 +198,21 @@ describe("ER 図「差分のみ」", () => {
 
 describe("ER 図「差分のみ」の見出し", () => {
   it("public 以外のスキーマのテーブルは、スキーマを付けて出す", () => {
-    const diagram = [table("events", { id: "audit.events", schema: "audit", status: "added" })];
+    const diagram = [table("events", { id: "audit.events", schema: "audit", label: "audit.events", status: "added" })];
     render(<App data={erPage({ version: "1", diagram })} />);
 
     expect(screen.getByRole("article", { name: "audit.events（追加）" })).toBeDefined();
+  });
+
+  it("public の「.」のある名前と、スキーマを付けた名前は、Go の書いた名前で見分ける", () => {
+    const diagram = [
+      table("audit.parent", { id: '"public"."audit.parent"', label: '"audit.parent"', status: "added" }),
+      table("parent", { id: '"audit"."parent"', schema: "audit", label: "audit.parent", status: "added" }),
+    ];
+    render(<App data={erPage({ version: "1", diagram })} />);
+
+    expect(screen.getByRole("article", { name: '"audit.parent"（追加）' })).toBeDefined();
+    expect(screen.getByRole("article", { name: "audit.parent（追加）" })).toBeDefined();
   });
 
   it("見出しの名前とコメントは、省いたときも全体を title で見せる", () => {
@@ -209,6 +220,7 @@ describe("ER 図「差分のみ」の見出し", () => {
       table("invoice_line_items", {
         id: "billing.invoice_line_items",
         schema: "billing",
+        label: "billing.invoice_line_items",
         comment: "請求書の明細",
         indexChanged: true,
       }),

@@ -1,0 +1,25 @@
+relations:
+  - table: orders
+    column: customer_id
+    referencedTable: customers
+    referencedColumn: id
+    state: confirmed
+    reason: OrderService の取引先の取得
+  - table: products
+    column: category_id
+    referencedTable: categories
+    referencedColumn: id
+    state: confirmed
+    reason: CategoryQuery で結合
+  - table: orders
+    column: billing_ref
+    referencedTable: invoices
+    referencedColumn: invoice_no
+    state: confirmed
+    reason: 列名からは推定できず、コードで発見
+  - table: invoices
+    column: customer_id
+    referencedTable: customers
+    referencedColumn: id
+    state: confirmed
+    reason: InvoiceRepository で customers と結合

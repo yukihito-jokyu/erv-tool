@@ -128,6 +128,7 @@ func (c *CLI) runBuild(ctx context.Context, args []string) int {
 		}
 
 		c.printDataChanges(v)
+		c.printRelationCounts(v.RelationCounts)
 	}
 
 	c.printfIgnoringWriteError(c.stdout, "erv build: wrote %s\n", quotePath(out.OutputPath))
@@ -159,18 +160,16 @@ func (c *CLI) printDataChanges(v usecase.VersionOutput) {
 	}
 }
 
-// changeLine は、変更 1 つを「<種類> <テーブル>.<名前>: "<前>" -> "<後>"」の形にする。
-// テーブルか名前が無ければ、その分を省く。前後の値は、どちらも 1 行のときだけ書く（関数の定義などは長いので省く）。
-func changeLine(ch usecase.ChangeOutput) string {
-	target := ch.Name
-	if ch.Table != "" {
-		target = ch.Table
-		if ch.Name != "" {
-			target += "." + ch.Name
-		}
-	}
+// printRelationCounts は、版の関連の数を、すべて・確認済み・推定・除外の順に出す。関連の無い版も 0 で出す。
+func (c *CLI) printRelationCounts(n usecase.RelationCountsOutput) {
+	c.printfIgnoringWriteError(c.stdout, "erv build:   relations: all %d, confirmed %d, inferred %d, excluded %d\n",
+		n.All, n.Confirmed, n.Inferred, n.Excluded)
+}
 
-	line := ch.Kind + " " + quoteName(target)
+// changeLine は、変更 1 つを「<種類> <変わったもの>: "<前>" -> "<後>"」の形にする。変わったものは QualifiedName。
+// 前後の値は、どちらも 1 行のときだけ書く（関数の定義などは長いので省く）。
+func changeLine(ch usecase.ChangeOutput) string {
+	line := ch.Kind + " " + quoteName(ch.QualifiedName)
 
 	hasValue := ch.Before != "" || ch.After != ""
 	if hasValue && !strings.Contains(ch.Before+ch.After, "\n") {

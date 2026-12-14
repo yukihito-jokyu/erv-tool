@@ -75,8 +75,41 @@ type pageData struct {
 	Groups []diagramGroup `json:"groups,omitempty"`
 	// TenantColumns は、設定にテナントの列の型があるか。版の ER 図の画面だけが持ち、無ければ省く。
 	TenantColumns bool `json:"tenantColumns,omitempty"`
+	// History は、変更履歴に出す全部の版。古い順に並ぶ。変更履歴の画面だけが持ち、版が無ければ省く。
+	History []historyVersion `json:"history,omitempty"`
 	// SQLFlows は、SQL の動きの画面に出す SQL。設定に書いた順に並ぶ。SQL の動きの画面だけが持ち、無ければ省く。
 	SQLFlows []sqlFlow `json:"sqlFlows,omitempty"`
+}
+
+// historyVersion は、web/src/page-data.ts の HistoryVersion と同じ形。配列は空でも null にしない。
+type historyVersion struct {
+	Version     string          `json:"version"`
+	Href        string          `json:"href"`
+	Description string          `json:"description"`
+	Changes     []historyChange `json:"changes"`
+	Data        []historyData   `json:"data"`
+}
+
+// historyChange は、web/src/page-data.ts の HistoryChange と同じ形。Schema・Table は変わったもののテーブルで、
+// テーブルに属さないもの（列挙型・シーケンス・関数・拡張）では空。Label は画面に出す変わったもの。
+type historyChange struct {
+	Kind   string `json:"kind"`
+	Schema string `json:"schema"`
+	Table  string `json:"table"`
+	Name   string `json:"name"`
+	Label  string `json:"label"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+// historyData は、web/src/page-data.ts の HistoryData と同じ形。TableLabel は画面に出すテーブルの名前。
+// テーブルが分からなければ Schema・Table・TableLabel は空、行数が分からなければ Rows は null。
+type historyData struct {
+	Kind       string `json:"kind"`
+	Schema     string `json:"schema"`
+	Table      string `json:"table"`
+	TableLabel string `json:"tableLabel"`
+	Rows       *int64 `json:"rows"`
 }
 
 // diagramGroup は、web/src/page-data.ts の DiagramGroup と同じ形。
@@ -105,6 +138,7 @@ type panel struct {
 type change struct {
 	Kind   string `json:"kind"`
 	Name   string `json:"name"`
+	Label  string `json:"label"`
 	Before string `json:"before"`
 	After  string `json:"after"`
 }
@@ -127,6 +161,7 @@ type diagramTable struct {
 	ID           string          `json:"id"`
 	Schema       string          `json:"schema"`
 	Name         string          `json:"name"`
+	Label        string          `json:"label"`
 	Comment      string          `json:"comment"`
 	Kind         string          `json:"kind"`
 	Status       string          `json:"status"`
@@ -136,7 +171,7 @@ type diagramTable struct {
 	IndexChanged bool            `json:"indexChanged"`
 	ForeignKeys  []foreignKey    `json:"foreignKeys"`
 	Constraints  int             `json:"constraints"`
-	Triggers     []string        `json:"triggers"`
+	Triggers     []trigger       `json:"triggers"`
 	Changes      []change        `json:"changes"`
 }
 
@@ -156,13 +191,20 @@ type diagramIndex struct {
 	Keys []string `json:"keys"`
 }
 
+type trigger struct {
+	Name  string `json:"name"`
+	Label string `json:"label"`
+}
+
 type foreignKey struct {
-	Columns           []string `json:"columns"`
-	Table             string   `json:"table"`
-	ReferencedColumns []string `json:"referencedColumns"`
-	Referencing       string   `json:"referencing"`
-	Referenced        string   `json:"referenced"`
-	Dropped           bool     `json:"dropped"`
+	Columns                []string `json:"columns"`
+	ColumnLabels           []string `json:"columnLabels"`
+	Table                  string   `json:"table"`
+	ReferencedColumns      []string `json:"referencedColumns"`
+	ReferencedColumnLabels []string `json:"referencedColumnLabels"`
+	Referencing            string   `json:"referencing"`
+	Referenced             string   `json:"referenced"`
+	Dropped                bool     `json:"dropped"`
 }
 
 type links struct {
@@ -296,11 +338,46 @@ func files(site usecase.Site) ([]file, error) {
 	return append(out,
 		index,
 		file{name: siteLinks.Relations, title: "リレーション定義", data: pageData{Screen: "relations", Links: siteLinks}},
-		file{name: siteLinks.History, title: "変更履歴", data: pageData{Screen: "history", Links: siteLinks}},
+		file{name: siteLinks.History, title: "変更履歴", data: pageData{
+			Screen: "history", Links: siteLinks, History: history(versions, names),
+		}},
 		file{name: siteLinks.SQLFlow, title: "SQL の動き", data: pageData{
 			Screen: "sqlFlow", Links: siteLinks, SQLFlows: sqlFlows(site.SQLFlows, erFiles),
 		}},
 	), nil
+}
+
+// history は、変更履歴に出す版を古い順に並べる。names は版ごとの ER 図のファイル。
+func history(versions []usecase.VersionOutput, names []string) []historyVersion {
+	out := make([]historyVersion, 0, len(versions))
+
+	for i, v := range versions {
+		h := historyVersion{
+			Version: v.Version, Href: names[i], Description: v.Description,
+			Changes: make([]historyChange, 0, len(v.Changes)),
+			Data:    make([]historyData, 0, len(v.DataChanges)),
+		}
+
+		for _, c := range v.Changes {
+			h.Changes = append(h.Changes, historyChange{
+				Kind: c.Kind, Schema: c.TableSchema, Table: c.TableName, Name: c.Name, Label: c.Label,
+				Before: c.Before, After: c.After,
+			})
+		}
+
+		for _, d := range v.DataChanges {
+			row := historyData{Kind: d.Kind, Schema: d.TableSchema, Table: d.TableName, TableLabel: d.TableLabel}
+			if d.Rows > 0 {
+				row.Rows = &d.Rows
+			}
+
+			h.Data = append(h.Data, row)
+		}
+
+		out = append(out, h)
+	}
+
+	return out
 }
 
 func groups(gs []usecase.DiagramGroupOutput) []diagramGroup {
@@ -326,18 +403,29 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 
 	for _, t := range tables {
 		d := diagramTable{
-			ID: t.ID, Schema: t.Schema, Name: t.Name, Comment: t.Comment, Kind: t.Kind, Status: t.Status, Data: t.Data,
+			ID:           t.ID,
+			Schema:       t.Schema,
+			Name:         t.Name,
+			Label:        t.Label,
+			Comment:      t.Comment,
+			Kind:         t.Kind,
+			Status:       t.Status,
+			Data:         t.Data,
 			Columns:      make([]diagramColumn, 0, len(t.Columns)),
 			AddedIndexes: make([]diagramIndex, 0, len(t.AddedIndexes)),
 			IndexChanged: t.IndexChanged,
 			ForeignKeys:  make([]foreignKey, 0, len(t.ForeignKeys)),
 			Constraints:  t.Constraints,
-			Triggers:     nonNil(t.Triggers),
+			Triggers:     make([]trigger, 0, len(t.Triggers)),
 			Changes:      changes(t.Changes),
 		}
 
 		for _, c := range t.Columns {
 			d.Columns = append(d.Columns, diagramColumn(c))
+		}
+
+		for _, tr := range t.Triggers {
+			d.Triggers = append(d.Triggers, trigger(tr))
 		}
 
 		for _, ix := range t.AddedIndexes {
@@ -346,8 +434,14 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 
 		for _, fk := range t.ForeignKeys {
 			d.ForeignKeys = append(d.ForeignKeys, foreignKey{
-				Columns: nonNil(fk.Columns), Table: fk.Table, ReferencedColumns: nonNil(fk.ReferencedColumns),
-				Referencing: fk.Referencing, Referenced: fk.Referenced, Dropped: fk.Dropped,
+				Columns:                nonNil(fk.Columns),
+				ColumnLabels:           nonNil(fk.ColumnLabels),
+				Table:                  fk.Table,
+				ReferencedColumns:      nonNil(fk.ReferencedColumns),
+				ReferencedColumnLabels: nonNil(fk.ReferencedColumnLabels),
+				Referencing:            fk.Referencing,
+				Referenced:             fk.Referenced,
+				Dropped:                fk.Dropped,
 			})
 		}
 
@@ -360,7 +454,7 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 func changes(cs []usecase.ChangeOutput) []change {
 	out := make([]change, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, change{Kind: c.Kind, Name: c.Name, Before: c.Before, After: c.After})
+		out = append(out, change{Kind: c.Kind, Name: c.Name, Label: c.Label, Before: c.Before, After: c.After})
 	}
 
 	return out

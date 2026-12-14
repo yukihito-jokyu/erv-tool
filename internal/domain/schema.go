@@ -458,6 +458,17 @@ func (n TableName) Key() string {
 	return strconv.Quote(n.namespace) + "." + strconv.Quote(n.name)
 }
 
+// Label は、画面に出す名前を返す。PostgreSQL の既定の public と、空のスキーマ（MySQL）は省く。スキーマと名前は
+// Dialect.DisplayName で書くので、名前に「.」があっても別のテーブルと同じにならない。
+func (n TableName) Label(dialect Dialect) string {
+	namespace := n.namespace
+	if namespace == "public" {
+		namespace = ""
+	}
+
+	return dialect.DisplayName(namespace, n.name)
+}
+
 func qualify(namespace, name string) string {
 	if namespace == "" {
 		return name
@@ -735,14 +746,6 @@ func (q Sequence) OwnerTable() TableName {
 // OwnerColumn は、シーケンスを持つ列の名前を返す。持つ列が無ければ空。
 func (q Sequence) OwnerColumn() string {
 	return q.ownerColumn
-}
-
-func (q Sequence) owner() string {
-	if q.ownerColumn == "" {
-		return ""
-	}
-
-	return q.ownerTable.String() + "." + q.ownerColumn
 }
 
 // Namespace はスキーマ（名前空間）の名前を返す。

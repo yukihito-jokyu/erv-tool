@@ -132,8 +132,10 @@ describe("ER 図「全体」", () => {
   it("版の外部キーをすべて線で描き、消したテーブルへの線と版で消えた外部キーと隠したテナントの列から出る線は描かない。線の両端は強調しない", () => {
     const toTenants: ForeignKey = {
       columns: ["tenant_id"],
+      columnLabels: ["tenant_id"],
       table: "public.tenants",
       referencedColumns: ["id"],
+      referencedColumnLabels: ["id"],
       referencing: "many",
       referenced: "zeroOrOne",
       dropped: false,

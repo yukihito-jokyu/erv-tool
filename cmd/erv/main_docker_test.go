@@ -238,6 +238,16 @@ func TestBuildExamplesShowsChanges(t *testing.T) {
 				tt.migrations, tt.version, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 		}
 	}
+
+	// examples/postgres の記録ファイルの orders.billing_ref → invoices.invoice_no は、invoices を作った 1.0.22 から数える。
+	for version, want := range map[string]string{
+		"1.0.21": "relations: all 8, confirmed 3, inferred 5, excluded 0",
+		"1.0.22": "relations: all 9, confirmed 4, inferred 5, excluded 0",
+	} {
+		if got := relationCountsOf(outs["examples"], version); got != want {
+			t.Errorf("relation counts of examples %s = %q, want %q", version, got, want)
+		}
+	}
 }
 
 // MySQL は CHECK が使う列の名前を変えられないので、名前を変える列には索引と外部キーだけを付ける。
@@ -314,8 +324,28 @@ func TestBuildMySQLExamplesShowsChanges(t *testing.T) {
 	}
 }
 
-// changesOf は、erv build の出力 out から、版 version の行の下に書いた変更を返す。
+// relationCountsOf は、erv build の出力 out から、版 version の関連の数の行を返す。無ければ空。
+func relationCountsOf(out, version string) string {
+	for _, line := range versionLines(out, version) {
+		if strings.HasPrefix(line, relationCountsPrefix) {
+			return line
+		}
+	}
+
+	return ""
+}
+
+const relationCountsPrefix = "relations: "
+
+// changesOf は、erv build の出力 out から、版 version の行の下に書いた変更を返す。関連の数の行は除く。
 func changesOf(out, version string) []string {
+	return slices.DeleteFunc(versionLines(out, version), func(line string) bool {
+		return strings.HasPrefix(line, relationCountsPrefix)
+	})
+}
+
+// versionLines は、erv build の出力 out から、版 version の行の下に書いた行を返す。
+func versionLines(out, version string) []string {
 	var (
 		changes []string
 		inside  bool
