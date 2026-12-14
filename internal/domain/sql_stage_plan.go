@@ -716,7 +716,6 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 		return SQLSource{}, fmt.Errorf("%w: FROM item %s", ErrSQLStageUnsupported, s.text(first, last))
 	}
 
-	// 本体が字句 1 つなら、名前 1 つの表（括弧で始まる副問い合わせは、閉じる括弧まで続く）。
 	if i == end {
 		src.table = sourceName(s.sql, toks[i])
 	}
