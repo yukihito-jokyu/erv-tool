@@ -33,24 +33,26 @@ var statementWords = map[string]SQLStatementKind{
 	wordInsert: SQLStatementOther, wordMerge: SQLStatementOther,
 }
 
-// sqlStatementOf は、sql の文の種類を返す。WITH で始まれば、括弧の外で最初に出てくる文の語で決める。
-// 括弧で始まる問い合わせ（(SELECT …) UNION …）は、括弧の後の最初の語で決める。
+// sqlStatementOf は、sql の文の種類を返す。WITH で始まれば、問い合わせの並びの後ろの本体の文で決める。
+// 括弧で始まる問い合わせ（(SELECT …) UNION …）は、括弧の後の最初の語で決める。本体を見分けられなければ other。
 func sqlStatementOf(sql string) SQLStatementKind {
 	toks := lexSelect(sql)
-	if len(toks) > 0 && toks[0].word == wordWith {
-		depth := 0
+	start := 0
 
-		for _, t := range toks {
-			depth += depthDelta(t)
-			if kind, ok := statementWords[t.word]; ok && depth == 0 {
-				return kind
+	if len(toks) > 0 && toks[0].word == wordWith {
+		places := placeTokens(toks)
+		start = len(toks)
+
+		for i := 1; i < len(toks); i++ {
+			if places.depth[i] == 0 && places.head[i] == stmtHead && beginsStatement(toks[i]) {
+				start = i
+
+				break
 			}
 		}
-
-		return SQLStatementOther
 	}
 
-	for _, t := range toks {
+	for _, t := range toks[start:] {
 		if t.kind == sqlTokenOpen {
 			continue
 		}
