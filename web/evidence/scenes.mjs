@@ -6,6 +6,7 @@
 import { historyScenes } from "./history-scenes.mjs";
 import { inferredScenes } from "./inferred-scenes.mjs";
 import { relationScenes } from "./relation-scenes.mjs";
+import { relationSelectScenes } from "./relation-select-scenes.mjs";
 import { sqlFlowScenes } from "./sql-flow-scenes.mjs";
 import { tenantScenes } from "./tenant-scenes.mjs";
 import { zoomReviewScenes } from "./zoom-review-scenes.mjs";
@@ -171,6 +172,7 @@ export const scenes = {
   },
   ...relationScenes(diffVersionPage),
   ...inferredScenes,
+  ...relationSelectScenes,
   "er-diff-step": {
     page: diffVersionPage,
     video: true,

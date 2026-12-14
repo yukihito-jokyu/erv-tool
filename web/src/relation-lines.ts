@@ -3,7 +3,7 @@
 
 import type { Box, Row } from "./diff-layout";
 import { headerHeight, rowHeight } from "./diff-layout";
-import type { DiagramTable, Multiplicity } from "./page-data";
+import type { DiagramTable, ForeignKey, Multiplicity } from "./page-data";
 import type { Relation } from "./relations";
 
 export type Side = "left" | "right";
@@ -14,10 +14,14 @@ export type End = { x: number; y: number; side: Side; multiplicity: Multiplicity
 export type Point = { x: number; y: number };
 
 // Line は、描く線 1 本。path は線、marks は多重度の記号の線、circles は 0 か 1 の丸の中心。inferred は推定の関連の線（#28）。
+// selectable は、押して詳細を出せる線（#29）。削除の線と、Go が詳細を持たせなかった線は選べない。hitWidth は、押す当たりの
+// 太さ。隣の線を覆わないよう、線の間より太くしない。
 export type Line = {
   relation: Relation;
   dropped: boolean;
   inferred: boolean;
+  selectable: boolean;
+  hitWidth: number;
   from: End;
   to: End;
   path: string;
@@ -39,6 +43,10 @@ const loop = 24;
 const loopSpread = 7;
 const loopReach = 16;
 const loopBulge = 10;
+// 同じ行に戻る線が 2 本以上なら、2 本目からは端を loopNest まで上下に広げ、輪を外へ大きくして、前の輪の外を回す。端は行の中に収める。
+const loopNest = 5;
+// 線を押す当たりの太さ（#29）。
+const hitStroke = 12;
 // 多重度の記号の寸法。鳥の足は箱から 10px で開き幅 ±7、縦棒は箱から 5px と 10px で高さ ±6、丸は箱から 14px で半径 4。
 const footLength = 10;
 const footSpread = 7;
@@ -76,13 +84,14 @@ function outward(side: Side): number {
   return side === "right" ? 1 : -1;
 }
 
-// curve は、from から to への線。sameRow は、同じ行の同じ縁に戻る線。
-function curve(from: End, to: End, sameRow: boolean): string {
+// curve は、from から to への線。sameRow は、同じ行の同じ縁に戻る線。nest は、その輪を前の輪の外へ広げた幅。
+function curve(from: End, to: End, sameRow: boolean, nest: number): string {
   const a = from.x + stub * outward(from.side);
   const b = to.x + stub * outward(to.side);
   if (sameRow) {
-    const reach = a + loopReach * outward(from.side);
-    return `M${from.x} ${from.y}H${a}C${reach} ${from.y - loopBulge} ${reach} ${to.y + loopBulge} ${b} ${to.y}H${to.x}`;
+    const reach = a + (loopReach + nest * halves) * outward(from.side);
+    const bulge = loopBulge + nest;
+    return `M${from.x} ${from.y}H${a}C${reach} ${from.y - bulge} ${reach} ${to.y + bulge} ${b} ${to.y}H${to.x}`;
   }
   let middle = (from.x + to.x) / halves;
   if (from.side === to.side) {
@@ -112,7 +121,8 @@ function mark(end: End): { path: string; circle: Point | null } {
   }
 }
 
-function columnsText(table: DiagramTable, columns: string[]): string {
+// columnsText は、線の一方の端を「<テーブル>.<列>」の形にする。列が 2 つ以上なら「<テーブル>.(<列>, <列>)」。
+export function columnsText(table: DiagramTable, columns: string[]): string {
   const list = columns.length === 1 ? (columns[0] ?? "") : `(${columns.join(", ")})`;
   return `${table.label}.${list}`;
 }
@@ -121,14 +131,18 @@ function countOf(multiplicity: Multiplicity): string {
   return multiplicity === "many" ? "N" : "1";
 }
 
-const stateNames = { confirmed: "確認済み", inferred: "推定" } as const;
+export const stateNames = { confirmed: "確認済み", inferred: "推定" } as const;
+
+// multiplicityText は、関連の数を「N:1・必須」の形にする。指される側が必ず 1 なら必須、そうでなければ任意。
+export function multiplicityText(foreignKey: ForeignKey): string {
+  const count = `${countOf(foreignKey.referencing)}:${countOf(foreignKey.referenced)}`;
+  return `${count}・${foreignKey.referenced === "one" ? "必須" : "任意"}`;
+}
 
 // lineLabel は、線の読み上げの名前。「<指す側> から <指される側> へ、確認済み、N:1・必須」の形にする（デザインの差分のみ）。
 function lineLabel({ from, foreignKey, to }: Relation, dropped: boolean): string {
-  const count = `${countOf(foreignKey.referencing)}:${countOf(foreignKey.referenced)}`;
-  const required = foreignKey.referenced === "one" ? "必須" : "任意";
   const head = dropped ? "削除した " : "";
-  return `${head}${columnsText(from, foreignKey.columnLabels)} から ${columnsText(to, foreignKey.referencedColumnLabels)} へ、${stateNames[foreignKey.state]}、${count}・${required}`;
+  return `${head}${columnsText(from, foreignKey.columnLabels)} から ${columnsText(to, foreignKey.referencedColumnLabels)} へ、${stateNames[foreignKey.state]}、${multiplicityText(foreignKey)}`;
 }
 
 // placeEnds は、線の両端の箱と、線をつなぐ行を返す。行は、外部キーの列と指される列の対のうち、両端の箱に出ている最初の
@@ -153,25 +167,50 @@ function placeEnds(
   return undefined;
 }
 
-type Placed = { relation: Relation; dropped: boolean; from: End; to: End; sameRow: boolean };
+type Placed = {
+  relation: Relation;
+  dropped: boolean;
+  from: End;
+  to: End;
+  sameRow: boolean;
+  nest: number;
+  hitWidth: number;
+};
 
-// spreadShared は、両端が同じ場所の線が 2 本以上あるとき（消した外部キーと、同じ列の組の推定の関連など）、線ごとに両端を
-// 行の中で上下にずらし、線と記号を重ねない。ずらす幅は、同じ行に戻る線と同じ ±loopSpread に収める。同じ行に戻る線は除く。
+// spreadLoops は、同じ行に戻る線の組を、前の輪の外を回る輪にする。1 本目は 1 本だけのときと同じ輪のまま。
+function spreadLoops(group: Placed[]): void {
+  const step = loopNest / (group.length - 1);
+  for (const [i, p] of group.entries()) {
+    p.nest = i * step;
+    p.from.y -= p.nest;
+    p.to.y += p.nest;
+    p.hitWidth = Math.min(hitStroke, step);
+  }
+}
+
+// spreadShared は、両端が同じ場所の線が 2 本以上あるとき（消した外部キーと、同じ列の組の推定の関連、同じ列を指す自分への
+// 外部キーなど）、線と記号を重ねない。同じ行に戻る線は輪を重ねて外へ広げ（spreadLoops）、ほかの線は両端を行の中で上下にずらす。
+// ずらす幅は、同じ行に戻る線と同じ ±loopSpread に収める。押す当たりは、隣の線を覆わないよう、線の間より太くしない。
 function spreadShared(placed: Placed[]): void {
   const groups = new Map<string, Placed[]>();
   for (const p of placed) {
-    if (p.sameRow) {
-      continue;
-    }
     const key = [`${p.from.x},${p.from.y}`, `${p.to.x},${p.to.y}`].toSorted().join(" ");
     groups.set(key, [...(groups.get(key) ?? []), p]);
   }
   for (const group of groups.values()) {
+    if (group.length === 1) {
+      continue;
+    }
+    if (group[0]?.sameRow === true) {
+      spreadLoops(group);
+      continue;
+    }
     const step = (loopSpread * halves) / (group.length - 1);
     for (const [i, p] of group.entries()) {
-      const shift = group.length === 1 ? 0 : i * step - loopSpread;
+      const shift = i * step - loopSpread;
       p.from.y += shift;
       p.to.y += shift;
+      p.hitWidth = Math.min(hitStroke, step);
     }
   }
 }
@@ -207,7 +246,7 @@ function place(relation: Relation, boxOf: Map<string, PlacedBox>, width: number)
     from.y -= loopSpread;
     to.y += loopSpread;
   }
-  return { relation, dropped, from, to, sameRow };
+  return { relation, dropped, from, to, sameRow, nest: 0, hitWidth: hitStroke };
 }
 
 // routeLines は、relations の線を、boxes の箱の場所から引く。width は箱の幅。箱の無いテーブルの線と、両端の箱に出ている
@@ -216,15 +255,17 @@ export function routeLines(list: Relation[], boxes: PlacedBox[], width: number):
   const boxOf = new Map(boxes.map((b) => [b.table.id, b]));
   const placed = list.flatMap((relation) => place(relation, boxOf, width) ?? []);
   spreadShared(placed);
-  return placed.map(({ relation, dropped, from, to, sameRow }) => {
+  return placed.map(({ relation, dropped, from, to, sameRow, nest, hitWidth }) => {
     const ends = [mark(from), mark(to)];
     return {
       relation,
       dropped,
       inferred: relation.foreignKey.state === "inferred",
+      selectable: !dropped && relation.foreignKey.detail !== null,
+      hitWidth,
       from,
       to,
-      path: curve(from, to, sameRow),
+      path: curve(from, to, sameRow, nest),
       marks: ends.map((e) => e.path).join(" "),
       circles: ends.flatMap((e) => (e.circle === null ? [] : [e.circle])),
       label: lineLabel(relation, dropped),

@@ -28,7 +28,8 @@ func UnchangedTables(after Schema, shown DiffDiagram) []DiagramTable {
 		in[t.table.name] = true
 	}
 
-	ends := linkEnds(referencedColumns(after.tables), shown.links)
+	links := diagramLinks(shown.relations)
+	ends := linkEnds(referencedColumns(after.tables), links)
 	afterTables := indexBy(after.tables, Table.Name)
 
 	var out []DiagramTable
@@ -44,8 +45,8 @@ func UnchangedTables(after Schema, shown DiffDiagram) []DiagramTable {
 			columns: diagramColumns(t, t.columns, func(Column) DiagramColumn {
 				return DiagramColumn{}
 			}),
-			foreignKeys: diagramForeignKeys(t),
-			relations:   diagramRelations(t, shown.links, afterTables),
+			foreignKeys: withDetails(t, diagramForeignKeys(t), shown.relations),
+			relations:   diagramRelations(t, links, afterTables),
 			ends:        maps.Clone(ends[t.name]),
 		})
 	}

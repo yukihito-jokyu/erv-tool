@@ -43,17 +43,33 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
   };
 }
 
-const toCustomers: ForeignKey = {
+// newForeignKey は、確認済みで必須の、詳細の無い関連の線 1 つ（id を指す）。extra で上書きする。
+export function newForeignKey(extra: Partial<ForeignKey> = {}): ForeignKey {
+  return {
+    columns: [],
+    columnLabels: [],
+    table: "",
+    referencedColumns: ["id"],
+    referencedColumnLabels: ["id"],
+    referencing: "many",
+    referenced: "one",
+    dropped: false,
+    state: "confirmed",
+    detail: null,
+    ...extra,
+  };
+}
+
+const toCustomers: ForeignKey = newForeignKey({
   columns: ["customer_id"],
   columnLabels: ["customer_id"],
   table: "public.customers",
-  referencedColumns: ["id"],
-  referencedColumnLabels: ["id"],
-  referencing: "many",
-  referenced: "one",
-  dropped: false,
-  state: "confirmed",
-};
+  detail: {
+    inference: "列名 customer_id から customers を指すと推定",
+    grounds: ["外部キーの制約 fk_orders_customer_id", "OrderService の取引先の取得"],
+    since: "1.0.20",
+  },
+});
 
 export const v1022: DiagramTable[] = [
   table("invoices", {

@@ -171,6 +171,18 @@ type ForeignKeyOutput struct {
 	Dropped bool
 	// State は、"confirmed"（確認済み。外部キーと、記録で確認済みとした関連）か "inferred"（列名からの推定）。
 	State string
+	// Detail は、ER 図で線を選んだときに出す詳細（#29）。版で消えた外部キーと、消したテーブルの外部キーでは nil。
+	Detail *RelationDetailOutput
+}
+
+// RelationDetailOutput は、ER 図で選んだ関連の線の詳細（domain.RelationDetail）。
+type RelationDetailOutput struct {
+	// Inference は「erv の推定」。推定の理由か、推定していないことを書いた文。
+	Inference string
+	// Grounds は「確かめた根拠」。外部キーの制約と、関連の記録に書いた根拠の順。無ければ nil。
+	Grounds []string
+	// Since は、関連の列を足した版。分からなければ空。
+	Since string
 }
 
 // DataChangeOutput は、版の文が 1 つのテーブルの行を変えたこと。
@@ -697,6 +709,10 @@ func diagramTableOutput(
 			Dropped:                fk.Dropped(),
 			State:                  string(domain.RelationConfirmed),
 		})
+
+		if d, ok := fk.Detail(); ok {
+			o.ForeignKeys[len(o.ForeignKeys)-1].Detail = relationDetailOutput(d)
+		}
 	}
 
 	for _, d := range dt.Relations() {
@@ -710,7 +726,17 @@ func diagramTableOutput(
 			Referencing:            string(d.Referencing()),
 			Referenced:             string(d.Referenced()),
 			State:                  string(r.State()),
+			Detail:                 relationDetailOutput(d.Detail()),
 		})
+	}
+
+	return o
+}
+
+func relationDetailOutput(d domain.RelationDetail) *RelationDetailOutput {
+	o := &RelationDetailOutput{Inference: d.Inference(), Since: d.Since().String()}
+	if grounds := d.Grounds(); len(grounds) > 0 {
+		o.Grounds = grounds
 	}
 
 	return o
