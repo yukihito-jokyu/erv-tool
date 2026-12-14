@@ -117,9 +117,9 @@ export const places: Record<ChangeKind, Place> = {
   extension_schema_changed: object("拡張", "~", "スキーマ", true),
 };
 
-// hasCard は、テーブルがパネルにカードを持つか。変わったテーブルと関わるだけのテーブルにはカードが無い。
+// hasCard は、テーブルがパネルにカードを持つか。変わったテーブルと関わるだけのテーブルと、変わっていないテーブルにはカードが無い。
 export function hasCard(table: DiagramTable): boolean {
-  return table.status !== "neighbor";
+  return table.status !== "neighbor" && table.status !== "unchanged";
 }
 
 // triggerChanges は、テーブルのトリガーの変更を返す。足したテーブルと消したテーブルのトリガーは、違いに出ないので、

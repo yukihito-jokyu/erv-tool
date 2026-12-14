@@ -74,7 +74,10 @@ describe("routeLines", () => {
   ])("$name", ({ foreignKey, marks, circles, label }) => {
     const c = table("c", {
       status: "added",
-      columns: [column("id", "bigint", { primaryKey: true }), column("p_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("p_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [foreignKey],
     });
     const p = table("p", { status: "neighbor" });
@@ -88,12 +91,18 @@ describe("routeLines", () => {
   it("指す先が左にあるときは、箱の左から出て、指す先の右に入る", () => {
     const a = table("a", {
       status: "added",
-      columns: [column("id", "bigint", { primaryKey: true }), column("b_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("b_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [fk(["b_id"], "b")],
     });
     const b = table("b", {
       status: "added",
-      columns: [column("id", "bigint", { primaryKey: true }), column("a_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("a_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [fk(["a_id"], "a")],
     });
 
@@ -107,7 +116,10 @@ describe("routeLines", () => {
 
   it("自分を指す外部キーは、箱の右から出て右へ戻る", () => {
     const tree = table("tree", {
-      columns: [column("id", "bigint", { primaryKey: true }), column("parent_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("parent_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [fk(["parent_id"], "tree")],
     });
 
@@ -122,15 +134,15 @@ describe("routeLines", () => {
     const c = table("c", {
       status: "added",
       columns: [
-        column("id", "bigint", { primaryKey: true }),
-        column("p_id", "bigint", { foreignKey: true }),
-        column("p_no", "integer", { foreignKey: true }),
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("p_id", "bigint", { foreignKey: true, inKeys: true }),
+        column("p_no", "integer", { foreignKey: true, inKeys: true }),
       ],
       foreignKeys: [fk(["p_id", "p_no"], "p", { referencedColumns: ["id", "no"] })],
     });
     const p = table("p", {
       status: "neighbor",
-      columns: [column("id", "bigint", { primaryKey: true }), column("no", "integer")],
+      columns: [column("id", "bigint", { primaryKey: true, inKeys: true }), column("no", "integer")],
     });
 
     expect(lines([c, p]).map((l) => l.label)).toStrictEqual(["c.(p_id, p_no) から p.(id, no) へ、外部キー、N:1・必須"]);
@@ -150,12 +162,18 @@ describe("linkedRows", () => {
 
   it("両側に線がつながる列は both にする", () => {
     const tree = table("tree", {
-      columns: [column("id", "bigint", { primaryKey: true }), column("parent_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("parent_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [fk(["parent_id"], "tree")],
     });
     const child = table("child", {
       status: "neighbor",
-      columns: [column("id", "bigint", { primaryKey: true }), column("tree_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("tree_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [fk(["tree_id"], "tree")],
     });
 

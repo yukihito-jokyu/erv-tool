@@ -42,6 +42,26 @@ var (
 	ErrSQLParamTooLong = errors.New("build setting: param is too long")
 	// ErrSQLFlowVersionNotFound は、SQL の動きの版のマイグレーションが無いことを表す。
 	ErrSQLFlowVersionNotFound = errors.New("build setting: no migration has the version")
+	// ErrTableGroupsTooMany は、テーブルのグループ（groups）が MaxTableGroups より多いことを表す。
+	ErrTableGroupsTooMany = errors.New("build setting: too many table groups")
+	// ErrTableGroupNameDuplicate は、同じ名前のグループが2つ以上あることを表す。
+	ErrTableGroupNameDuplicate = errors.New("build setting: table group name is duplicated")
+	// ErrTableGroupNameReserved は、グループの名前が、どのグループにも入らないテーブルの帯の名前（UnclassifiedGroupName）であることを表す。
+	ErrTableGroupNameReserved = errors.New("build setting: table group name is reserved")
+	// ErrTableGroupNameHasControlChar は、グループの名前が改行などの見えない文字を含むことを表す。
+	ErrTableGroupNameHasControlChar = errors.New(
+		"build setting: table group name must not contain control or invisible characters",
+	)
+	// ErrTableGroupNameTooLong は、グループの名前が MaxTableGroupNameLen 文字より長いことを表す。
+	ErrTableGroupNameTooLong = errors.New("build setting: table group name is too long")
+	// ErrTableGroupTablesTooMany は、グループのテーブルの型が MaxTableGroupTables より多いことを表す。
+	ErrTableGroupTablesTooMany = errors.New("build setting: too many tables in a table group")
+	// ErrTablePatternHasControlChar は、テーブルの型が改行などの見えない文字を含むことを表す。
+	ErrTablePatternHasControlChar = errors.New(
+		"build setting: table pattern must not contain control or invisible characters",
+	)
+	// ErrTablePatternTooLong は、テーブルの型が MaxTablePatternLength 文字より長いことを表す。
+	ErrTablePatternTooLong = errors.New("build setting: table pattern is too long")
 
 	// ErrDatabaseURLInvalid は、接続先が DB の種類の scheme を持つ URL でないことを表す。
 	ErrDatabaseURLInvalid = errors.New("database url: must be a URL with the scheme of the dialect and a host")

@@ -85,6 +85,7 @@ type BuildSettingParams struct {
 	DatabaseVersion  string
 	OutputDir        string
 	SQLFlows         []SQLFlowParams
+	TableGroups      []TableGroupParams
 }
 
 // BuildSetting は erv build の設定。フォルダは BaseDir からの相対パスで持つ。
@@ -98,6 +99,7 @@ type BuildSetting struct {
 	databaseVersion  string
 	outputDir        string
 	sqlFlows         []SQLFlow
+	tableGroups      []TableGroup
 }
 
 // NewBuildSetting は値を検証して BuildSetting を作る。
@@ -117,6 +119,8 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 	)
 	sqlFlows, flowErrs := newSQLFlows(Dialect(p.Dialect), p.SQLFlows)
 	errs = append(errs, flowErrs...)
+	tableGroups, groupErrs := newTableGroups(p.TableGroups)
+	errs = append(errs, groupErrs...)
 
 	if err := errors.Join(errs...); err != nil {
 		return BuildSetting{}, err
@@ -137,6 +141,7 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 		databaseVersion:  version,
 		outputDir:        p.OutputDir,
 		sqlFlows:         sqlFlows,
+		tableGroups:      tableGroups,
 	}, nil
 }
 
@@ -185,6 +190,11 @@ func (s BuildSetting) OutputPath() string {
 // SQLFlows は、段階ごとの行を見たい SQL を、設定に書いた順に返す。
 func (s BuildSetting) SQLFlows() []SQLFlow {
 	return slices.Clone(s.sqlFlows)
+}
+
+// TableGroups は、ER 図「全体」のテーブルのグループを、設定に書いた順に返す。帯もこの順に並ぶ。
+func (s BuildSetting) TableGroups() []TableGroup {
+	return slices.Clone(s.tableGroups)
 }
 
 func validateRelativeDir(field, dir string) error {

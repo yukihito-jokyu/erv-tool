@@ -4,6 +4,7 @@
 
 import type { DiagramColumn, DiagramIndex, DiagramTable } from "./page-data";
 import { relations } from "./relations";
+import type { ColumnMode } from "./view-state";
 
 export const boxWidth = 220;
 export const headerHeight = 52;
@@ -22,13 +23,15 @@ export type Box = { table: DiagramTable; rows: Row[]; x: number; y: number; heig
 
 export type DiffLayout = { boxes: Box[]; width: number; height: number };
 
-// visibleRows は、箱に出す行を返す。足したテーブルと消したテーブルはすべての列を出す。ほかは主キー・外部キーと
-// 変わった列、関連の線が入る列 linked だけを出し、残りを「ほか N 列」にまとめる。足した索引は列の後に置く。
-export function visibleRows(table: DiagramTable, linked: ReadonlySet<string> = new Set()): Row[] {
-  const all = table.status === "added" || table.status === "dropped";
-  const shown = table.columns.filter(
-    (c) => all || c.primaryKey || c.foreignKey || c.change !== "" || linked.has(c.name),
-  );
+// visibleRows は、箱に出す行を返す。columns が "all" ならすべての列を、"keys" なら Go が決めた inKeys の列だけを出し、
+// 残りを「ほか N 列」にまとめる。足した索引は列の後に置く。行の数は Go の domain.DiagramTable.RowCount と同じ形で数える
+// （ER 図「全体」の枠の高さに使う）。差分のみでは、関連の線が入る列 linked も出す。
+export function visibleRows(
+  table: DiagramTable,
+  columns: ColumnMode = "keys",
+  linked: ReadonlySet<string> = new Set(),
+): Row[] {
+  const shown = table.columns.filter((c) => columns === "all" || c.inKeys || linked.has(c.name));
   const rows: Row[] = shown.map((column) => ({ kind: "column", column }));
   const hidden = table.columns.length - shown.length;
   if (hidden > 0) {
@@ -40,8 +43,9 @@ export function visibleRows(table: DiagramTable, linked: ReadonlySet<string> = n
   return rows;
 }
 
-function boxHeight(rows: Row[]): number {
-  return headerHeight + rows.length * rowHeight;
+// boxHeight は、見出しの下に rows 行ある箱の高さを返す。
+export function boxHeight(rows: number): number {
+  return headerHeight + rows * rowHeight;
 }
 
 // rowCenter は、box の列 name の行の、縦の真ん中を返す。行に出ていなければ undefined。
@@ -90,7 +94,7 @@ function stack(tables: DiagramTable[], x: number, rowsOf: RowsOf): Box[] {
   let y = marginY;
   return tables.map((table) => {
     const rows = rowsOf(table);
-    const box = { table, rows, x, y, height: boxHeight(rows) };
+    const box = { table, rows, x, y, height: boxHeight(rows.length) };
     y += box.height + boxGap;
     return box;
   });
@@ -106,7 +110,7 @@ type Anchor = { own: string; target: Box; targetColumn: string };
 function align(tables: DiagramTable[], x: number, rowsOf: RowsOf, anchors: (t: DiagramTable) => Anchor[]): Box[] {
   const wanted = tables.map((table) => {
     const rows = rowsOf(table);
-    const box: Box = { table, rows, x, y: 0, height: boxHeight(rows) };
+    const box: Box = { table, rows, x, y: 0, height: boxHeight(rows.length) };
     const offsets: number[] = [];
     const targets: number[] = [];
     for (const a of anchors(table)) {
@@ -157,7 +161,7 @@ export function layoutDiff(tables: DiagramTable[]): DiffLayout {
   for (const { foreignKey, to } of relations(tables)) {
     linked.set(to.id, new Set([...(linked.get(to.id) ?? []), ...foreignKey.referencedColumns]));
   }
-  const rowsOf: RowsOf = (t) => visibleRows(t, linked.get(t.id));
+  const rowsOf: RowsOf = (t) => visibleRows(t, "keys", linked.get(t.id));
 
   const center = tables.filter((t) => t.status !== "neighbor");
   const centerIds = new Set(center.map((t) => t.id));

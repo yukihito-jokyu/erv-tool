@@ -50,6 +50,18 @@ describe("visibleRows", () => {
       want: ["id", "ほか 7 列"],
     },
     {
+      name: "出す列は erv build が決めた inKeys に従う",
+      table: table("t", {
+        status: "neighbor",
+        columns: [
+          column("id", "bigint", { primaryKey: true }),
+          column("code", "text", { inKeys: true }),
+          column("note", "text"),
+        ],
+      }),
+      want: ["code", "ほか 2 列"],
+    },
+    {
       name: "まとめる列が無ければ「ほか」を出さない",
       table: table("t", { status: "neighbor" }),
       want: ["id"],
@@ -81,7 +93,10 @@ describe("layoutDiff", () => {
   it("変わったテーブルを指すテーブルは左に置く", () => {
     const items = table("order_items", {
       status: "neighbor",
-      columns: [column("id", "bigint", { primaryKey: true }), column("order_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("order_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [
         {
           columns: ["order_id"],
@@ -92,7 +107,9 @@ describe("layoutDiff", () => {
         },
       ],
     });
-    const orders = table("orders", { columns: [column("id", "bigint", { primaryKey: true, change: "changed" })] });
+    const orders = table("orders", {
+      columns: [column("id", "bigint", { primaryKey: true, change: "changed", inKeys: true })],
+    });
 
     // order_items の order_id の行（上から 94px）を、orders の id の行（40 + 66）に寄せる。上の端より上には置かない
     expect(positions([orders, items])).toStrictEqual([
@@ -106,7 +123,10 @@ describe("layoutDiff", () => {
     const parent = table("parent", { status: "added" });
     const child = table("child", {
       status: "added",
-      columns: [column("id", "bigint", { primaryKey: true }), column("parent_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("parent_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [
         {
           columns: ["parent_id"],
@@ -134,14 +154,20 @@ describe("layoutDiff", () => {
   it("変わったテーブルどうしが輪になって指し合っても、空の列を作らない", () => {
     const a = table("a", {
       status: "added",
-      columns: [column("id", "bigint", { primaryKey: true }), column("b_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("b_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [
         { columns: ["b_id"], table: "public.b", referencedColumns: ["id"], referencing: "many", referenced: "one" },
       ],
     });
     const b = table("b", {
       status: "added",
-      columns: [column("id", "bigint", { primaryKey: true }), column("a_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("a_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [
         { columns: ["a_id"], table: "public.a", referencedColumns: ["id"], referencing: "many", referenced: "one" },
       ],
@@ -154,7 +180,10 @@ describe("layoutDiff", () => {
     const a = table("a", { status: "neighbor" });
     const b = table("b", { status: "neighbor" });
     const c = table("c", {
-      columns: [column("a_id", "bigint", { foreignKey: true }), column("b_id", "bigint", { foreignKey: true })],
+      columns: [
+        column("a_id", "bigint", { foreignKey: true, inKeys: true }),
+        column("b_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [
         { columns: ["a_id"], table: "public.a", referencedColumns: ["id"], referencing: "many", referenced: "one" },
         { columns: ["b_id"], table: "public.b", referencedColumns: ["id"], referencing: "many", referenced: "one" },
@@ -172,10 +201,17 @@ describe("layoutDiff", () => {
   it("主キーでない列を指す外部キーは、指される列も箱に出す", () => {
     const codes = table("codes", {
       status: "neighbor",
-      columns: [column("id", "bigint", { primaryKey: true }), column("code", "text"), column("label", "text")],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("code", "text"),
+        column("label", "text"),
+      ],
     });
     const items = table("items", {
-      columns: [column("id", "bigint", { primaryKey: true }), column("code", "text", { foreignKey: true })],
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("code", "text", { foreignKey: true, inKeys: true }),
+      ],
       foreignKeys: [
         {
           columns: ["code"],

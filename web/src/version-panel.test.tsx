@@ -2,9 +2,9 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { places } from "./change-places";
-import { change, table, v1022 } from "./diagram-fixture";
+import { change, column, table, v1022 } from "./diagram-fixture";
 import type { DiagramTable, Panel } from "./page-data";
-import { changeKinds } from "./page-data";
+import { changeKinds } from "./change-kind";
 import { VersionPanel } from "./version-panel";
 
 afterEach(cleanup);
@@ -130,9 +130,9 @@ describe("版の説明のパネル", () => {
   it("テーブルの変更を、見出しごとに決まった順で出す", () => {
     const contacts = table("contacts", {
       columns: [
-        { name: "id", type: "bigint", primaryKey: true, foreignKey: false, change: "", typeBefore: "" },
-        { name: "phone", type: "text", primaryKey: false, foreignKey: false, change: "changed", typeBefore: "" },
-        { name: "fax", type: "text", primaryKey: false, foreignKey: false, change: "dropped", typeBefore: "" },
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("phone", "text", { change: "changed", inKeys: true }),
+        column("fax", "text", { change: "dropped", inKeys: true }),
       ],
       changes: [
         change("table_comment_changed", "", "連絡先", "取引先の連絡先"),

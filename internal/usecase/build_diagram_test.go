@@ -2,6 +2,8 @@ package usecase_test
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -90,11 +92,12 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 			Schema:  "public",
 			Name:    "orders",
 			Comment: "注文",
+			Kind:    "table",
 			Status:  "changed",
 			Columns: []usecase.DiagramColumnOutput{
-				{Name: "id", Type: "bigint", PrimaryKey: true},
-				{Name: "customer_id", Type: "bigint", ForeignKey: true},
-				{Name: "amount", Type: "bigint", Change: "changed", TypeBefore: "integer"},
+				{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true},
+				{Name: "customer_id", Type: "bigint", ForeignKey: true, InKeys: true},
+				{Name: "amount", Type: "bigint", Change: "changed", TypeBefore: "integer", InKeys: true},
 			},
 			AddedIndexes: []usecase.DiagramIndexOutput{
 				{Name: "ix_orders_amount", Keys: []string{"amount", "lower(x)"}},
@@ -114,8 +117,9 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 			},
 		},
 		{
-			ID: `"public"."customers"`, Schema: "public", Name: "customers", Comment: "取引先", Status: "neighbor",
-			Columns:     []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true}},
+			ID: `"public"."customers"`, Schema: "public", Name: "customers", Comment: "取引先", Kind: "table",
+			Status:      "neighbor",
+			Columns:     []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true}},
 			Constraints: 1,
 		},
 	}
@@ -275,5 +279,89 @@ func TestBuildUsecaseBuildDescriptionAndObjectChanges(t *testing.T) {
 		if v.File != w.file || v.Description != w.description || !reflect.DeepEqual(v.ObjectChanges, w.objects) {
 			t.Errorf("versions[%d] = (%q, %q, %+v), want %+v", i, v.File, v.Description, v.ObjectChanges, w)
 		}
+	}
+}
+
+// TestBuildUsecaseBuildFullDiagram は、ER 図「全体」に出す、版で変わっていないテーブルと、全部の版を通した帯と枠を確かめる。
+func TestBuildUsecaseBuildFullDiagram(t *testing.T) {
+	t.Parallel()
+
+	column := func(number int, name string) domain.ColumnParams {
+		return domain.ColumnParams{Number: number, Name: name, Type: "bigint"}
+	}
+	table := func(id uint32, kind domain.TableKind, name string, columns ...domain.ColumnParams) domain.TableParams {
+		return domain.TableParams{ID: id, Namespace: "public", Name: name, Kind: kind, Columns: columns}
+	}
+
+	customers := table(1, domain.TableKindTable, "customers", column(1, "id"))
+	orders := table(2, domain.TableKindTable, "orders", column(1, "id"), column(2, "customer_id"), column(3, "amount"))
+	tenants := table(3, domain.TableKindTable, "tenants", column(1, "id"), column(2, "name"))
+	totals := table(4, domain.TableKindView, "order_totals", column(1, "customer_id"), column(2, "total"))
+	totals.Definition = "SELECT customer_id, sum(amount) AS total FROM orders GROUP BY customer_id"
+
+	changedOrders := orders
+	changedOrders.Columns = append(slices.Clone(orders.Columns), column(4, "note"))
+
+	db := newFakeDB()
+	db.schemas = []domain.SchemaParams{
+		{Tables: []domain.TableParams{customers, orders, tenants}},
+		{Tables: []domain.TableParams{customers, changedOrders, tenants, totals}},
+	}
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "postgres",
+		DatabaseURL: "postgres://erv:" + password + "@db.example.com/app", OutputDir: "out",
+		TableGroups: []domain.TableGroupParams{{Name: "取引先", Tables: []string{"customers"}}},
+	})
+	if err != nil {
+		t.Fatalf("NewBuildSetting: %v", err)
+	}
+
+	writer := &fakeWriter{}
+	u := usecase.NewBuildUsecase(
+		&fakeReader{setting: setting},
+		usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: newMigrations(t, "1", "2")}},
+		usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(&fakeProvider{}, db)},
+		writer,
+		db.now,
+	)
+
+	got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	var unchanged []string
+
+	for _, v := range got.Versions {
+		var names []string
+		for _, d := range v.Unchanged {
+			names = append(names, d.Status+" "+d.Kind+" "+d.Name)
+		}
+
+		unchanged = append(unchanged, strings.Join(names, ", "))
+	}
+
+	if want := []string{"", "unchanged table customers, unchanged table tenants"}; !slices.Equal(unchanged, want) {
+		t.Errorf("unchanged = %q, want %q", unchanged, want)
+	}
+
+	if kind := got.Versions[1].Diagram[0]; kind.Name != "order_totals" || kind.Kind != "view" {
+		t.Errorf("diagram[0] = %s %s, want the view order_totals", kind.Kind, kind.Name)
+	}
+
+	wantGroups := []usecase.DiagramGroupOutput{
+		{Name: "取引先", Tables: []usecase.DiagramSlotOutput{{ID: `"public"."customers"`, KeyRows: 1, AllRows: 1}}},
+		{Name: "未分類", Tables: []usecase.DiagramSlotOutput{
+			// 主キーと変更は、1 版目は足したのですべての列（3）、2 版目は足した列と「ほか 3 列」（2）。
+			{ID: `"public"."orders"`, KeyRows: 3, AllRows: 4},
+			// 1 版目は足したのですべての列（2）。2 版目は「ほか 2 列」の 1 行だけなので、最大は 2。
+			{ID: `"public"."tenants"`, KeyRows: 2, AllRows: 2},
+			{ID: `"public"."order_totals"`, KeyRows: 2, AllRows: 2},
+		}},
+	}
+
+	if !reflect.DeepEqual(writer.gotGroups, wantGroups) {
+		t.Errorf("groups = %+v, want %+v", writer.gotGroups, wantGroups)
 	}
 }
