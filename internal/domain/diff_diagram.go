@@ -111,12 +111,15 @@ func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges) Dif
 	}
 
 	ends := referencedColumns(before.tables, after.tables)
+	match := newColumnMatch(diff, afterTables)
 
 	tables := make([]DiagramTable, 0, len(shown))
 	for name, e := range shown {
 		t := newDiagramTable(e, changes[name], beforeTables[name], ends[name])
-		if e.status != DiagramTableDropped {
-			dropped := droppedForeignKeys(t, beforeTables[name], beforeTables, afterTables)
+		if e.status == DiagramTableDropped {
+			t.foreignKeys = match.droppedTableForeignKeys(t.foreignKeys)
+		} else {
+			dropped := match.droppedForeignKeys(t, beforeTables[name])
 			t.foreignKeys = append(t.foreignKeys, dropped...)
 
 			for _, fk := range dropped {
@@ -383,55 +386,143 @@ func diagramForeignKeys(table Table) []DiagramForeignKey {
 	return out
 }
 
+// columnMatch は、版の違いが結んだ、前の版の列と版の列の対応。列の番号は、MySQL（ORDINAL_POSITION）と版ごとに新しい DB に
+// 流す形式では列の位置でしかなく、手前の列を消すとずれる。名前は、名前を変えた列で変わる。どちらでも見ず、違いが名前を変えた
+// （ChangeColumnRenamed）か消した（ChangeColumnDropped）とした列を、その変更のとおりに当てる。
+type columnMatch struct {
+	renamed map[TableName]map[string]string
+	dropped map[TableName]map[string]bool
+	after   map[TableName]Table
+}
+
+// columnEnd は、前の版の列が、版の図でつながる行。gone は、消した列か消したテーブルの列で、行が前の版の名前で出ること。
+type columnEnd struct {
+	name string
+	gone bool
+}
+
+func newColumnMatch(diff SchemaDiff, afterTables map[TableName]Table) columnMatch {
+	m := columnMatch{
+		renamed: map[TableName]map[string]string{}, dropped: map[TableName]map[string]bool{}, after: afterTables,
+	}
+
+	for _, c := range diff.changes {
+		switch c.kind {
+		case ChangeColumnRenamed:
+			if m.renamed[c.table] == nil {
+				m.renamed[c.table] = map[string]string{}
+			}
+
+			m.renamed[c.table][c.before] = c.after
+
+		case ChangeColumnDropped:
+			m.dropped[c.table] = markEnds(m.dropped[c.table], []string{c.name})
+		default:
+		}
+	}
+
+	return m
+}
+
+// ends は、前の版のテーブル table の列 names が、版の図でつながる行を返す。版の違いから対応が決まらない列
+// （親から伝わった名前の変更など）があれば ok は偽。
+func (m columnMatch) ends(table TableName, names []string) ([]columnEnd, bool) {
+	out := make([]columnEnd, 0, len(names))
+
+	for _, name := range names {
+		after, inAfter := m.after[table]
+		renamed, isRenamed := m.renamed[table][name]
+		_, kept := after.column(name)
+
+		switch {
+		case !inAfter || m.dropped[table][name]:
+			out = append(out, columnEnd{name: name, gone: true})
+		case isRenamed:
+			out = append(out, columnEnd{name: renamed})
+		case kept:
+			out = append(out, columnEnd{name: name})
+		default:
+			return nil, false
+		}
+	}
+
+	return out, true
+}
+
 // droppedForeignKeys は、前の版のテーブル before の外部キーのうち、図のテーブル t に無いものを、消えた外部キーとして返す。
-// beforeTables・afterTables は、指される側の列を前の版と版で引くのに使う。
-func droppedForeignKeys(
-	t DiagramTable,
-	before Table,
-	beforeTables, afterTables map[TableName]Table,
-) []DiagramForeignKey {
+// 列は、版の図でつながる行の名前に変える。対応の決まらない外部キーは、誤った線を描かないよう返さない（#12）。
+// 制約の名前は見ないので、制約や列の名前を変えただけの外部キーは消えたものにしない。
+func (m columnMatch) droppedForeignKeys(t DiagramTable, before Table) []DiagramForeignKey {
 	live := map[string]bool{}
+
 	for _, fk := range t.foreignKeys {
-		live[linkOf(fk.constraint, t.table, afterTables[fk.constraint.referencedTable])] = true
+		c := fk.constraint
+		live[linkOf(c.referencedTable, liveEnds(c.columns), liveEnds(c.referencedColumns))] = true
 	}
 
 	var out []DiagramForeignKey
 
 	for _, fk := range diagramForeignKeys(before) {
-		if !live[linkOf(fk.constraint, before, beforeTables[fk.constraint.referencedTable])] {
-			fk.dropped = true
-			out = append(out, fk)
+		c := fk.constraint
+		own, okOwn := m.ends(before.name, c.columns)
+		referenced, okReferenced := m.ends(c.referencedTable, c.referencedColumns)
+
+		if !okOwn || !okReferenced || live[linkOf(c.referencedTable, own, referenced)] {
+			continue
+		}
+
+		fk.constraint.columns, fk.constraint.referencedColumns = endNames(own), endNames(referenced)
+		fk.dropped = true
+		out = append(out, fk)
+	}
+
+	return out
+}
+
+// droppedTableForeignKeys は、消したテーブルの外部キー fks の指される列を、版の図でつながる行の名前に変えて返す。
+// 対応の決まらない外部キーは、前の版の名前のままにする。
+func (m columnMatch) droppedTableForeignKeys(fks []DiagramForeignKey) []DiagramForeignKey {
+	out := slices.Clone(fks)
+
+	for i, fk := range out {
+		if referenced, ok := m.ends(fk.constraint.referencedTable, fk.constraint.referencedColumns); ok {
+			out[i].constraint.referencedColumns = endNames(referenced)
 		}
 	}
 
 	return out
 }
 
-// linkOf は、own の外部キー c が何から何を指すかを、指される側のテーブル target とあわせて文字列にする。
-// 列は番号で書くので、名前を変えた列も同じ外部キーと見る。制約の名前は見ない。
-func linkOf(c Constraint, own, target Table) string {
-	return c.referencedTable.Key() + " " + columnNumbers(
-		own,
-		c.columns,
-	) + " " + columnNumbers(
-		target,
-		c.referencedColumns,
-	)
-}
-
-// columnNumbers は、t の列 names の番号を並べた文字列を返す。t に無い列は名前で書く。
-func columnNumbers(t Table, names []string) string {
-	parts := make([]string, 0, len(names))
-
+func liveEnds(names []string) []columnEnd {
+	out := make([]columnEnd, 0, len(names))
 	for _, name := range names {
-		if col, ok := t.column(name); ok {
-			parts = append(parts, strconv.Itoa(col.number))
-		} else {
-			parts = append(parts, "?"+name)
-		}
+		out = append(out, columnEnd{name: name})
 	}
 
-	return strings.Join(parts, ",")
+	return out
+}
+
+func endNames(ends []columnEnd) []string {
+	out := make([]string, 0, len(ends))
+	for _, e := range ends {
+		out = append(out, e.name)
+	}
+
+	return out
+}
+
+// linkOf は、外部キーが何から何を指すかを、比べられる文字列にする。消した列は、同じ名前で足し直した列と分ける。
+func linkOf(target TableName, own, referenced []columnEnd) string {
+	key := func(ends []columnEnd) string {
+		parts := make([]string, 0, len(ends))
+		for _, e := range ends {
+			parts = append(parts, strconv.FormatBool(e.gone)+":"+strconv.Quote(e.name))
+		}
+
+		return strings.Join(parts, ",")
+	}
+
+	return target.Key() + " " + key(own) + " " + key(referenced)
 }
 
 // referencedColumns は、schemas のテーブルの外部キーが指す列の名前を、指されるテーブルごとに返す。
