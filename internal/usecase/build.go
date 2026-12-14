@@ -296,13 +296,14 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 }
 
 // checkRecords は、関連の記録を最後の版のスキーマと照らす。記録は今のコードを調べて書くので、最後の版と照らす。
+// 版が無ければ、空のスキーマと照らす（記録があれば、テーブルが無い誤りになる）。
 func checkRecords(records domain.RelationRecords, snapshots domain.Snapshots) error {
-	all := snapshots.All()
-	if len(all) == 0 {
-		return nil
+	var last domain.Schema
+	if all := snapshots.All(); len(all) > 0 {
+		last = all[len(all)-1].Schema()
 	}
 
-	return records.Check(all[len(all)-1].Schema())
+	return records.Check(last)
 }
 
 func (u *BuildUsecase) readMigrations(ctx context.Context, setting domain.BuildSetting) (domain.Migrations, error) {

@@ -254,8 +254,7 @@ func TestBuildUsecaseBuildRelationRecordsErrors(t *testing.T) {
 			wantDB:   true,
 			wantLocates: []string{
 				"/repo/erv-relations.yaml relations[0].table: " + domain.ErrRelationRecordTableNotFound.Error() + "\n" +
-					"/repo/erv-relations.yaml relations[0].referencedTable: " +
-					domain.ErrRelationRecordTableNotFound.Error(),
+					"relations[0].referencedTable: " + domain.ErrRelationRecordTableNotFound.Error(),
 			},
 		},
 	}
