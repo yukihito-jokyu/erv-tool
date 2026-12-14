@@ -737,14 +737,6 @@ func (q Sequence) OwnerColumn() string {
 	return q.ownerColumn
 }
 
-func (q Sequence) owner() string {
-	if q.ownerColumn == "" {
-		return ""
-	}
-
-	return q.ownerTable.String() + "." + q.ownerColumn
-}
-
 // Namespace はスキーマ（名前空間）の名前を返す。
 func (f Function) Namespace() string {
 	return f.namespace

@@ -105,7 +105,7 @@ const (
 	// ChangeSequenceChanged は、シーケンスの定義の変更（ALTER SEQUENCE）。前後は定義。今の値の変更は含めない。
 	ChangeSequenceChanged ChangeKind = "sequence_changed"
 	// ChangeSequenceOwnerChanged は、シーケンスを持つ列の変更（OWNED BY で付け替える・外す・付ける）。
-	// 前後は「<テーブル>.<列>」で、持つ列が無ければ空。
+	// 前後は「<テーブル>.<列>」を SQL に書ける形（public."a.b".c など）にしたもので、持つ列が無ければ空。
 	ChangeSequenceOwnerChanged ChangeKind = "sequence_owner_changed"
 
 	// ChangeFunctionAdded は、関数の追加。
@@ -160,12 +160,13 @@ func (c Change) Name() string {
 	return c.name
 }
 
-// Before は、変わる前の値を返す。追加と削除では空（親とのつながりの変更では、外した親の名前）。
+// Before は、変わる前の値を返す。追加と削除では空（親とのつながりの変更では、外した親の名前を SQL に書ける形
+// （public."audit.parent" など）にしたもの）。
 func (c Change) Before() string {
 	return c.before
 }
 
-// After は、変わった後の値を返す。追加と削除では空（親とのつながりの変更では、足した親の名前）。
+// After は、変わった後の値を返す。追加と削除では空（親とのつながりの変更では、足した親の名前を Before と同じ形にしたもの）。
 func (c Change) After() string {
 	return c.after
 }
@@ -431,7 +432,7 @@ func (r diffRules) diffTable(before, after Table, renames columnRenames, columns
 		})
 	}
 
-	changes = append(changes, diffParents(before, after)...)
+	changes = append(changes, r.diffParents(before, after)...)
 	changes = append(changes, diffPartitions(before, after)...)
 	changes = append(changes, columns.notFromParents(before, after)...)
 	// 制約と索引の定義は列の名前を含むので、前の定義に列の名前の変更を当ててから比べる。外部キーの指す先の列には、
@@ -617,7 +618,7 @@ type parentLink struct {
 }
 
 // diffParents は、親とのつながりの変更を返す。つながりの種類が変われば、外したものと足したものの 2 つにする。
-func diffParents(before, after Table) []Change {
+func (r diffRules) diffParents(before, after Table) []Change {
 	links := func(t Table) []parentLink {
 		ls := make([]parentLink, 0, len(t.parents))
 		for _, p := range t.parents {
@@ -635,7 +636,7 @@ func diffParents(before, after Table) []Change {
 				kind = ChangePartitionDetached
 			}
 
-			return Change{kind: kind, table: after.name, before: l.parent.String()}
+			return Change{kind: kind, table: after.name, before: r.qualifiedName(l.parent.namespace, l.parent.name)}
 		},
 		added: func(l parentLink) Change {
 			kind := ChangeInheritanceAdded
@@ -643,7 +644,7 @@ func diffParents(before, after Table) []Change {
 				kind = ChangePartitionAttached
 			}
 
-			return Change{kind: kind, table: after.name, after: l.parent.String()}
+			return Change{kind: kind, table: after.name, after: r.qualifiedName(l.parent.namespace, l.parent.name)}
 		},
 		changed: func(parentLink, parentLink) []Change { return nil },
 	}.diff(links(before), links(after))
@@ -734,14 +735,10 @@ func (d renamedDefinition) String() string {
 			continue
 		}
 
-		quote := d.quote
 		if t.kind == sqlTokenQuoted {
-			quote = d.def[t.start]
-		}
-
-		if t.kind == sqlTokenQuoted || !plainName(n) || d.keyword(n) {
-			q := string(quote)
-			n = q + strings.ReplaceAll(n, q, q+q) + q
+			n = quoteName(n, d.def[t.start])
+		} else {
+			n = identifier(n, d.quote, d.keyword)
 		}
 
 		b.WriteString(d.def[last:t.start])
@@ -825,6 +822,45 @@ func (d renamedDefinition) words() []string {
 	}
 
 	return words
+}
+
+// qualifiedName は、名前の並び（スキーマ・テーブル・列）を「.」でつなぐ。空の名前（MySQL のスキーマ）は飛ばす。
+// 名前は identifier で書くので、名前に「.」があっても、別の並びと同じ文字列にならない。
+func (r diffRules) qualifiedName(names ...string) string {
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		if n != "" {
+			parts = append(parts, identifier(n, r.quote, r.keyword))
+		}
+	}
+
+	return strings.Join(parts, ".")
+}
+
+// owner は、シーケンスを持つ列を「<テーブル>.<列>」で返す。持つ列が無ければ空。
+func (r diffRules) owner(q Sequence) string {
+	if q.ownerColumn == "" {
+		return ""
+	}
+
+	return r.qualifiedName(q.ownerTable.namespace, q.ownerTable.name, q.ownerColumn)
+}
+
+// identifier は、名前を SQL にそのまま書ける形で返す。引用符の要らない名前（plainName で、keyword でないもの）はそのまま、
+// ほかは quote で囲む。
+func identifier(name string, quote byte, keyword func(name string) bool) string {
+	if plainName(name) && !keyword(name) {
+		return name
+	}
+
+	return quoteName(name, quote)
+}
+
+// quoteName は、名前を quote で囲む。名前の中の quote は 2 つ重ねる。
+func quoteName(name string, quote byte) string {
+	q := string(quote)
+
+	return q + strings.ReplaceAll(name, q, q+q) + q
 }
 
 func plainName(name string) bool {
@@ -1102,14 +1138,14 @@ func (r diffRules) diffSequences(before, after Schema) []Change {
 		}
 
 		if ok {
-			changes = append(changes, changedSequence(from, to, b, a)...)
+			changes = append(changes, r.changedSequence(from, to, b, a)...)
 		}
 	}
 
 	return changes
 }
 
-func changedSequence(from, to sequenceSide, b, a Sequence) []Change {
+func (r diffRules) changedSequence(from, to sequenceSide, b, a Sequence) []Change {
 	name := qualify(a.namespace, a.name)
 
 	var changes []Change
@@ -1121,7 +1157,7 @@ func changedSequence(from, to sequenceSide, b, a Sequence) []Change {
 
 	if o, _ := from.counterpart(from.owner(b), to); o != to.owner(a) {
 		changes = append(changes, Change{
-			kind: ChangeSequenceOwnerChanged, name: name, before: b.owner(), after: a.owner(),
+			kind: ChangeSequenceOwnerChanged, name: name, before: r.owner(b), after: r.owner(a),
 		})
 	}
 
