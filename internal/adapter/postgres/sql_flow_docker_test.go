@@ -347,6 +347,28 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped: "",
 		},
 		{
+			name:    "副問い合わせの FROM の ONLY (表) の列は、前の項目の列にしないので読む段階に出す（#107）",
+			sql:     "SELECT lt.id, g FROM s.lt, generate_series(1, (SELECT max(s.lt.id) FROM ONLY (s.lt))) g",
+			setup:   "CREATE SCHEMA s; CREATE TABLE s.lt (id int); INSERT INTO s.lt VALUES (1), (2)",
+			stages:  "read:2,2/join:4/select:4",
+			dropped: "",
+		},
+		{
+			name: "集合演算の末尾の LIMIT の「別名.列」は前の項目の列なので、読む段階に出さない（#107）",
+			sql: "SELECT t.id, g FROM a t," +
+				" generate_series(1, (SELECT 1 UNION ALL SELECT 2 FROM a t LIMIT t.id - t.id + 1)) g",
+			stages:  "read:3/join:3/select:3",
+			dropped: "",
+		},
+		{
+			name: "WITH の後の TABLE の名前は表の名前なので、読む段階に出す（#107）",
+			sql: "SELECT s.id, g FROM a s," +
+				" generate_series(1, (SELECT count(*) FROM (WITH w AS (SELECT 1) TABLE s.lt) q)::int) g",
+			setup:   "CREATE SCHEMA s; CREATE TABLE s.lt (id int); INSERT INTO s.lt VALUES (1), (2)",
+			stages:  "read:3,2/join:6/select:6",
+			dropped: "",
+		},
+		{
 			name:       "FROM の項目が 1 つなら、絞り込んだ後の全部 NULL の行も元の行を指す（#88）",
 			sql:        "SELECT n.id FROM allnull n WHERE n.id IS NULL",
 			stages:     "read:2/filter:1/select:1",

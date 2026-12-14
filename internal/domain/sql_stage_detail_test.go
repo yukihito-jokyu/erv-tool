@@ -142,6 +142,14 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			columns: []string{"", "", ""},
 		},
 		{
+			name: "WITH の後の TABLE の名前は、別名と同じ綴りでも列にしない（#107）",
+			sql: "SELECT s.id\nFROM lt s\n" +
+				"WHERE EXISTS (SELECT 1 FROM (WITH w AS (SELECT 1) TABLE s.lt) q WHERE q.id = 1)",
+			want:    []string{"read 2-2 [] -", "filter 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{"s:id"},
+			columns: []string{"", "", ""},
+		},
+		{
 			name: "分けない SQL は前後の空白を除いた行",
 			sql:  "\nSELECT 1\nUNION SELECT 2\n",
 			want: []string{"whole 2-3 [] -"},

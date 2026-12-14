@@ -228,6 +228,60 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 1,
 		},
 		{
+			name:  "集合演算の末尾の LIMIT は腕の FROM の別名を引かず、前の項目の列を使う（#107）",
+			sql:   "SELECT t.id, g FROM lt t, generate_series(1, (SELECT 1 UNION ALL SELECT 2 FROM lt t LIMIT t.id)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT 1 UNION ALL SELECT 2 FROM lt t LIMIT t.id)) g",
+				"t.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name: "括弧で囲んだ腕の中の LIMIT は、その腕の FROM の別名を引く（#107）",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, (SELECT 1 UNION ALL (SELECT 2 FROM lt t LIMIT " +
+				"t.id))) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT 1 UNION ALL (SELECT 2 FROM lt t LIMIT t.id))) g",
+				"t.id, g",
+			},
+			reads: 2,
+		},
+		{
+			name:    "副問い合わせの FROM の ONLY (表) も表として読み、その列を前の項目の列にしない（#107）",
+			sql:     "SELECT s.lt.id, g FROM s.lt, generate_series(1, (SELECT max(s.lt.id) FROM ONLY (s.lt))) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, (SELECT max(s.lt.id) FROM ONLY (s.lt))) g", "s.lt.id, g"},
+			reads:   2,
+		},
+		{
+			name: "WITH の後の TABLE の名前は表の名前で、前の項目の列にしない（#107）",
+			sql: "SELECT s.id, g FROM lt s, generate_series(1, (SELECT max(q.id) FROM (WITH w AS (SELECT 1) " +
+				"TABLE s.lt) q)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(q.id) FROM (WITH w AS (SELECT 1) TABLE s.lt) q)) g",
+				"s.id, g",
+			},
+			reads: 2,
+		},
+		{
+			name: "WITH の後の VALUES の中の「別名.列」は、前の項目の列にする（#107）",
+			sql: "SELECT s.id, g FROM lt s, generate_series(1, (SELECT max(q.x) FROM (WITH w AS (SELECT 1) " +
+				"VALUES (s.id)) q(x))) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(q.x) FROM (WITH w AS (SELECT 1) VALUES (s.id)) q(x))) g",
+				"s.id, g",
+			},
+			reads: 1,
+		},
+		{
 			name:    "括弧の結合の中で同じ別名を定めた列は、前の項目の列にしない（#107）",
 			sql:     "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(t.n) FROM (lt t JOIN lt u ON true))) g",
 			kinds:   "read/join/select",
