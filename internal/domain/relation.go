@@ -352,27 +352,26 @@ func (g inference) same(table TableName, columns []string) bool {
 }
 
 // foreignKeyRelations は、同じ列から始まる外部キー fks の関連と、それらと同じ関連の記録を除いた残りの記録を返す。
-// 外部キーと同じ関連の確認済みの記録は、その根拠を外部キーの関連に付ける。同じ関連の除外の記録は使わない。
+// 外部キーと同じ関連の確認済みの記録は、その根拠を、同じ関連の外部キーのすべての関連に付ける。
 func foreignKeyRelations(
 	t Table, fks []Constraint, recs []resolvedRecord, guess inference, since columnSince,
 ) ([]Relation, []resolvedRecord) {
-	var out []Relation
-
-	rest := slices.Clone(recs)
+	out := make([]Relation, 0, len(fks))
 
 	for _, c := range fks {
 		r := confirmed(t, c, guess, since)
 
-		if i := slices.IndexFunc(rest, func(rec resolvedRecord) bool { return sameAsForeignKey(c, rec) }); i >= 0 {
-			if rest[i].state == RelationConfirmed {
-				r.evidence = rest[i].reason
-			}
-
-			rest = slices.Delete(rest, i, i+1)
+		same := func(rec resolvedRecord) bool { return rec.state == RelationConfirmed && sameAsForeignKey(c, rec) }
+		if i := slices.IndexFunc(recs, same); i >= 0 {
+			r.evidence = recs[i].reason
 		}
 
 		out = append(out, r)
 	}
+
+	rest := slices.DeleteFunc(slices.Clone(recs), func(rec resolvedRecord) bool {
+		return slices.ContainsFunc(fks, func(c Constraint) bool { return sameAsForeignKey(c, rec) })
+	})
 
 	return out, rest
 }
