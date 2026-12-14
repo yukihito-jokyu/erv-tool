@@ -223,13 +223,13 @@ func qualifiedColumns(s selectSQL, first, last int) []SQLColumn {
 	var out []SQLColumn
 
 	for i := first; i <= last; i++ {
-		sources, column := s.scopes.resolve(s, i)
-		if column == "" {
+		r := s.scopes.resolve(s, i)
+		if r.column == "" || r.unsure {
 			continue
 		}
 
-		for _, k := range sources {
-			if c := (SQLColumn{source: k, name: column}); !slices.Contains(out, c) {
+		for _, k := range r.sources {
+			if c := (SQLColumn{source: k, name: r.column}); !slices.Contains(out, c) {
 				out = append(out, c)
 			}
 		}

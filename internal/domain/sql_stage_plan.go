@@ -531,7 +531,7 @@ func markLateral(s selectSQL, sources []SQLSource, entries []fromEntry) {
 // 前の項目の列かは、副問い合わせの中の同じ別名と分けて、PostgreSQL と同じ範囲で引く（resolve）。
 func usesEarlierSource(s selectSQL, e fromEntry) bool {
 	for i := e.first; i <= e.last; i++ {
-		if sources, _ := s.scopes.resolve(s, i); len(sources) > 0 {
+		if len(s.scopes.resolve(s, i).sources) > 0 {
 			return true
 		}
 	}

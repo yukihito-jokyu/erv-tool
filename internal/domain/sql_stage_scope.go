@@ -1,6 +1,9 @@
 package domain
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 const (
 	wordUnion     = "UNION"
@@ -24,23 +27,29 @@ type sqlScope struct {
 }
 
 // scopeArm は、問い合わせを UNION・INTERSECT・EXCEPT で分けた腕 1 つ。start から last までが腕の字句で、first は
-// WITH の後ろの SELECT。entries は FROM の項目、items はそこで引ける名前を持つもの（括弧の結合は中の項目に開く）。
-// table は TABLE 名前 の腕か。FROM を読めない腕（TABLESAMPLE など）は、引ける項目を無しとする（外の項目を引く）。
+// WITH の後ろの SELECT。table は「TABLE 名前」の腕か。unread は、FROM を読めない（TABLESAMPLE など）か。
 type scopeArm struct {
-	start   int
-	first   int
-	last    int
-	table   bool
-	entries []fromEntry
-	items   []scopeItem
+	start  int
+	first  int
+	last   int
+	table  bool
+	unread bool
+	from   fromScope
 }
 
-// scopeItem は、名前を引ける FROM の項目 1 つ。entry は、項目がある entries の番号。
+// fromScope は、FROM の項目。items は名前を引ける項目で、entry は項目がある entries の番号。括弧の結合は、
+// 別名が無ければ中の項目を、あれば別名を items に入れ、中の項目は nested に分けて持つ。
+type fromScope struct {
+	entries []fromEntry
+	items   []scopeItem
+	nested  map[int]fromScope
+}
+
+// scopeItem は、名前を引ける FROM の項目 1 つ。unsure は、名前を書いたが解けない（ASCII の外の文字の U&"…" など）か。
 type scopeItem struct {
-	src   SQLSource
-	entry int
-	// nested は、括弧の結合の中の項目か。
-	nested bool
+	src    SQLSource
+	entry  int
+	unsure bool
 }
 
 // sqlRef は、SQL の中の「別名.列」「schema.table.列」1 つ。qualifier は列の前の名前（1 つか 2 つ）、column は列の名前で、
@@ -48,6 +57,14 @@ type scopeItem struct {
 type sqlRef struct {
 	qualifier []string
 	column    string
+}
+
+// sqlResolved は、resolve で引いた結果。sources は SQL 全体の FROM の項目の番号、unsure は、途中に名前を読めない
+// 問い合わせがあり、そこで定めた項目かもしれないか。
+type sqlResolved struct {
+	sources []int
+	column  string
+	unsure  bool
 }
 
 func newScopes(s selectSQL) sqlScopes {
@@ -80,49 +97,63 @@ func (sc *sqlScopes) add(s selectSQL, parent, first, last int) {
 
 // resolve は、字句 i から始まる「別名.列」か「schema.table.列」が指す、SQL 全体の FROM の項目の番号と、列の名前を返す。
 // 副問い合わせの中の項目を指すもの、名前の位置（型・関数・演算子・FROM の項目の名前）、どれを指すか分からないものは、
-// 項目を返さない。
-func (sc *sqlScopes) resolve(s selectSQL, i int) ([]int, string) {
+// 項目を返さない。名前を読めない問い合わせは、そこで定めた項目が無いとして外へ引き、unsure にする。
+func (sc *sqlScopes) resolve(s selectSQL, i int) sqlResolved {
 	ref, ok := readRef(s, i)
 	if !ok {
-		return nil, ""
+		return sqlResolved{}
 	}
+
+	unsure := false
 
 	for n := sc.of[i]; n >= 0; n = sc.scopes[n].parent {
 		arm := sc.scopes[n].armAt(i)
 		if arm == nil {
-			return nil, ""
+			return sqlResolved{}
+		}
+
+		if arm.unread {
+			unsure = true
+
+			continue
 		}
 
 		visible, ok := arm.visible(i)
 		if !ok {
-			return nil, ""
+			return sqlResolved{}
 		}
 
-		found, ok := matchRef(ref, visible)
+		found, maybe, ok := matchRef(ref, visible)
+		if !ok {
+			return sqlResolved{}
+		}
+
+		unsure = unsure || maybe
 
 		switch {
-		case !ok:
-			return nil, ""
 		case len(found) == 0:
 			continue
 		case n != 0:
-			return nil, ""
+			return sqlResolved{}
 		}
 
-		return found, ref.column
+		return sqlResolved{sources: found, column: ref.column, unsure: unsure}
 	}
 
-	return nil, ""
+	return sqlResolved{}
 }
 
-// matchRef は、引ける項目 items のうち ref が指すものの番号を返す。指すものが分からなければ ok は偽。
-// 「schema.table.列」は、別名の無い表だけを指す（別名を付けた表は、別名でしか引けない）。スキーマを書かない表は、
-// どのスキーマの表か分からないので、同じ表の名前なら分からないとする。
-func matchRef(ref sqlRef, items []indexedItem) ([]int, bool) {
+// matchRef は、引ける項目 items のうち ref が指すものの番号を返す。名前を解けない項目があれば maybe は真。指すものが
+// 分からなければ ok は偽。「schema.table.列」は、別名の無い表だけを指す（別名を付けた表は、別名でしか引けない）。
+// スキーマを書かない表は、どのスキーマの表か分からないので、同じ表の名前なら分からないとする。
+func matchRef(ref sqlRef, items []indexedItem) ([]int, bool, bool) {
 	var found []int
+
+	maybe := false
 
 	for _, it := range items {
 		src := it.item.src
+		maybe = maybe || it.item.unsure
 
 		switch {
 		case src.refName == "":
@@ -130,7 +161,7 @@ func matchRef(ref sqlRef, items []indexedItem) ([]int, bool) {
 			found = append(found, it.index)
 		case len(ref.qualifier) == 2 && src.alias == "" && src.body[0] < 0 && src.refName == ref.qualifier[1]:
 			if src.schema == "" {
-				return nil, false
+				return nil, false, false
 			}
 
 			if src.schema == ref.qualifier[0] {
@@ -139,10 +170,10 @@ func matchRef(ref sqlRef, items []indexedItem) ([]int, bool) {
 		}
 	}
 
-	return found, true
+	return found, maybe, true
 }
 
-// indexedItem は、引ける項目と、腕の items の中の番号。
+// indexedItem は、引ける項目と、腕の items の中の番号。括弧の結合の中だけで引ける項目は -1。
 type indexedItem struct {
 	item  scopeItem
 	index int
@@ -158,11 +189,8 @@ func (sc sqlScope) armAt(i int) *scopeArm {
 	return nil
 }
 
-// visible は、腕の中の字句 i から引ける項目を返す。PostgreSQL と同じく、FROM の外（列・WHERE など）からは全部を、
-// FROM の関数と LATERAL の副問い合わせの中からは前の項目を、JOIN の ON・USING からはその JOIN までの項目を引ける。
-// WITH の副問い合わせと、LATERAL でない副問い合わせの中からは、腕の項目を引けない。i が FROM の項目の名前や別名、
-// 列の定義の位置、TABLE の後ろの名前なら、列ではないので ok は偽。括弧の結合の中の ON からは、その結合の項目を全部引ける
-// とする。
+// visible は、腕の中の字句 i から引ける項目を返す。WITH の副問い合わせの中からは、腕の項目を引けない。i が TABLE の
+// 後ろの名前なら、列ではないので ok は偽。
 func (a *scopeArm) visible(i int) ([]indexedItem, bool) {
 	if a.table && i > a.first {
 		return nil, false
@@ -172,54 +200,60 @@ func (a *scopeArm) visible(i int) ([]indexedItem, bool) {
 		return nil, true
 	}
 
-	upTo, ok := a.visibleEntries(i)
-	if !ok {
-		return nil, false
+	out, _, ok := a.from.reach(i)
+
+	return out, ok
+}
+
+// reach は、字句 i から引ける項目を返す。PostgreSQL と同じく、FROM の外（列・WHERE など）からは全部を、
+// FROM の関数と LATERAL の副問い合わせの中からは前の項目を（lateral は真）、JOIN の ON・USING からはその JOIN までの
+// 項目を引ける。LATERAL でない副問い合わせの中からは引けない。i が FROM の項目の名前や別名、列の定義の位置なら、
+// 列ではないので ok は偽。
+func (f *fromScope) reach(i int) ([]indexedItem, bool, bool) {
+	k := slices.IndexFunc(f.entries, func(e fromEntry) bool { return e.first <= i && i <= e.end })
+
+	switch {
+	case k < 0:
+		return f.itemsUpTo(len(f.entries) - 1), false, true
+	case i > f.entries[k].last:
+		return f.itemsUpTo(k), false, true
 	}
 
+	if inner, ok := f.nested[k]; ok {
+		out, lateral, ok := inner.reach(i)
+		for n := range out {
+			out[n].index = -1
+		}
+
+		if lateral {
+			out = append(out, f.itemsUpTo(k-1)...)
+		}
+
+		return out, lateral, ok
+	}
+
+	it := f.items[slices.IndexFunc(f.items, func(it scopeItem) bool { return it.entry == k })]
+	if i <= it.src.body[0] || it.src.body[1] <= i {
+		return nil, false, false
+	}
+
+	if it.src.lateral || isFunction(it.src) {
+		return f.itemsUpTo(k - 1), true, true
+	}
+
+	return nil, false, true
+}
+
+func (f *fromScope) itemsUpTo(k int) []indexedItem {
 	var out []indexedItem
 
-	for n, it := range a.items {
-		if it.entry <= upTo {
+	for n, it := range f.items {
+		if it.entry <= k {
 			out = append(out, indexedItem{item: it, index: n})
 		}
 	}
 
-	return out, true
-}
-
-// visibleEntries は、字句 i から引ける項目が、entries の何番目までにあるかを返す（visible）。
-func (a *scopeArm) visibleEntries(i int) (int, bool) {
-	k := slices.IndexFunc(a.entries, func(e fromEntry) bool { return e.first <= i && i <= e.end })
-	if k < 0 {
-		return len(a.entries) - 1, true
-	}
-
-	it := a.itemOf(k)
-	if i > a.entries[k].last || it == nil {
-		return k, true
-	}
-
-	if i <= it.src.body[0] || it.src.body[1] <= i {
-		return 0, false
-	}
-
-	if it.src.lateral || isFunction(it.src) {
-		return k - 1, true
-	}
-
-	return -1, true
-}
-
-// itemOf は、entries の k 番目の項目を返す。括弧の結合なら nil。
-func (a *scopeArm) itemOf(k int) *scopeItem {
-	for n := range a.items {
-		if a.items[n].entry == k && !a.items[n].nested {
-			return &a.items[n]
-		}
-	}
-
-	return nil
+	return out
 }
 
 // readArms は、字句 first から last までの問い合わせを、UNION・INTERSECT・EXCEPT で腕に分けて読む。
@@ -279,10 +313,8 @@ func readArm(s selectSQL, start, last int) scopeArm {
 	}
 
 	end := wordAtDepth0(s.toks, from+1, last, func(w string) bool { return slices.Contains(fromEnds, w) }, last+1)
-
-	if entries, items, ok := readFrom(s, from+1, end-1); ok {
-		arm.entries, arm.items = entries, items
-	}
+	f, ok := readFrom(s, from+1, end-1)
+	arm.from, arm.unread = f, !ok
 
 	return arm
 }
@@ -301,28 +333,23 @@ func wordAtDepth0(toks []sqlToken, first, last int, match func(string) bool, non
 	return none
 }
 
-// readFrom は、FROM の中身（字句 first から last）を項目に分ける。括弧の結合は、別名が無ければ中の項目に開く。
-func readFrom(s selectSQL, first, last int) ([]fromEntry, []scopeItem, bool) {
+// readFrom は、FROM の中身（字句 first から last）を項目に分ける。
+func readFrom(s selectSQL, first, last int) (fromScope, bool) {
 	if first > last {
-		return nil, nil, false
+		return fromScope{}, false
 	}
 
 	entries, err := splitFrom(s.toks, first, last)
 	if err != nil {
-		return nil, nil, false
+		return fromScope{}, false
 	}
 
-	var items []scopeItem
+	f := fromScope{entries: entries, nested: map[int]fromScope{}}
 
 	for k, e := range entries {
 		if s.toks[e.first].kind == sqlTokenOpen && !opensQuery(s.toks, e.first) {
-			nested, ok := readNestedJoin(s, e)
-			if !ok {
-				return nil, nil, false
-			}
-
-			for _, it := range nested {
-				items = append(items, scopeItem{src: it.src, entry: k, nested: true})
+			if !f.addNestedJoin(s, k) {
+				return fromScope{}, false
 			}
 
 			continue
@@ -330,36 +357,57 @@ func readFrom(s selectSQL, first, last int) ([]fromEntry, []scopeItem, bool) {
 
 		src, err := parseSource(s, e.first, e.last)
 		if err != nil {
-			return nil, nil, false
+			return fromScope{}, false
 		}
 
-		items = append(items, scopeItem{src: src, entry: k})
+		f.items = append(f.items, newScopeItem(src, k))
 	}
 
-	return entries, items, true
+	return f, true
 }
 
-// readNestedJoin は、括弧の結合（(a JOIN b ON …) [AS 別名]）の、引ける項目を返す。別名があれば、別名だけを引ける。
-func readNestedJoin(s selectSQL, e fromEntry) ([]scopeItem, bool) {
+// newScopeItem は、FROM の項目 src の、名前を引く形を作る。名前（別名・表・関数の名前）を書いたのに refName が空なら、
+// 解けない名前。
+func newScopeItem(src SQLSource, k int) scopeItem {
+	named := src.alias != "" || !strings.HasPrefix(src.relation, "(")
+
+	return scopeItem{src: src, entry: k, unsure: named && src.refName == ""}
+}
+
+// addNestedJoin は、entries の k 番目の括弧の結合（(a JOIN b ON …) [AS 別名]）を読む。別名が無ければ中の項目を、
+// あれば別名を、引ける項目にする。
+func (f *fromScope) addNestedJoin(s selectSQL, k int) bool {
+	e := f.entries[k]
+
 	closing := matchClose(s.toks, e.first)
 	if closing > e.last {
-		return nil, false
+		return false
 	}
 
 	j, alias := scanAlias(s, closing+1, e.last)
 	if j <= e.last {
-		return nil, false
+		return false
 	}
+
+	inner, ok := readFrom(s, e.first+1, closing-1)
+	if !ok {
+		return false
+	}
+
+	f.nested[k] = inner
 
 	if alias >= 0 {
 		src := SQLSource{alias: s.text(alias, alias), refName: sourceName(s.sql, s.toks[alias]), body: [2]int{-1, -1}}
+		f.items = append(f.items, scopeItem{src: src, entry: k, unsure: src.refName == ""})
 
-		return []scopeItem{{src: src}}, true
+		return true
 	}
 
-	_, items, ok := readFrom(s, e.first+1, closing-1)
+	for _, it := range inner.items {
+		f.items = append(f.items, scopeItem{src: it.src, entry: k, unsure: it.unsure})
+	}
 
-	return items, ok
+	return true
 }
 
 // readRef は、字句 i から始まる「別名.列」「別名.*」「schema.table.列」を読む。名前の位置（関数・型・演算子・照合順序・
