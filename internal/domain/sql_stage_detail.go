@@ -222,7 +222,7 @@ func qualifiedColumns(s selectSQL, sources []SQLSource, first, last int) []SQLCo
 	var out []SQLColumn
 
 	for i := first; i+2 <= last; i++ {
-		if !qualifiesColumn(s.toks, i) || !isName(s.toks[i+2]) {
+		if !qualifiesColumn(s, i) || !isName(s.toks[i+2]) {
 			continue
 		}
 

@@ -512,7 +512,7 @@ func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
 	)
 
 	for i := open + 1; i < matchClose(s.toks, open); i++ {
-		if !qualifiesColumn(s.toks, i) {
+		if !qualifiesColumn(s, i) {
 			continue
 		}
 
@@ -526,8 +526,10 @@ func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
 	return false
 }
 
-func qualifiesColumn(toks []sqlToken, i int) bool {
-	if !isName(toks[i]) || toks[i+1].kind != sqlTokenDot || toks[i-1].kind == sqlTokenDot {
+// qualifiesColumn は、字句 i から「名前.名前」が続き、関数の呼び出しでも型の名前でもないかを返す。
+func qualifiesColumn(s selectSQL, i int) bool {
+	toks := s.toks
+	if !isName(toks[i]) || toks[i+1].kind != sqlTokenDot || toks[i-1].kind == sqlTokenDot || namesType(s, i) {
 		return false
 	}
 
@@ -537,6 +539,17 @@ func qualifiesColumn(toks []sqlToken, i int) bool {
 	}
 
 	return j+1 >= len(toks) || toks[j+1].kind != sqlTokenOpen
+}
+
+// namesType は、字句 i が、キャストの型の名前（x::schema.type・CAST(x AS schema.type)）の始まりかを返す。
+func namesType(s selectSQL, i int) bool {
+	if s.toks[i-1].word == "AS" {
+		return true
+	}
+
+	prev := s.toks[i-1]
+
+	return prev.start > 0 && s.sql[prev.start-1:prev.end] == "::"
 }
 
 func definedInside(s selectSQL, open, i int, name string) bool {

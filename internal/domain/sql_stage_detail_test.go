@@ -334,6 +334,7 @@ func TestSQLStagesCardsAllNullRows(t *testing.T) {
 }
 
 // 結合の無い SQL の条件の段階のカード。条件で外れた行は段階の行のカードに出し、読む行のカードでは対象外にする。
+// 型の名前（::schema.type・CAST(x AS schema.type)）のスキーマは、項目の別名と同じ名前でも列の別名と読まない。
 func TestSQLStagesCardsFilterWithoutJoin(t *testing.T) {
 	t.Parallel()
 
@@ -348,6 +349,16 @@ func TestSQLStagesCardsFilterWithoutJoin(t *testing.T) {
 			name: "最初の条件で外れた行は、段階の行のカードに出し、読む行のカードでは対象外にする",
 			sql:  "SELECT o.id FROM orders o WHERE o.id = 101",
 			want: []string{"read 101+ 102-", "middle 101+ 102×condition"},
+		},
+		{
+			name: ":: の後の型のスキーマは、項目の別名と同じ名前でも条件が使う項目にしない",
+			sql:  "SELECT pg_catalog.id FROM orders AS pg_catalog WHERE id::pg_catalog.int8 = 101",
+			want: []string{"read 101 102-", "middle 101+ 102×condition"},
+		},
+		{
+			name: "CAST の AS の後の型のスキーマは、項目の別名と同じ名前でも条件が使う項目にしない",
+			sql:  "SELECT pg_catalog.id FROM orders AS pg_catalog WHERE CAST(id AS pg_catalog.int8) = 101",
+			want: []string{"read 101 102-", "middle 101+ 102×condition"},
 		},
 	}
 	for _, tt := range tests {
