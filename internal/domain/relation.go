@@ -239,7 +239,7 @@ func relationsOf(schema Schema, since columnSince) []Relation {
 	var out []Relation
 
 	for _, t := range schema.tables {
-		if relatable(t) {
+		if t.kind == TableKindTable {
 			out = append(out, tableRelations(t, byKey, since)...)
 		}
 	}
@@ -247,7 +247,7 @@ func relationsOf(schema Schema, since columnSince) []Relation {
 	return out
 }
 
-// tableRelations は、テーブル t の列が指す関連を、列の順に返す。外部キーのある列には、推定の関連を出さない。
+// tableRelations は、テーブル t の列が指す関連を、列の順に返す。外部キーのある列と、パーティションの子には、推定の関連を出さない。
 func tableRelations(t Table, byKey map[[2]string][]Table, since columnSince) []Relation {
 	var (
 		out     []Relation
@@ -275,7 +275,7 @@ func tableRelations(t Table, byKey map[[2]string][]Table, since columnSince) []R
 			}
 		}
 
-		if ok && !covered[col.name] {
+		if ok && !covered[col.name] && relatable(t) {
 			inferred.since = since[t.name][col.name]
 			out = append(out, inferred)
 		}
@@ -306,7 +306,7 @@ func confirmed(t Table, c Constraint, inferred Relation, ok bool, since columnSi
 	return r
 }
 
-// relatable は、t が関連の元か先になるテーブルか。ビューとパーティションの子は、元にも先にもしない。
+// relatable は、t が推定の元か先になるテーブルか。ビューとパーティションの子は、元にも先にもしない。
 func relatable(t Table) bool {
 	return t.kind == TableKindTable && t.parentKind != ParentKindPartition
 }
