@@ -160,17 +160,7 @@ func TestSQLFlowShapes(t *testing.T) {
 func TestSQLFlowRowChange(t *testing.T) {
 	t.Parallel()
 
-	db := designDatabase(t)
-	execAll(t, db,
-		"CREATE TABLE nopk (id int, v text)", "INSERT INTO nopk VALUES (1, 'a'), (2, 'b')",
-		"CREATE TABLE tree (id int PRIMARY KEY, parent_id int, "+
-			"FOREIGN KEY (parent_id) REFERENCES tree (id) ON DELETE CASCADE)",
-		"INSERT INTO tree VALUES (1, NULL), (2, 1), (3, NULL)",
-	)
-
 	const ordersNow = "SELECT GROUP_CONCAT(CONCAT_WS(':', id, status, updated_at) ORDER BY id) FROM orders"
-
-	before := queryString(t, db, ordersNow)
 
 	tests := []struct {
 		name    string
@@ -207,10 +197,21 @@ func TestSQLFlowRowChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
+			// 同じ行を並べて書き換えると、DB が取引をデッドロックとして戻すので、DB を分ける。
+			db := designDatabase(t)
+			execAll(t, db,
+				"CREATE TABLE nopk (id int, v text)", "INSERT INTO nopk VALUES (1, 'a'), (2, 'b')",
+				"CREATE TABLE tree (id int PRIMARY KEY, parent_id int, "+
+					"FOREIGN KEY (parent_id) REFERENCES tree (id) ON DELETE CASCADE)",
+				"INSERT INTO tree VALUES (1, NULL), (2, 1), (3, NULL)",
+			)
+
+			before := queryString(t, db, ordersNow)
+
 			out := collectFlow(t, db, tt.sql, tt.params...)
 			checkFlowChange(t, out, tt.unsplit, tt.stages, tt.changed)
 
-			// 流したものは取り消すので、ほかの SQL を並べて流していても、DB の行は変わらない。
+			// 流したものは取り消すので、DB の行は変わらない。
 			if after := queryString(t, db, ordersNow); after != before {
 				t.Errorf("orders after the flow = %s, want them unchanged %s", after, before)
 			}
