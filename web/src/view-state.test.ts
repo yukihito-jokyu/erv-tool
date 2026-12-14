@@ -55,7 +55,9 @@ describe("表示の切り替えを URL の # に載せる", () => {
   });
 
   it("差分のみでは、倍率とスクロールの位置を書かない", () => {
-    expect(viewHash({ view: "diff", columns: "keys", tenants: false, zoom: { scale: 0.5, left: 40, top: 10 } })).toBe("");
+    expect(viewHash({ view: "diff", columns: "keys", tenants: false, zoom: { scale: 0.5, left: 40, top: 10 } })).toBe(
+      "",
+    );
   });
 
   it("リンクの # を、今の表示に置き換える", () => {
