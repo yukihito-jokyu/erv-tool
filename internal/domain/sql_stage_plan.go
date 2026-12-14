@@ -40,6 +40,8 @@ type SQLSource struct {
 	refName  string
 	lateral  bool
 	columns  []string
+	// nameAt は、項目の名前（schema.table・関数の名前）の最初の字句の番号。副問い合わせなら -1。
+	nameAt int
 }
 
 // Relation は書いたもの（customers・(SELECT ...)・generate_series(1, 3) など）を返す。
@@ -630,6 +632,11 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 	}
 
 	src.relation = s.text(i, end)
+	src.nameAt = -1
+
+	if nameLast >= 0 {
+		src.nameAt = i
+	}
 
 	j, alias := scanAlias(s, end+1, last)
 	if j <= last {

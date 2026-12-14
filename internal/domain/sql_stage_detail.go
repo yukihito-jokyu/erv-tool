@@ -218,11 +218,12 @@ func markUsedColumns(s selectSQL, sources []SQLSource) {
 }
 
 // qualifiedColumns は、字句 first から last までの「別名.列」を、出てくる順に返す。同じ列は 1 つにする。
+// FROM の項目の名前（JOIN o.customers の o.customers）は、スキーマ名が別名と同じでも列ではないので入れない。
 func qualifiedColumns(s selectSQL, sources []SQLSource, first, last int) []SQLColumn {
 	var out []SQLColumn
 
 	for i := first; i+2 <= last; i++ {
-		if !qualifiesColumn(s, i) || !isName(s.toks[i+2]) {
+		if !qualifiesColumn(s, i) || !isName(s.toks[i+2]) || namesSource(sources, i) {
 			continue
 		}
 
@@ -238,6 +239,11 @@ func qualifiedColumns(s selectSQL, sources []SQLSource, first, last int) []SQLCo
 	}
 
 	return out
+}
+
+// namesSource は、字句 i が FROM の項目の名前の始まりかを返す。
+func namesSource(sources []SQLSource, i int) bool {
+	return slices.ContainsFunc(sources, func(src SQLSource) bool { return src.nameAt == i })
 }
 
 // clauseColumns は、結合と条件の段階の句が「別名.列」で使う列を返す。句に副問い合わせがあれば、その中の別名と
