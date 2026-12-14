@@ -123,7 +123,8 @@ function ZoomInIcon() {
   );
 }
 
-// ZoomControls は、右下の操作。形と名前はデザインの Main・Full の右下から取った。倍率のボタンは、見えている倍率も名前に含める
+// ZoomControls は、右下の操作。形と名前はデザインの Main・Full の右下から取った。倍率のボタンは、見えている倍率も名前に含める。
+// 下限と上限の縮小・拡大は、disabled にするとフォーカスが外れて続くキーが図に届かないので、aria-disabled にして押しても変えない
 function ZoomControls({ scale, onZoom, onFit }: { scale: number; onZoom: (next: number) => void; onFit: () => void }) {
   return (
     <fieldset className="zoom-controls" aria-label="表示の大きさ">
@@ -132,9 +133,11 @@ function ZoomControls({ scale, onZoom, onFit }: { scale: number; onZoom: (next: 
         className="iconbtn"
         aria-label="縮小"
         aria-keyshortcuts="-"
-        disabled={!canZoomOut(scale)}
+        aria-disabled={!canZoomOut(scale)}
         onClick={() => {
-          onZoom(zoomOut(scale));
+          if (canZoomOut(scale)) {
+            onZoom(zoomOut(scale));
+          }
         }}
       >
         <ZoomOutIcon />
@@ -155,9 +158,11 @@ function ZoomControls({ scale, onZoom, onFit }: { scale: number; onZoom: (next: 
         className="iconbtn"
         aria-label="拡大"
         aria-keyshortcuts="+"
-        disabled={!canZoomIn(scale)}
+        aria-disabled={!canZoomIn(scale)}
         onClick={() => {
-          onZoom(zoomIn(scale));
+          if (canZoomIn(scale)) {
+            onZoom(zoomIn(scale));
+          }
         }}
       >
         <ZoomInIcon />

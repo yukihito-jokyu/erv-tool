@@ -93,7 +93,8 @@ button {
   background: var(--tint);
 }
 
-.iconbtn:disabled {
+.iconbtn:disabled,
+.iconbtn[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
   background: transparent;
