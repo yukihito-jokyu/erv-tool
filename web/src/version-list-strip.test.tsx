@@ -6,6 +6,7 @@ import { VersionList } from "./version-list";
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(document, "fonts");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -70,6 +71,37 @@ function overflow(list: HTMLElement, wide: boolean) {
   });
 }
 
+// measureScrolledStrip は、一覧のスクロールの位置を引いた場所を返す。fonts.width は、字の形が読み込まれた後の版の幅
+function measureScrolledStrip(list: () => HTMLElement | null, width: () => number) {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function measure(this: HTMLElement) {
+    if (this.tagName === "OL") {
+      return rect(0, listWidth);
+    }
+    return rect(indexOf(this) * width() - (list()?.scrollLeft ?? 0), width());
+  });
+}
+
+// fontsLoading は、document.fonts の代わり。返す関数で、字の形が読み込まれたことを知らせる
+function fontsLoading() {
+  let loaded = () => {};
+  const ready = new Promise<void>((resolve) => {
+    loaded = resolve;
+  });
+  Object.defineProperty(document, "fonts", { configurable: true, value: { ready } });
+  return async () => {
+    loaded();
+    await act(async () => {
+      await ready;
+    });
+  };
+}
+
+const loadedItemWidth = 160;
+
+function centeredAt(width: number): number {
+  return at * width + width / half - listWidth / half;
+}
+
 describe("版の一覧を横 1 列に並べる狭い幅（#23）", () => {
   it("開いている版が一覧の真ん中に来るよう、一覧を横にスクロールする", () => {
     measureStrip();
@@ -100,6 +132,36 @@ describe("版の一覧を横 1 列に並べる狭い幅（#23）", () => {
     act(resize);
     list.scrollLeft = 0;
     act(resize);
+    expect(list.scrollLeft).toBe(0);
+  });
+
+  it("字の形が読み込まれて版の幅が変わったら、開いている版を真ん中に寄せ直す", async () => {
+    const loaded = fontsLoading();
+    let width = itemWidth;
+    measureScrolledStrip(
+      () => document.querySelector("ol"),
+      () => width,
+    );
+    render(<VersionList versions={versions} current={`1_0_${at}`} />);
+    const list = screen.getByRole("list");
+    expect(list.scrollLeft).toBe(centeredAt(itemWidth));
+    width = loadedItemWidth;
+    await loaded();
+    expect(list.scrollLeft).toBe(centeredAt(loadedItemWidth));
+  });
+
+  it("字の形が読み込まれる前に利用者が一覧を動かしていたら、その位置を変えない", async () => {
+    const loaded = fontsLoading();
+    let width = itemWidth;
+    measureScrolledStrip(
+      () => document.querySelector("ol"),
+      () => width,
+    );
+    render(<VersionList versions={versions} current={`1_0_${at}`} />);
+    const list = screen.getByRole("list");
+    list.scrollLeft = 0;
+    width = loadedItemWidth;
+    await loaded();
     expect(list.scrollLeft).toBe(0);
   });
 });

@@ -64,21 +64,24 @@ describe("ZoomView の右下の操作", () => {
     expect(percent()).toBe("90%");
   });
 
-  it("下限と上限では、縮小・拡大のボタンを押せない", () => {
+  it("下限と上限では、縮小・拡大のボタンを押せないと示し、押しても倍率を変えない。フォーカスは外さない", () => {
     renderView();
     const zoomOut = screen.getByRole("button", { name: "縮小" });
-    for (let i = 0; i < stepsToMin; i++) {
+    for (let i = 0; i < stepsToMin + 1; i++) {
       fireEvent.click(zoomOut);
     }
     expect(percent()).toBe("25%");
-    expect(zoomOut).toHaveProperty("disabled", true);
+    expect(zoomOut.getAttribute("aria-disabled")).toBe("true");
+    expect(zoomOut).toHaveProperty("disabled", false);
 
     const zoomIn = screen.getByRole("button", { name: "拡大" });
-    for (let i = 0; i < stepsToMax; i++) {
+    for (let i = 0; i < stepsToMax + 1; i++) {
       fireEvent.click(zoomIn);
     }
     expect(percent()).toBe("200%");
-    expect(zoomIn).toHaveProperty("disabled", true);
+    expect(zoomIn.getAttribute("aria-disabled")).toBe("true");
+    expect(zoomIn).toHaveProperty("disabled", false);
+    expect(zoomOut.getAttribute("aria-disabled")).toBe("false");
   });
 
   it("倍率のボタンで 100% に戻す", () => {
@@ -118,6 +121,21 @@ describe("ZoomView のキーボード", () => {
     const view = renderView();
     fireEvent.keyDown(view, { key });
     expect(percent()).toBe(want);
+  });
+
+  it("「拡大」にフォーカスしたまま + で 200% にしても、フォーカスが残り、続く - で縮小する", () => {
+    renderView();
+    const zoomIn = screen.getByRole("button", { name: "拡大" });
+    for (let i = 0; i < stepsToMax - 1; i++) {
+      fireEvent.click(zoomIn);
+    }
+    zoomIn.focus();
+    fireEvent.keyDown(zoomIn, { key: "=" });
+    expect(percent()).toBe("200%");
+    expect(zoomIn).toHaveProperty("disabled", false);
+    expect(document.activeElement).toBe(zoomIn);
+    fireEvent.keyDown(zoomIn, { key: "-" });
+    expect(percent()).toBe("175%");
   });
 
   it("0 で 100% に戻す。操作のボタンにフォーカスがあっても効く", () => {

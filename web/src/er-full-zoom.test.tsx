@@ -159,6 +159,53 @@ describe("ER 図「全体」の倍率とスクロールの位置を、# に載�
     expect(versionLink()).toBe("er-1_0_21.html#view=full&tenants=shown&zoom=150&y=100");
   });
 
+  // リンクを辿るときに読まれる href を、リンクのクリックで取る。jsdom はリンクを辿らない
+  function hrefWhenFollowed(link: HTMLElement, press: (link: HTMLElement) => void): string {
+    let followed = "";
+    const read = (event: Event) => {
+      followed = link.getAttribute("href") ?? "";
+      event.preventDefault();
+    };
+    link.addEventListener("click", read);
+    press(link);
+    link.removeEventListener("click", read);
+    return followed;
+  }
+
+  it.each([
+    { how: "マウスで押した", press: (link: HTMLElement) => fireEvent.click(link) },
+    { how: "Enter で開いた（click だけが届く）", press: (link: HTMLElement) => fireEvent.click(link, { detail: 0 }) },
+  ])("スクロールが止まる前に版のリンクを $how とき、今の位置を載せたリンクを辿る", ({ press }) => {
+    vi.useFakeTimers();
+    const view = renderAt("#view=full&zoom=150&x=100&y=300");
+    view.scrollLeft = 220;
+    view.scrollTop = 410;
+    fireEvent.scroll(view);
+    const want = "er-1_0_21.html#view=full&zoom=150&x=220&y=410";
+    expect(hrefWhenFollowed(screen.getByRole("link", { name: "前の版" }), press)).toBe(want);
+    expect(versionLink()).toBe(want);
+  });
+
+  it("スクロールが止まる前に版のリンクにボタンを押し下げると（中ボタンや右クリックのメニュー）、今の位置を載せる", () => {
+    vi.useFakeTimers();
+    const view = renderAt("#view=full");
+    view.scrollTop = 120;
+    fireEvent.scroll(view);
+    fireEvent.pointerDown(screen.getByRole("link", { name: "前の版" }), { button: 1 });
+    expect(screen.getByRole("link", { name: "前の版" }).getAttribute("href")).toBe("er-1_0_21.html#view=full&y=120");
+  });
+
+  it("スクロールしている間は、止まるまで # を書かない", () => {
+    vi.useFakeTimers();
+    const view = renderAt("#view=full");
+    view.scrollTop = 120;
+    fireEvent.scroll(view);
+    act(() => {
+      vi.advanceTimersByTime(afterScroll / 10);
+    });
+    expect(globalThis.location.hash).toBe("#view=full");
+  });
+
   it("差分のみに切り替えると、倍率を載せず、差分のみは 100% で開く", () => {
     renderAt("#view=full&zoom=50");
     fireEvent.click(screen.getByRole("button", { name: "差分のみ" }));
