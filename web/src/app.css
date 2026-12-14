@@ -784,3 +784,92 @@ label.change-card-body {
   background: var(--danger-soft);
   color: var(--danger);
 }
+
+/* 切り替えのボタンの並び。デザインの部品 st-seg から取った */
+.seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-xs);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--tint);
+}
+
+.seg button {
+  height: 36px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.seg button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+.seg button:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+.seg--view {
+  width: 200px;
+}
+
+.seg--columns {
+  width: 260px;
+}
+
+/* ER 図「全体」。寸法はデザインの全体から取った */
+.title-note {
+  margin-left: var(--space-sm);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.column-mode {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.diagram--full .diagram-table {
+  width: 200px;
+}
+
+/* 帯の見出し。箱は見出しの上の端から決まった高さの所に置くので、長い名前は折り返さずに省く（全体は title で見せる） */
+.diagram-band {
+  position: absolute;
+  left: 40px;
+  width: 720px;
+  margin: 0;
+  padding-bottom: var(--space-xs);
+  overflow: hidden;
+  border-bottom: 1px solid var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ビューの印。デザインの部品 st-badge の既定の色 */
+.diagram-badge--kind {
+  border-radius: 6px;
+  background: var(--tint);
+  color: var(--link);
+}

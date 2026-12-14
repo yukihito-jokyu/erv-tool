@@ -32,7 +32,18 @@ describe("ER 図の画面で選んだテーブル", () => {
   function renderV1022() {
     render(
       <App
-        data={{ screen: "er", version: "1_0_22", prev: null, next: null, links, versions: [], diagram: v1022, panel }}
+        data={{
+          screen: "er",
+          version: "1_0_22",
+          prev: null,
+          next: null,
+          links,
+          versions: [],
+          diagram: v1022,
+          panel,
+          unchanged: [],
+          groups: [],
+        }}
       />,
     );
   }

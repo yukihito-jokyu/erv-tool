@@ -1,9 +1,10 @@
 import type { Change, ChangeKind, DiagramColumn, DiagramTable } from "./page-data";
 
 // テストで使う、examples/postgres の V1_0_22 の差分（erv build の出力を縮めたもの）。
+// inKeys は erv build と同じく、主キー・外部キー・変わった列と、足したテーブルと消したテーブルの列で true にする。
 
 export function column(name: string, type: string, extra: Partial<DiagramColumn> = {}): DiagramColumn {
-  return { name, type, primaryKey: false, foreignKey: false, change: "", typeBefore: "", ...extra };
+  return { name, type, primaryKey: false, foreignKey: false, change: "", typeBefore: "", inKeys: false, ...extra };
 }
 
 export function change(kind: ChangeKind, name = "", before = "", after = ""): Change {
@@ -16,9 +17,10 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
     schema: "public",
     name,
     comment: "",
+    kind: "table",
     status: "changed",
     data: "",
-    columns: [column("id", "bigint", { primaryKey: true })],
+    columns: [column("id", "bigint", { primaryKey: true, inKeys: true })],
     addedIndexes: [],
     indexChanged: false,
     foreignKeys: [],
@@ -36,12 +38,12 @@ export const v1022: DiagramTable[] = [
     comment: "請求書",
     status: "added",
     columns: [
-      column("id", "bigint", { primaryKey: true }),
-      column("invoice_no", "text"),
-      column("customer_id", "bigint", { foreignKey: true }),
-      column("issued_on", "date"),
-      column("total_amount", "bigint"),
-      column("status", "text"),
+      column("id", "bigint", { primaryKey: true, inKeys: true }),
+      column("invoice_no", "text", { inKeys: true }),
+      column("customer_id", "bigint", { foreignKey: true, inKeys: true }),
+      column("issued_on", "date", { inKeys: true }),
+      column("total_amount", "bigint", { inKeys: true }),
+      column("status", "text", { inKeys: true }),
     ],
     foreignKeys: [toCustomers],
     constraints: 3,
@@ -50,15 +52,15 @@ export const v1022: DiagramTable[] = [
   table("orders", {
     comment: "注文",
     columns: [
-      column("id", "bigint", { primaryKey: true }),
-      column("customer_id", "bigint", { foreignKey: true }),
+      column("id", "bigint", { primaryKey: true, inKeys: true }),
+      column("customer_id", "bigint", { foreignKey: true, inKeys: true }),
       column("status", "text"),
-      column("amount", "bigint", { change: "changed", typeBefore: "integer" }),
+      column("amount", "bigint", { change: "changed", typeBefore: "integer", inKeys: true }),
       column("ordered_at", "timestamp with time zone"),
       column("created_at", "timestamp with time zone"),
       column("updated_at", "timestamp with time zone"),
       column("billing_ref", "text"),
-      column("invoiced_at", "timestamp with time zone", { change: "added" }),
+      column("invoiced_at", "timestamp with time zone", { change: "added", inKeys: true }),
     ],
     addedIndexes: [{ name: "ix_orders_invoiced_at", keys: ["invoiced_at"] }],
     indexChanged: true,
@@ -74,9 +76,9 @@ export const v1022: DiagramTable[] = [
     comment: "旧請求(廃止)",
     status: "dropped",
     columns: [
-      column("id", "bigint", { primaryKey: true }),
-      column("customer_id", "bigint", { foreignKey: true }),
-      column("amount", "integer"),
+      column("id", "bigint", { primaryKey: true, inKeys: true }),
+      column("customer_id", "bigint", { foreignKey: true, inKeys: true }),
+      column("amount", "integer", { inKeys: true }),
     ],
     foreignKeys: [toCustomers],
     constraints: 2,
@@ -86,7 +88,7 @@ export const v1022: DiagramTable[] = [
     comment: "取引先",
     status: "neighbor",
     columns: [
-      column("id", "bigint", { primaryKey: true }),
+      column("id", "bigint", { primaryKey: true, inKeys: true }),
       column("tenant_id", "bigint"),
       column("code", "text"),
       column("name", "text"),

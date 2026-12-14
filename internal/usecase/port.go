@@ -18,6 +18,8 @@ type Site struct {
 	OutputPath string
 	// Versions は、版ごとに流した結果。版の順に並ぶ。
 	Versions []VersionOutput
+	// Groups は、ER 図「全体」の帯。並べる順に並ぶ。
+	Groups []DiagramGroupOutput
 }
 
 // SiteWriter はサイトを書き出す。

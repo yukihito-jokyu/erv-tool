@@ -69,6 +69,22 @@ type pageData struct {
 	Versions []versionItem `json:"versions,omitempty"`
 	// Panel は、右の版の説明のパネルに出すもの。版の ER 図の画面だけが持ち、版が無ければ省く。
 	Panel *panel `json:"panel,omitempty"`
+	// Unchanged は、ER 図「全体」に Diagram と合わせて出す、版で変わっていないテーブル。無ければ省く。
+	Unchanged []diagramTable `json:"unchanged,omitempty"`
+	// Groups は、ER 図「全体」の帯と枠。全部の版の画面が同じものを持つ。無ければ省く。
+	Groups []diagramGroup `json:"groups,omitempty"`
+}
+
+// diagramGroup は、web/src/page-data.ts の DiagramGroup と同じ形。
+type diagramGroup struct {
+	Name   string        `json:"name"`
+	Tables []diagramSlot `json:"tables"`
+}
+
+type diagramSlot struct {
+	ID      string `json:"id"`
+	KeyRows int    `json:"keyRows"`
+	AllRows int    `json:"allRows"`
 }
 
 // panel は、web/src/page-data.ts の Panel と同じ形。テーブルごとの変更は diagram の changes にある。
@@ -106,6 +122,7 @@ type diagramTable struct {
 	Schema       string          `json:"schema"`
 	Name         string          `json:"name"`
 	Comment      string          `json:"comment"`
+	Kind         string          `json:"kind"`
 	Status       string          `json:"status"`
 	Data         string          `json:"data"`
 	Columns      []diagramColumn `json:"columns"`
@@ -124,6 +141,7 @@ type diagramColumn struct {
 	ForeignKey bool   `json:"foreignKey"`
 	Change     string `json:"change"`
 	TypeBefore string `json:"typeBefore"`
+	InKeys     bool   `json:"inKeys"`
 }
 
 type diagramIndex struct {
@@ -165,7 +183,7 @@ func NewWriter() *Writer {
 // Write は site.OutputPath に、画面の HTML と、画面が読む JS・CSS・フォントを書き出す。
 // 同じ名前のファイルは上書きし、ほかのファイルには触れない。
 func (*Writer) Write(_ context.Context, s usecase.Site) error {
-	pages, err := files(s.Versions)
+	pages, err := files(s.Versions, s.Groups)
 	if err != nil {
 		return err
 	}
@@ -200,7 +218,7 @@ func erFileName(version string) (string, error) {
 	return "er-" + version + ".html", nil
 }
 
-func files(versions []usecase.VersionOutput) ([]file, error) {
+func files(versions []usecase.VersionOutput, groupOutputs []usecase.DiagramGroupOutput) ([]file, error) {
 	names := make([]string, len(versions))
 	for i, v := range versions {
 		name, err := erFileName(v.Version)
@@ -219,6 +237,8 @@ func files(versions []usecase.VersionOutput) ([]file, error) {
 		})
 	}
 
+	bands := groups(groupOutputs)
+
 	erPage := func(i int) pageData {
 		d := pageData{
 			Screen:   "er",
@@ -231,6 +251,8 @@ func files(versions []usecase.VersionOutput) ([]file, error) {
 				Description:   versions[i].Description,
 				ObjectChanges: changes(versions[i].ObjectChanges),
 			},
+			Unchanged: diagram(versions[i].Unchanged),
+			Groups:    bands,
 		}
 		if i > 0 {
 			d.Prev = names[i-1]
@@ -261,12 +283,27 @@ func files(versions []usecase.VersionOutput) ([]file, error) {
 	), nil
 }
 
+func groups(gs []usecase.DiagramGroupOutput) []diagramGroup {
+	out := make([]diagramGroup, 0, len(gs))
+
+	for _, g := range gs {
+		d := diagramGroup{Name: g.Name, Tables: make([]diagramSlot, 0, len(g.Tables))}
+		for _, s := range g.Tables {
+			d.Tables = append(d.Tables, diagramSlot{ID: s.ID, KeyRows: s.KeyRows, AllRows: s.AllRows})
+		}
+
+		out = append(out, d)
+	}
+
+	return out
+}
+
 func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 	out := make([]diagramTable, 0, len(tables))
 
 	for _, t := range tables {
 		d := diagramTable{
-			ID: t.ID, Schema: t.Schema, Name: t.Name, Comment: t.Comment, Status: t.Status, Data: t.Data,
+			ID: t.ID, Schema: t.Schema, Name: t.Name, Comment: t.Comment, Kind: t.Kind, Status: t.Status, Data: t.Data,
 			Columns:      make([]diagramColumn, 0, len(t.Columns)),
 			AddedIndexes: make([]diagramIndex, 0, len(t.AddedIndexes)),
 			IndexChanged: t.IndexChanged,
