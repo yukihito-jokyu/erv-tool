@@ -233,7 +233,9 @@ func TestSQLStagesCardsAllNullRows(t *testing.T) {
 		name    string
 		sql     string
 		results func(t *testing.T) [][]domain.SQLQueryResult
-		// want は、結合の段階のカード（describeCards の形）。
+		// stage は、カードを見る段階。0 なら結合の段階（1）。
+		stage int
+		// want は、段階 stage のカード（describeCards の形）。
 		want []string
 	}{
 		{
@@ -292,6 +294,25 @@ func TestSQLStagesCardsAllNullRows(t *testing.T) {
 			},
 			want: []string{"read 1", "read NULL", "middle 1*"},
 		},
+		{
+			name: "見分けられない関数の項目の行は、条件の段階で条件に合うとも対象外とも言い切らない",
+			sql: "SELECT a.v, g.n FROM a LEFT JOIN generate_series(1, 3) AS g(n) ON g.n = a.v" +
+				" WHERE g.n IS DISTINCT FROM 2",
+			stage: 2,
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				nCols := []string{"n", "erv:end"}
+
+				return [][]domain.SQLQueryResult{
+					{result(t, aCols, "1|NULL", "2|NULL", "4|NULL"), result(t, nCols, "1|NULL", "2|NULL", "3|NULL")},
+					{result(t, slices.Concat(aCols, nCols), "1|1|1|1", "2|1|2|1", "4|1|NULL|NULL")},
+					{result(t, slices.Concat(aCols, nCols), "1|1|1|1", "4|1|NULL|NULL")},
+					{result(t, []string{"v", "n"}, "1|1", "4|NULL")},
+				}
+			},
+			want: []string{"read 1 2- 4", "read 1 2 3×no-partner", "middle 1+ 4+ 2×condition"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -305,7 +326,7 @@ func TestSQLStagesCardsAllNullRows(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if got := describeCards(stages.Cards(1, 10)); !slices.Equal(got, tt.want) {
+			if got := describeCards(stages.Cards(max(tt.stage, 1), 10)); !slices.Equal(got, tt.want) {
 				t.Errorf("cards =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 			}
 		})
