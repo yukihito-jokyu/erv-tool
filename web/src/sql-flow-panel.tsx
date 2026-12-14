@@ -1,5 +1,5 @@
 import type { SqlFlow } from "./sql-flow-data";
-import { stageName } from "./sql-flow-text";
+import { isRowChange, stageName } from "./sql-flow-text";
 
 const chevronLeft = "M15 6l-6 6 6 6";
 const chevronRight = "M9 6l6 6-6 6";
@@ -138,8 +138,8 @@ function StageList({ flow, move }: { flow: SqlFlow; move: Move }) {
   );
 }
 
-// resultCount は、結果の行数の言葉。段階に分けなかった UPDATE・DELETE など行を返さない文は、流した結果の行の数が
-// 書き換えた行の数ではないので、言い切らずに null にする。
+// resultCount は、結果の行数の言葉。段階に分けなかった UPDATE・DELETE は、流した結果の行の数が書き換えた・消した行の
+// 数ではないので、言い切らずに null にする。
 function resultCount(flow: SqlFlow): string | null {
   const kind = flow.stages.at(-1)?.kind;
   if (kind === "update") {
@@ -148,7 +148,7 @@ function resultCount(flow: SqlFlow): string | null {
   if (kind === "delete") {
     return `${flow.resultRowCount} 行を消した`;
   }
-  return flow.statement === "select" ? `${flow.resultRowCount} 行` : null;
+  return isRowChange(flow) ? null : `${flow.resultRowCount} 行`;
 }
 
 function ResultSummary({ flow, stage }: { flow: SqlFlow; stage: number }) {

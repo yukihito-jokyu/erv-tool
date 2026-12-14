@@ -1,6 +1,11 @@
 // SQL の動きの画面に出す言葉。段階の名前とカードの見出しは、Go が出した段階の種類・句・FROM の項目・並べ方から作る。
 // SQL を読み直す決まりはここに持たない（どの列を使うか・並べ方は Go の domain が読む）。
-import type { Card, DropReason, Order, SqlColumn, SqlSource, Stage } from "./sql-flow-data";
+import type { Card, DropReason, Order, SqlColumn, SqlFlow, SqlSource, Stage } from "./sql-flow-data";
+
+// isRowChange は、UPDATE か DELETE の SQL の動きかを返す。
+export function isRowChange(flow: SqlFlow): boolean {
+  return flow.statement === "update" || flow.statement === "delete";
+}
 
 // sourceLabel は、FROM の項目の呼び名。表などはその名前、副問い合わせ（括弧で始まるもの）は別名にする。
 export function sourceLabel(source: SqlSource): string {

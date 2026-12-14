@@ -236,6 +236,17 @@ function changeFlow(kind: "update" | "delete", result: CardRow[], read: CardRow[
   };
 }
 
+const wholeStage: Stage = {
+  kind: "whole",
+  clause: "",
+  joined: -1,
+  firstLine: 1,
+  lastLine: 1,
+  columns: [],
+  order: null,
+  cards: [],
+};
+
 describe("UPDATE・DELETE の SQL の動き", () => {
   it("書き換えた行は、前の値を打ち消し線で添えて新しい値を出し、書き換えた行の数を出す", () => {
     const flow = changeFlow(
@@ -280,14 +291,29 @@ describe("UPDATE・DELETE の SQL の動き", () => {
       unsplit: "RETURNING",
       resultRowCount: 3,
       sources: [],
-      stages: [
-        { kind: "whole", clause: "", joined: -1, firstLine: 1, lastLine: 1, columns: [], order: null, cards: [] },
-      ],
+      // Go は、段階に分けなかった SQL にも、元の SQL の結果のカードを出す。RETURNING の無い UPDATE では列も行も無い。
+      stages: [{ ...wholeStage, cards: [{ kind: "result", source: -1, columns: [], rows: [], total: 0 }] }],
     };
     render(<App data={{ screen: "sqlFlow", links, flows: [whole] }} />);
 
     expect(screen.getByRole("heading", { level: 2, name: "結果" }).parentElement?.textContent).toBe(
       "結果段階に分けずに流しました（RETURNING）",
     );
+    expect(screen.queryByText("行がありません")).toBeNull();
+    expect(screen.getByText(/書き換えた行・消した行は出せません/u)).toBeTruthy();
+  });
+
+  it("段階に分けずに流した INSERT などは、これまでどおり流した結果の行数を出す", () => {
+    const insert: SqlFlow = {
+      ...changeFlow("update", [], []),
+      sql: "INSERT INTO orders (id) VALUES (1) RETURNING id",
+      statement: "other",
+      unsplit: "not a plain SELECT",
+      sources: [],
+      stages: [{ ...wholeStage, cards: [] }],
+    };
+    render(<App data={{ screen: "sqlFlow", links, flows: [insert] }} />);
+
+    expect(screen.getByText("1 行")).toBeTruthy();
   });
 });
