@@ -3,8 +3,11 @@ import { useId } from "react";
 
 import type { Box, Row } from "./diff-layout";
 import { hasCard } from "./change-places";
-import { layoutDiff } from "./diff-layout";
+import { boxWidth, layoutDiff } from "./diff-layout";
 import type { DiagramColumn, DiagramTable, TableStatus } from "./page-data";
+import type { Line, LinkedRow } from "./relation-lines";
+import { linkedRows, routeLines } from "./relation-lines";
+import { relations } from "./relations";
 import { label } from "./table-label";
 import { dataNames } from "./version-summary";
 
@@ -90,7 +93,25 @@ function RowShell({
   );
 }
 
-function RowView({ table, row, selectFor }: { table: DiagramTable; row: Row; selectFor: string | null }) {
+// linkClass は、関連の線がつながる列の行に付ける class。線が出入りする側に縁を引く。
+function linkClass(link: LinkedRow | undefined): string {
+  if (link === undefined) {
+    return "";
+  }
+  return ` diagram-row--link-${link.side}${link.dropped ? " diagram-row--link-dropped" : ""}`;
+}
+
+function RowView({
+  table,
+  row,
+  selectFor,
+  links,
+}: {
+  table: DiagramTable;
+  row: Row;
+  selectFor: string | null;
+  links: ReadonlyMap<string, LinkedRow> | undefined;
+}) {
   switch (row.kind) {
     case "more": {
       return (
@@ -110,8 +131,12 @@ function RowView({ table, row, selectFor }: { table: DiagramTable; row: Row; sel
     case "column": {
       const { column } = row;
       const mark = columnMark(table, column);
+      const link = column.change === "dropped" ? undefined : links?.get(column.name);
       return (
-        <RowShell className={`diagram-row diagram-row--${column.change || "same"}`} selectFor={selectFor}>
+        <RowShell
+          className={`diagram-row diagram-row--${column.change || "same"}${linkClass(link)}`}
+          selectFor={selectFor}
+        >
           <span className={mark.length > 1 ? "diagram-mark diagram-mark--key" : "diagram-mark"}>{mark}</span>
           <span className="diagram-col-name" title={column.name}>
             {column.name}
@@ -139,7 +164,15 @@ function RowView({ table, row, selectFor }: { table: DiagramTable; row: Row; sel
 // 選んでいるものなら外す。
 export type Selection = { selected: string | null; onSelect: (id: string) => void };
 
-function TableBox({ box, selection }: { box: Box; selection: Selection }) {
+function TableBox({
+  box,
+  selection,
+  links,
+}: {
+  box: Box;
+  selection: Selection;
+  links: ReadonlyMap<string, LinkedRow> | undefined;
+}) {
   const { table } = box;
   const tag = badge(table);
   const selectable = hasCard(table);
@@ -179,44 +212,89 @@ function TableBox({ box, selection }: { box: Box; selection: Selection }) {
         {tag !== "" && <span className="diagram-badge">{tag}</span>}
       </div>
       {box.rows.map((row) => (
-        <RowView key={rowKey(row)} table={table} row={row} selectFor={selectable ? selectId : null} />
+        <RowView key={rowKey(row)} table={table} row={row} selectFor={selectable ? selectId : null} links={links} />
       ))}
     </article>
   );
 }
 
+// multiplicityGlyphs は、凡例の多重度の記号。線の右の端に箱がある向きで描く。
+const multiplicityGlyphs = [
+  { name: "0 以上(多)", d: "M0 7H28M18 7L28 1M18 7L28 13", circle: false },
+  { name: "0 か 1(任意)", d: "M0 7H28M23 1V13", circle: true },
+  { name: "必ず 1(必須)", d: "M0 7H28M18 1V13M23 1V13", circle: false },
+];
+
 export function Legend() {
   return (
-    <ul className="legend" aria-label="凡例">
-      <li>
-        <span className="legend-swatch legend-swatch--added" />+ 追加
-      </li>
-      <li>
-        <span className="legend-swatch legend-swatch--changed" />~ 変更
-      </li>
-      <li>
-        <span className="legend-swatch legend-swatch--data" />
-        データ投入
-      </li>
-      <li>
-        <span className="legend-swatch legend-swatch--dropped" />− 削除
-      </li>
-    </ul>
+    <div className="legends">
+      <ul className="legend" aria-label="凡例">
+        <li>
+          <span className="legend-swatch legend-swatch--added" />+ 追加
+        </li>
+        <li>
+          <span className="legend-swatch legend-swatch--changed" />~ 変更
+        </li>
+        <li>
+          <span className="legend-swatch legend-swatch--data" />
+          データ投入
+        </li>
+        <li>
+          <span className="legend-swatch legend-swatch--dropped" />− 削除
+        </li>
+      </ul>
+      <ul className="legend" aria-label="多重度">
+        {multiplicityGlyphs.map((g) => (
+          <li key={g.name}>
+            <svg className="legend-line" width="28" height="14" aria-hidden="true">
+              <path d={g.d} />
+              {g.circle && <circle cx="14" cy="7" r="3.5" />}
+            </svg>
+            {g.name}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
-// ErDiff は、ER 図「差分のみ」を描く。関連の線は #22 で描く。変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。
+// RelationLines は、関連の線を描く。箱より先に置き、箱の下に描く（#16）。線ごとに svg を分け、読み上げの名前を付ける。
+function RelationLines({ lines, width, height }: { lines: Line[]; width: number; height: number }) {
+  return lines.map((line, i) => (
+    <svg
+      // 同じ列から同じ先を指す外部キーが 2 つあることもあるので、順番も含める
+      key={`${String(i)}:${line.relation.from.id}:${line.relation.foreignKey.columns.join(",")}`}
+      role="img"
+      aria-label={line.label}
+      className={line.dropped ? "diagram-line diagram-line--dropped" : "diagram-line"}
+      width={width}
+      height={height}
+    >
+      <path d={line.path} />
+      <path d={line.marks} />
+      {line.circles.map((c) => (
+        <circle key={`${String(c.x)},${String(c.y)}`} cx={c.x} cy={c.y} r="4" />
+      ))}
+    </svg>
+  ));
+}
+
+// ErDiff は、ER 図「差分のみ」を描く。関連の線は箱の下に描き、線の両端の列を強調する（#22）。
+// 変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。
 // 関わるだけのテーブルはパネルにカードが無いので選べない。
 export function ErDiff({ tables, selection }: { tables: DiagramTable[]; selection: Selection }) {
   if (tables.length === 0) {
     return <p className="diagram-empty">この版で変わったテーブルはありません。</p>;
   }
   const layout = layoutDiff(tables);
+  const lines = routeLines(relations(tables), layout.boxes, boxWidth);
+  const links = linkedRows(lines);
   return (
     <div className="diagram-scroll">
       <div className="diagram" style={{ width: layout.width, height: layout.height }}>
+        <RelationLines lines={lines} width={layout.width} height={layout.height} />
         {layout.boxes.map((box) => (
-          <TableBox key={box.table.id} box={box} selection={selection} />
+          <TableBox key={box.table.id} box={box} selection={selection} links={links.get(box.table.id)} />
         ))}
       </div>
     </div>
