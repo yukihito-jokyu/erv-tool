@@ -25,6 +25,27 @@ function between(a, b) {
   };
 }
 
+// spanning は、a と b を囲む枠。2 つの箱の行を、あいだの線と一緒に 1 つの枠で囲む
+function spanning(a, b) {
+  return {
+    boundingBox: async () => {
+      const [p, q] = await Promise.all([a.boundingBox(), b.boundingBox()]);
+      if (p === null || q === null) {
+        return null;
+      }
+      const x = Math.min(p.x, q.x);
+      const y = Math.min(p.y, q.y);
+      return {
+        x,
+        y,
+        width: Math.max(p.x + p.width, q.x + q.width) - x,
+        height: Math.max(p.y + p.height, q.y + q.height) - y,
+      };
+    },
+    toString: () => `spanning(${a}, ${b})`,
+  };
+}
+
 // 外部キー制約だけを消し、同じ列の組が推定になる版。① は orders.customer_id と customers.id のあいだの、削除と推定の線
 const overlapMarks = (page) => [
   between(
@@ -107,6 +128,18 @@ export const inferredScenes = {
     page: "er-2.html#inferred=hidden",
     viewport: { width: 900, height: 500 },
     marks: overlapMarks,
+    corner: "bottom-right",
+  },
+  // 同じサイトの差分のみ。① は orders.customer_id と customers.id の行（つながるのは削除の線と推定の線だけなので、推定の色で強調する）
+  "inferred-dropped-row-highlight": {
+    page: "er-2.html",
+    viewport: { width: 900, height: 500 },
+    marks: (page) => [
+      spanning(
+        box(page, "orders").locator(".diagram-row", { hasText: "customer_id" }),
+        box(page, "customers").locator(".diagram-row", { hasText: "id" }),
+      ),
+    ],
     corner: "bottom-right",
   },
   // 除外を足したサイトの 1.0.17。① は order_items（product_id の除外の線を描かず、products も出ない）
