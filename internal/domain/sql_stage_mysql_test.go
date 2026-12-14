@@ -74,6 +74,25 @@ func TestPlanSQLStagesMySQL(t *testing.T) {
 			clauses: []string{"", "JSON_TABLE(o.tags, '$[*]' COLUMNS (v INT PATH '$')) AS j", "o.id, j.v"},
 		},
 		{
+			name: "#・-- ・/* */ のコメントの中の /*! と /*+ は、ただの文字",
+			sql: "SELECT o.id FROM orders AS o # ? and /*! are comment text\n" +
+				"WHERE o.id = ? -- /*+ BKA(o) */\n  AND o.a = 1 /* /*! STRAIGHT_JOIN */",
+			kinds:   "read/filter/filter/select",
+			clauses: []string{"", "o.id = ?", "o.a = 1", "o.id"},
+		},
+		{
+			name:    "/*+ は SELECT の直後でなければ、ただのコメント",
+			sql:     "SELECT o.id /*+ SET_VAR(div_precision_increment = 0) */ FROM orders o WHERE o.a / 3 > 0.3",
+			kinds:   "read/filter/select",
+			clauses: []string{"", "o.a / 3 > 0.3", "o.id"},
+		},
+		{
+			name:    "SELECT と /*+ の間にコメントがあれば、/*+ はただのコメント",
+			sql:     "SELECT # x\n/*+ SET_VAR(div_precision_increment = 0) */ o.id FROM orders o WHERE o.a / 3 > 0.3",
+			kinds:   "read/filter/select",
+			clauses: []string{"", "o.a / 3 > 0.3", "o.id"},
+		},
+		{
 			name:    "GROUP BY … WITH ROLLUP はまとめる段階の句に含める",
 			sql:     "SELECT o.status, COUNT(*) FROM orders o GROUP BY o.status WITH ROLLUP",
 			kinds:   "read/group",
@@ -92,6 +111,49 @@ func TestPlanSQLStagesMySQL(t *testing.T) {
 			kinds, clauses := describeMySQLPlan(t, plan, tt.sql)
 			if kinds != tt.kinds || !slices.Equal(clauses, tt.clauses) {
 				t.Errorf("stages = %s %q, want %s %q", kinds, clauses, tt.kinds, tt.clauses)
+			}
+		})
+	}
+}
+
+// MySQL は FROM の項目の名前を ` を外して比べるので、` の有無が違っても同じ項目の列とする。PostgreSQL は "O" と O を
+// 別の名前とする。
+func TestPlanSQLStagesMySQLUses(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		dialect domain.Dialect
+		sql     string
+		// want は、段階ごとの「種類 行 使う項目 並べ方」（describePlanned）。
+		want []string
+	}{
+		{
+			name:    "` で囲んで定めた別名を、引用符を付けずに使う",
+			dialect: domain.DialectMySQL,
+			sql:     "SELECT O.id FROM orders AS `O` WHERE O.amount > 0",
+			want:    []string{"read 1-1 [] -", "filter 1-1 [0] -", "select 1-1 [] -"},
+		},
+		{
+			name:    "引用符を付けずに定めた別名を、` で囲んで使う",
+			dialect: domain.DialectMySQL,
+			sql:     "SELECT o.id FROM orders AS o WHERE `o`.amount > 0",
+			want:    []string{"read 1-1 [] -", "filter 1-1 [0] -", "select 1-1 [] -"},
+		},
+		{
+			name:    "PostgreSQL の \"O\" と O は別の名前",
+			dialect: domain.DialectPostgres,
+			sql:     "SELECT 1 FROM orders AS \"O\" WHERE O.amount > 0",
+			want:    []string{"read 1-1 [] -", "filter 1-1 [] -", "select 1-1 [] -"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(tt.dialect, tt.sql, nil)
+			if got := describePlanned(plan); !slices.Equal(got, tt.want) {
+				t.Errorf("stages = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -200,6 +262,33 @@ func TestPlanSQLStagesMySQLUnsplit(t *testing.T) {
 			name: "大文字と小文字だけが違う別名",
 			sql:  "SELECT o.id FROM orders o JOIN orders O ON O.id = o.id",
 			want: "aliases",
+		},
+		{
+			name: "` で囲んだ別名と引用符の無い別名で、大文字と小文字だけが違う",
+			sql:  "SELECT o.id, `O`.id FROM orders AS o JOIN orders AS `O` ON o.id < `O`.id",
+			want: "aliases o that differ only in case",
+		},
+		{
+			name: "` で囲んだ別名どうしで、大文字と小文字だけが違う",
+			sql:  "SELECT `o`.id, `O`.id FROM orders AS `o` JOIN orders AS `O` ON `o`.id < `O`.id",
+			want: "aliases o that differ only in case",
+		},
+		{
+			name: "SELECT の最適化のヒント",
+			sql:  "SELECT /*+ SET_VAR(div_precision_increment = 0) */ o.id FROM orders o WHERE o.a / 3 > 0.3",
+			want: "optimizer hint",
+		},
+		{
+			name: "副問い合わせの SELECT の最適化のヒント",
+			sql:  "SELECT o.id FROM (SELECT\n  /*+ NO_MERGE() */ id FROM orders) AS o",
+			want: "optimizer hint",
+		},
+		{name: "UPDATE の最適化のヒント", sql: "UPDATE /*+ NO_MERGE() */ orders SET status = 'x'", want: "optimizer hint"},
+		{name: "DELETE の最適化のヒント", sql: "DELETE /*+ NO_MERGE() */ FROM orders", want: "optimizer hint"},
+		{
+			name: "版の番号で飛ばす実行コメント",
+			sql:  "SELECT o.id FROM orders o /*!99999 WHERE o.id = 1 */",
+			want: "executable comment",
 		},
 		{name: "文が 2 つ", sql: "SELECT o.id FROM orders o; SELECT 1 FROM orders", want: "more than one statement"},
 		{name: "WITH", sql: "WITH x AS (SELECT 1 AS n) SELECT n FROM x", want: "not a plain SELECT"},
@@ -336,6 +425,102 @@ func TestCollectSQLStagesMySQLOuterJoin(t *testing.T) {
 	want = []string{"read 101 104", "read 11 13×no-partner", "middle 101* 104*"}
 	if got := describeCards(stages.Cards(1, 10)); !slices.Equal(got, want) {
 		t.Errorf("cards = %q, want %q", got, want)
+	}
+}
+
+// MySQL の値が全部 NULL の項目を「見分けられない」とするのは、外部結合で NULL で埋めうる項目だけ。外部結合の無い項目の
+// 全部の列が NULL の行は、読む段階の行を指す。PostgreSQL は区切りの列で見分けるので、変わらない。
+// 表 t は列 v だけで、行は NULL と 4。表 u も列 v だけで、行は NULL。
+func TestCollectSQLStagesMySQLAllNullRows(t *testing.T) {
+	t.Parallel()
+
+	vCols := []string{"v", "erv:end"}
+	both := slices.Concat(vCols, vCols)
+
+	tests := []struct {
+		name    string
+		dialect domain.Dialect
+		sql     string
+		// results は、段階ごとの結果と、元の SQL の結果。
+		results func(t *testing.T) ([][]domain.SQLQueryResult, domain.SQLQueryResult)
+		// stages は describeSourceRows の形。cards は最後の段階のカード（describeCards の形）。
+		stages []string
+		cards  []string
+	}{
+		{
+			name:    "MySQL の 1 つの表の DELETE で、全部の列が NULL の行を消す",
+			dialect: domain.DialectMySQL,
+			sql:     "DELETE FROM t WHERE t.v IS NULL",
+			results: func(t *testing.T) ([][]domain.SQLQueryResult, domain.SQLQueryResult) {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, vCols, "NULL|NULL", "4|NULL")},
+					{result(t, vCols, "NULL|NULL")},
+					{command(t, 1), result(t, vCols, "4|NULL")},
+				}, command(t, 1)
+			},
+			stages: []string{"[[0] [1]]", "[[0]] × [0/0/1 4 condition t.v IS NULL]", "[[0]]"},
+			cards:  []string{"read NULL! 4-", "result NULL! 4"},
+		},
+		{
+			name:    "PostgreSQL の 1 つの表の DELETE で、全部の列が NULL の行を消す",
+			dialect: domain.DialectPostgres,
+			sql:     "DELETE FROM t WHERE t.v IS NULL",
+			results: func(t *testing.T) ([][]domain.SQLQueryResult, domain.SQLQueryResult) {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, vCols, "NULL|NULL", "4|NULL")},
+					{result(t, vCols, "NULL|NULL")},
+					{result(t, vCols, "NULL|NULL"), result(t, vCols, "4|NULL")},
+				}, command(t, 1)
+			},
+			stages: []string{"[[0] [1]]", "[[0]] × [0/0/1 4 condition t.v IS NULL]", "[[0]]"},
+			cards:  []string{"read NULL! 4-", "result NULL! 4"},
+		},
+		{
+			name:    "MySQL の内部結合の、全部の列が NULL の行",
+			dialect: domain.DialectMySQL,
+			sql:     "SELECT t.v FROM t JOIN u ON true",
+			results: func(t *testing.T) ([][]domain.SQLQueryResult, domain.SQLQueryResult) {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, vCols, "NULL|NULL", "4|NULL"), result(t, vCols, "NULL|NULL")},
+					{result(t, both, "NULL|NULL|NULL|NULL", "4|NULL|NULL|NULL")},
+					{result(t, []string{"v"}, "NULL", "4")},
+				}, result(t, []string{"v"}, "NULL", "4")
+			},
+			stages: []string{"[[0 -1] [1 -1]] [[-1 0]]", "[[0 0] [1 0]]", "[[] []]"},
+			cards:  []string{"read NULL 4", "read NULL", "result NULL 4"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(tt.dialect, tt.sql, nil)
+			if err := plan.Unsplit(); err != nil {
+				t.Fatalf("unsplit = %v", err)
+			}
+
+			results, original := tt.results(t)
+
+			stages, err := domain.CollectSQLStages(plan, original, results)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := describeSourceRows(stages); !slices.Equal(got, tt.stages) {
+				t.Errorf("stages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.stages, "\n"))
+			}
+
+			last := len(stages.Stages()) - 1
+			if got := describeCards(stages.Cards(last, 10)); !slices.Equal(got, tt.cards) {
+				t.Errorf("cards = %q, want %q", got, tt.cards)
+			}
+		})
 	}
 }
 

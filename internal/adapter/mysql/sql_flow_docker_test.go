@@ -112,8 +112,10 @@ func TestSQLFlowShapes(t *testing.T) {
 		sql    string
 		params []string
 		// stages は「種類:集まりごとの行の数」を「/」でつないだもの。unsplit は 1 段階に落とした理由に含む文字。
+		// uses は、2 つ目の段階の条件が使う FROM の項目の番号。空なら確かめない。
 		stages  string
 		unsplit string
+		uses    string
 	}{
 		{
 			name:   "? を条件ごとに当てる",
@@ -141,6 +143,28 @@ func TestSQLFlowShapes(t *testing.T) {
 		},
 		{name: "FULL は別名", sql: "SELECT FULL.id FROM a FULL JOIN b ON b.id = FULL.id", unsplit: "FULL"},
 		{
+			name:   "` で囲んで定めた別名を、引用符を付けずに使う",
+			sql:    "SELECT O.id FROM a AS `O` WHERE O.k = 1",
+			stages: "read:3/filter:2/select:2",
+			uses:   "[0]",
+		},
+		{
+			name:    "` で囲んだ別名と引用符の無い別名で、大文字と小文字だけが違う",
+			sql:     "SELECT o.id, `O`.id FROM a AS o JOIN a AS `O` ON o.id < `O`.id",
+			unsplit: "aliases o that differ only in case",
+		},
+		{
+			name:   "# のコメントの中の ? と /*! は、ただの文字",
+			sql:    "SELECT a.id FROM a # ? and /*! are comment text\nWHERE a.id = ?",
+			params: []string{"2"},
+			stages: "read:3/filter:1/select:1",
+		},
+		{
+			name:    "SELECT の直後の最適化のヒントは、条件の値を変えうる",
+			sql:     "SELECT /*+ SET_VAR(div_precision_increment = 0) */ a.id FROM a WHERE a.k / 3 > 0.3",
+			unsplit: "optimizer hint",
+		},
+		{
 			name: "段階の SQL を DB が断る形は 1 段階に落とす（FROM DUAL は読めない）", sql: "SELECT 1 AS one FROM DUAL",
 			unsplit: "rejected",
 		},
@@ -156,6 +180,10 @@ func TestSQLFlowShapes(t *testing.T) {
 
 			if got := strings.Join(flowCounts(out), "/"); tt.stages != "" && got != tt.stages {
 				t.Errorf("stages = %s, want %s", got, tt.stages)
+			}
+
+			if tt.uses != "" && fmt.Sprint(out.Stages[1].Uses) != tt.uses {
+				t.Errorf("uses = %v, want %s", out.Stages[1].Uses, tt.uses)
 			}
 		})
 	}
@@ -190,6 +218,12 @@ func TestSQLFlowRowChange(t *testing.T) {
 			stages:  "read:5/filter:1/delete:1",
 			changed: []string{"105 deleted "},
 		},
+		{
+			name:    "外部結合の無い DELETE で、全部の列が NULL の行を消す",
+			sql:     "DELETE FROM nulls WHERE nulls.v IS NULL",
+			stages:  "read:2/filter:1/delete:1",
+			changed: []string{"NULL deleted "},
+		},
 		{name: "主キーの無い表の UPDATE", sql: "UPDATE nopk SET v = 'c' WHERE id = 1", unsplit: "no primary key"},
 		{name: "自己参照の CASCADE で別の行も消える DELETE", sql: "DELETE FROM tree WHERE id = 1", unsplit: "differs"},
 		{
@@ -210,6 +244,7 @@ func TestSQLFlowRowChange(t *testing.T) {
 				"CREATE TABLE tree (id int PRIMARY KEY, parent_id int, "+
 					"FOREIGN KEY (parent_id) REFERENCES tree (id) ON DELETE CASCADE)",
 				"INSERT INTO tree VALUES (1, NULL), (2, 1), (3, NULL)",
+				"CREATE TABLE nulls (v int)", "INSERT INTO nulls VALUES (NULL), (4)",
 			)
 
 			before := queryString(t, db, ordersNow)
@@ -488,7 +523,12 @@ func changedCard(out usecase.SQLFlowOutput) []string {
 			}
 		}
 
-		rows = append(rows, *r.Values[0]+" "+r.State+" "+strings.Join(names, ","))
+		first := "NULL"
+		if r.Values[0] != nil {
+			first = *r.Values[0]
+		}
+
+		rows = append(rows, first+" "+r.State+" "+strings.Join(names, ","))
 	}
 
 	return rows

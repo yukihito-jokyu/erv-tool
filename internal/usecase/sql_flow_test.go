@@ -248,43 +248,99 @@ func TestSQLFlowUsecaseCollectParams(t *testing.T) {
 }
 
 // MySQL は、パラメータを ? で書き、段階の SQL にも ? のまま、その SQL に入った ? の値を渡す。画面には ? の書き方を渡す。
-func TestSQLFlowUsecaseCollectMySQLParams(t *testing.T) {
+// TestSQLFlowUsecaseCollectMySQL は、MySQL の SQL を段階に分けて流し、段階の SQL に、その SQL に入った ? の値だけを渡すことを
+// 確かめる。
+func TestSQLFlowUsecaseCollectMySQL(t *testing.T) {
 	t.Parallel()
 
-	const sql = "SELECT o.id FROM orders o WHERE o.id > ?"
+	const (
+		parts      = "SELECT o.*, NULL AS \"erv:end\"\nFROM orders o"
+		commented  = "SELECT o.id FROM orders o # ? and /*! are ordinary comment text\nWHERE o.id > ?"
+		deleteNull = "DELETE FROM t WHERE t.v IS NULL"
+	)
 
-	idRow := queryResult(t, []string{"id"}, "6")
-	partRow := queryResult(t, []string{"id", "erv:end"}, "6|NULL")
-	runner := &fakeQueryRunner{answers: []answer{{res: idRow}, {res: partRow}, {res: partRow}, {res: idRow}}}
+	tests := []struct {
+		name string
+		sql  string
+		// answers は、流された SQL の順に返す結果。queries は、流された SQL とパラメータ。
+		answers func(t *testing.T) []answer
+		// want と dropped は checkCollected の形。
+		want    string
+		dropped string
+		queries []string
+	}{
+		{
+			name: "? の値は、条件の段階に渡す",
+			sql:  "SELECT o.id FROM orders o WHERE o.id > ?",
+			answers: func(t *testing.T) []answer {
+				t.Helper()
 
-	url, err := domain.NewDatabaseURL(domain.DialectMySQL, "mysql://db/erv_work")
-	if err != nil {
-		t.Fatal(err)
+				return mysqlSelectAnswers(t)
+			},
+			want: "read:1 filter:1 select:1",
+			queries: []string{
+				"SELECT o.id FROM orders o WHERE o.id > ? [5]", parts + " []", parts + "\nWHERE (o.id > ?) [5]",
+				"SELECT o.id FROM orders o WHERE o.id > ? [5]",
+			},
+		},
+		{
+			name: "# のコメントの中の ? と /*! は、ただの文字",
+			sql:  commented,
+			answers: func(t *testing.T) []answer {
+				t.Helper()
+
+				return mysqlSelectAnswers(t)
+			},
+			want:    "read:1 filter:1 select:1",
+			queries: []string{commented + " [5]", parts + " []", parts + "\nWHERE (o.id > ?) [5]", commented + " [5]"},
+		},
+		{
+			name: "外部結合の無い DELETE で、全部の列が NULL の行を消す",
+			sql:  deleteNull,
+			answers: func(t *testing.T) []answer {
+				t.Helper()
+
+				cols := []string{"v", "erv:end"}
+
+				return []answer{
+					{res: commandResult(t, 1)},
+					{res: queryResult(t, cols, "NULL|NULL", "4|NULL")},
+					{res: queryResult(t, cols, "NULL|NULL")},
+					{res: commandResult(t, 1)},
+					{res: queryResult(t, cols, "4|NULL")},
+				}
+			},
+			want:    "read:2 filter:1 delete:1",
+			dropped: "0/0/1 condition t.v IS NULL",
+			queries: []string{
+				deleteNull + " []", "SELECT t.*, NULL AS \"erv:end\"\nFROM t []",
+				"SELECT t.*, NULL AS \"erv:end\"\nFROM t\nWHERE (t.v IS NULL) []", deleteNull + " []",
+				"SELECT t.*, NULL AS \"erv:end\"\nFROM t []",
+			},
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
-		MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "mysql", OutputDir: "out",
-		SQLFlows: []domain.SQLFlowParams{{
-			Name: "q", Version: "1", SQL: sql, Params: []domain.SQLParam{domain.SQLParamText("5")},
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+			runner := &fakeQueryRunner{answers: tt.answers(t)}
 
-	out, err := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner).Collect(t.Context(), usecase.CollectSQLFlowInput{
-		Database: url, Dialect: domain.DialectMySQL, Flow: setting.SQLFlows()[0], Rows: domain.SampleRows{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+			out, err := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner).
+				Collect(t.Context(), mysqlFlowInput(t, tt.sql))
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	parts := "SELECT o.*, NULL AS \"erv:end\"\nFROM orders o"
-	want := []string{sql + " [5]", parts + " []", parts + "\nWHERE (o.id > ?) [5]", sql + " [5]"}
+			if out.ParamMarker != "?" {
+				t.Errorf("marker = %q, want ?", out.ParamMarker)
+			}
 
-	if !slices.Equal(runner.queries, want) || out.ParamMarker != "?" || out.Stages[1].Clause != "o.id > ?" {
-		t.Errorf("queries = %q, marker %q, clause %q; want %q, ?, o.id > ?", runner.queries, out.ParamMarker,
-			out.Stages[1].Clause, want)
+			checkCollected(t, out, tt.want, tt.dropped, nil)
+
+			if !slices.Equal(runner.queries, tt.queries) {
+				t.Errorf("queries =\n%s\nwant\n%s", strings.Join(runner.queries, "\n"), strings.Join(tt.queries, "\n"))
+			}
+		})
 	}
 }
 
@@ -672,4 +728,41 @@ func commandResult(t *testing.T, affected int64) domain.SQLQueryResult {
 	}
 
 	return res
+}
+
+// mysqlSelectAnswers は、SELECT o.id FROM orders o WHERE o.id > ? の、元の SQL・読む・条件・列を選ぶの段階の結果。
+func mysqlSelectAnswers(t *testing.T) []answer {
+	t.Helper()
+
+	idRow := queryResult(t, []string{"id"}, "6")
+	partRow := queryResult(t, []string{"id", "erv:end"}, "6|NULL")
+
+	return []answer{{res: idRow}, {res: partRow}, {res: partRow}, {res: idRow}}
+}
+
+// mysqlFlowInput は、MySQL の DB に sql を流す入力。sql に ? があれば、値 5 を渡す。
+func mysqlFlowInput(t *testing.T, sql string) usecase.CollectSQLFlowInput {
+	t.Helper()
+
+	url, err := domain.NewDatabaseURL(domain.DialectMySQL, "mysql://db/erv_work")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var params []domain.SQLParam
+	if strings.Contains(sql, "?") {
+		params = []domain.SQLParam{domain.SQLParamText("5")}
+	}
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "mysql", OutputDir: "out",
+		SQLFlows: []domain.SQLFlowParams{{Name: "q", Version: "1", SQL: sql, Params: params}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return usecase.CollectSQLFlowInput{
+		Database: url, Dialect: domain.DialectMySQL, Flow: setting.SQLFlows()[0], Rows: domain.SampleRows{},
+	}
 }
