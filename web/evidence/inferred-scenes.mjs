@@ -8,6 +8,31 @@ const inferredPage = "er-1.0.22.html";
 const inferredCheck = (page) => page.getByRole("checkbox", { name: "推定の関連" }).locator("..");
 const box = (page, name) => page.getByRole("article", { name: new RegExp(`^${name}`, "u") });
 
+const margin = 10;
+
+// between は、a の行と b の行のあいだ（2 つの箱のあいだで、行の上下に margin 広げた帯）。線の位置が変わっても、同じ枠を描く
+function between(a, b) {
+  return {
+    boundingBox: async () => {
+      const [p, q] = await Promise.all([a.boundingBox(), b.boundingBox()]);
+      if (p === null || q === null) {
+        return null;
+      }
+      const left = Math.min(p.x + p.width, q.x + q.width);
+      return { x: left, y: p.y - margin, width: Math.max(p.x, q.x) - left, height: p.height + margin + margin };
+    },
+    toString: () => `between(${a}, ${b})`,
+  };
+}
+
+// 外部キー制約だけを消し、同じ列の組が推定になる版。① は orders.customer_id と customers.id のあいだの、削除と推定の線
+const overlapMarks = (page) => [
+  between(
+    box(page, "orders").locator(".diagram-row", { hasText: "customer_id" }),
+    box(page, "customers").locator(".diagram-row", { hasText: "id" }),
+  ),
+];
+
 // inferredStep は、推定の関連を外して前後の版へ移り、入れ直す。外したことは版を移っても持ち越す
 async function inferredStep(page, pause) {
   const check = page.getByRole("checkbox", { name: "推定の関連" });
@@ -68,6 +93,21 @@ export const inferredScenes = {
     video: true,
     act: (page, pause) => inferredStep(page, pause),
     corner: "bottom-left",
+  },
+  // inferred-dropped-overlap と -hidden は、2 版のスキーマ（版 2 で orders.customer_id → customers.id の外部キー制約だけを消す）
+  // から書き出したサイトで開く。差分のみ
+  "inferred-dropped-overlap": {
+    page: "er-2.html",
+    viewport: { width: 900, height: 500 },
+    marks: overlapMarks,
+    corner: "bottom-right",
+  },
+  // 推定の関連を外す。① は同じ所で、削除の線だけが残る
+  "inferred-dropped-overlap-hidden": {
+    page: "er-2.html#inferred=hidden",
+    viewport: { width: 900, height: 500 },
+    marks: overlapMarks,
+    corner: "bottom-right",
   },
   // 除外を足したサイトの 1.0.17。① は order_items（product_id の除外の線を描かず、products も出ない）
   "inferred-excluded": {
