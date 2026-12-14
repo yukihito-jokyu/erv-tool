@@ -18,8 +18,11 @@ func (u *BuildUsecase) collectSQLFlows(
 	out := make([]SQLFlowOutput, 0, len(flows))
 
 	for _, flow := range flows {
+		version := flowVersion(migrations, flow.Version())
+
 		if dbs.SampleRows == nil || dbs.Queries == nil {
 			o := flowOutput(flow)
+			o.Version = version
 			o.Unsplit = fmt.Errorf("%w: dialect %s", domain.ErrSQLStageUnsupported, setting.Dialect()).Error()
 			out = append(out, o)
 
@@ -49,10 +52,24 @@ func (u *BuildUsecase) collectSQLFlows(
 			return nil, err
 		}
 
+		o.Version = version
 		out = append(out, o)
 	}
 
 	return out, nil
+}
+
+// flowVersion は、版 version と同じ版のマイグレーションの版を、マイグレーションの書き方で返す。
+// 設定の版は、書き方が違っても同じ版を指せる（1 と 000001、1.0.25.0 と 1.0.25）。画面では ER 図と同じ書き方で出し、
+// その版の ER 図を引けるようにする。
+func flowVersion(migrations domain.Migrations, version domain.MigrationVersion) string {
+	for _, m := range migrations.All() {
+		if m.Version().Compare(version) == 0 {
+			return m.Version().String()
+		}
+	}
+
+	return version.String()
 }
 
 // flowMigrations は、版 version のテーブルの形を作るのに流すマイグレーションを返す。
