@@ -180,7 +180,7 @@ type scopeLevel struct {
 // あっても、前の項目を使う側に倒す）。値の式でない位置（nonValueName）の名前は引かない。行全体として引くのは、
 // wholeRowPosition の位置だけにする。
 func (sc *sqlScopes) resolveBare(s selectSQL, i int, name string) sqlResolved {
-	if nonValueName(s, i) {
+	if nonValueName(s, i) || sc.orderByOutput(s, i, name) {
 		return sqlResolved{}
 	}
 
@@ -219,7 +219,7 @@ func (sc *sqlScopes) resolveBare(s selectSQL, i int, name string) sqlResolved {
 
 // nonValueName は、字句 i の裸の名前が、値の式ではない位置にあるかを返す。名前付き引数の名前（名前 => 値・名前 := 値）、
 // EXTRACT(フィールド FROM …) のフィールド、2 語以上の型の名前の続きの語、窓の名前（OVER w・OVER (w …)・
-// WINDOW w AS (…)・AS (w …)）、JOIN の USING (…) の列、ORDER BY・GROUP BY の項目そのもの（出力列の別名を先に引く）。
+// WINDOW w AS (…)・AS (w …)）、JOIN の USING (…) の列。
 func nonValueName(s selectSQL, i int) bool {
 	toks := s.toks
 	open := enclosingOpen(toks, i)
@@ -239,7 +239,7 @@ func nonValueName(s selectSQL, i int) bool {
 		return true
 	}
 
-	return typeNameWord(toks, i) || sortItem(toks, i)
+	return typeNameWord(toks, i)
 }
 
 // intervalFields は、INTERVAL の型と値に続けるフィールドの語。
@@ -271,21 +271,47 @@ func typeNameWord(toks []sqlToken, i int) bool {
 		prev.word == "TO" && slices.Contains(intervalFields, before.word)
 }
 
-// sortItemEnds は、ORDER BY・GROUP BY の項目の後ろに続く語。
-var sortItemEnds = []string{
-	"ASC", "DESC", "NULLS", wordUsing, clauseLimit, clauseOffset, wordFetch, wordFor, clauseHaving, clauseWindow,
-	wordUnion, wordIntersect, wordExcept, "ROWS", "RANGE", "GROUPS",
+// orderItemEnds は、ORDER BY の項目の後ろに続く語。
+var orderItemEnds = []string{
+	"ASC", "DESC", "NULLS", wordUsing, clauseLimit, clauseOffset, wordFetch, wordFor, wordUnion, wordIntersect,
+	wordExcept,
 }
 
-// sortItemStops は、ORDER BY・GROUP BY の項目か調べるとき、前へ戻るのを止める語。
-var sortItemStops = []string{
+// orderItemStops は、ORDER BY の項目か調べるとき、前へ戻るのを止める語。
+var orderItemStops = []string{
 	wordSelect, clauseFrom, clauseWhere, clauseHaving, clauseWindow, "BY", clauseLimit, clauseOffset, wordValues,
 	wordReturning, "SET", "ON", wordUsing,
 }
 
-// sortItem は、字句 i の名前が、ORDER BY・GROUP BY の項目そのもの（ORDER BY t・ORDER BY 1, t DESC）かを返す。
-// PostgreSQL は、項目そのものの名前を出力列の別名から引くので、前の項目の列や行全体にしない。
-func sortItem(toks []sqlToken, i int) bool {
+// orderByOutput は、字句 i の名前 name が、問い合わせの ORDER BY の項目そのもの（ORDER BY t・ORDER BY 1, t DESC）で、
+// 同じ問い合わせの SELECT の並びに同じ名前の出力列があるかを返す。PostgreSQL は、その名前を出力列として引く。
+// 窓や集約の中の ORDER BY と GROUP BY は、入力の列から引くので入れない。
+func (sc *sqlScopes) orderByOutput(s selectSQL, i int, name string) bool {
+	toks := s.toks
+	if !orderByItem(toks, i) {
+		return false
+	}
+
+	if open := enclosingOpen(toks, i); open >= 0 && !opensQuery(toks, open) {
+		return false
+	}
+
+	scope := sc.scopes[sc.of[i]]
+
+	arm := scope.armAt(i)
+	if arm == nil {
+		return false
+	}
+
+	if arm.first > arm.last {
+		arm = &scope.arms[0]
+	}
+
+	return slices.Contains(outputNames(s, *arm), name)
+}
+
+// orderByItem は、字句 i の名前が、ORDER BY の項目そのものかを返す。
+func orderByItem(toks []sqlToken, i int) bool {
 	prev, next := tokenAt(toks, i-1), tokenAt(toks, i+1)
 	if prev.word != "BY" && prev.kind != sqlTokenComma {
 		return false
@@ -293,7 +319,7 @@ func sortItem(toks []sqlToken, i int) bool {
 
 	if i+1 < len(toks) &&
 		!slices.Contains([]sqlTokenKind{sqlTokenComma, sqlTokenClose, sqlTokenSemicolon}, next.kind) &&
-		!slices.Contains(sortItemEnds, next.word) {
+		!slices.Contains(orderItemEnds, next.word) {
 		return false
 	}
 
@@ -305,12 +331,62 @@ func sortItem(toks []sqlToken, i int) bool {
 		switch {
 		case depth < 0:
 			return false
-		case depth == 0 && toks[j].kind == sqlTokenWord && slices.Contains(sortItemStops, toks[j].word):
-			return toks[j].word == "BY" && (toks[j-1].word == clauseOrder || toks[j-1].word == clauseGroup)
+		case depth == 0 && toks[j].kind == sqlTokenWord && slices.Contains(orderItemStops, toks[j].word):
+			return toks[j].word == "BY" && toks[j-1].word == clauseOrder
 		}
 	}
 
 	return false
+}
+
+// outputNames は、腕の SELECT の並びの、各項目の出力列の名前を返す。項目の最後の字句が名前なら、それを出力列の名前とする
+// （x AS n・x n・t.n・n）。関数などで名前の分からない項目は入れない。
+func outputNames(s selectSQL, arm scopeArm) []string {
+	toks := s.toks
+	if arm.first > arm.last || toks[arm.first].word != wordSelect {
+		return nil
+	}
+
+	start := arm.first + 1
+
+	switch tokenAt(toks, start).word {
+	case wordAll:
+		start++
+	case wordDistinct:
+		start++
+		if tokenAt(toks, start).word == "ON" && tokenAt(toks, start+1).kind == sqlTokenOpen {
+			start = matchClose(toks, start+1) + 1
+		}
+	}
+
+	end := arm.last + 1
+	for j := wordAtDepth0(toks, start, arm.last, selectListEnd, end); j < end; {
+		if !isDistinctFrom(toks, j) {
+			end = j
+
+			break
+		}
+
+		j = wordAtDepth0(toks, j+1, arm.last, selectListEnd, end)
+	}
+
+	var names []string
+
+	if start >= end {
+		return nil
+	}
+
+	for _, item := range splitTopLevel(s, start, end-1) {
+		if last := item[1]; item[0] <= last && isName(toks[last]) {
+			names = append(names, sourceName(s.sql, toks[last]))
+		}
+	}
+
+	return names
+}
+
+func selectListEnd(w string) bool {
+	return w == clauseFrom || w == "INTO" || slices.Contains(fromEnds, w)
 }
 
 // wholeRowPosition は、字句 i の裸の名前が、PostgreSQL の資料（8.16.5・4.2.4・4.2.6・4.2.13）が行全体の参照に挙げる
