@@ -12,6 +12,8 @@ afterEach(() => {
 });
 
 const afterScroll = 1000;
+// スクロールが止まったとみなす 200ms より短い間
+const whileScrolling = 100;
 
 const data: ErPageData = {
   screen: "er",
@@ -65,6 +67,19 @@ function versionLink(): string {
       .getByRole("link", { name: /1_0_21|1\.0\.21/u })
       .getAttribute("href") ?? ""
   );
+}
+
+// リンクを辿るときに読まれる href を、リンクのクリックで取る。jsdom はリンクを辿らない
+function hrefWhenFollowed(link: HTMLElement, press: (link: HTMLElement) => void): string {
+  let followed = "";
+  const read = (event: Event) => {
+    followed = link.getAttribute("href") ?? "";
+    event.preventDefault();
+  };
+  link.addEventListener("click", read);
+  press(link);
+  link.removeEventListener("click", read);
+  return followed;
 }
 
 describe("ER 図「全体」の倍率とスクロールの位置を、# に載せて版を移っても持ち越す", () => {
@@ -159,19 +174,15 @@ describe("ER 図「全体」の倍率とスクロールの位置を、# に載�
     expect(versionLink()).toBe("er-1_0_21.html#view=full&tenants=shown&zoom=150&y=100");
   });
 
-  // リンクを辿るときに読まれる href を、リンクのクリックで取る。jsdom はリンクを辿らない
-  function hrefWhenFollowed(link: HTMLElement, press: (link: HTMLElement) => void): string {
-    let followed = "";
-    const read = (event: Event) => {
-      followed = link.getAttribute("href") ?? "";
-      event.preventDefault();
-    };
-    link.addEventListener("click", read);
-    press(link);
-    link.removeEventListener("click", read);
-    return followed;
-  }
+  it("差分のみに切り替えると、倍率を載せず、差分のみは 100% で開く", () => {
+    renderAt("#view=full&zoom=50");
+    fireEvent.click(screen.getByRole("button", { name: "差分のみ" }));
+    expect(globalThis.location.hash).toBe("");
+    expect(percent()).toBe("100%");
+  });
+});
 
+describe("スクロールが止まる前に版のリンクを押しても、今の位置で版を移る（#23）", () => {
   it.each([
     { how: "マウスで押した", press: (link: HTMLElement) => fireEvent.click(link) },
     { how: "Enter で開いた（click だけが届く）", press: (link: HTMLElement) => fireEvent.click(link, { detail: 0 }) },
@@ -201,15 +212,8 @@ describe("ER 図「全体」の倍率とスクロールの位置を、# に載�
     view.scrollTop = 120;
     fireEvent.scroll(view);
     act(() => {
-      vi.advanceTimersByTime(afterScroll / 10);
+      vi.advanceTimersByTime(whileScrolling);
     });
     expect(globalThis.location.hash).toBe("#view=full");
-  });
-
-  it("差分のみに切り替えると、倍率を載せず、差分のみは 100% で開く", () => {
-    renderAt("#view=full&zoom=50");
-    fireEvent.click(screen.getByRole("button", { name: "差分のみ" }));
-    expect(globalThis.location.hash).toBe("");
-    expect(percent()).toBe("100%");
   });
 });

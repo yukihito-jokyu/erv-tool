@@ -71,7 +71,7 @@ function overflow(list: HTMLElement, wide: boolean) {
   });
 }
 
-// measureScrolledStrip は、一覧のスクロールの位置を引いた場所を返す。fonts.width は、字の形が読み込まれた後の版の幅
+// measureScrolledStrip は、一覧のスクロールの位置を引いた場所を返す。width は、版の幅
 function measureScrolledStrip(list: () => HTMLElement | null, width: () => number) {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function measure(this: HTMLElement) {
     if (this.tagName === "OL") {
@@ -81,19 +81,15 @@ function measureScrolledStrip(list: () => HTMLElement | null, width: () => numbe
   });
 }
 
-// fontsLoading は、document.fonts の代わり。返す関数で、字の形が読み込まれたことを知らせる
-function fontsLoading() {
-  let loaded = () => {};
-  const ready = new Promise<void>((resolve) => {
-    loaded = resolve;
+// fontsLoaded は、document.fonts の代わり。字の形は読み込み済みで、一覧は次の await で寄せ直す
+function fontsLoaded() {
+  Object.defineProperty(document, "fonts", { configurable: true, value: { ready: Promise.resolve() } });
+}
+
+async function afterFontsLoaded() {
+  await act(async () => {
+    await Promise.resolve();
   });
-  Object.defineProperty(document, "fonts", { configurable: true, value: { ready } });
-  return async () => {
-    loaded();
-    await act(async () => {
-      await ready;
-    });
-  };
 }
 
 const loadedItemWidth = 160;
@@ -136,7 +132,7 @@ describe("版の一覧を横 1 列に並べる狭い幅（#23）", () => {
   });
 
   it("字の形が読み込まれて版の幅が変わったら、開いている版を真ん中に寄せ直す", async () => {
-    const loaded = fontsLoading();
+    fontsLoaded();
     let width = itemWidth;
     measureScrolledStrip(
       () => document.querySelector("ol"),
@@ -146,12 +142,12 @@ describe("版の一覧を横 1 列に並べる狭い幅（#23）", () => {
     const list = screen.getByRole("list");
     expect(list.scrollLeft).toBe(centeredAt(itemWidth));
     width = loadedItemWidth;
-    await loaded();
+    await afterFontsLoaded();
     expect(list.scrollLeft).toBe(centeredAt(loadedItemWidth));
   });
 
   it("字の形が読み込まれる前に利用者が一覧を動かしていたら、その位置を変えない", async () => {
-    const loaded = fontsLoading();
+    fontsLoaded();
     let width = itemWidth;
     measureScrolledStrip(
       () => document.querySelector("ol"),
@@ -161,7 +157,7 @@ describe("版の一覧を横 1 列に並べる狭い幅（#23）", () => {
     const list = screen.getByRole("list");
     list.scrollLeft = 0;
     width = loadedItemWidth;
-    await loaded();
+    await afterFontsLoaded();
     expect(list.scrollLeft).toBe(0);
   });
 });
