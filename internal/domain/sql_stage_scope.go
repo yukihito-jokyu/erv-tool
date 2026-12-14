@@ -1,0 +1,441 @@
+package domain
+
+import "slices"
+
+const (
+	wordUnion     = "UNION"
+	wordIntersect = "INTERSECT"
+	wordExcept    = "EXCEPT"
+	wordAll       = "ALL"
+	wordFor       = "FOR"
+)
+
+// sqlScopes は、SELECT の中の問い合わせ（SQL 全体と、括弧の中の副問い合わせ）と、字句ごとの一番内側の問い合わせ。
+// 「別名.列」がどの問い合わせの FROM の項目を指すかを、PostgreSQL と同じく内から外へ引くのに使う。
+type sqlScopes struct {
+	scopes []sqlScope
+	of     []int
+}
+
+// sqlScope は、問い合わせ 1 つ。parent は外の問い合わせの番号で、SQL 全体なら -1。
+type sqlScope struct {
+	parent int
+	arms   []scopeArm
+}
+
+// scopeArm は、問い合わせを UNION・INTERSECT・EXCEPT で分けた腕 1 つ。start から last までが腕の字句で、first は
+// WITH の後ろの SELECT。entries は FROM の項目、items はそこで引ける名前を持つもの（括弧の結合は中の項目に開く）。
+// table は TABLE 名前 の腕か。FROM を読めない腕（TABLESAMPLE など）は、引ける項目を無しとする（外の項目を引く）。
+type scopeArm struct {
+	start   int
+	first   int
+	last    int
+	table   bool
+	entries []fromEntry
+	items   []scopeItem
+}
+
+// scopeItem は、名前を引ける FROM の項目 1 つ。entry は、項目がある entries の番号。
+type scopeItem struct {
+	src   SQLSource
+	entry int
+	// nested は、括弧の結合の中の項目か。
+	nested bool
+}
+
+// sqlRef は、SQL の中の「別名.列」「schema.table.列」1 つ。qualifier は列の前の名前（1 つか 2 つ）、column は列の名前で、
+// 「別名.*」なら空。
+type sqlRef struct {
+	qualifier []string
+	column    string
+}
+
+func newScopes(s selectSQL) sqlScopes {
+	sc := sqlScopes{of: make([]int, len(s.toks))}
+	sc.add(s, -1, 0, len(s.toks)-1)
+
+	return sc
+}
+
+func (sc *sqlScopes) add(s selectSQL, parent, first, last int) {
+	n := len(sc.scopes)
+	sc.scopes = append(sc.scopes, sqlScope{parent: parent, arms: readArms(s, first, last)})
+
+	for i := first; i <= last; i++ {
+		sc.of[i] = n
+		if !opensQuery(s.toks, i) {
+			continue
+		}
+
+		closing := min(matchClose(s.toks, i), last+1)
+		sc.add(s, n, i+1, closing-1)
+
+		if closing <= last {
+			sc.of[closing] = n
+		}
+
+		i = closing
+	}
+}
+
+// resolve は、字句 i から始まる「別名.列」か「schema.table.列」が指す、SQL 全体の FROM の項目の番号と、列の名前を返す。
+// 副問い合わせの中の項目を指すもの、名前の位置（型・関数・演算子・FROM の項目の名前）、どれを指すか分からないものは、
+// 項目を返さない。
+func (sc *sqlScopes) resolve(s selectSQL, i int) ([]int, string) {
+	ref, ok := readRef(s, i)
+	if !ok {
+		return nil, ""
+	}
+
+	for n := sc.of[i]; n >= 0; n = sc.scopes[n].parent {
+		arm := sc.scopes[n].armAt(i)
+		if arm == nil {
+			return nil, ""
+		}
+
+		visible, ok := arm.visible(i)
+		if !ok {
+			return nil, ""
+		}
+
+		found, ok := matchRef(ref, visible)
+
+		switch {
+		case !ok:
+			return nil, ""
+		case len(found) == 0:
+			continue
+		case n != 0:
+			return nil, ""
+		}
+
+		return found, ref.column
+	}
+
+	return nil, ""
+}
+
+// matchRef は、引ける項目 items のうち ref が指すものの番号を返す。指すものが分からなければ ok は偽。
+// 「schema.table.列」は、別名の無い表だけを指す（別名を付けた表は、別名でしか引けない）。スキーマを書かない表は、
+// どのスキーマの表か分からないので、同じ表の名前なら分からないとする。
+func matchRef(ref sqlRef, items []indexedItem) ([]int, bool) {
+	var found []int
+
+	for _, it := range items {
+		src := it.item.src
+
+		switch {
+		case src.refName == "":
+		case len(ref.qualifier) == 1 && src.refName == ref.qualifier[0]:
+			found = append(found, it.index)
+		case len(ref.qualifier) == 2 && src.alias == "" && src.body[0] < 0 && src.refName == ref.qualifier[1]:
+			if src.schema == "" {
+				return nil, false
+			}
+
+			if src.schema == ref.qualifier[0] {
+				found = append(found, it.index)
+			}
+		}
+	}
+
+	return found, true
+}
+
+// indexedItem は、引ける項目と、腕の items の中の番号。
+type indexedItem struct {
+	item  scopeItem
+	index int
+}
+
+func (sc sqlScope) armAt(i int) *scopeArm {
+	for k := range sc.arms {
+		if sc.arms[k].start <= i && i <= sc.arms[k].last {
+			return &sc.arms[k]
+		}
+	}
+
+	return nil
+}
+
+// visible は、腕の中の字句 i から引ける項目を返す。PostgreSQL と同じく、FROM の外（列・WHERE など）からは全部を、
+// FROM の関数と LATERAL の副問い合わせの中からは前の項目を、JOIN の ON・USING からはその JOIN までの項目を引ける。
+// WITH の副問い合わせと、LATERAL でない副問い合わせの中からは、腕の項目を引けない。i が FROM の項目の名前や別名、
+// 列の定義の位置、TABLE の後ろの名前なら、列ではないので ok は偽。括弧の結合の中の ON からは、その結合の項目を全部引ける
+// とする。
+func (a *scopeArm) visible(i int) ([]indexedItem, bool) {
+	if a.table && i > a.first {
+		return nil, false
+	}
+
+	if i < a.first {
+		return nil, true
+	}
+
+	upTo, ok := a.visibleEntries(i)
+	if !ok {
+		return nil, false
+	}
+
+	var out []indexedItem
+
+	for n, it := range a.items {
+		if it.entry <= upTo {
+			out = append(out, indexedItem{item: it, index: n})
+		}
+	}
+
+	return out, true
+}
+
+// visibleEntries は、字句 i から引ける項目が、entries の何番目までにあるかを返す（visible）。
+func (a *scopeArm) visibleEntries(i int) (int, bool) {
+	k := slices.IndexFunc(a.entries, func(e fromEntry) bool { return e.first <= i && i <= e.end })
+	if k < 0 {
+		return len(a.entries) - 1, true
+	}
+
+	it := a.itemOf(k)
+	if i > a.entries[k].last || it == nil {
+		return k, true
+	}
+
+	if i <= it.src.body[0] || it.src.body[1] <= i {
+		return 0, false
+	}
+
+	if it.src.lateral || isFunction(it.src) {
+		return k - 1, true
+	}
+
+	return -1, true
+}
+
+// itemOf は、entries の k 番目の項目を返す。括弧の結合なら nil。
+func (a *scopeArm) itemOf(k int) *scopeItem {
+	for n := range a.items {
+		if a.items[n].entry == k && !a.items[n].nested {
+			return &a.items[n]
+		}
+	}
+
+	return nil
+}
+
+// readArms は、字句 first から last までの問い合わせを、UNION・INTERSECT・EXCEPT で腕に分けて読む。
+func readArms(s selectSQL, first, last int) []scopeArm {
+	var arms []scopeArm
+
+	start, depth := first, 0
+
+	for i := first; i <= last; i++ {
+		depth += depthDelta(s.toks[i])
+		if depth != 0 || !slices.Contains([]string{wordUnion, wordIntersect, wordExcept}, s.toks[i].word) {
+			continue
+		}
+
+		arms = append(arms, readArm(s, start, i-1))
+		start = i + 1
+
+		if start <= last && (s.toks[start].word == wordAll || s.toks[start].word == wordDistinct) {
+			start++
+		}
+	}
+
+	return append(arms, readArm(s, start, last))
+}
+
+// fromEnds は、FROM の後ろに続く句の語。
+var fromEnds = []string{
+	clauseWhere, clauseGroup, clauseHaving, clauseWindow, clauseOrder, clauseLimit, clauseOffset, wordFetch, wordFor,
+}
+
+func readArm(s selectSQL, start, last int) scopeArm {
+	arm := scopeArm{start: start, first: start, last: last}
+	if start > last {
+		return arm
+	}
+
+	if s.toks[start].word == wordWith {
+		arm.first = wordAtDepth0(s.toks, start, last, func(w string) bool { return w == wordSelect }, last+1)
+	}
+
+	if arm.first > last {
+		return arm
+	}
+
+	arm.table = s.toks[arm.first].word == wordTable
+	if s.toks[arm.first].word != wordSelect {
+		return arm
+	}
+
+	from := wordAtDepth0(s.toks, arm.first, last, func(w string) bool { return w == clauseFrom }, -1)
+	for from >= 0 && isDistinctFrom(s.toks, from) {
+		from = wordAtDepth0(s.toks, from+1, last, func(w string) bool { return w == clauseFrom }, -1)
+	}
+
+	if from < 0 {
+		return arm
+	}
+
+	end := wordAtDepth0(s.toks, from+1, last, func(w string) bool { return slices.Contains(fromEnds, w) }, last+1)
+
+	if entries, items, ok := readFrom(s, from+1, end-1); ok {
+		arm.entries, arm.items = entries, items
+	}
+
+	return arm
+}
+
+// wordAtDepth0 は、字句 first から last までの括弧の外で、語が match に合う最初の字句の番号を返す。無ければ none。
+func wordAtDepth0(toks []sqlToken, first, last int, match func(string) bool, none int) int {
+	depth := 0
+
+	for i := first; i <= last; i++ {
+		depth += depthDelta(toks[i])
+		if depth == 0 && toks[i].kind == sqlTokenWord && match(toks[i].word) {
+			return i
+		}
+	}
+
+	return none
+}
+
+// readFrom は、FROM の中身（字句 first から last）を項目に分ける。括弧の結合は、別名が無ければ中の項目に開く。
+func readFrom(s selectSQL, first, last int) ([]fromEntry, []scopeItem, bool) {
+	if first > last {
+		return nil, nil, false
+	}
+
+	entries, err := splitFrom(s.toks, first, last)
+	if err != nil {
+		return nil, nil, false
+	}
+
+	var items []scopeItem
+
+	for k, e := range entries {
+		if s.toks[e.first].kind == sqlTokenOpen && !opensQuery(s.toks, e.first) {
+			nested, ok := readNestedJoin(s, e)
+			if !ok {
+				return nil, nil, false
+			}
+
+			for _, it := range nested {
+				items = append(items, scopeItem{src: it.src, entry: k, nested: true})
+			}
+
+			continue
+		}
+
+		src, err := parseSource(s, e.first, e.last)
+		if err != nil {
+			return nil, nil, false
+		}
+
+		items = append(items, scopeItem{src: src, entry: k})
+	}
+
+	return entries, items, true
+}
+
+// readNestedJoin は、括弧の結合（(a JOIN b ON …) [AS 別名]）の、引ける項目を返す。別名があれば、別名だけを引ける。
+func readNestedJoin(s selectSQL, e fromEntry) ([]scopeItem, bool) {
+	closing := matchClose(s.toks, e.first)
+	if closing > e.last {
+		return nil, false
+	}
+
+	j, alias := scanAlias(s, closing+1, e.last)
+	if j <= e.last {
+		return nil, false
+	}
+
+	if alias >= 0 {
+		src := SQLSource{alias: s.text(alias, alias), refName: sourceName(s.sql, s.toks[alias]), body: [2]int{-1, -1}}
+
+		return []scopeItem{{src: src}}, true
+	}
+
+	_, items, ok := readFrom(s, e.first+1, closing-1)
+
+	return items, ok
+}
+
+// readRef は、字句 i から始まる「別名.列」「別名.*」「schema.table.列」を読む。名前の位置（関数・型・演算子・照合順序・
+// 型付きの文字列の型）と、4 つ以上つないだ名前は読まない。
+func readRef(s selectSQL, i int) (sqlRef, bool) {
+	toks := s.toks
+	if !isName(toks[i]) || toks[i].kind == sqlTokenWord && isDigitByte(s.sql[toks[i].start]) ||
+		i > 0 && (toks[i-1].kind == sqlTokenDot || namesNonColumn(s, i)) {
+		return sqlRef{}, false
+	}
+
+	names, star, ok := readChain(s, i)
+	if !ok {
+		return sqlRef{}, false
+	}
+
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		parts = append(parts, sourceName(s.sql, toks[n]))
+	}
+
+	ref := sqlRef{qualifier: parts}
+	if !star {
+		ref.qualifier, ref.column = parts[:len(parts)-1], parts[len(parts)-1]
+	}
+
+	if len(ref.qualifier) == 0 || len(ref.qualifier) > 2 || slices.Contains(parts, "") {
+		return sqlRef{}, false
+	}
+
+	return ref, true
+}
+
+// readChain は、字句 i から「.」でつないだ名前を読み、名前の字句の番号と、最後が「.*」かを返す。後ろに「(」か文字列が
+// 続けば、関数の名前か型付きの文字列の型なので ok は偽。
+func readChain(s selectSQL, i int) ([]int, bool, bool) {
+	toks := s.toks
+	names := []int{i}
+	star := false
+	j := i
+
+	for j+2 < len(toks) && toks[j+1].kind == sqlTokenDot {
+		next := toks[j+2]
+		star = s.sql[next.start:next.end] == "*"
+
+		if !star && !isName(next) {
+			return nil, false, false
+		}
+
+		j += 2
+
+		if star {
+			break
+		}
+
+		names = append(names, j)
+	}
+
+	if j+1 < len(toks) && (toks[j+1].kind == sqlTokenOpen || toks[j+1].kind == sqlTokenString) {
+		return nil, false, false
+	}
+
+	return names, star, true
+}
+
+// namesNonColumn は、字句 i の前が、名前が列でない位置（CAST(x AS 型)・x::型・COLLATE 照合順序・OPERATOR(演算子)）
+// かを返す。
+func namesNonColumn(s selectSQL, i int) bool {
+	prev := s.toks[i-1]
+	if prev.word == "AS" || prev.word == "COLLATE" {
+		return true
+	}
+
+	if prev.kind == sqlTokenOpen {
+		return i >= 2 && s.toks[i-2].word == "OPERATOR"
+	}
+
+	return prev.start > 0 && s.sql[prev.start-1:prev.end] == "::"
+}

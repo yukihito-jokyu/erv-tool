@@ -341,6 +341,12 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped: "",
 		},
 		{
+			name:    "U&\"…\" の別名も、前の項目の別名として照らす（#107）",
+			sql:     `SELECT U&"d".k, g FROM dso U&"d", generate_series(1, d.id) g`,
+			stages:  "read:3/join:8/select:8",
+			dropped: "",
+		},
+		{
 			name:       "FROM の項目が 1 つなら、絞り込んだ後の全部 NULL の行も元の行を指す（#88）",
 			sql:        "SELECT n.id FROM allnull n WHERE n.id IS NULL",
 			stages:     "read:2/filter:1/select:1",
