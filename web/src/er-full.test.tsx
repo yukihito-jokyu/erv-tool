@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { App } from "./app";
 import { column, table, v1022 } from "./diagram-fixture";
+import { rowHeight } from "./diff-layout";
 import type { ErPageData, Links } from "./page-data";
 
 const customers = v1022.find((t) => t.name === "customers") ?? table("customers");
@@ -46,27 +47,41 @@ const data: ErPageData = {
     }),
   ],
   groups: [
-    { name: "取引先", tables: [{ id: "public.customers", keyRows: 2, allRows: 8 }] },
+    {
+      name: "取引先",
+      tables: [{ id: "public.customers", keyRows: 2, allRows: 8, keyRowsNoTenant: 2, allRowsNoTenant: 8 }],
+    },
     {
       name: "注文と請求",
       tables: [
-        { id: "public.orders", keyRows: 6, allRows: 10 },
-        { id: "public.legacy_bills", keyRows: 3, allRows: 3 },
-        { id: "public.invoices", keyRows: 6, allRows: 6 },
+        { id: "public.orders", keyRows: 6, allRows: 10, keyRowsNoTenant: 6, allRowsNoTenant: 10 },
+        { id: "public.legacy_bills", keyRows: 3, allRows: 3, keyRowsNoTenant: 3, allRowsNoTenant: 3 },
+        { id: "public.invoices", keyRows: 6, allRows: 6, keyRowsNoTenant: 6, allRowsNoTenant: 6 },
       ],
     },
     {
       name: "未分類",
       tables: [
-        { id: "public.tenants", keyRows: 2, allRows: 2 },
-        { id: "public.order_totals", keyRows: 1, allRows: 2 },
+        { id: "public.tenants", keyRows: 2, allRows: 2, keyRowsNoTenant: 2, allRowsNoTenant: 2 },
+        { id: "public.order_totals", keyRows: 1, allRows: 2, keyRowsNoTenant: 1, allRowsNoTenant: 2 },
       ],
     },
   ],
+  tenantColumns: true,
 };
 
 // longBandRepeat は、「受注管理」を並べて、設定で書ける最も長い 100 文字の帯の名前にする回数。
 const longBandRepeat = 25;
+
+// tallCustomers は、customers の枠の高さを、主キーと変更でテナントの列を隠すと 3 行、出すと 5 行にした帯。
+const grownRows = 2;
+const tallCustomers = data.groups.map((g, i) =>
+  i === 0 ? { ...g, tables: g.tables.map((t) => ({ ...t, keyRows: 5, keyRowsNoTenant: 3 })) } : g,
+);
+
+function topOf(name: RegExp): number {
+  return Number(screen.getByRole("article", { name }).style.top.replace("px", ""));
+}
 
 function rowsOf(name: string): string[] {
   return Array.from(screen.getByRole("article", { name }).children, (row) => row.textContent).slice(1);
@@ -129,8 +144,47 @@ describe("ER 図「全体」", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "すべての列" }));
 
+    // テナントの列は既定で隠すので、tenant_id は「ほか 1 列」にまとめる。
     expect(rowsOf("customers 取引先")).toHaveLength(customers.columns.length);
+    expect(rowsOf("customers 取引先")[1]).toBe("codetext");
+    expect(rowsOf("customers 取引先").at(-1)).toBe("ほか 1 列");
+  });
+
+  it("「テナントの列」を入れると、テナントの列を出し、箱の場所は変えない", () => {
+    render(<App data={data} />);
+    fireEvent.click(screen.getByRole("button", { name: "全体" }));
+    fireEvent.click(screen.getByRole("button", { name: "すべての列" }));
+    const check = screen.getByRole("checkbox", { name: "テナントの列" });
+    expect((check as HTMLInputElement).checked).toBe(false);
+    const before = screen.getByRole("article", { name: /^orders/u }).style.top;
+
+    fireEvent.click(check);
+
+    expect((check as HTMLInputElement).checked).toBe(true);
     expect(rowsOf("customers 取引先")[1]).toBe("tenant_idbigint");
+    expect(rowsOf("customers 取引先")).not.toContain("ほか 1 列");
+    expect(screen.getByRole("article", { name: /^orders/u }).style.top).toBe(before);
+    expect(globalThis.location.hash).toBe("#view=full&columns=all&tenants=shown");
+    expect(screen.getByRole("link", { name: "次の版" }).getAttribute("href")).toBe(
+      "er-1_0_23.html#view=full&columns=all&tenants=shown",
+    );
+  });
+
+  it("全体の枠の高さは、テナントの列を出すか隠すかで、Go が渡した方の最大を使う", () => {
+    render(<App data={{ ...data, groups: tallCustomers }} />);
+    fireEvent.click(screen.getByRole("button", { name: "全体" }));
+    const hidden = topOf(/^orders/u);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));
+
+    // 帯の 1 行目の高さが 3 行から 5 行に増えるので、次の帯の orders は 2 行分下がる。
+    expect(topOf(/^orders/u)).toBe(hidden + grownRows * rowHeight);
+  });
+
+  it("設定にテナントの列の型が無ければ、「テナントの列」を出さない", () => {
+    render(<App data={{ ...data, tenantColumns: false }} />);
+
+    expect(screen.queryByRole("checkbox", { name: "テナントの列" })).toBeNull();
   });
 
   it("ビューに VIEW の印を付け、変わっていないテーブルは選べない", () => {

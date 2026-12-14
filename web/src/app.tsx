@@ -65,7 +65,7 @@ function ErMain({
           <h1 className="title">{version}</h1>
           <Legend />
         </div>
-        <ErDiff tables={data.diagram} selection={selection} />
+        <ErDiff tables={data.diagram} tenants={view.tenants} selection={selection} />
       </main>
     );
   }
@@ -90,7 +90,13 @@ function ErMain({
           />
         </div>
       </div>
-      <ErFull groups={data.groups} tables={tables} columns={view.columns} selection={selection} />
+      <ErFull
+        groups={data.groups}
+        tables={tables}
+        columns={view.columns}
+        tenants={view.tenants}
+        selection={selection}
+      />
     </main>
   );
 }
@@ -120,6 +126,9 @@ function ErPage({ data }: { data: ErPageData }) {
         view={view}
         onView={(next) => {
           setView({ ...view, view: next });
+        }}
+        onTenants={(shown) => {
+          setView({ ...view, tenants: shown });
         }}
       />
       <div className="er-body">

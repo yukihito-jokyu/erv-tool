@@ -14,7 +14,16 @@ const orders: DiagramTable = {
   status: "changed",
   data: "",
   columns: [
-    { name: "id", type: "bigint", primaryKey: true, foreignKey: false, change: "", typeBefore: "", inKeys: true },
+    {
+      name: "id",
+      type: "bigint",
+      primaryKey: true,
+      foreignKey: false,
+      change: "",
+      typeBefore: "",
+      inKeys: true,
+      tenant: false,
+    },
     {
       name: "amount",
       type: "bigint",
@@ -23,6 +32,7 @@ const orders: DiagramTable = {
       change: "changed",
       typeBefore: "integer",
       inKeys: true,
+      tenant: false,
     },
   ],
   addedIndexes: [{ name: "ix_orders_amount", keys: ["amount"] }],
@@ -68,6 +78,7 @@ const readCases = [
       panel: null,
       unchanged: [],
       groups: [],
+      tenantColumns: false,
     },
   },
   {
@@ -84,6 +95,7 @@ const readCases = [
       panel: null,
       unchanged: [],
       groups: [],
+      tenantColumns: false,
     },
   },
   {
@@ -100,6 +112,7 @@ const readCases = [
       panel: null,
       unchanged: [],
       groups: [],
+      tenantColumns: false,
     },
   },
   {
@@ -116,6 +129,7 @@ const readCases = [
       panel: null,
       unchanged: [],
       groups: [],
+      tenantColumns: false,
     },
   },
   {
@@ -132,6 +146,24 @@ const readCases = [
       panel,
       unchanged: [],
       groups: [],
+      tenantColumns: false,
+    },
+  },
+  {
+    name: "テナントの列の型を持つ ER 図の画面",
+    text: JSON.stringify({ screen: "er", version: "1_0_22", links, tenantColumns: true }),
+    want: {
+      screen: "er",
+      version: "1_0_22",
+      prev: null,
+      next: null,
+      links,
+      diagram: [],
+      versions: [],
+      panel: null,
+      unchanged: [],
+      groups: [],
+      tenantColumns: true,
     },
   },
   {
@@ -204,6 +236,26 @@ describe("parsePageData", () => {
     {
       name: "トリガーが無い",
       text: JSON.stringify({ screen: "er", links, diagram: [{ ...orders, triggers: undefined }] }),
+    },
+    {
+      name: "列にテナントの列の印が無い",
+      text: JSON.stringify({
+        screen: "er",
+        links,
+        diagram: [{ ...orders, columns: [{ ...orders.columns[0], tenant: undefined }] }],
+      }),
+    },
+    {
+      name: "テナントの列の型の有無が真偽値でない",
+      text: JSON.stringify({ screen: "er", links, tenantColumns: "yes" }),
+    },
+    {
+      name: "枠にテナントの列を隠したときの行の数が無い",
+      text: JSON.stringify({
+        screen: "er",
+        links,
+        groups: [{ name: "a", tables: [{ id: "t", keyRows: 1, allRows: 1, allRowsNoTenant: 1 }] }],
+      }),
     },
     { name: "制約の数が負", text: JSON.stringify({ screen: "er", links, diagram: [{ ...orders, constraints: -1 }] }) },
     { name: "パネルがオブジェクトでない", text: JSON.stringify({ screen: "er", links, panel: "x" }) },
