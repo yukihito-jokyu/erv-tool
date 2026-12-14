@@ -29,6 +29,12 @@ async function openRow(page, pause, from) {
   await pause();
 }
 
+// openComposite は、テナントの列 tenant_id を端に持つ複合の外部キー child.(parent_ref, tenant_id) の行を押して ER 図に移る
+async function openComposite(page, pause) {
+  await pause();
+  await openRow(page, pause, "child.(parent_ref, tenant_id)");
+}
+
 async function openTwoRows(page, pause) {
   await pause();
   await openRow(page, pause, "orders.billing_ref");
@@ -77,6 +83,18 @@ export const relationsListScenes = {
     viewport: { width: 1440, height: 900 },
     act: (page, pause) => pause(),
     marks: (page) => [page.getByRole("checkbox", { name: "テナントの列" }).locator("..")],
+    corner: "bottom-right",
+  },
+  // 端の列にテナントの列がある複合の外部キーの行を押して開いた ER 図。① は「テナントの列」、② は選んだ線。examples/postgres には
+  // 無いので、PR #151 の見直しで使ったスキーマ（child.(parent_ref, tenant_id) が parent.(id, tenant_id) を指す）で書き出したサイトで開く
+  "relations-open-composite-tenant": {
+    page: relationsPage,
+    viewport: { width: 1440, height: 900 },
+    act: (page, pause) => openComposite(page, pause),
+    marks: (page) => [
+      page.getByRole("checkbox", { name: "テナントの列" }).locator(".."),
+      page.locator(".diagram-line--selected path").first(),
+    ],
     corner: "bottom-right",
   },
   // 行を押して ER 図でその関連を選んだ画面に移る。記録だけの確認済み（orders.billing_ref）を押し、戻って推定（order_items.order_id）を押す
