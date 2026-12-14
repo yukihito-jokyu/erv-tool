@@ -15,6 +15,18 @@ async function stepThrough(page, pause) {
   await pause();
 }
 
+// playToEndThenBack は、再生して最後の段階で止まるのを待ち、前の段階へ戻ってから、再生の 2 歩ぶん待つ。
+async function playToEndThenBack(page, pause) {
+  await pause();
+  await page.getByRole("button", { name: "再生" }).click();
+  await page.locator(".sql-stage").last().and(page.locator('[aria-current="step"]')).waitFor();
+  await pause();
+  await page.getByRole("button", { name: "前の段階" }).click();
+  await pause();
+  await pause();
+  await pause();
+}
+
 const stageMarks = (page) => [
   page.locator('.sql-stage[aria-current="step"]'),
   page.locator(".sql-line--active"),
@@ -50,6 +62,24 @@ export const sqlFlowScenes = {
     page: "sql-flow.html",
     video: true,
     act: (page, pause) => stepThrough(page, pause),
+    corner: "bottom-left",
+  },
+  // 下の 3 つは、examples/postgres の設定に SQL の動きを足して書き出したサイトで開く。2 つ目は FROM が副問い合わせの SQL、
+  // 3 つ目は段階に分けない SQL（MySQL と同じ、段階が 0 件の形）。
+  "sql-flow-play-back": {
+    page: "sql-flow.html",
+    video: true,
+    act: (page, pause) => playToEndThenBack(page, pause),
+    corner: "bottom-left",
+  },
+  "sql-flow-subquery-card": {
+    page: "sql-flow.html#flow=2&stage=1",
+    marks: (page) => [page.locator(".sql-card-title").first()],
+    corner: "bottom-left",
+  },
+  "sql-flow-no-stages": {
+    page: "sql-flow.html#flow=3",
+    marks: (page) => [page.locator(".sql-result")],
     corner: "bottom-left",
   },
 };
