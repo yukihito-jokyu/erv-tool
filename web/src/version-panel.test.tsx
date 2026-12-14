@@ -112,41 +112,6 @@ describe("版の説明のパネル", () => {
     ]);
   });
 
-  it("足したテーブルと消したテーブルのトリガーも、下の「関数・トリガー・拡張」に出す", () => {
-    renderPanel(panel, [
-      table("customers", {
-        status: "added",
-        triggers: [{ name: "trg_customers_set_updated_at", label: "customers.trg_customers_set_updated_at" }],
-        changes: [change("table_added")],
-      }),
-      table("tmp_imports", {
-        status: "dropped",
-        triggers: [{ name: "trg_tmp", label: "tmp_imports.trg_tmp" }],
-        changes: [change("table_dropped")],
-      }),
-    ]);
-
-    const items = within(screen.getByRole("list", { name: "関数・トリガー・拡張の変更" })).getAllByRole("listitem");
-    expect(items.map((li) => li.textContent)).toStrictEqual([
-      "+ トリガー customers.trg_customers_set_updated_at",
-      "− トリガー tmp_imports.trg_tmp",
-    ]);
-  });
-
-  it("トリガーは Go の書いた名前で出し、「.」のあるトリガーの名前とテーブルの名前が混ざらない", () => {
-    renderPanel(panel, [
-      table("t", { changes: [{ ...change("trigger_added", "a.b"), label: 't."a.b"' }] }),
-      table("u", {
-        status: "added",
-        triggers: [{ name: "c.d", label: 'u."c.d"' }],
-        changes: [change("table_added")],
-      }),
-    ]);
-
-    const items = within(screen.getByRole("list", { name: "関数・トリガー・拡張の変更" })).getAllByRole("listitem");
-    expect(items.map((li) => li.textContent)).toStrictEqual(['+ トリガー t."a.b"', '+ トリガー u."c.d"']);
-  });
-
   it("テーブルの変更を、見出しごとに決まった順で出す", () => {
     const contacts = table("contacts", {
       columns: [
@@ -229,6 +194,43 @@ describe("テーブルのカード", () => {
     ]);
 
     expect(cardTexts()).toStrictEqual([["reports− テーブル削除+ テーブル追加", "列 1・制約 0・索引 0"]]);
+  });
+});
+
+describe("版の説明のパネルのトリガー", () => {
+  it("足したテーブルと消したテーブルのトリガーも、下の「関数・トリガー・拡張」に出す", () => {
+    renderPanel(panel, [
+      table("customers", {
+        status: "added",
+        triggers: [{ name: "trg_customers_set_updated_at", label: "customers.trg_customers_set_updated_at" }],
+        changes: [change("table_added")],
+      }),
+      table("tmp_imports", {
+        status: "dropped",
+        triggers: [{ name: "trg_tmp", label: "tmp_imports.trg_tmp" }],
+        changes: [change("table_dropped")],
+      }),
+    ]);
+
+    const items = within(screen.getByRole("list", { name: "関数・トリガー・拡張の変更" })).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toStrictEqual([
+      "+ トリガー customers.trg_customers_set_updated_at",
+      "− トリガー tmp_imports.trg_tmp",
+    ]);
+  });
+
+  it("トリガーは Go の書いた名前で出し、「.」のあるトリガーの名前とテーブルの名前が混ざらない", () => {
+    renderPanel(panel, [
+      table("t", { changes: [{ ...change("trigger_added", "a.b"), label: 't."a.b"' }] }),
+      table("u", {
+        status: "added",
+        triggers: [{ name: "c.d", label: 'u."c.d"' }],
+        changes: [change("table_added")],
+      }),
+    ]);
+
+    const items = within(screen.getByRole("list", { name: "関数・トリガー・拡張の変更" })).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toStrictEqual(['+ トリガー t."a.b"', '+ トリガー u."c.d"']);
   });
 });
 

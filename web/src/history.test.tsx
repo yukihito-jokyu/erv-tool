@@ -8,16 +8,10 @@ const links = { er: "index.html", relations: "relations.html", history: "history
 
 afterEach(cleanup);
 
+// change は、Go が書き出す形の変更。label は、引用符の要らない名前の例なので、テーブルと名前を「.」でつないだものにする。
 function change(fields: Partial<HistoryChange> & Pick<HistoryChange, "kind">): HistoryChange {
-  return {
-    schema: "public",
-    table: "",
-    name: "",
-    before: "",
-    after: "",
-    ...fields,
-    tableLabel: fields.tableLabel ?? fields.table ?? "",
-  };
+  const label = [fields.table ?? "", fields.name ?? ""].filter((s) => s !== "").join(".");
+  return { schema: "public", table: "", name: "", label, before: "", after: "", ...fields };
 }
 
 function version(name: string, fields: Partial<HistoryVersion> = {}): HistoryVersion {
@@ -30,7 +24,14 @@ const versions: HistoryVersion[] = [
     description: "操作の記録を残せるようにします。",
     changes: [
       change({ kind: "table_added", table: "audit_logs" }),
-      change({ kind: "column_renamed", table: "contacts", name: "phone", before: "tel", after: "phone" }),
+      change({
+        kind: "column_renamed",
+        table: "contacts",
+        name: "phone",
+        label: "contacts.tel",
+        before: "tel",
+        after: "phone",
+      }),
       change({ kind: "constraint_added", table: "contacts", name: "ck_contacts_phone" }),
       change({ kind: "column_added", table: "customers", name: "note" }),
     ],

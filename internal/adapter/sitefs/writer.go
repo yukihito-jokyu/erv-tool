@@ -89,15 +89,15 @@ type historyVersion struct {
 }
 
 // historyChange は、web/src/page-data.ts の HistoryChange と同じ形。Schema・Table は変わったもののテーブルで、
-// TableLabel はその画面に出す名前。テーブルに属さないもの（列挙型・シーケンス・関数・拡張）では空。
+// テーブルに属さないもの（列挙型・シーケンス・関数・拡張）では空。Label は画面に出す変わったもの。
 type historyChange struct {
-	Kind       string `json:"kind"`
-	Schema     string `json:"schema"`
-	Table      string `json:"table"`
-	TableLabel string `json:"tableLabel"`
-	Name       string `json:"name"`
-	Before     string `json:"before"`
-	After      string `json:"after"`
+	Kind   string `json:"kind"`
+	Schema string `json:"schema"`
+	Table  string `json:"table"`
+	Name   string `json:"name"`
+	Label  string `json:"label"`
+	Before string `json:"before"`
+	After  string `json:"after"`
 }
 
 // historyData は、web/src/page-data.ts の HistoryData と同じ形。TableLabel は画面に出すテーブルの名前。
@@ -136,6 +136,7 @@ type panel struct {
 type change struct {
 	Kind   string `json:"kind"`
 	Name   string `json:"name"`
+	Label  string `json:"label"`
 	Before string `json:"before"`
 	After  string `json:"after"`
 }
@@ -168,7 +169,7 @@ type diagramTable struct {
 	IndexChanged bool            `json:"indexChanged"`
 	ForeignKeys  []foreignKey    `json:"foreignKeys"`
 	Constraints  int             `json:"constraints"`
-	Triggers     []string        `json:"triggers"`
+	Triggers     []trigger       `json:"triggers"`
 	Changes      []change        `json:"changes"`
 }
 
@@ -188,13 +189,20 @@ type diagramIndex struct {
 	Keys []string `json:"keys"`
 }
 
+type trigger struct {
+	Name  string `json:"name"`
+	Label string `json:"label"`
+}
+
 type foreignKey struct {
-	Columns           []string `json:"columns"`
-	Table             string   `json:"table"`
-	ReferencedColumns []string `json:"referencedColumns"`
-	Referencing       string   `json:"referencing"`
-	Referenced        string   `json:"referenced"`
-	Dropped           bool     `json:"dropped"`
+	Columns                []string `json:"columns"`
+	ColumnLabels           []string `json:"columnLabels"`
+	Table                  string   `json:"table"`
+	ReferencedColumns      []string `json:"referencedColumns"`
+	ReferencedColumnLabels []string `json:"referencedColumnLabels"`
+	Referencing            string   `json:"referencing"`
+	Referenced             string   `json:"referenced"`
+	Dropped                bool     `json:"dropped"`
 }
 
 type links struct {
@@ -343,8 +351,8 @@ func history(versions []usecase.VersionOutput, names []string) []historyVersion 
 
 		for _, c := range v.Changes {
 			h.Changes = append(h.Changes, historyChange{
-				Kind: c.Kind, Schema: c.TableSchema, Table: c.TableName, TableLabel: c.TableLabel,
-				Name: c.Name, Before: c.Before, After: c.After,
+				Kind: c.Kind, Schema: c.TableSchema, Table: c.TableName, Name: c.Name, Label: c.Label,
+				Before: c.Before, After: c.After,
 			})
 		}
 
@@ -399,12 +407,16 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 			IndexChanged: t.IndexChanged,
 			ForeignKeys:  make([]foreignKey, 0, len(t.ForeignKeys)),
 			Constraints:  t.Constraints,
-			Triggers:     nonNil(t.Triggers),
+			Triggers:     make([]trigger, 0, len(t.Triggers)),
 			Changes:      changes(t.Changes),
 		}
 
 		for _, c := range t.Columns {
 			d.Columns = append(d.Columns, diagramColumn(c))
+		}
+
+		for _, tr := range t.Triggers {
+			d.Triggers = append(d.Triggers, trigger(tr))
 		}
 
 		for _, ix := range t.AddedIndexes {
@@ -413,8 +425,14 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 
 		for _, fk := range t.ForeignKeys {
 			d.ForeignKeys = append(d.ForeignKeys, foreignKey{
-				Columns: nonNil(fk.Columns), Table: fk.Table, ReferencedColumns: nonNil(fk.ReferencedColumns),
-				Referencing: fk.Referencing, Referenced: fk.Referenced, Dropped: fk.Dropped,
+				Columns:                nonNil(fk.Columns),
+				ColumnLabels:           nonNil(fk.ColumnLabels),
+				Table:                  fk.Table,
+				ReferencedColumns:      nonNil(fk.ReferencedColumns),
+				ReferencedColumnLabels: nonNil(fk.ReferencedColumnLabels),
+				Referencing:            fk.Referencing,
+				Referenced:             fk.Referenced,
+				Dropped:                fk.Dropped,
 			})
 		}
 
@@ -427,7 +445,7 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 func changes(cs []usecase.ChangeOutput) []change {
 	out := make([]change, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, change{Kind: c.Kind, Name: c.Name, Before: c.Before, After: c.After})
+		out = append(out, change{Kind: c.Kind, Name: c.Name, Label: c.Label, Before: c.Before, After: c.After})
 	}
 
 	return out

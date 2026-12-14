@@ -1291,7 +1291,8 @@ func tablesAdded(names ...string) []usecase.ChangeOutput {
 	changes := make([]usecase.ChangeOutput, 0, len(names))
 	for _, name := range names {
 		changes = append(changes, usecase.ChangeOutput{
-			Kind: "table_added", Table: "public." + name, TableSchema: "public", TableName: name, TableLabel: name,
+			Kind: "table_added", Table: "public." + name, TableSchema: "public", TableName: name,
+			Label: name, QualifiedName: "public." + name,
 		})
 	}
 

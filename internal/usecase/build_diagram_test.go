@@ -1,6 +1,7 @@
 package usecase_test
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -82,7 +83,8 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 
 	ordersFK := []usecase.ForeignKeyOutput{
 		{
-			Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"},
+			Columns: []string{"customer_id"}, ColumnLabels: []string{"customer_id"}, Table: `"public"."customers"`,
+			ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 			Referencing: "many", Referenced: "zeroOrOne",
 		},
 	}
@@ -108,22 +110,24 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 			Constraints:  2,
 			Changes: []usecase.ChangeOutput{
 				{
-					Kind:        "column_type_changed",
-					Table:       "public.orders",
-					TableSchema: "public",
-					TableName:   "orders",
-					TableLabel:  "orders",
-					Name:        "amount",
-					Before:      "integer",
-					After:       "bigint",
+					Kind:          "column_type_changed",
+					Table:         "public.orders",
+					TableSchema:   "public",
+					TableName:     "orders",
+					Name:          "amount",
+					Label:         "orders.amount",
+					QualifiedName: "public.orders.amount",
+					Before:        "integer",
+					After:         "bigint",
 				},
 				{
-					Kind:        "index_added",
-					Table:       "public.orders",
-					TableSchema: "public",
-					TableName:   "orders",
-					TableLabel:  "orders",
-					Name:        "ix_orders_amount",
+					Kind:          "index_added",
+					Table:         "public.orders",
+					TableSchema:   "public",
+					TableName:     "orders",
+					Name:          "ix_orders_amount",
+					Label:         "orders.ix_orders_amount",
+					QualifiedName: "public.orders.ix_orders_amount",
 				},
 			},
 		},
@@ -281,12 +285,16 @@ func TestBuildUsecaseBuildDescriptionAndObjectChanges(t *testing.T) {
 	want := []version{
 		{file: "V1__users.sql", description: "users を作る。"},
 		{
-			file:    "V2__fn.sql",
-			objects: []usecase.ChangeOutput{{Kind: "function_added", Name: "public.set_updated_at()"}},
+			file: "V2__fn.sql",
+			objects: []usecase.ChangeOutput{{
+				Kind: "function_added", Name: "public.set_updated_at()",
+				Label: "public.set_updated_at()", QualifiedName: "public.set_updated_at()",
+			}},
 		},
 	}
 
-	if d := got.Versions[0].Diagram; len(d) != 1 || !reflect.DeepEqual(d[0].Triggers, []string{"trg_users"}) {
+	wantTriggers := []usecase.TriggerOutput{{Name: "trg_users", Label: "users.trg_users"}}
+	if d := got.Versions[0].Diagram; len(d) != 1 || !reflect.DeepEqual(d[0].Triggers, wantTriggers) {
 		t.Errorf("versions[0] diagram = %+v, want users with trigger trg_users", d)
 	}
 
@@ -475,5 +483,108 @@ func TestBuildUsecaseBuildTenantColumns(t *testing.T) {
 
 	if !reflect.DeepEqual(writer.gotGroups, wantGroups) {
 		t.Errorf("groups = %+v, want %+v", writer.gotGroups, wantGroups)
+	}
+}
+
+// 画面と CLI に出す名前は、「.」か引用符の字を含む部分だけを囲み、テーブル・列・トリガーの名前が混ざらないようにする。
+func TestBuildUsecaseBuildNameLabels(t *testing.T) {
+	t.Parallel()
+
+	column := func(number int, name string) domain.ColumnParams {
+		return domain.ColumnParams{Number: number, Name: name, Type: "bigint"}
+	}
+	dotted := domain.TableParams{
+		ID: 1, Namespace: "public", Name: "audit.parent", Kind: domain.TableKindTable,
+		Columns: []domain.ColumnParams{column(1, "id"), column(2, "old")},
+	}
+	parent := domain.TableParams{
+		ID: 2, Namespace: "audit", Name: "parent", Kind: domain.TableKindTable,
+		Columns: []domain.ColumnParams{column(1, "id")},
+	}
+	user := domain.TableParams{
+		ID: 3, Namespace: "public", Name: "User", Kind: domain.TableKindTable,
+		Columns: []domain.ColumnParams{column(1, "id")},
+	}
+
+	changed := dotted
+	changed.Columns = []domain.ColumnParams{column(1, "id"), column(2, "a.b"), column(3, "p.id")}
+	changed.Constraints = []domain.ConstraintParams{{
+		Name: "fk", Kind: domain.ConstraintKindForeignKey, Columns: []string{"p.id"},
+		ReferencedNamespace: "audit", ReferencedTable: "parent", ReferencedColumns: []string{"id"},
+		Definition: `FOREIGN KEY ("p.id") REFERENCES audit.parent(id)`,
+	}}
+	changed.Triggers = []domain.TriggerParams{{
+		Name: "t.g", Definition: `CREATE TRIGGER "t.g" AFTER INSERT ON public."audit.parent" EXECUTE FUNCTION f()`,
+	}}
+
+	db := newFakeDB()
+	db.schemas = []domain.SchemaParams{
+		{Tables: []domain.TableParams{dotted, parent}},
+		{Tables: []domain.TableParams{changed, parent, user}},
+	}
+	db.changes = map[string][]domain.DataChange{"SQL 2": {newDataChange(t, domain.DataChangeInsert, "audit.parent", 1)}}
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "postgres", OutputDir: "out",
+	})
+	if err != nil {
+		t.Fatalf("NewBuildSetting: %v", err)
+	}
+
+	u := usecase.NewBuildUsecase(
+		&fakeReader{setting: setting},
+		usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: newMigrations(t, "1", "2")}},
+		usecase.Databases{Docker: &fakeProvider{url: dockerURL(t)}, Dialects: dialects(&fakeProvider{}, db)},
+		&fakeWriter{},
+		db.now,
+	)
+
+	got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	v := got.Versions[1]
+
+	var changes []string
+	for _, c := range v.Changes {
+		changes = append(changes, c.Kind+" | "+c.Label+" | "+c.QualifiedName)
+	}
+
+	wantChanges := []string{
+		`table_added | User | public.User`,
+		`column_renamed | "audit.parent".old | public."audit.parent"."a.b"`,
+		`column_added | "audit.parent"."p.id" | public."audit.parent"."p.id"`,
+		`constraint_added | "audit.parent".fk | public."audit.parent".fk`,
+		`trigger_added | "audit.parent"."t.g" | public."audit.parent"."t.g"`,
+	}
+	if !slices.Equal(changes, wantChanges) {
+		t.Errorf("changes =\n%s\nwant\n%s", strings.Join(changes, "\n"), strings.Join(wantChanges, "\n"))
+	}
+
+	labels := map[string]usecase.DiagramTableOutput{}
+	for _, d := range v.Diagram {
+		labels[d.Label] = d
+	}
+
+	if _, ok := labels["User"]; !ok {
+		t.Errorf("diagram labels = %v, want User", slices.Collect(maps.Keys(labels)))
+	}
+
+	wantFK := []usecase.ForeignKeyOutput{{
+		Columns: []string{"p.id"}, ColumnLabels: []string{`"p.id"`}, Table: `"audit"."parent"`,
+		ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
+		Referencing: "many", Referenced: "zeroOrOne",
+	}}
+	if fk := labels[`"audit.parent"`].ForeignKeys; !reflect.DeepEqual(fk, wantFK) {
+		t.Errorf("foreign keys = %+v, want %+v", fk, wantFK)
+	}
+
+	wantData := []usecase.DataChangeOutput{{
+		Kind: "insert", Table: `public."audit.parent"`, TableSchema: "public", TableName: "audit.parent",
+		TableLabel: `"audit.parent"`, Rows: 1,
+	}}
+	if !reflect.DeepEqual(v.DataChanges, wantData) {
+		t.Errorf("data changes = %+v, want %+v", v.DataChanges, wantData)
 	}
 }

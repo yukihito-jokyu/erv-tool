@@ -1529,6 +1529,73 @@ func TestSnapshotsDiffsOwnedSequences(t *testing.T) {
 	}
 }
 
+func TestDialectDisplayName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		dialect domain.Dialect
+		names   []string
+		want    string
+	}{
+		{
+			name:    "そのままつなぐ",
+			dialect: domain.DialectPostgres,
+			names:   []string{"public", "orders", "id"},
+			want:    "public.orders.id",
+		},
+		{name: "大文字は囲まない", dialect: domain.DialectPostgres, names: []string{"public", "User"}, want: "public.User"},
+		{
+			name:    "キーワードは囲まない",
+			dialect: domain.DialectPostgres,
+			names:   []string{"public", "select"},
+			want:    "public.select",
+		},
+		{
+			name:    "「.」は囲む",
+			dialect: domain.DialectPostgres,
+			names:   []string{"public", "a.b", "c"},
+			want:    `public."a.b".c`,
+		},
+		{name: "\" は囲んで重ねる", dialect: domain.DialectPostgres, names: []string{`a"b`}, want: `"a""b"`},
+		{name: "PostgreSQL の ` は囲まない", dialect: domain.DialectPostgres, names: []string{"a`b"}, want: "a`b"},
+		{name: "空の名前は飛ばす", dialect: domain.DialectMySQL, names: []string{"", "t", "c"}, want: "t.c"},
+		{name: "MySQL の「.」は ` で囲む", dialect: domain.DialectMySQL, names: []string{"a.b", "c"}, want: "`a.b`.c"},
+		{name: "MySQL の ` は囲んで重ねる", dialect: domain.DialectMySQL, names: []string{"a`b"}, want: "`a``b`"},
+		{name: "MySQL の \" は囲まない", dialect: domain.DialectMySQL, names: []string{`a"b`}, want: `a"b`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.dialect.DisplayName(tt.names...); got != tt.want {
+				t.Errorf("DisplayName = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDialectDisplayNameDistinct は、空でない名前の並びが違えば、DisplayName も違う文字列になることを、小さな字の集合で
+// 作れる名前の並びをすべて試して確かめる。
+func TestDialectDisplayNameDistinct(t *testing.T) {
+	t.Parallel()
+
+	sequences := nameSequences([]string{"a", "A", ".", `"`, "`", " "}, 3)
+
+	for _, dialect := range []domain.Dialect{domain.DialectPostgres, domain.DialectMySQL} {
+		seen := make(map[string][]string, len(sequences))
+
+		for _, parts := range sequences {
+			got := dialect.DisplayName(parts...)
+			if prev, ok := seen[got]; ok {
+				t.Fatalf("%s: DisplayName(%q) = DisplayName(%q) = %q", dialect, prev, parts, got)
+			}
+
+			seen[got] = parts
+		}
+	}
+}
+
 // assertDiffs は、版ごとの変更が want と同じかを確かめる。版は 1.0.1・1.0.2… の順。
 // 最初の版を空のスキーマと比べたもの（テーブルの追加など）は、want[0] が nil なら確かめない。
 func assertDiffs(t *testing.T, diffs []domain.SchemaDiff, want [][]string) {
@@ -1921,4 +1988,33 @@ func inherited(c domain.ColumnParams) domain.ColumnParams {
 	c.Inherited = true
 
 	return c
+}
+
+// nameSequences は、letters の 1 字か 2 字でできる名前を、1 個から most 個まで並べたものをすべて返す。
+func nameSequences(letters []string, most int) [][]string {
+	names := slices.Clone(letters)
+	for _, x := range letters {
+		for _, y := range letters {
+			names = append(names, x+y)
+		}
+	}
+
+	var out [][]string
+
+	last := [][]string{nil}
+
+	for range most {
+		var next [][]string
+
+		for _, prefix := range last {
+			for _, n := range names {
+				next = append(next, append(slices.Clone(prefix), n))
+			}
+		}
+
+		out = append(out, next...)
+		last = next
+	}
+
+	return out
 }

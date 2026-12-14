@@ -127,7 +127,7 @@ export function hasCard(table: DiagramTable): boolean {
 export function triggerChanges(table: DiagramTable): Change[] {
   if (table.status === "added" || table.status === "dropped") {
     const kind = table.status === "added" ? "trigger_added" : "trigger_dropped";
-    return table.triggers.map((name) => ({ kind, name, before: "", after: "" }));
+    return table.triggers.map(({ name, label }) => ({ kind, name, label, before: "", after: "" }));
   }
   return table.changes.filter((c) => places[c.kind].where === "trigger");
 }

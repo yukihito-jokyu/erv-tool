@@ -241,15 +241,19 @@ func TestWriterWriteDiagram(t *testing.T) {
 		IndexChanged: true,
 		ForeignKeys: []usecase.ForeignKeyOutput{
 			{
-				Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"},
+				Columns: []string{"customer_id"}, ColumnLabels: []string{"customer_id"}, Table: `"public"."customers"`,
+				ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 				Referencing: "zeroOrOne", Referenced: "one", Dropped: true,
 			},
 		},
 		Constraints: 2,
-		Triggers:    []string{"trg_orders_updated_at"},
+		Triggers:    []usecase.TriggerOutput{{Name: "trg_orders_updated_at", Label: "orders.trg_orders_updated_at"}},
 		Changes: []usecase.ChangeOutput{
-			{Kind: "column_type_changed", Table: "public.orders", Name: "amount", Before: "integer", After: "bigint"},
-			{Kind: "index_added", Table: "public.orders", Name: "ix_orders_amount"},
+			{
+				Kind: "column_type_changed", Table: "public.orders", Name: "amount", Label: "orders.amount",
+				Before: "integer", After: "bigint",
+			},
+			{Kind: "index_added", Table: "public.orders", Name: "ix_orders_amount", Label: "orders.ix_orders_amount"},
 		},
 	}
 	categories := usecase.DiagramTableOutput{
@@ -280,12 +284,15 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`{"name":"amount","type":"bigint","primaryKey":false,"foreignKey":false,"change":"changed",` +
 				`"typeBefore":"integer","inKeys":true,"tenant":false}],` +
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
-				`"foreignKeys":[{"columns":["customer_id"],"table":"\"public\".\"customers\"",` +
-				`"referencedColumns":["id"],"referencing":"zeroOrOne","referenced":"one","dropped":true}],` +
+				`"foreignKeys":[{"columns":["customer_id"],"columnLabels":["customer_id"],` +
+				`"table":"\"public\".\"customers\"","referencedColumns":["id"],"referencedColumnLabels":["id"],` +
+				`"referencing":"zeroOrOne","referenced":"one","dropped":true}],` +
 				`"constraints":2,` +
-				`"triggers":["trg_orders_updated_at"],` +
-				`"changes":[{"kind":"column_type_changed","name":"amount","before":"integer","after":"bigint"},` +
-				`{"kind":"index_added","name":"ix_orders_amount","before":"","after":""}]}]`,
+				`"triggers":[{"name":"trg_orders_updated_at","label":"orders.trg_orders_updated_at"}],` +
+				`"changes":[{"kind":"column_type_changed","name":"amount","label":"orders.amount",` +
+				`"before":"integer","after":"bigint"},` +
+				`{"kind":"index_added","name":"ix_orders_amount","label":"orders.ix_orders_amount",` +
+				`"before":"","after":""}]}]`,
 		},
 		{
 			name:    "無い列・索引・外部キーは空の配列にする",
@@ -446,15 +453,16 @@ func TestWriterWritePanel(t *testing.T) {
 		{
 			Version: "1", File: "V1__create_functions.sql", Description: "関数を足す。\n2 行目",
 			ObjectChanges: []usecase.ChangeOutput{
-				{Kind: "function_added", Name: "public.set_updated_at()"},
-				{Kind: "extension_changed", Name: "pgcrypto", Before: "1.3", After: "1.4"},
+				{Kind: "function_added", Name: "public.set_updated_at()", Label: "public.set_updated_at()"},
+				{Kind: "extension_changed", Name: "pgcrypto", Label: "pgcrypto", Before: "1.3", After: "1.4"},
 			},
 		},
 		{Version: "2", File: "V2__no_comment.sql"},
 	}
 	first := `{"file":"V1__create_functions.sql","description":"関数を足す。\n2 行目","objectChanges":[` +
-		`{"kind":"function_added","name":"public.set_updated_at()","before":"","after":""},` +
-		`{"kind":"extension_changed","name":"pgcrypto","before":"1.3","after":"1.4"}]}`
+		`{"kind":"function_added","name":"public.set_updated_at()","label":"public.set_updated_at()",` +
+		`"before":"","after":""},` +
+		`{"kind":"extension_changed","name":"pgcrypto","label":"pgcrypto","before":"1.3","after":"1.4"}]}`
 	second := `{"file":"V2__no_comment.sql","description":"","objectChanges":[]}`
 
 	tests := []struct {
@@ -504,14 +512,16 @@ func TestWriterWriteHistory(t *testing.T) {
 					Table:       "public.audit_logs",
 					TableSchema: "public",
 					TableName:   "audit_logs",
-					TableLabel:  "audit_logs",
+					Label:       "audit_logs",
 				},
 				{
 					Kind: "column_renamed", Table: "public.contacts", TableSchema: "public", TableName: "contacts",
-					TableLabel: "contacts",
-					Name:       "phone", Before: "tel", After: "phone",
+					Name: "phone", Label: "contacts.tel", Before: "tel", After: "phone",
 				},
-				{Kind: "function_changed", Name: "public.set_updated_at()", Before: "a", After: "b"},
+				{
+					Kind: "function_changed", Name: "public.set_updated_at()", Label: "public.set_updated_at()",
+					Before: "a", After: "b",
+				},
 			},
 		},
 		{
@@ -531,12 +541,12 @@ func TestWriterWriteHistory(t *testing.T) {
 		{Version: "1_0_24"},
 	}
 	want := `[{"version":"1_0_19","href":"er-1_0_19.html","description":"操作の記録を残せるようにします。",` +
-		`"changes":[{"kind":"table_added","schema":"public","table":"audit_logs","tableLabel":"audit_logs",` +
-		`"name":"","before":"","after":""},` +
-		`{"kind":"column_renamed","schema":"public","table":"contacts","tableLabel":"contacts","name":"phone",` +
+		`"changes":[{"kind":"table_added","schema":"public","table":"audit_logs","name":"","label":"audit_logs",` +
+		`"before":"","after":""},` +
+		`{"kind":"column_renamed","schema":"public","table":"contacts","name":"phone","label":"contacts.tel",` +
 		`"before":"tel","after":"phone"},` +
-		`{"kind":"function_changed","schema":"","table":"","tableLabel":"","name":"public.set_updated_at()",` +
-		`"before":"a","after":"b"}],` +
+		`{"kind":"function_changed","schema":"","table":"","name":"public.set_updated_at()",` +
+		`"label":"public.set_updated_at()","before":"a","after":"b"}],` +
 		`"data":[]},` +
 		`{"version":"1_0_20","href":"er-1_0_20.html","description":"","changes":[],` +
 		`"data":[{"kind":"update","schema":"public","table":"a.b","tableLabel":"\"a.b\"","rows":4},` +

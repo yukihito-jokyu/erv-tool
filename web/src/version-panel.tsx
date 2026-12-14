@@ -171,7 +171,7 @@ function ObjectChange({ table, change }: { table: DiagramTable | null; change: C
   if (place.where === "trigger" && table !== null) {
     return (
       <li>
-        <MarkView mark={place.mark} /> トリガー {table.label}.{change.name}
+        <MarkView mark={place.mark} /> トリガー {change.label}
         <PlaceText place={place} change={change} />
       </li>
     );

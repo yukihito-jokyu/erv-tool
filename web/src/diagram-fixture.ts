@@ -19,7 +19,7 @@ export function column(name: string, type: string, extra: Partial<DiagramColumn>
 }
 
 export function change(kind: ChangeKind, name = "", before = "", after = ""): Change {
-  return { kind, name, before, after };
+  return { kind, name, label: name, before, after };
 }
 
 export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramTable {
@@ -45,8 +45,10 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
 
 const toCustomers: ForeignKey = {
   columns: ["customer_id"],
+  columnLabels: ["customer_id"],
   table: "public.customers",
   referencedColumns: ["id"],
+  referencedColumnLabels: ["id"],
   referencing: "many",
   referenced: "one",
   dropped: false,

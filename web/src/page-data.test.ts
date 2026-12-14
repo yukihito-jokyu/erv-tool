@@ -41,25 +41,27 @@ const orders: DiagramTable = {
   foreignKeys: [
     {
       columns: ["customer_id"],
+      columnLabels: ["customer_id"],
       table: "public.customers",
       referencedColumns: ["id"],
+      referencedColumnLabels: ["id"],
       referencing: "many",
       referenced: "one",
       dropped: false,
     },
   ],
   constraints: 2,
-  triggers: ["trg_orders_updated_at"],
+  triggers: [{ name: "trg_orders_updated_at", label: "orders.trg_orders_updated_at" }],
   changes: [
-    { kind: "column_type_changed", name: "amount", before: "integer", after: "bigint" },
-    { kind: "index_added", name: "ix_orders_amount", before: "", after: "" },
+    { kind: "column_type_changed", name: "amount", label: "orders.amount", before: "integer", after: "bigint" },
+    { kind: "index_added", name: "ix_orders_amount", label: "orders.ix_orders_amount", before: "", after: "" },
   ],
 };
 
 const panel: Panel = {
   file: "V1_0_22__add_invoices.sql",
   description: "注文から請求書を発行できるようにします。",
-  objectChanges: [{ kind: "function_changed", name: "public.f()", before: "a", after: "b" }],
+  objectChanges: [{ kind: "function_changed", name: "public.f()", label: "public.f()", before: "a", after: "b" }],
 };
 
 const v1015: VersionItem = {

@@ -124,7 +124,7 @@ function lineLabel({ from, foreignKey, to }: Relation, dropped: boolean): string
   const count = `${countOf(foreignKey.referencing)}:${countOf(foreignKey.referenced)}`;
   const required = foreignKey.referenced === "one" ? "必須" : "任意";
   const head = dropped ? "削除した " : "";
-  return `${head}${columnsText(from, foreignKey.columns)} から ${columnsText(to, foreignKey.referencedColumns)} へ、外部キー、${count}・${required}`;
+  return `${head}${columnsText(from, foreignKey.columnLabels)} から ${columnsText(to, foreignKey.referencedColumnLabels)} へ、外部キー、${count}・${required}`;
 }
 
 // placeEnds は、線の両端の箱と、線をつなぐ行を返す。行は、外部キーの列と指される列の対のうち、両端の箱に出ている最初の

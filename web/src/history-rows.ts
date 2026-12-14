@@ -76,22 +76,12 @@ const kinds: Record<ChangeKind, Kind> = {
 
 const marks: Record<Kind["tone"], string> = { added: "+", dropped: "−", changed: "~" };
 
-// target は、変わったもの。テーブルに属すものは「<テーブル>.<名前>」、テーブルそのものはテーブル、属さないものは名前にする。
-// 列の名前の変更は、前の名前で指す（後の名前は前後の値に出る）。
-function target({ kind, table, tableLabel, name, before }: HistoryChange): string {
-  const own = kind === "column_renamed" ? before : name;
-  if (table === "") {
-    return own;
-  }
-  return own === "" ? tableLabel : `${tableLabel}.${own}`;
-}
-
 export function changeRow(change: HistoryChange): HistoryRow {
   const kind = kinds[change.kind];
   return {
     tone: kind.tone,
     badge: `${marks[kind.tone]} ${kind.text}`,
-    target: target(change),
+    target: change.label,
     values: kind.values ? { before: change.before, after: change.after } : null,
     note: "",
   };

@@ -4,15 +4,15 @@ import type { ChangeKind } from "./change-kind";
 import { changeKinds } from "./change-kind";
 import { count, oneOf, records, stringField } from "./read-json";
 
-// HistoryChange は、変更履歴に出すスキーマの変更 1 つ。schema・table は変わったもののテーブルで、tableLabel はその画面に
-// 出す名前（DiagramTable の label と同じ決まり）。テーブルに属さないもの（列挙型・シーケンス・関数・拡張）では空。
-// name・before・after は Change と同じ。Go の sitefs の historyChange と同じ形。
+// HistoryChange は、変更履歴に出すスキーマの変更 1 つ。schema・table は変わったもののテーブルで、テーブルに属さないもの
+// （列挙型・シーケンス・関数・拡張）では空。name・label・before・after は Change と同じ。Go の sitefs の historyChange と
+// 同じ形。
 export type HistoryChange = {
   kind: ChangeKind;
   schema: string;
   table: string;
-  tableLabel: string;
   name: string;
+  label: string;
   before: string;
   after: string;
 };
@@ -57,8 +57,8 @@ export function parseHistory(value: unknown): HistoryVersion[] {
       kind: oneOf(changeKinds, c.kind, "change kind"),
       schema: stringField(c, "schema"),
       table: stringField(c, "table"),
-      tableLabel: stringField(c, "tableLabel"),
       name: stringField(c, "name"),
+      label: stringField(c, "label"),
       before: stringField(c, "before"),
       after: stringField(c, "after"),
     })),

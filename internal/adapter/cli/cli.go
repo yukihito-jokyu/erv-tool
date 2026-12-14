@@ -159,18 +159,10 @@ func (c *CLI) printDataChanges(v usecase.VersionOutput) {
 	}
 }
 
-// changeLine は、変更 1 つを「<種類> <テーブル>.<名前>: "<前>" -> "<後>"」の形にする。
-// テーブルか名前が無ければ、その分を省く。前後の値は、どちらも 1 行のときだけ書く（関数の定義などは長いので省く）。
+// changeLine は、変更 1 つを「<種類> <変わったもの>: "<前>" -> "<後>"」の形にする。変わったものは QualifiedName。
+// 前後の値は、どちらも 1 行のときだけ書く（関数の定義などは長いので省く）。
 func changeLine(ch usecase.ChangeOutput) string {
-	target := ch.Name
-	if ch.Table != "" {
-		target = ch.Table
-		if ch.Name != "" {
-			target += "." + ch.Name
-		}
-	}
-
-	line := ch.Kind + " " + quoteName(target)
+	line := ch.Kind + " " + quoteName(ch.QualifiedName)
 
 	hasValue := ch.Before != "" || ch.After != ""
 	if hasValue && !strings.Contains(ch.Before+ch.After, "\n") {

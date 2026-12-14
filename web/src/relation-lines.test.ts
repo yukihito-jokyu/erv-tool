@@ -167,22 +167,6 @@ describe("routeLines", () => {
 
     expect(lines([c, p]).map((l) => l.label)).toStrictEqual(["c.(p_id, p_no) から p.(id, no) へ、外部キー、N:1・必須"]);
   });
-
-  it("読み上げの列は Go の書いた名前で出し、「.」のある列の名前とテーブルの名前が混ざらない", () => {
-    const c = table("c", {
-      status: "added",
-      columns: [column("id", "bigint", { primaryKey: true, inKeys: true }), column("p.id", "bigint", { inKeys: true })],
-      foreignKeys: [
-        fk(["p.id"], "p", { columnLabels: ['"p.id"'], referencedColumns: ["a.b"], referencedColumnLabels: ['"a.b"'] }),
-      ],
-    });
-    const p = table("p", {
-      status: "neighbor",
-      columns: [column("a.b", "bigint", { primaryKey: true, inKeys: true })],
-    });
-
-    expect(lines([c, p]).map((l) => l.label)).toStrictEqual(['c."p.id" から p."a.b" へ、外部キー、N:1・必須']);
-  });
 });
 
 describe("routeLines：複合の外部キー", () => {

@@ -122,19 +122,24 @@ func TestCLIRun(t *testing.T) {
 							Version: "1.0.15", File: "V1_0_15__a.sql", Elapsed: 1234567 * time.Nanosecond,
 							Tables: 9, Columns: 52, Constraints: 12, Indexes: 3, Triggers: 1, Functions: 1,
 							Changes: []usecase.ChangeOutput{
-								{Kind: "table_added", Table: "public.orders"},
+								{Kind: "table_added", Table: "public.orders", QualifiedName: "public.orders"},
 								{
-									Kind:   "column_renamed",
-									Table:  "public.contacts",
-									Name:   "phone",
-									Before: "tel",
-									After:  "phone",
+									Kind:          "column_renamed",
+									Table:         "public.contacts",
+									Name:          "phone",
+									QualifiedName: "public.contacts.phone",
+									Before:        "tel",
+									After:         "phone",
 								},
 								{
 									Kind: "function_changed", Name: "public.set_updated_at()",
-									Before: "BEGIN\n  RETURN 1;\nEND", After: "BEGIN\n  RETURN 2;\nEND",
+									QualifiedName: "public.set_updated_at()",
+									Before:        "BEGIN\n  RETURN 1;\nEND", After: "BEGIN\n  RETURN 2;\nEND",
 								},
-								{Kind: "extension_changed", Name: "pgcrypto", Before: "1.3", After: "1.4"},
+								{
+									Kind: "extension_changed", Name: "pgcrypto", QualifiedName: "pgcrypto",
+									Before: "1.3", After: "1.4",
+								},
 							},
 						},
 						{
@@ -280,11 +285,17 @@ func TestCLIRunEscapesNames(t *testing.T) {
 
 			out := usecase.BuildOutput{
 				MigrationsPath: "db", OutputPath: "out/site",
-				Versions: []usecase.VersionOutput{{
-					Version: "1", File: "V1__a.sql", DataSummary: "update",
-					Changes:     []usecase.ChangeOutput{{Kind: "table_added", Table: tt.table}},
-					DataChanges: []usecase.DataChangeOutput{{Kind: "delete", Table: tt.table, Rows: 1}},
-				}},
+				Versions: []usecase.VersionOutput{
+					{
+						Version:     "1",
+						File:        "V1__a.sql",
+						DataSummary: "update",
+						Changes: []usecase.ChangeOutput{
+							{Kind: "table_added", Table: tt.table, QualifiedName: tt.table},
+						},
+						DataChanges: []usecase.DataChangeOutput{{Kind: "delete", Table: tt.table, Rows: 1}},
+					},
+				},
 			}
 			want := head +
 				"erv build:   table_added " + tt.want + "\n" +
@@ -380,49 +391,60 @@ func TestChangeLine(t *testing.T) {
 	}{
 		{
 			name: "テーブルの変更",
-			ch:   usecase.ChangeOutput{Kind: "table_added", Table: "public.orders"},
+			ch:   usecase.ChangeOutput{Kind: "table_added", QualifiedName: "public.orders"},
 			want: "table_added public.orders",
 		},
 		{
 			name: "空白や日本語の名前は、そのまま書く",
-			ch:   usecase.ChangeOutput{Kind: "column_added", Table: "public.顧客", Name: "A b"},
+			ch:   usecase.ChangeOutput{Kind: "column_added", QualifiedName: "public.顧客.A b"},
 			want: "column_added public.顧客.A b",
 		},
 		{
 			name: "親とのつながりの変更は、前後に親の名前",
-			ch:   usecase.ChangeOutput{Kind: "partition_attached", Table: "public.logs_2026", After: "public.logs"},
+			ch: usecase.ChangeOutput{
+				Kind: "partition_attached", QualifiedName: "public.logs_2026", After: "public.logs",
+			},
 			want: `partition_attached public.logs_2026: "" -> "public.logs"`,
 		},
 		{
 			name: "末尾が点の列の名前も、そのまま書く",
 			ch: usecase.ChangeOutput{
-				Kind:   "column_renamed",
-				Table:  "public.t",
-				Name:   "after.",
-				Before: "end.",
-				After:  "after.",
+				Kind:          "column_renamed",
+				QualifiedName: `public.t."after."`,
+				Before:        "end.",
+				After:         "after.",
 			},
-			want: `column_renamed public.t.after.: "end." -> "after."`,
+			want: `column_renamed "public.t.\"after.\"": "end." -> "after."`,
 		},
 		{
 			name: "改行のある表の名前は、逃がして 1 行に収める",
-			ch:   usecase.ChangeOutput{Kind: "table_added", Table: "public.x\nerv build: wrote /evil"},
+			ch:   usecase.ChangeOutput{Kind: "table_added", QualifiedName: "public.x\nerv build: wrote /evil"},
 			want: `table_added "public.x\nerv build: wrote /evil"`,
 		},
 		{
 			name: "復帰や行区切りのある名前も、逃がして 1 行に収める",
-			ch:   usecase.ChangeOutput{Kind: "column_added", Table: "public.t", Name: "a\rb\u2028c"},
+			ch:   usecase.ChangeOutput{Kind: "column_added", QualifiedName: "public.t.a\rb\u2028c"},
 			want: `column_added "public.t.a\rb\u2028c"`,
 		},
 		{
 			name: "全角空白の名前は、データの行と同じくそのまま書く",
-			ch:   usecase.ChangeOutput{Kind: "column_added", Table: "public.t", Name: "a\u3000b"},
+			ch:   usecase.ChangeOutput{Kind: "column_added", QualifiedName: "public.t.a\u3000b"},
 			want: "column_added public.t.a\u3000b",
 		},
 		{
 			name: "引用符のある名前は、逃がして名前の切れ目を見分けられるようにする",
-			ch:   usecase.ChangeOutput{Kind: "index_added", Table: "public.t", Name: `ix"a`},
-			want: `index_added "public.t.ix\"a"`,
+			ch:   usecase.ChangeOutput{Kind: "index_added", QualifiedName: `public.t."ix""a"`},
+			want: `index_added "public.t.\"ix\"\"a\""`,
+		},
+		{
+			name: "「.」で囲んだ名前も、引用符を逃がして書く",
+			ch:   usecase.ChangeOutput{Kind: "table_added", QualifiedName: `public."audit.parent"`},
+			want: `table_added "public.\"audit.parent\""`,
+		},
+		{
+			name: "MySQL の ` で囲んだ名前は、そのまま書く",
+			ch:   usecase.ChangeOutput{Kind: "column_added", QualifiedName: "t.`a.b`"},
+			want: "column_added t.`a.b`",
 		},
 	}
 	for _, tt := range tests {

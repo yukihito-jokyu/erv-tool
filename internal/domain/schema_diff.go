@@ -634,7 +634,7 @@ func (r diffRules) diffParents(before, after Table) []Change {
 				kind = ChangePartitionDetached
 			}
 
-			return Change{kind: kind, table: after.name, before: r.qualifiedName(l.parent.namespace, l.parent.name)}
+			return Change{kind: kind, table: after.name, before: r.displayName(l.parent.namespace, l.parent.name)}
 		},
 		added: func(l parentLink) Change {
 			kind := ChangeInheritanceAdded
@@ -642,7 +642,7 @@ func (r diffRules) diffParents(before, after Table) []Change {
 				kind = ChangePartitionAttached
 			}
 
-			return Change{kind: kind, table: after.name, after: r.qualifiedName(l.parent.namespace, l.parent.name)}
+			return Change{kind: kind, table: after.name, after: r.displayName(l.parent.namespace, l.parent.name)}
 		},
 		changed: func(parentLink, parentLink) []Change { return nil },
 	}.diff(links(before), links(after))
@@ -736,7 +736,7 @@ func (d renamedDefinition) String() string {
 		if t.kind == sqlTokenQuoted {
 			n = quoteName(n, d.def[t.start])
 		} else {
-			n = identifier(n, d.quote, d.keyword)
+			n = sqlIdentifier(n, d.quote, d.keyword)
 		}
 
 		b.WriteString(d.def[last:t.start])
@@ -822,7 +822,7 @@ func (d renamedDefinition) words() []string {
 	return words
 }
 
-// nameStyle は、名前を SQL にそのまま書ける形にする決まり。DB の種類ごとに、引用符とキーワードが違う。
+// nameStyle は、DB の種類ごとの名前の書き方。quote は名前を囲む引用符の字、keyword は SQL で引用符の要るキーワードか。
 type nameStyle struct {
 	quote   byte
 	keyword func(name string) bool
@@ -836,17 +836,31 @@ func newNameStyle(dialect Dialect) nameStyle {
 	return nameStyle{quote: '"', keyword: postgresQuotedKeyword}
 }
 
-// qualifiedName は、名前の並び（スキーマ・テーブル・列）を「.」でつなぐ。空の名前（MySQL のスキーマ）は飛ばす。
-// 名前は identifier で書くので、名前に「.」があっても、別の並びと同じ文字列にならない。
-func (s nameStyle) qualifiedName(names ...string) string {
+// displayName は、名前の並び（スキーマ・テーブル・列）を、画面と CLI に出す形で「.」でつなぐ。空の名前は飛ばす。
+// 「.」か quote を含む名前だけを quote で囲み、中の quote は 2 つ重ねる。大文字・キーワード・空白などは囲まない。
+// 囲まない名前には「.」も quote も無いので、つないだ文字列から名前の並びが 1 通りに戻り、別の並びと同じ文字列にならない。
+// SQL に書く名前は、この決まりではなく sqlIdentifier で書く。
+func (s nameStyle) displayName(names ...string) string {
+	q := string(s.quote)
 	parts := make([]string, 0, len(names))
+
 	for _, n := range names {
-		if n != "" {
-			parts = append(parts, identifier(n, s.quote, s.keyword))
+		switch {
+		case n == "":
+		case strings.Contains(n, ".") || strings.Contains(n, q):
+			parts = append(parts, quoteName(n, s.quote))
+		default:
+			parts = append(parts, n)
 		}
 	}
 
 	return strings.Join(parts, ".")
+}
+
+// DisplayName は、名前の並び（スキーマ・テーブル・列）を、画面と CLI に出す形で「.」でつなぐ。空の名前は飛ばす。
+// 「.」かその DB の引用符の字を含む名前だけを引用符で囲むので、名前に「.」があっても別の並びと同じ文字列にならない。
+func (d Dialect) DisplayName(names ...string) string {
+	return newNameStyle(d).displayName(names...)
 }
 
 // owner は、シーケンスを持つ列を「<テーブル>.<列>」で返す。持つ列が無ければ空。
@@ -855,12 +869,12 @@ func (r diffRules) owner(q Sequence) string {
 		return ""
 	}
 
-	return r.qualifiedName(q.ownerTable.namespace, q.ownerTable.name, q.ownerColumn)
+	return r.displayName(q.ownerTable.namespace, q.ownerTable.name, q.ownerColumn)
 }
 
-// identifier は、名前を SQL にそのまま書ける形で返す。引用符の要らない名前（plainName で、keyword でないもの）はそのまま、
-// ほかは quote で囲む。
-func identifier(name string, quote byte, keyword func(name string) bool) string {
+// sqlIdentifier は、名前を SQL にそのまま書ける形で返す。引用符の要らない名前（plainName で、keyword でないもの）は
+// そのまま、ほかは quote で囲む。画面と CLI に出す名前は、この決まりではなく displayName で書く。
+func sqlIdentifier(name string, quote byte, keyword func(name string) bool) string {
 	if plainName(name) && !keyword(name) {
 		return name
 	}
@@ -1107,16 +1121,16 @@ func (r diffRules) diffEnums(before, after []Enum) []Change {
 	return tracker[Enum, [2]string]{
 		key: func(e Enum) [2]string { return [2]string{e.namespace, e.name} },
 		dropped: func(b Enum) Change {
-			return Change{kind: ChangeEnumDropped, name: r.qualifiedName(b.namespace, b.name)}
+			return Change{kind: ChangeEnumDropped, name: r.displayName(b.namespace, b.name)}
 		},
-		added: func(a Enum) Change { return Change{kind: ChangeEnumAdded, name: r.qualifiedName(a.namespace, a.name)} },
+		added: func(a Enum) Change { return Change{kind: ChangeEnumAdded, name: r.displayName(a.namespace, a.name)} },
 		changed: func(b, a Enum) []Change {
 			if slices.Equal(b.values, a.values) {
 				return nil
 			}
 
 			return []Change{{
-				kind: ChangeEnumValuesChanged, name: r.qualifiedName(a.namespace, a.name),
+				kind: ChangeEnumValuesChanged, name: r.displayName(a.namespace, a.name),
 				before: enumValuesText(b.values), after: enumValuesText(a.values),
 			}}
 		},
@@ -1141,14 +1155,14 @@ func (r diffRules) diffSequences(before, after Schema) []Change {
 	for _, b := range before.sequences {
 		a, ok := to.find(b, from)
 		if ok && renamedSequence(from, to, b, a) || !ok && !from.bornOrDiedWithOwner(b, to) {
-			changes = append(changes, Change{kind: ChangeSequenceDropped, name: r.qualifiedName(b.namespace, b.name)})
+			changes = append(changes, Change{kind: ChangeSequenceDropped, name: r.displayName(b.namespace, b.name)})
 		}
 	}
 
 	for _, a := range after.sequences {
 		b, ok := from.find(a, to)
 		if !ok && !to.bornOrDiedWithOwner(a, from) || ok && renamedSequence(from, to, b, a) {
-			changes = append(changes, Change{kind: ChangeSequenceAdded, name: r.qualifiedName(a.namespace, a.name)})
+			changes = append(changes, Change{kind: ChangeSequenceAdded, name: r.displayName(a.namespace, a.name)})
 		}
 
 		if ok {
@@ -1160,7 +1174,7 @@ func (r diffRules) diffSequences(before, after Schema) []Change {
 }
 
 func (r diffRules) changedSequence(from, to sequenceSide, b, a Sequence) []Change {
-	name := r.qualifiedName(a.namespace, a.name)
+	name := r.displayName(a.namespace, a.name)
 
 	var changes []Change
 	if b.definition != a.definition {
@@ -1372,9 +1386,9 @@ func diffExtensions(before, after []Extension) []Change {
 }
 
 // signature は「<スキーマ>.<名前>(<引数の型>)」を返す。同じ名前で引数の違う関数を見分ける。スキーマが空なら名前から始める。
-// スキーマと名前は qualifiedName で書く。
+// スキーマと名前は displayName で書く。
 func (r diffRules) signature(f Function) string {
-	return r.qualifiedName(f.namespace, f.name) + "(" + f.arguments + ")"
+	return r.displayName(f.namespace, f.name) + "(" + f.arguments + ")"
 }
 
 func indexBy[T any, K comparable](items []T, key func(T) K) map[K]T {

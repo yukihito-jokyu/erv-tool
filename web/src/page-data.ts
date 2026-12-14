@@ -57,25 +57,34 @@ export type DiagramIndex = { name: string; keys: string[] };
 // Multiplicity は、関連の一方の端の多重度。many は 0 以上、zeroOrOne は 0 か 1、one は必ず 1。
 export type Multiplicity = "many" | "zeroOrOne" | "one";
 
-// ForeignKey の table は指す先の DiagramTable.id。referencing・referenced は指す側・指される側の端の多重度で、Go が決める。
-// dropped は、版で消えた外部キー（前の版にあって版に無い）。
-export type ForeignKey = { columns: string[]; table: string; referencedColumns: string[]; dropped: boolean } & Record<
-  "referencing" | "referenced",
-  Multiplicity
->;
+// ForeignKey の table は指す先の DiagramTable.id。columnLabels・referencedColumnLabels は、columns・referencedColumns を
+// 画面に出す形にしたもの（Go の domain.Dialect.DisplayName）。referencing・referenced は指す側・指される側の端の多重度で、
+// Go が決める。dropped は、版で消えた外部キー（前の版にあって版に無い）。
+export type ForeignKey = {
+  columns: string[];
+  columnLabels: string[];
+  table: string;
+  referencedColumns: string[];
+  referencedColumnLabels: string[];
+  dropped: boolean;
+} & Record<"referencing" | "referenced", Multiplicity>;
 
-// Change は、スキーマの変更 1 つ。name は変わったものの名前で、テーブルそのものの変更では空。before・after は変わる前と後の値
+// Change は、スキーマの変更 1 つ。name は変わったものの名前で、テーブルそのものの変更では空。label は画面に出す変わったもの
+// （テーブルに属すものは「<テーブル>.<名前>」。Go の usecase.ChangeOutput.Label）。before・after は変わる前と後の値
 // （名前・型・定義・版など）で、追加と削除では空。Go の sitefs の change と同じ形。
-export type Change = { kind: ChangeKind; name: string; before: string; after: string };
+export type Change = { kind: ChangeKind; name: string; label: string; before: string; after: string };
+
+// Trigger は、テーブルのトリガー 1 つ。label は画面に出す「<テーブル>.<トリガー>」。Go の sitefs の trigger と同じ形。
+export type Trigger = { name: string; label: string };
 
 // DiagramTable は、ER 図「差分のみ」に出すテーブル 1 つ。Go の sitefs の diagramTable と同じ形。
-// constraints は制約（主キー・UNIQUE・外部キー・CHECK）の数。triggers はトリガーの名前（消したテーブルでは前の版のもの）。changes は版でのスキーマの変更で、行だけを変えたテーブルと
+// constraints は制約（主キー・UNIQUE・外部キー・CHECK）の数。triggers はトリガー（消したテーブルでは前の版のもの）。changes は版でのスキーマの変更で、行だけを変えたテーブルと
 // 関わるだけのテーブルでは空。
 export type DiagramTable = {
   id: string;
   schema: string;
   name: string;
-  // label は画面に出す名前。public と空のスキーマを省き、そのまま書けない部分だけを引用符で囲んだもの（Go の
+  // label は画面に出す名前。public と空のスキーマを省き、「.」か引用符の字を含む部分だけを引用符で囲んだもの（Go の
   // domain.TableName.Label）。名前に「.」があっても、別のテーブルと同じ文字にならない。
   label: string;
   comment: string;
@@ -87,7 +96,7 @@ export type DiagramTable = {
   indexChanged: boolean;
   foreignKeys: ForeignKey[];
   constraints: number;
-  triggers: string[];
+  triggers: Trigger[];
   changes: Change[];
 };
 
@@ -204,6 +213,7 @@ function parseChanges(value: unknown, key: string): Change[] {
   return records(value, key).map((c) => ({
     kind: oneOf(changeKinds, c.kind, "change kind"),
     name: stringField(c, "name"),
+    label: stringField(c, "label"),
     before: stringField(c, "before"),
     after: stringField(c, "after"),
   }));
@@ -227,14 +237,19 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
     indexChanged: boolField(t, "indexChanged"),
     foreignKeys: records(t.foreignKeys, "foreignKeys").map((fk) => ({
       columns: texts(fk.columns, "columns"),
+      columnLabels: texts(fk.columnLabels, "columnLabels"),
       table: stringField(fk, "table"),
       referencedColumns: texts(fk.referencedColumns, "referencedColumns"),
+      referencedColumnLabels: texts(fk.referencedColumnLabels, "referencedColumnLabels"),
       referencing: oneOf(multiplicities, fk.referencing, "multiplicity"),
       referenced: oneOf(multiplicities, fk.referenced, "multiplicity"),
       dropped: boolField(fk, "dropped"),
     })),
     constraints: count(t.constraints, "constraints"),
-    triggers: texts(t.triggers, "triggers"),
+    triggers: records(t.triggers, "triggers").map((tr) => ({
+      name: stringField(tr, "name"),
+      label: stringField(tr, "label"),
+    })),
     changes: parseChanges(t.changes, "changes"),
   };
 }
