@@ -356,7 +356,7 @@ func foreignKeyRelations(
 	rest := slices.Clone(recs)
 
 	for _, c := range fks {
-		r := confirmed(t, c, guess.relation, guess.ok, since)
+		r := confirmed(t, c, guess, since)
 
 		if i := slices.IndexFunc(rest, func(rec resolvedRecord) bool { return sameAsForeignKey(c, rec) }); i >= 0 {
 			if rest[i].state == RelationConfirmed {
@@ -410,17 +410,19 @@ func recorded(rec resolvedRecord, guess inference, since columnSince) (Relation,
 	return r, false
 }
 
-// confirmed は、外部キー c の関連を返す。inferred は、c の最初の列からの推定（ok が偽なら推定できなかった）。
-func confirmed(t Table, c Constraint, inferred Relation, ok bool, since columnSince) Relation {
+// confirmed は、外部キー c の関連を返す。guess は、c の最初の列からの推定。推定の対象でない列なら、推定と比べない。
+func confirmed(t Table, c Constraint, guess inference, since columnSince) Relation {
 	r := Relation{
 		table: t.name, columns: slices.Clone(c.columns), referencedTable: c.referencedTable,
 		referencedColumns: slices.Clone(c.referencedColumns), state: RelationConfirmed,
-		comparison: RelationMissed, constraint: c.name,
+		constraint: c.name,
 	}
 
-	if ok && len(c.columns) == 1 && inferred.referencedTable == c.referencedTable &&
-		slices.Equal(inferred.referencedColumns, c.referencedColumns) {
-		r.comparison, r.rule, r.matched = RelationAgreed, inferred.rule, inferred.matched
+	switch {
+	case len(c.columns) == 1 && guess.same(c.referencedTable, c.referencedColumns):
+		r.comparison, r.rule, r.matched = RelationAgreed, guess.relation.rule, guess.relation.matched
+	case guess.compared:
+		r.comparison = RelationMissed
 	}
 
 	for _, name := range c.columns {

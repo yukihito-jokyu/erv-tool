@@ -271,7 +271,7 @@ func TestSnapshotsRelationsRules(t *testing.T) {
 			),
 		},
 		{
-			name: "パーティションの子にだけ付けた外部キーは確認済みで出し、子からは推定しない",
+			name: "パーティションの子にだけ付けた外部キーは確認済みで出し、推定と比べず、子からは推定しない",
 			schema: func() domain.SchemaParams {
 				items := keyed("items", "bigint", col(2, "order_id", "bigint"))
 				part := keyed("items_2026", "bigint", domain.ColumnParams{
@@ -285,7 +285,7 @@ func TestSnapshotsRelationsRules(t *testing.T) {
 			}(),
 			want: []string{
 				"items.order_id -> orders.id inferred plural 列名 order_id から orders を指すと推定",
-				"items_2026.order_id -> orders.id confirmed missed fk_child_order",
+				"items_2026.order_id -> orders.id confirmed fk_child_order",
 			},
 		},
 	}
