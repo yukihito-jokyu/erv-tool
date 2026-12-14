@@ -1,5 +1,6 @@
 import type { Selection } from "./er-diff";
 import type { ErPageData } from "./page-data";
+import { RecordButtons } from "./record-buttons";
 import type { Line } from "./relation-lines";
 import { columnsText, multiplicityText, stateNames } from "./relation-lines";
 import { VersionPanel } from "./version-panel";
@@ -62,8 +63,14 @@ export function RelationPanel({ line, version, onBack }: { line: Line; version: 
           </>
         )}
       </dl>
+      <RecordButtons detail={detail} />
     </aside>
   );
+}
+
+// lineId は、線 line を見分ける文字列。両端のテーブルと列、状態で決まる。
+function lineId({ relation: { from, foreignKey, to } }: Line): string {
+  return JSON.stringify([from.id, foreignKey.columns, to.id, foreignKey.referencedColumns, foreignKey.state]);
 }
 
 // SidePanel は、ER 図の画面の右のパネル。選んだ関連の線 line を描いていれば関連の詳細を、そうでなければ版の説明（#20）を出す。
@@ -79,7 +86,8 @@ export function SidePanel({
   onBack: () => void;
 }) {
   if (line !== undefined && data.version !== null) {
-    return <RelationPanel line={line} version={data.version} onBack={onBack} />;
+    // 別の線を選んだら、前の線でコピーした知らせを消すよう、線ごとに作り直す
+    return <RelationPanel key={lineId(line)} line={line} version={data.version} onBack={onBack} />;
   }
   if (data.panel === null) {
     return null;
