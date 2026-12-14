@@ -1,5 +1,5 @@
 // ER 図の画面の表示の切り替え。版の画面は別々の HTML なので、URL の # に載せて、版のリンクで持ち越す。
-// 既定（差分のみ・主キーと変更・テナントの列を隠す・100%・左上）では # を付けない。
+// 既定（差分のみ・主キーと変更・推定の関連を出す・テナントの列を隠す・100%・左上）では # を付けない。
 import type { Zoom } from "./zoom";
 import { homeZoom, maxZoom, minZoom } from "./zoom";
 
@@ -12,9 +12,10 @@ export type ColumnMode = "keys" | "all";
 // zoom は、全体の図の倍率とスクロールの位置（#23）。全体の図は箱の場所が版を通して変わらないので、版を移っても同じ所を見せる。
 // 差分のみの図は版ごとに大きさも並びも違うので、持ち越さない（読まず、書かない）。
 // tenants は、ヘッダの「テナントの列」で、テナントの列を箱に出すか。既定は隠す。
-export type ViewState = { view: ViewMode; columns: ColumnMode; tenants: boolean; zoom: Zoom };
+// inferred は、ヘッダの「推定の関連」で、推定の関連の線を描くか（#28）。既定は描く。
+export type ViewState = { view: ViewMode; columns: ColumnMode; inferred: boolean; tenants: boolean; zoom: Zoom };
 
-export const defaultView: ViewState = { view: "diff", columns: "keys", tenants: false, zoom: homeZoom };
+export const defaultView: ViewState = { view: "diff", columns: "keys", inferred: true, tenants: false, zoom: homeZoom };
 
 const percent = 100;
 
@@ -42,6 +43,7 @@ export function readViewState(hash: string): ViewState {
   return {
     view,
     columns: params.get("columns") === "all" ? "all" : "keys",
+    inferred: params.get("inferred") !== "hidden",
     tenants: params.get("tenants") === "shown",
     zoom: view === "full" ? readZoom(params) : homeZoom,
   };
@@ -67,6 +69,9 @@ export function viewHash(state: ViewState): string {
   }
   if (state.columns !== defaultView.columns) {
     params.set("columns", state.columns);
+  }
+  if (state.inferred !== defaultView.inferred) {
+    params.set("inferred", "hidden");
   }
   if (state.tenants !== defaultView.tenants) {
     params.set("tenants", "shown");

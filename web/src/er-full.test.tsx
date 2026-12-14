@@ -137,6 +137,7 @@ describe("ER 図「全体」", () => {
       referencing: "many",
       referenced: "zeroOrOne",
       dropped: false,
+      state: "confirmed",
     };
     const foreignKeys: Record<string, ForeignKey[]> = {
       customers: [toTenants],
@@ -148,10 +149,10 @@ describe("ER 図「全体」", () => {
     render(<App data={{ ...data, diagram }} />);
     fireEvent.click(screen.getByRole("button", { name: "全体" }));
 
-    const tenantLine = "customers.tenant_id から tenants.id へ、外部キー、N:1・任意";
+    const tenantLine = "customers.tenant_id から tenants.id へ、確認済み、N:1・任意";
     expect(screen.getAllByRole("img").map((line) => line.getAttribute("aria-label"))).toStrictEqual([
-      "invoices.customer_id から customers.id へ、外部キー、N:1・必須",
-      "orders.customer_id から customers.id へ、外部キー、N:1・任意",
+      "invoices.customer_id から customers.id へ、確認済み、N:1・必須",
+      "orders.customer_id から customers.id へ、確認済み、N:1・任意",
     ]);
 
     fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));

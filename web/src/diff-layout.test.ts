@@ -28,6 +28,7 @@ function toId(columns: string, target: string): ForeignKey {
     referencing: "many",
     referenced: "one",
     dropped: false,
+    state: "confirmed",
   };
 }
 

@@ -14,10 +14,11 @@ export type End = { x: number; y: number; side: Side; multiplicity: Multiplicity
 
 export type Point = { x: number; y: number };
 
-// Line は、描く線 1 本。path は線、marks は多重度の記号の線、circles は 0 か 1 の丸の中心。
+// Line は、描く線 1 本。path は線、marks は多重度の記号の線、circles は 0 か 1 の丸の中心。inferred は推定の関連の線（#28）。
 export type Line = {
   relation: Relation;
   dropped: boolean;
+  inferred: boolean;
   from: End;
   to: End;
   path: string;
@@ -26,8 +27,9 @@ export type Line = {
   label: string;
 };
 
-// LinkedRow は、線がつながる列の行。side は線が出入りする側で、両側なら both。dropped は削除の線だけがつながること。
-export type LinkedRow = { side: Side | "both"; dropped: boolean };
+// LinkedRow は、線がつながる列の行。side は線が出入りする側で、両側なら both。dropped は削除の線だけが、inferred は推定の線だけが
+// つながること。
+export type LinkedRow = { side: Side | "both"; dropped: boolean; inferred: boolean };
 
 type PlacedBox = Pick<Box, "table" | "rows" | "x" | "y">;
 
@@ -120,12 +122,14 @@ function countOf(multiplicity: Multiplicity): string {
   return multiplicity === "many" ? "N" : "1";
 }
 
-// lineLabel は、線の読み上げの名前。「<指す側> から <指される側> へ、外部キー、N:1・必須」の形にする。
+const stateNames = { confirmed: "確認済み", inferred: "推定" } as const;
+
+// lineLabel は、線の読み上げの名前。「<指す側> から <指される側> へ、確認済み、N:1・必須」の形にする（デザインの差分のみ）。
 function lineLabel({ from, foreignKey, to }: Relation, dropped: boolean): string {
   const count = `${countOf(foreignKey.referencing)}:${countOf(foreignKey.referenced)}`;
   const required = foreignKey.referenced === "one" ? "必須" : "任意";
   const head = dropped ? "削除した " : "";
-  return `${head}${columnsText(from, foreignKey.columns)} から ${columnsText(to, foreignKey.referencedColumns)} へ、外部キー、${count}・${required}`;
+  return `${head}${columnsText(from, foreignKey.columns)} から ${columnsText(to, foreignKey.referencedColumns)} へ、${stateNames[foreignKey.state]}、${count}・${required}`;
 }
 
 // placeEnds は、線の両端の箱と、線をつなぐ行を返す。行は、外部キーの列と指される列の対のうち、両端の箱に出ている最初の
@@ -192,6 +196,7 @@ export function routeLines(list: Relation[], boxes: PlacedBox[], width: number):
       {
         relation,
         dropped,
+        inferred: foreignKey.state === "inferred",
         from,
         to,
         path: curve(from, to, sameRow),
@@ -206,7 +211,7 @@ export function routeLines(list: Relation[], boxes: PlacedBox[], width: number):
 // linkedRows は、線の両端の列の行を、テーブルの id ごと・行ごとに返す。削除でない線が 1 本でもつながる行は、削除にしない。
 export function linkedRows(lines: Line[]): Map<string, Map<Row, LinkedRow>> {
   const out = new Map<string, Map<Row, LinkedRow>>();
-  const link = (table: DiagramTable, end: End, dropped: boolean) => {
+  const link = (table: DiagramTable, end: End, { dropped, inferred }: Line) => {
     const rows = out.get(table.id) ?? new Map<Row, LinkedRow>();
     out.set(table.id, rows);
     for (const row of end.rows) {
@@ -214,14 +219,18 @@ export function linkedRows(lines: Line[]): Map<string, Map<Row, LinkedRow>> {
       rows.set(
         row,
         known === undefined
-          ? { side: end.side, dropped }
-          : { side: known.side === end.side ? end.side : "both", dropped: known.dropped && dropped },
+          ? { side: end.side, dropped, inferred }
+          : {
+              side: known.side === end.side ? end.side : "both",
+              dropped: known.dropped && dropped,
+              inferred: known.inferred && inferred,
+            },
       );
     }
   };
   for (const line of lines) {
-    link(line.relation.from, line.from, line.dropped);
-    link(line.relation.to, line.to, line.dropped);
+    link(line.relation.from, line.from, line);
+    link(line.relation.to, line.to, line);
   }
   return out;
 }
