@@ -36,6 +36,14 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			},
 		},
 		{
+			name: "角括弧・文字列・引用符の名前の中のカンマで並べ方を分けない",
+			sql:  `SELECT t.id FROM t ORDER BY ARRAY[[t.id, -t.id]] DESC, t."a,b" || ',', t.k`,
+			want: []string{
+				"read 1-1 [] -", "select 1-1 [] -",
+				`order 1-1 [] ARRAY[[t.id, -t.id]] desc,t."a,b" || ',' asc,t.k asc//`,
+			},
+		},
+		{
 			name: "NULLS のある並べ方は読まない",
 			sql:  "SELECT a.id FROM a ORDER BY a.id NULLS FIRST LIMIT 2",
 			want: []string{"read 1-1 [] -", "select 1-1 [] -", "order 1-1 [] ?"},
