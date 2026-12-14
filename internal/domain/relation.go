@@ -318,7 +318,8 @@ func tableKey(name string) string {
 // infer は、テーブル t の列 col から、列名で関連を推定する。byKey は、スキーマと tableKey の組からテーブルへの対応。
 func infer(t Table, col Column, byKey map[[2]string][]Table) (Relation, bool) {
 	words := nameWords(col.name)
-	if col.inherited || len(words) < 2 || words[len(words)-1] != "id" {
+	if col.inherited || len(words) < 2 || words[len(words)-1] != "id" ||
+		!strings.HasSuffix(strings.ToLower(col.name), "id") {
 		return Relation{}, false
 	}
 
