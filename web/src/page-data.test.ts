@@ -14,8 +14,16 @@ const orders: DiagramTable = {
   status: "changed",
   data: "",
   columns: [
-    { name: "id", type: "bigint", primaryKey: true, foreignKey: false, change: "", typeBefore: "" },
-    { name: "amount", type: "bigint", primaryKey: false, foreignKey: false, change: "changed", typeBefore: "integer" },
+    { name: "id", type: "bigint", primaryKey: true, foreignKey: false, change: "", typeBefore: "", inKeys: true },
+    {
+      name: "amount",
+      type: "bigint",
+      primaryKey: false,
+      foreignKey: false,
+      change: "changed",
+      typeBefore: "integer",
+      inKeys: true,
+    },
   ],
   addedIndexes: [{ name: "ix_orders_amount", keys: ["amount"] }],
   indexChanged: true,

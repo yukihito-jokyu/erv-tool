@@ -141,6 +141,7 @@ type diagramColumn struct {
 	ForeignKey bool   `json:"foreignKey"`
 	Change     string `json:"change"`
 	TypeBefore string `json:"typeBefore"`
+	InKeys     bool   `json:"inKeys"`
 }
 
 type diagramIndex struct {

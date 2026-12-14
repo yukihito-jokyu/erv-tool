@@ -227,9 +227,9 @@ func TestWriterWriteDiagram(t *testing.T) {
 	orders := usecase.DiagramTableOutput{
 		ID: `"public"."orders"`, Schema: "public", Name: "orders", Comment: "注文", Kind: "table", Status: "changed",
 		Columns: []usecase.DiagramColumnOutput{
-			{Name: "id", Type: "bigint", PrimaryKey: true},
-			{Name: "customer_id", Type: "bigint", ForeignKey: true},
-			{Name: "amount", Type: "bigint", Change: "changed", TypeBefore: "integer"},
+			{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true},
+			{Name: "customer_id", Type: "bigint", ForeignKey: true, InKeys: true},
+			{Name: "amount", Type: "bigint", Change: "changed", TypeBefore: "integer", InKeys: true},
 		},
 		AddedIndexes: []usecase.DiagramIndexOutput{{Name: "ix_orders_amount", Keys: []string{"amount"}}},
 		IndexChanged: true,
@@ -258,11 +258,12 @@ func TestWriterWriteDiagram(t *testing.T) {
 			want: `[{"id":"\"public\".\"orders\"","schema":"public","name":"orders","comment":"注文",` +
 				`"kind":"table","status":"changed","data":"",` +
 				`"columns":[` +
-				`{"name":"id","type":"bigint","primaryKey":true,"foreignKey":false,"change":"","typeBefore":""},` +
+				`{"name":"id","type":"bigint","primaryKey":true,"foreignKey":false,"change":"","typeBefore":"",` +
+				`"inKeys":true},` +
 				`{"name":"customer_id","type":"bigint","primaryKey":false,"foreignKey":true,"change":"",` +
-				`"typeBefore":""},` +
+				`"typeBefore":"","inKeys":true},` +
 				`{"name":"amount","type":"bigint","primaryKey":false,"foreignKey":false,"change":"changed",` +
-				`"typeBefore":"integer"}],` +
+				`"typeBefore":"integer","inKeys":true}],` +
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
 				`"foreignKeys":[{"columns":["customer_id"],"table":"\"public\".\"customers\"",` +
 				`"referencedColumns":["id"]}],"constraints":2,"triggers":["trg_orders_updated_at"],` +
@@ -302,7 +303,7 @@ func TestWriterWriteFullDiagram(t *testing.T) {
 
 	tenants := usecase.DiagramTableOutput{
 		ID: `"public"."tenants"`, Schema: "public", Name: "tenants", Kind: "table", Status: "unchanged",
-		Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true}},
+		Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true}},
 	}
 	groups := []usecase.DiagramGroupOutput{
 		{Name: "取引先", Tables: []usecase.DiagramSlotOutput{{ID: `"public"."customers"`, KeyRows: 2, AllRows: 8}}},
@@ -327,7 +328,7 @@ func TestWriterWriteFullDiagram(t *testing.T) {
 		`{"name":"未分類","tables":[{"id":"\"public\".\"tenants\"","keyRows":1,"allRows":2}]}]`
 	wantTenants := `[{"id":"\"public\".\"tenants\"","schema":"public","name":"tenants","comment":"","kind":"table",` +
 		`"status":"unchanged","data":"","columns":[{"name":"id","type":"bigint","primaryKey":true,` +
-		`"foreignKey":false,"change":"","typeBefore":""}],"addedIndexes":[],"indexChanged":false,` +
+		`"foreignKey":false,"change":"","typeBefore":"","inKeys":true}],"addedIndexes":[],"indexChanged":false,` +
 		`"foreignKeys":[],"constraints":0,"triggers":[],"changes":[]}]`
 
 	tests := []struct {

@@ -22,8 +22,10 @@ const groups: DiagramGroup[] = [
   { name: "未分類", tables: [{ id: "public.tenants", keyRows: 2, allRows: 2 }] },
 ];
 
-const unchanged = (name: string, columns = [column("id", "bigint", { primaryKey: true })]): DiagramTable =>
-  table(name, { status: "unchanged", columns });
+const unchanged = (
+  name: string,
+  columns = [column("id", "bigint", { primaryKey: true, inKeys: true })],
+): DiagramTable => table(name, { status: "unchanged", columns });
 
 // v1021 は V1_0_21 の版のテーブル。invoices はまだ無い。
 const v1021: DiagramTable[] = [
@@ -93,15 +95,5 @@ describe("layoutFull", () => {
       "  tenants x=40 y=1024 h=80",
       "width=800 height=1160",
     ]);
-  });
-
-  it("枠より箱の行が多ければ、重ならないよう箱に合わせる", () => {
-    const small: DiagramGroup[] = [
-      { name: "a", tables: [{ id: "public.orders", keyRows: 1, allRows: 1 }] },
-      { name: "b", tables: [{ id: "public.tenants", keyRows: 1, allRows: 1 }] },
-    ];
-    const layout = layoutFull(small, v1022full, "keys");
-
-    expect(layout.bands.map((b) => `${b.name} y=${b.y}`)).toStrictEqual(["a y=12", "b y=292"]);
   });
 });

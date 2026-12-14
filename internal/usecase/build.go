@@ -122,6 +122,8 @@ type DiagramColumnOutput struct {
 	Change string
 	// TypeBefore は、型を変えた列の前の型。型を変えていなければ空。
 	TypeBefore string
+	// InKeys は、列の表示が「主キーと変更」のときも箱に出す列か。
+	InKeys bool
 }
 
 // DiagramIndexOutput は、索引 1 つ。
@@ -574,6 +576,7 @@ func diagramTableOutput(dt domain.DiagramTable) DiagramTableOutput {
 			ForeignKey: c.ForeignKey(),
 			Change:     string(c.Change()),
 			TypeBefore: typeBefore,
+			InKeys:     dt.InKeys(c),
 		})
 	}
 

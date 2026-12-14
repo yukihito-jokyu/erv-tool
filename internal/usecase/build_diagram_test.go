@@ -92,9 +92,9 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 			Kind:    "table",
 			Status:  "changed",
 			Columns: []usecase.DiagramColumnOutput{
-				{Name: "id", Type: "bigint", PrimaryKey: true},
-				{Name: "customer_id", Type: "bigint", ForeignKey: true},
-				{Name: "amount", Type: "bigint", Change: "changed", TypeBefore: "integer"},
+				{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true},
+				{Name: "customer_id", Type: "bigint", ForeignKey: true, InKeys: true},
+				{Name: "amount", Type: "bigint", Change: "changed", TypeBefore: "integer", InKeys: true},
 			},
 			AddedIndexes: []usecase.DiagramIndexOutput{
 				{Name: "ix_orders_amount", Keys: []string{"amount", "lower(x)"}},
@@ -116,7 +116,7 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 		{
 			ID: `"public"."customers"`, Schema: "public", Name: "customers", Comment: "取引先", Kind: "table",
 			Status:      "neighbor",
-			Columns:     []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true}},
+			Columns:     []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true}},
 			Constraints: 1,
 		},
 	}

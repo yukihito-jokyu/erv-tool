@@ -130,9 +130,25 @@ describe("版の説明のパネル", () => {
   it("テーブルの変更を、見出しごとに決まった順で出す", () => {
     const contacts = table("contacts", {
       columns: [
-        { name: "id", type: "bigint", primaryKey: true, foreignKey: false, change: "", typeBefore: "" },
-        { name: "phone", type: "text", primaryKey: false, foreignKey: false, change: "changed", typeBefore: "" },
-        { name: "fax", type: "text", primaryKey: false, foreignKey: false, change: "dropped", typeBefore: "" },
+        { name: "id", type: "bigint", primaryKey: true, foreignKey: false, change: "", typeBefore: "", inKeys: true },
+        {
+          name: "phone",
+          type: "text",
+          primaryKey: false,
+          foreignKey: false,
+          change: "changed",
+          typeBefore: "",
+          inKeys: true,
+        },
+        {
+          name: "fax",
+          type: "text",
+          primaryKey: false,
+          foreignKey: false,
+          change: "dropped",
+          typeBefore: "",
+          inKeys: true,
+        },
       ],
       changes: [
         change("table_comment_changed", "", "連絡先", "取引先の連絡先"),

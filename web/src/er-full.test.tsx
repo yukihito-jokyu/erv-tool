@@ -35,7 +35,7 @@ const data: ErPageData = {
   unchanged: [
     table("tenants", {
       status: "unchanged",
-      columns: [column("id", "bigint", { primaryKey: true }), column("name", "text")],
+      columns: [column("id", "bigint", { primaryKey: true, inKeys: true }), column("name", "text")],
     }),
     table("order_totals", {
       comment: "取引先ごとの注文の合計",

@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,19 +78,20 @@ func TestDiagramTableRowCount(t *testing.T) {
 
 	tests := []struct {
 		table     string
+		inKeys    []string
 		keys, all int
 	}{
 		// 足したテーブルは、主キーと変更でもすべての列を出す。足した索引も 1 行。
-		{table: "added invoices", keys: 4, all: 4},
+		{table: "added invoices", inKeys: []string{"id", "invoice_no", "customer_id"}, keys: 4, all: 4},
 		// 主キー・外部キー・変わった 2 列、「ほか 1 列」（status）、足した索引。
-		{table: "changed orders", keys: 6, all: 6},
-		{table: "dropped legacy_bills", keys: 3, all: 3},
+		{table: "changed orders", inKeys: []string{"id", "customer_id", "amount", "invoiced_at"}, keys: 6, all: 6},
+		{table: "dropped legacy_bills", inKeys: []string{"id", "customer_id", "amount"}, keys: 3, all: 3},
 		// 主キーと「ほか 1 列」（name）。
-		{table: "neighbor customers", keys: 2, all: 2},
+		{table: "neighbor customers", inKeys: []string{"id"}, keys: 2, all: 2},
 		// 主キー・外部キーと「ほか 3 列」の 1 行。
-		{table: "unchanged orders", keys: 3, all: 5},
+		{table: "unchanged orders", inKeys: []string{"id", "customer_id"}, keys: 3, all: 5},
 		// 隠す列が無ければ「ほか N 列」の行は無い。
-		{table: "unchanged order_items", keys: 2, all: 2},
+		{table: "unchanged order_items", inKeys: []string{"id", "order_id"}, keys: 2, all: 2},
 	}
 
 	for _, tt := range tests {
@@ -99,6 +101,10 @@ func TestDiagramTableRowCount(t *testing.T) {
 			tbl, ok := tables[tt.table]
 			if !ok {
 				t.Fatalf("no table %q", tt.table)
+			}
+
+			if inKeys := inKeysColumns(tbl); !slices.Equal(inKeys, tt.inKeys) {
+				t.Errorf("InKeys = %v, want %v", inKeys, tt.inKeys)
 			}
 
 			if got := tbl.RowCount(domain.DiagramRowsKeys); got != tt.keys {
@@ -243,6 +249,19 @@ func diagramVersions(t *testing.T, schemas ...domain.SchemaParams) [][]domain.Di
 		before, after, diff := diagramPair(t, schemas[i-1], schemas[i])
 		shown := domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, domain.DataChanges{})
 		out = append(out, append(shown.Tables(), domain.UnchangedTables(after.Schema(), shown)...))
+	}
+
+	return out
+}
+
+// inKeysColumns は、列の表示が「主キーと変更」のとき tbl の箱に出す列の名前を返す。
+func inKeysColumns(tbl domain.DiagramTable) []string {
+	var out []string
+
+	for _, c := range tbl.Columns() {
+		if tbl.InKeys(c) {
+			out = append(out, c.Column().Name())
+		}
 	}
 
 	return out

@@ -31,6 +31,8 @@ export type DiagramColumn = {
   change: ColumnChange;
   // typeBefore は、型を変えた列の前の型。変えていなければ空。
   typeBefore: string;
+  // inKeys は、列の表示が「主キーと変更」のときも箱に出す列か。決まりは Go の domain.DiagramTable.InKeys にある。
+  inKeys: boolean;
 };
 
 export type DiagramIndex = { name: string; keys: string[] };
@@ -209,6 +211,7 @@ function parseColumn(c: Record<string, unknown>): DiagramColumn {
     foreignKey: boolField(c, "foreignKey"),
     change: oneOf(columnChanges, c.change, "column change"),
     typeBefore: stringField(c, "typeBefore"),
+    inKeys: boolField(c, "inKeys"),
   };
 }
 

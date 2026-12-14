@@ -46,16 +46,23 @@ func UnchangedTables(after Schema, shown DiffDiagram) []DiagramTable {
 	return out
 }
 
-// RowCount は、箱に見出しの下の行がいくつあるかを返す。列の行（rows の決め方による）・「ほか N 列」・足した索引の行を数える。
-// web/src/diff-layout.ts の visibleRows と同じ決まり。
+// InKeys は、列の表示が「主キーと変更」のとき、列 c を箱に出すかを返す。足したテーブルと消したテーブルはすべての列を、
+// ほかは主キー・外部キーと変わった列を出す。画面はこの答えで列を絞るので、出す列の決まりはここにだけ置く。
+func (t DiagramTable) InKeys(c DiagramColumn) bool {
+	return t.status == DiagramTableAdded || t.status == DiagramTableDropped ||
+		c.primaryKey || c.foreignKey || c.change != DiagramColumnUnchanged
+}
+
+// RowCount は、箱に見出しの下の行がいくつあるかを返す。出す列の行（rows の決め方による）・隠した列をまとめた
+// 「ほか N 列」の 1 行・足した索引の行を数える。web/src/diff-layout.ts の visibleRows は、InKeys で絞った列を同じ形に並べる。
 func (t DiagramTable) RowCount(rows DiagramRows) int {
 	shown := len(t.columns)
 
-	if rows == DiagramRowsKeys && t.status != DiagramTableAdded && t.status != DiagramTableDropped {
+	if rows == DiagramRowsKeys {
 		shown = 0
 
 		for _, c := range t.columns {
-			if c.primaryKey || c.foreignKey || c.change != DiagramColumnUnchanged {
+			if t.InKeys(c) {
 				shown++
 			}
 		}

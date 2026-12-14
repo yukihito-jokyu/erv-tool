@@ -179,9 +179,9 @@ describe("ER 図「差分のみ」", () => {
     const diagram = [
       table("t", {
         columns: [
-          column("id", "bigint", { primaryKey: true }),
-          column("x", "text", { change: "added" }),
-          column("x", "integer", { change: "dropped" }),
+          column("id", "bigint", { primaryKey: true, inKeys: true }),
+          column("x", "text", { change: "added", inKeys: true }),
+          column("x", "integer", { change: "dropped", inKeys: true }),
         ],
       }),
     ];
