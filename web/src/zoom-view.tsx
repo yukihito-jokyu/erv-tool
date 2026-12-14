@@ -33,10 +33,21 @@ function usePan(viewRef: RefObject<HTMLElement | null>) {
     };
   };
 
+  const onPointerUp = () => {
+    swallowClick.current = drag.current?.moved ?? false;
+    drag.current = null;
+    setPanning(false);
+  };
+
   const onPointerMove = (event: PointerEvent) => {
     const current = drag.current;
     const view = viewRef.current;
     if (current === null || view === null || current.pointerId !== event.pointerId) {
+      return;
+    }
+    // 図の外でボタンを離すと、pointerup が届かない。ボタンを押していない動きでは、ドラッグを終える
+    if (event.buttons === 0) {
+      onPointerUp();
       return;
     }
     const dx = event.clientX - current.x;
@@ -55,12 +66,6 @@ function usePan(viewRef: RefObject<HTMLElement | null>) {
     }
     view.scrollLeft = current.left - dx;
     view.scrollTop = current.top - dy;
-  };
-
-  const onPointerUp = () => {
-    swallowClick.current = drag.current?.moved ?? false;
-    drag.current = null;
-    setPanning(false);
   };
 
   const onClickCapture = (event: MouseEvent) => {
