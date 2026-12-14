@@ -151,6 +151,7 @@ function Canvas({ flow, stage, allColumns }: { flow: SqlFlow; stage: number; all
           stage={current}
           sources={step.sources}
           parts={step.parts}
+          path={step.path}
           allColumns={allColumns}
           title={c.kind === "middle" && step.ending !== "" ? `${step.ending} の結果` : undefined}
         />

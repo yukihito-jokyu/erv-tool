@@ -44,13 +44,15 @@ export function SqlCard({
   stage,
   sources,
   parts,
+  path,
   allColumns,
-  title = cardTitle(card, stage, sources, parts),
+  title = cardTitle(card, stage, sources, { parts, path }),
 }: {
   card: Card;
   stage: Stage;
   sources: SqlSource[];
   parts: SqlPart[];
+  path: string;
   allColumns: boolean;
   title?: string;
 }) {

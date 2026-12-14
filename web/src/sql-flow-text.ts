@@ -1,7 +1,8 @@
 // SQL の動きの画面に出す言葉。段階の名前とカードの見出しは、Go が出した段階の種類・句・FROM の項目・並べ方から作る。
 // SQL を読み直す決まりはここに持たない（どの列を使うか・並べ方は Go の domain が読む）。
-import type { Card, DropReason, Order, SqlColumn, SqlPart, SqlSource, Stage } from "./sql-flow-data";
+import type { Card, DropReason, Order, SqlColumn, SqlSource, Stage } from "./sql-flow-data";
 import { partLabel } from "./sql-flow-steps";
+import type { Step } from "./sql-flow-steps";
 
 // sourceLabel は、FROM の項目の呼び名。表などはその名前、副問い合わせ（括弧で始まるもの）は別名にする。
 export function sourceLabel(source: SqlSource): string {
@@ -102,14 +103,17 @@ function middleTitle(card: Card, stage: Stage, sources: SqlSource[]): string {
   return refs.length === 1 ? `${refs[0]} の行` : `${refs.join(" と ")} を結合した行`;
 }
 
-// cardTitle は、カードの見出し。parts は、段階を持つ SELECT の部分で、腕の結果のカードの見出しに使う。
-export function cardTitle(card: Card, stage: Stage, sources: SqlSource[], parts: SqlPart[] = []): string {
+// noOwner は、部分を持たない SELECT。
+const noOwner: Pick<Step, "parts" | "path"> = { parts: [], path: "" };
+
+// cardTitle は、カードの見出し。owner は、段階を持つ SELECT の部分と道筋で、腕の結果のカードの見出しに使う。
+export function cardTitle(card: Card, stage: Stage, sources: SqlSource[], owner = noOwner): string {
   switch (card.kind) {
     case "result": {
       return resultTitle(stage, sources);
     }
     case "part": {
-      return `${partLabel(parts, card.source)} の結果`;
+      return `${partLabel(owner.parts, card.source, owner.path)} の結果`;
     }
     case "read": {
       return readTitle(card, sources);
