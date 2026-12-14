@@ -1,6 +1,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import css from "./app.css?raw";
 import { column, table, v1022 } from "./diagram-fixture";
 import { ErDiff, Legend } from "./er-diff";
 
@@ -8,10 +9,14 @@ afterEach(cleanup);
 
 const selection = { selected: null, onSelect: vi.fn<(id: string) => void>() };
 
-function linkOf(box: string, name: string): string {
-  const row = Array.from(screen.getByRole("article", { name: box }).children).find(
+function rowOf(box: string, name: string): Element | undefined {
+  return Array.from(screen.getByRole("article", { name: box }).children).find(
     (r) => r.querySelector(".diagram-col-name")?.textContent === name,
   );
+}
+
+function linkOf(box: string, name: string): string {
+  const row = rowOf(box, name);
   return [...(row?.classList ?? [])].filter((c) => c.startsWith("diagram-row--link")).join(" ");
 }
 
@@ -42,6 +47,24 @@ describe("ER 図「差分のみ」の関連の線", () => {
     );
     expect(linkOf("customers 取引先", "id")).toBe("diagram-row--link-left");
     expect(linkOf("orders 注文（変更）", "id")).toBe("");
+  });
+
+  it("V1_0_22：足したテーブルの線の端の列にも、変えたテーブルと同じ薄い地を付ける", () => {
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.append(style);
+    try {
+      render(<ErDiff tables={v1022} selection={selection} />);
+
+      const background = (box: string) => {
+        const row = rowOf(box, "customer_id");
+        return row === undefined ? "" : getComputedStyle(row).backgroundColor;
+      };
+      expect(background("invoices 請求書（追加）")).toBe(background("orders 注文（変更）"));
+      expect(background("invoices 請求書（追加）")).not.toBe("rgba(0, 0, 0, 0)");
+    } finally {
+      style.remove();
+    }
   });
 
   it("同じ版で消した列に入る線は、その列の行を削除の色で強調する", () => {
