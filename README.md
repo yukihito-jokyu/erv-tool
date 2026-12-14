@@ -186,7 +186,7 @@ relations:
 
 ## SQL の動き
 
-`sqlFlows` に SQL を書くと、SQL を段階（読む・結合・条件・まとめる・並べて絞るなど）に分けて流し、段階ごとの行と、外れた行とわけを `erv-site/sql-flow.html` に書き出します。今は PostgreSQL の SELECT・UPDATE・DELETE だけを段階に分けます。MySQL では SQL を流さず、段階に分けられないことだけを出します。
+`sqlFlows` に SQL を書くと、SQL を段階（読む・結合・条件・まとめる・並べて絞るなど）に分けて流し、段階ごとの行と、外れた行とわけを `erv-site/sql-flow.html` に書き出します。PostgreSQL と MySQL の SELECT・UPDATE・DELETE を段階に分けます。
 
 ```yaml
 sqlFlows:
@@ -208,15 +208,25 @@ sqlFlows:
         - {id: 11, tenant_id: 7, code: C11, name: 青葉商事}
 ```
 
+MySQL では、パラメータを `$1` でなく `?` で書きます（`examples/mysql/erv.yaml`）。画面では、パラメータを「1 番目の ?」のように出てくる順で呼びます。
+
 | 項目 | 要るか | 意味 |
 | --- | --- | --- |
 | `name` | 要る | SQL の動きの名前。`sqlFlows` の中で重ならないようにする |
 | `version` | 要る | テーブルの形を取る版。`"1.0.25"` か `"1_0_25"` の形で、`migrations.dir` にある版を書く |
 | `sql` | 要る | 見たい SQL |
-| `params` | パラメータがあれば要る | `$1`、`$2`……に渡す値を順に並べる。`null` は SQL の NULL |
+| `params` | パラメータがあれば要る | `$1`、`$2`……（MySQL では `?` が出てくる順）に渡す値を順に並べる。`null` は SQL の NULL |
 | `rows` | 省ける | SQL を流す前に入れる仮の行。`テーブル: [{列: 値, ...}]` の形で、書いた順に入れる。テーブルは `スキーマ.名前` とも書ける |
 
 - erv は、`version` までマイグレーションを流した DB に `rows` を入れてから、SQL を流す
-- PostgreSQL でも、次の SQL は段階に分けず、SQL の結果を 1 段階で出す。UNION・INTERSECT・EXCEPT、WITH、文が 2 つ以上のもの
-- UPDATE・DELETE を段階に分けるのは PostgreSQL 18 から
-- DB がパラメータの型を決められないときは、`$1::int` のように型を書く
+- 次の SQL は段階に分けず、SQL の結果を 1 段階で出す。UNION・INTERSECT・EXCEPT、WITH、文が 2 つ以上のもの
+- PostgreSQL で UPDATE・DELETE を段階に分けるのは 18 から
+- PostgreSQL で DB がパラメータの型を決められないときは、`$1::int` のように型を書く
+- MySQL では、次の SQL も 1 段階で出す
+  - MySQL だけの書き方を含むもの。索引のヒント（`USE`・`FORCE`・`IGNORE INDEX`）、`STRAIGHT_JOIN`、`PARTITION`、`SQL_NO_CACHE` などの SELECT の修飾、実行コメント（`/*! */`）、SELECT・UPDATE・DELETE の直後の最適化のヒント（`/*+ */`）
+  - `FULL JOIN`。MySQL に FULL JOIN は無く、`FULL` は前の表の別名になる
+  - 大文字小文字だけが違う別名を使うもの
+  - ORDER BY・LIMIT の付いた UPDATE・DELETE、2 つ以上の表を変える UPDATE・DELETE、主キーの無い表の UPDATE
+  - 変えた後の表が、段階の行と合わないもの（CASCADE で別の行も消える DELETE など）
+- MySQL の接続の sql_mode に ANSI_QUOTES（ANSI でも同じ）があれば `"` を、NO_BACKSLASH_ESCAPES があれば `\` を含む SQL を、1 段階で出す。erv は既定の sql_mode の読み方で SQL を区切るため
+- MySQL で、変更を取り消せない表（MyISAM など）を変える SQL は、誤りで止まる
