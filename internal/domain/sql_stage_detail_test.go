@@ -1,0 +1,207 @@
+package domain_test
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yukihito-jokyu/erv-tool/internal/domain"
+)
+
+func TestPlanSQLStagesDetail(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		// want は、段階ごとの「種類 行 使う項目 並べ方」。
+		want []string
+	}{
+		{
+			name: "デザインの SQL",
+			sql:  designSQL,
+			want: []string{
+				"read 2-3 [] -", "join 3-3 [] -", "filter 4-4 [1] -", "filter 5-5 [0] -", "group 6-6 [] -",
+				"order 7-7 [] total desc/10/",
+			},
+		},
+		{
+			name: "別名の無い表と、別名を付けない列と、副問い合わせのある条件",
+			sql: "SELECT a.id\nFROM a, b\nWHERE a.id = b.id AND k = 1\n" +
+				"  AND EXISTS (SELECT 1 FROM b x WHERE x.id = a.id)\nORDER BY a.id, b.id DESC OFFSET 1",
+			want: []string{
+				"read 2-2 [] -", "join 2-2 [] -", "filter 3-3 [0 1] -", "filter 3-3 [] -", "filter 4-4 [] -",
+				"select 1-1 [] -", "order 5-5 [] a.id asc,b.id desc//1",
+			},
+		},
+		{
+			name: "NULLS のある並べ方は読まない",
+			sql:  "SELECT a.id FROM a ORDER BY a.id NULLS FIRST LIMIT 2",
+			want: []string{"read 1-1 [] -", "select 1-1 [] -", "order 1-1 [] ?"},
+		},
+		{
+			name: "分けない SQL は前後の空白を除いた行",
+			sql:  "\nSELECT 1\nUNION SELECT 2\n",
+			want: []string{"whole 2-3 [] -"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(1))
+
+			var got []string
+
+			for _, s := range plan.Stages() {
+				order := "-"
+				if o, ok := s.Order(); !ok && s.Kind() == domain.SQLStageOrder {
+					order = "?"
+				} else if ok {
+					order = describeOrder(o)
+				}
+
+				got = append(got, fmt.Sprintf("%s %d-%d %v %s",
+					s.Kind(), s.Lines().First(), s.Lines().Last(), s.Uses(), order))
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("stages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
+func TestSQLStagesCards(t *testing.T) {
+	t.Parallel()
+
+	plan := domain.PlanSQLStages(domain.DialectPostgres, designSQL, params(1))
+	results := designResults(t)
+
+	stages, err := domain.CollectSQLStages(plan, results[5][1], results)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// カードごとに「種類 行…」。行は最初の値に、条件に合うなら +、途中でできたなら *、対象外なら -、
+	// 外れたなら ×理由 を付ける。
+	tests := []struct {
+		stage int
+		limit int
+		want  []string
+	}{
+		{0, 10, []string{"read 101 102 103 104 105 106", "read 11 12 13"}},
+		{1, 10, []string{
+			"read 101 102 103 104×no-partner 105 106", "read 11 12 13",
+			"middle 101* 102* 103* 105* 106*",
+		}},
+		{2, 10, []string{
+			"read 101 102 103 104×no-partner 105- 106", "read 11+ 12+ 13-",
+			"middle 101+ 102+ 103+ 106+ 105×condition",
+		}},
+		{3, 10, []string{
+			"read 101+ 102+ 103+ 104×no-partner 105- 106-", "read 11 12 13-",
+			"middle 101+ 102+ 103+ 106×condition",
+		}},
+		{4, 10, []string{
+			"read 101 102 103 104×no-partner 105- 106-", "read 11 12 13-", "middle 北星工業* 青葉商事*",
+		}},
+		{5, 10, []string{
+			"read 101 102 103 104×no-partner 105- 106-", "read 11 12 13-", "result 青葉商事 北星工業",
+		}},
+		{2, 2, []string{"read 101 102 (6)", "read 11+ 12+ (3)", "middle 101+ 102+ (5)"}},
+	}
+
+	for _, tt := range tests {
+		got := describeCards(stages.Cards(tt.stage, tt.limit))
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("stage %d limit %d cards =\n%s\nwant\n%s",
+				tt.stage+1, tt.limit, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		}
+	}
+
+	card := stages.Cards(2, 10)[2]
+	dropped := card.Rows()[4]
+
+	if dropped.Clause() != "c.tenant_id = $1" || len(dropped.Values()) != len(card.Columns()) {
+		t.Errorf("dropped row = %q with %d values, want the condition and %d values",
+			dropped.Clause(), len(dropped.Values()), len(card.Columns()))
+	}
+}
+
+// 結合した後の結合で外れた行は、前の段階の行の値を、カードの列にそろえて出す。
+func TestSQLStagesCardsAlignDroppedRows(t *testing.T) {
+	t.Parallel()
+
+	sql := "SELECT a.id FROM a JOIN b ON b.id = a.id JOIN c ON c.id = b.id"
+	plan := domain.PlanSQLStages(domain.DialectPostgres, sql, nil)
+	aCols, bCols, cCols := []string{"id", "erv:end"}, []string{"id", "erv:end"}, []string{"id", "erv:end"}
+	results := [][]domain.SQLQueryResult{
+		{result(t, aCols, "1|NULL", "2|NULL"), result(t, bCols, "1|NULL", "2|NULL"), result(t, cCols, "1|NULL")},
+		{result(t, slices.Concat(aCols, bCols), "1|NULL|1|NULL", "2|NULL|2|NULL")},
+		{result(t, slices.Concat(aCols, bCols, cCols), "1|NULL|1|NULL|1|NULL")},
+		{result(t, []string{"id"}, "1")},
+	}
+
+	stages, err := domain.CollectSQLStages(plan, results[3][0], results)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := describeCards(stages.Cards(2, 10))
+	want := []string{"read 1 2-", "read 1 2-", "read 1", "middle 1* 2×no-partner"}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("cards =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	last := stages.Cards(2, 10)[3].Rows()[1].Values()
+	if !last[2].IsNull() || last[1].Text() != "2" {
+		t.Errorf("dropped values = %v, want b.id 2 and NULL for c.id", last)
+	}
+}
+
+func describeCards(cards []domain.SQLCard) []string {
+	marks := map[domain.SQLRowState]string{
+		domain.SQLRowPlain: "", domain.SQLRowMatched: "+", domain.SQLRowMade: "*", domain.SQLRowExcluded: "-",
+		domain.SQLRowDropped: "",
+	}
+	out := make([]string, 0, len(cards))
+
+	for _, c := range cards {
+		parts := []string{string(c.Kind())}
+
+		for _, r := range c.Rows() {
+			mark := marks[r.State()]
+			if r.State() == domain.SQLRowDropped {
+				mark = "×" + string(r.Drop())
+			}
+
+			parts = append(parts, text(r.Values()[0])+mark)
+		}
+
+		if c.Total() != len(c.Rows()) {
+			parts = append(parts, fmt.Sprintf("(%d)", c.Total()))
+		}
+
+		out = append(out, strings.Join(parts, " "))
+	}
+
+	return out
+}
+
+func describeOrder(o domain.SQLOrder) string {
+	keys := make([]string, 0, len(o.Keys()))
+	for _, k := range o.Keys() {
+		dir := "asc"
+		if k.Desc() {
+			dir = "desc"
+		}
+
+		keys = append(keys, k.Expr()+" "+dir)
+	}
+
+	return strings.Join(keys, ",") + "/" + o.Limit() + "/" + o.Offset()
+}

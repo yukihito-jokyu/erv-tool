@@ -185,6 +185,26 @@ type SQLStage struct {
 	joined  int
 	sets    []SQLRowSet
 	dropped []SQLDroppedRow
+	lines   SQLLines
+	uses    []int
+	order   SQLOrder
+	ordered bool
+}
+
+// Lines は、段階の句が SQL の何行目から何行目にあるかを返す。読む段階では FROM の句、分けないものでは SQL 全体。
+func (s SQLStage) Lines() SQLLines {
+	return s.lines
+}
+
+// Uses は、条件の段階で、条件が別名（無ければ表の名前）を付けて使う FROM の項目の番号を返す。
+// ほかの段階と、条件に副問い合わせがあって見分けられないときは空。別名を付けずに使う列は数えない。
+func (s SQLStage) Uses() []int {
+	return slices.Clone(s.uses)
+}
+
+// Order は、並べて絞る段階の並べ方と件数を返す。ほかの段階と、NULLS などがあって読めないときは false。
+func (s SQLStage) Order() (SQLOrder, bool) {
+	return s.order, s.ordered
 }
 
 // Kind は段階の種類を返す。
@@ -252,6 +272,7 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 			clause: strings.TrimSpace(sql),
 			joined: -1,
 			sets:   []SQLRowSet{shapedSet(original)},
+			lines:  trimmedLines(sql),
 		}},
 		unsplit: reason,
 	}
@@ -305,7 +326,10 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 			ErrSQLStageMismatch, i+1, len(results), len(ps.queries))
 	}
 
-	stage := SQLStage{kind: ps.kind, clause: ps.clause, joined: ps.joined}
+	stage := SQLStage{
+		kind: ps.kind, clause: ps.clause, joined: ps.joined,
+		lines: ps.lines, uses: ps.uses, order: ps.order, ordered: ps.ordered,
+	}
 
 	for j, q := range ps.queries {
 		set, err := c.rowSet(ps.kind, q, results[j])

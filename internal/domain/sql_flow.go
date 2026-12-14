@@ -27,6 +27,7 @@ const (
 	SQLFlowKeyVersion = "version"
 	SQLFlowKeySQL     = "sql"
 	SQLFlowKeyParams  = "params"
+	SQLFlowKeyRows    = "rows"
 )
 
 // FieldSQLFlowItem は、sqlFlows の i 番目（0 から数える）の項目名を返す。
@@ -77,6 +78,8 @@ type SQLFlowParams struct {
 	Version string
 	SQL     string
 	Params  []SQLParam
+	// Rows は、SQL を流す前に、Version までマイグレーションを流した DB に入れる仮の行。
+	Rows SampleRowsParams
 }
 
 // SQLFlow は、段階ごとの行を見たい SQL の1つ。
@@ -85,6 +88,7 @@ type SQLFlow struct {
 	version MigrationVersion
 	sql     string
 	params  []SQLParam
+	rows    SampleRows
 }
 
 // Name は SQL の動きの名前を返す。
@@ -105,6 +109,11 @@ func (f SQLFlow) SQL() string {
 // Params はパラメータの値を、$1 から順に返す（MySQL では ? の順）。
 func (f SQLFlow) Params() []SQLParam {
 	return slices.Clone(f.params)
+}
+
+// Rows は、SQL を流す前に入れる仮の行を返す。
+func (f SQLFlow) Rows() SampleRows {
+	return f.rows
 }
 
 // newSQLFlows は SQL の動きを検証して作る。誤りは項目ごとの *FieldError で全部返す。
@@ -185,7 +194,12 @@ func newSQLFlow(dialect Dialect, i int, p SQLFlowParams) (SQLFlow, []error) {
 		}
 	}
 
-	return SQLFlow{name: p.Name, version: version, sql: p.SQL, params: slices.Clone(p.Params)}, errs
+	rows, rowsErr := NewSampleRows(p.Rows)
+	if rowsErr != nil {
+		add(SQLFlowKeyRows, rowsErr)
+	}
+
+	return SQLFlow{name: p.Name, version: version, sql: p.SQL, params: slices.Clone(p.Params), rows: rows}, errs
 }
 
 // CheckSQLFlowVersions は、SQL の動きの版がどれも ms にあるかを確かめる。
