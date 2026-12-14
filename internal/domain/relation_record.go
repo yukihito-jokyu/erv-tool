@@ -303,10 +303,13 @@ func (rs RelationRecords) Check(schema Schema) error {
 
 // hasForeignKey は、schema の記録 r のテーブルに、r と同じ 1 列から同じ先への外部キーがあるかを返す。
 func hasForeignKey(schema Schema, r resolvedRecord) bool {
-	return slices.ContainsFunc(schema.tables, func(t Table) bool {
-		return t.name == r.table &&
-			slices.ContainsFunc(t.constraints, func(c Constraint) bool { return sameAsForeignKey(c, r) })
-	})
+	return slices.ContainsFunc(schema.tables, func(t Table) bool { return t.name == r.table && t.hasForeignKey(r) })
+}
+
+// hasForeignKey は、t に、記録 r と同じ 1 列から同じ先への外部キーがあるかを返す。パーティションの子が親から
+// 写した外部キーも数える。最後の版の Check と、版ごとの関連（除外の記録を使わない）の両方が、この判定を使う。
+func (t Table) hasForeignKey(r resolvedRecord) bool {
+	return slices.ContainsFunc(t.constraints, func(c Constraint) bool { return sameAsForeignKey(c, r) })
 }
 
 // sameAsForeignKey は、制約 c が、記録 r と同じ 1 列から同じ先への外部キーかを返す。

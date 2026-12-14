@@ -157,7 +157,8 @@ func (r Relation) Reason() string {
 //   - 記録だけの確認済みは、推定が同じ先なら一致、推定できないか別の先なら漏れ。その列の推定の関連は出さない
 //   - 記録だけの除外は、推定が同じ先なら誤りで、推定の関連は出さない。推定していなければ比べない（#12）。
 //     推定が別の先なら、推定の関連は残す
-//   - 外部キーと同じ関連の除外は使わない（最後の版では RelationRecords.Check が誤りにする）
+//   - 外部キー（パーティションの子が親から写したものを含む）と同じ関連の除外は使わない
+//     （最後の版では RelationRecords.Check が誤りにする）
 //   - 推定の対象でない列（ビュー・パーティションの子・親から受け継いだ列）の記録と外部キーは、推定と比べない（#12）
 func (s Snapshots) Relations(diffs []SchemaDiff, records RelationRecords) [][]Relation {
 	out := make([][]Relation, 0, len(s.items))
@@ -314,7 +315,11 @@ func tableRelations(
 		// 推定の対象でない列（ビュー・パーティションの子・親から受け継いだ列）では、記録と外部キーを推定と比べない（#12）。
 		guess := inference{relation: inferred, ok: ok, compared: inferable(t, col)}
 		colFKs := slices.DeleteFunc(slices.Clone(fks), func(c Constraint) bool { return c.columns[0] != col.name })
-		fkRelations, rest := foreignKeyRelations(t, colFKs, records[col.name], guess, since)
+		// 外部キーのある関連の除外は、どの版でも使わない。外部キーは DB が保証するので、除外と言えない（#12）。
+		recs := slices.DeleteFunc(slices.Clone(records[col.name]), func(rec resolvedRecord) bool {
+			return rec.state == RelationExcluded && t.hasForeignKey(rec)
+		})
+		fkRelations, rest := foreignKeyRelations(t, colFKs, recs, guess, since)
 		out = append(out, fkRelations...)
 		hidden := covered[col.name]
 
