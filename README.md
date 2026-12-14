@@ -84,7 +84,7 @@ output:
 | --- | --- | --- |
 | `migrations.dir` | 要る | マイグレーションのフォルダ |
 | `migrations.format` | 要る | `flyway`・`golang-migrate`・`goose`・`liquibase`・`prisma`・`declarative` のどれか |
-| `migrations.paths` | `declarative` のときだけ要る | 宣言型のスキーマ（完成形の SQL）のファイルかフォルダの列。`migrations.dir` からの相対パスで書く。erv は、このパスを変えた git のコミットを版とし、その下の `.sql` のファイルを読む |
+| `migrations.paths` | `declarative` のときだけ要る | 宣言型のスキーマ（完成形の SQL）のファイルかフォルダの列。`migrations.dir` からの相対パスで書く（版の取り方は表の下） |
 | `database.dialect` | 要る | `postgres` か `mysql` |
 | `database.url` | 省ける | 使い捨ての DB を作るサーバーの接続先。省くと Docker で DB を立てる（下の「使い捨ての DB」） |
 | `database.version` | 省ける | Docker で立てる DB の版。公式イメージ（`postgres`・`mysql`）の tag で書く。省くと PostgreSQL は `18.7-alpine3.24`、MySQL は `9.7.4.1-oraclelinux9`。`database.url` と一緒には書けない |
@@ -93,6 +93,8 @@ output:
 | `tenantColumns` | 省ける | ER 図で出す・隠すを切り替える「テナントの列」の名前の列。`*` が使える |
 | `sqlFlows` | 省ける | 段階ごとの行を見たい SQL（下の「SQL の動き」） |
 
+`declarative` では、erv は `HEAD` から第 1 親をたどった git の履歴（`git rev-list --first-parent HEAD`）のうち、`migrations.paths` を変えたコミットを古い順に版にし、そのコミットのパスの下の `.sql` のファイルを読みます。枝を merge のコミットで取り込んだときは、merge のコミットが 1 つの版になり、枝の中のコミットは版になりません。取り込む前の、枝の上の途中の状態を版にしないためです。早送りで取り込んだ枝のコミットは、それぞれ版になります。
+
 版の数字（`database.version`・`sqlFlows[].version`）は、`"18.7-alpine3.24"` のように引用符で囲みます。囲まないと、YAML が数として読み、誤りになることがあります。
 
 設定に誤りがあると、`erv build` は誤りを全部、行と列を付けて出し、終了コード 1 で止まります。
@@ -100,6 +102,12 @@ output:
 ```text
 erv.yaml:5:12: database.dialect: must be postgres or mysql
 erv.yaml:6:12: database.version: must be a string; quote it like "18.7"
+```
+
+ただし、`sqlFlows[].version` が `migrations.dir` にある版かは、マイグレーションを読んでから確かめます。そのため、この誤りは、ほかの設定の誤りが無くなってから出ます。
+
+```text
+erv.yaml:11:14: sqlFlows[0].version: must be the version of a migration in migrations.dir
 ```
 
 ## 使い捨ての DB
@@ -164,7 +172,7 @@ relations:
 1. `erv-site/index.html` か `erv-site/er-<版>.html`（ER 図の画面）を開き、関連の線をクリックする。推定の線は、上の「推定の関連」にチェックがあるときに描く
 2. 右に出る関連の詳細で、「確認済みにする」か「除外する」を押す。AI への依頼文と、記録ファイルに貼る下書きがコピーされる
 3. コードのあるところで動く AI に、コピーした依頼文を貼る
-4. AI の答えを見る。依頼文は、確かめられたら `erv-relations.yaml` の `relations:` の下に下書きを足して `reason` に根拠を書き、確かめられなければ記録を書かずに分かったことを返すよう頼んでいる
+4. AI の答えを見る。依頼文は、確かめられたら `erv-relations.yaml` に下書きを書いて `reason` に根拠を書き、確かめられなければ記録を書かずに分かったことを返すよう頼んでいる。下書きの書き方は、記録の有る無しで変わる。記録の無い関連では、`relations:` の下に下書きを足すよう頼む。記録済みの関連を逆の状態にするとき（確認済みを除外にするなど）は、同じ関連の記録が 2 つになると `erv build` が止まるので、今の記録を下書きに置き換えるよう頼む
 5. もう一度 `erv build` を流す
 
 下書きは次の形で、`reason` は空です。空のまま貼ると、`erv build` は `relations[0].reason: is required` のように誤りを出して止まります。
@@ -182,7 +190,7 @@ relations:
 
 ブラウザがクリップボードへの書き込みを許さないときは、依頼文を選んだ欄が出ます。その欄の文をコピーします。
 
-関連によっては、ボタンが出ず、わけが出ます。外部キーのある関連は除外にできず、2 列以上の関連は記録ファイルに書けません。
+関連によっては、ボタンが出ず、わけが出ます。外部キーのある関連は除外にできず、2 列以上の関連は記録ファイルに書けません。記録済みの関連では、今と同じ状態にするボタンは出ません。
 
 ## SQL の動き
 
