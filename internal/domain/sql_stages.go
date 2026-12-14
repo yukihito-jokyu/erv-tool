@@ -440,8 +440,8 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 			row.values = append(row.values, values[i])
 		}
 
-		key := valuesKey(row.values)
 		set.rows = append(set.rows, row)
+		key := valuesKey(values)
 
 		present := make([]bool, 0, len(marks))
 		for _, m := range marks {
@@ -461,7 +461,8 @@ func (c *collector) rowSet(kind SQLStageKind, q SQLStageSQL, res SQLQueryResult)
 }
 
 // sourceRows は、行 r の、FROM の項目ごとの読む段階の行の番号と、見分けられなかった項目を返す。present は、
-// sources の項目ごとに、区切りの列が行があると言うか。nth は、この集まりで r より前に出た、全く同じ値の行の数。
+// sources の項目ごとに、区切りの列が行があると言うか。nth は、この集まりで r より前に出た、区切りの列も含めて
+// 全く同じ値の行の数。
 // 読む段階に同じ値の行が 2 つ以上あれば、nth を項目ごとの候補の数で桁に分け、同じ値の行ごとに別の組を指す
 // （候補が 2 つずつなら、4 つの行が 4 つの組を指す）。
 // 関数の項目は、値が 1 つで NULL なら行全体も NULL になり、NULL で埋めた側と見分けられないので、見分けられないとする。
