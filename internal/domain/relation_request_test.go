@@ -29,6 +29,15 @@ func TestRelationDetailRequests(t *testing.T) {
 		Definition: "FOREIGN KEY (parent_id, ref_code) REFERENCES parent(id, code)",
 	}
 	parentFK := fkTo("child_parent_id_fkey", "parent_id", "parent")
+	// filled は、records の前に、どの版のテーブルも指さない記録を足し、記録ファイルの記録を n 件にする。
+	filled := func(n int, records ...domain.RelationRecordParams) []domain.RelationRecordParams {
+		out := make([]domain.RelationRecordParams, 0, n)
+		for i := range n - len(records) {
+			out = append(out, record("other", fmt.Sprintf("c%d", i), "parent", "id", "confirmed"))
+		}
+
+		return append(out, records...)
+	}
 
 	tests := []struct {
 		name    string
@@ -80,6 +89,21 @@ func TestRelationDetailRequests(t *testing.T) {
 			schemas: []domain.SchemaParams{linkSchema(false), withoutParentID()},
 			want: []string{
 				"child.parent_id -> parent.id:  | 最後の版にこの関連のテーブルか列が無いので、記録できません。記録は最後の版のスキーマと照らします",
+			},
+		},
+		{
+			name:    "記録が上限より 1 件少なければ、記録を足す下書きを頼める",
+			schemas: []domain.SchemaParams{linkSchema(false)},
+			records: filled(domain.MaxRelationRecords - 1),
+			want:    []string{"child.parent_id -> parent.id: confirm/exclude | "},
+		},
+		{
+			name:    "記録が上限に達していれば、記録を足す下書きは頼めない。置き換える下書きは件数が増えないので頼める",
+			schemas: []domain.SchemaParams{linkSchema(false)},
+			records: filled(domain.MaxRelationRecords, record("child", "ref_code", "parent", "code", "confirmed")),
+			want: []string{
+				"child.parent_id -> parent.id:  | 記録ファイルの記録が上限の 10000 件に達しているので、記録を足せません",
+				"child.ref_code -> parent.code: exclude(replaces) | 記録ファイルで確認済みにしてあります",
 			},
 		},
 		{
