@@ -327,7 +327,6 @@ func TestCLIRunWritesUnknownTable(t *testing.T) {
 	}
 }
 
-// 関連のある版は、関連の数を状態ごとに出す。関連の無い版は出さない。
 func TestCLIRunWritesRelationCounts(t *testing.T) {
 	t.Parallel()
 
