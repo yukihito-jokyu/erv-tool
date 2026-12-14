@@ -73,6 +73,9 @@ type Relation struct {
 	// evidence は、関連の記録に書いた根拠。記録が無ければ空。
 	evidence string
 	since    MigrationVersion
+	// requests と recordNotes は、ER 図で選んだときに頼める記録の依頼と、頼めない操作のわけ（#30）。
+	requests    []RecordRequest
+	recordNotes []string
 }
 
 // Table は、指している列のテーブルを返す。
@@ -165,11 +168,13 @@ func (s Snapshots) Relations(diffs []SchemaDiff, records RelationRecords) [][]Re
 
 	var (
 		since  columnSince
+		last   Schema
 		pinned []resolvedRecord
 	)
 
 	if len(s.items) > 0 {
-		pinned = records.pinned(s.items[len(s.items)-1].schema)
+		last = s.items[len(s.items)-1].schema
+		pinned = records.pinned(last)
 	}
 
 	for i, snap := range s.items {
@@ -179,7 +184,13 @@ func (s Snapshots) Relations(diffs []SchemaDiff, records RelationRecords) [][]Re
 		}
 
 		since = since.next(snap, diff)
-		out = append(out, relationsOf(snap.schema, since, recordsByColumn(pinned, snap.schema)))
+		relations := relationsOf(snap.schema, since, recordsByColumn(pinned, snap.schema))
+
+		for j, r := range relations {
+			relations[j].requests, relations[j].recordNotes = recordRequests(r, last, pinned)
+		}
+
+		out = append(out, relations)
 	}
 
 	return out
