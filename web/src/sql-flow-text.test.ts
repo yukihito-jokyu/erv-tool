@@ -55,6 +55,19 @@ describe("stageName", () => {
   });
 });
 
+describe("cardTitle の読むカード", () => {
+  const read: Card = { kind: "read", source: 0, columns: [], rows: [], total: 0 };
+  const titles: Array<{ source: SqlSource; want: string }> = [
+    { source: { relation: "orders", alias: "o", columns: [] }, want: "orders o" },
+    { source: { relation: "orders", alias: "", columns: [] }, want: "orders" },
+    { source: { relation: "(SELECT id FROM orders)", alias: "sub", columns: [] }, want: "sub" },
+  ];
+
+  it.each(titles)("$source.relation $source.alias は $want", ({ source, want }) => {
+    expect(cardTitle(read, stage("read", { cards: [read] }), [source])).toBe(want);
+  });
+});
+
 function names(card: Card | undefined, all: boolean): Array<string | undefined> {
   const stage3 = flow?.stages[2];
   return card === undefined || stage3 === undefined

@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./app";
 import type { Links } from "./page-data";
+import type { SqlFlow } from "./sql-flow-data";
 import { parseSqlFlows } from "./sql-flow-data";
 import fixture from "./sql-flow-fixture.json";
 
@@ -23,7 +24,10 @@ beforeEach(() => {
   globalThis.history.replaceState(null, "", "/sql-flow.html");
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 // rowsOf は、カードの行を「状態 値…」の形で返す。外れた行は理由も付く。
 function rowsOf(title: string): string[] {
@@ -88,9 +92,97 @@ describe("SQL の動きの画面", () => {
     expect(screen.queryAllByText(/^ほか \d+ 列$/u)).toHaveLength(0);
   });
 
+  it("段階に分けずに流さなかった SQL（MySQL）は、結果に流さなかった理由だけを出す", () => {
+    const unsplit: SqlFlow = {
+      name: "q",
+      version: "1.0.25",
+      erHref: "er-1.0.25.html",
+      sql: "SELECT 1",
+      params: [],
+      unsplit: "sql stage: unsupported: dialect mysql",
+      resultRowCount: 0,
+      sources: [],
+      stages: [],
+    };
+    render(<App data={{ screen: "sqlFlow", links, flows: [unsplit] }} />);
+
+    expect(screen.getByRole("heading", { level: 2, name: "結果" }).parentElement?.textContent).toBe(
+      "結果SQL を流していません（sql stage: unsupported: dialect mysql）",
+    );
+  });
+
   it("SQL の動きが無ければ、書き方を案内する", () => {
     render(<App data={{ screen: "sqlFlow", links, flows: [] }} />);
 
     expect(screen.getByText(/erv.yaml の sqlFlows/u)).toBeTruthy();
+  });
+});
+
+const playStep = 1600;
+const lastStage = 6;
+// stepsAfterBack は、前の段階へ戻った後に待つ、再生の歩の数。
+const stepsAfterBack = 2;
+
+function play(): void {
+  fireEvent.click(screen.getByRole("button", { name: "再生" }));
+}
+
+// wait は、再生の steps 歩ぶん待つ。次の歩のタイマーは描き直した後に張るので、1 歩ずつ進める。
+function wait(steps: number): void {
+  for (let i = 0; i < steps; i += 1) {
+    act(() => {
+      vi.advanceTimersByTime(playStep);
+    });
+  }
+}
+
+function stageNumber(): string | undefined {
+  return screen.getByRole("heading", { level: 2, name: /処理の段階/u }).textContent?.replace("処理の段階 ", "");
+}
+
+describe("再生", () => {
+
+  const scenes: Array<{ name: string; toLast: () => void }> = [
+    {
+      name: "再生で最後の段階に着く",
+      toLast: () => {
+        play();
+        wait(lastStage);
+      },
+    },
+    {
+      name: "再生の途中で、一覧の最後の段階を選ぶ",
+      toLast: () => {
+        play();
+        fireEvent.click(screen.getByRole("button", { name: /^6/u }));
+      },
+    },
+  ];
+
+  it.each(scenes)("$name と再生は止まり、前の段階へ戻っても進まない", ({ toLast }) => {
+    vi.useFakeTimers();
+    render(<App data={{ screen: "sqlFlow", links, flows }} />);
+
+    toLast();
+
+    expect(stageNumber()).toBe("6 / 6");
+    expect(screen.getByRole("button", { name: "再生" }).getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(screen.getByRole("button", { name: "前の段階" }));
+    wait(stepsAfterBack);
+
+    expect(stageNumber()).toBe("5 / 6");
+    expect(screen.getByRole("button", { name: "再生" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("再生すると段階を 1 つずつ進む", () => {
+    vi.useFakeTimers();
+    render(<App data={{ screen: "sqlFlow", links, flows }} />);
+
+    play();
+    wait(1);
+
+    expect(stageNumber()).toBe("2 / 6");
+    expect(screen.getByRole("button", { name: "止める" }).getAttribute("aria-pressed")).toBe("true");
   });
 });
