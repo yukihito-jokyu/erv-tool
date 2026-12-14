@@ -145,6 +145,32 @@ async function rewriteHash(page, pause) {
   await pause();
 }
 
+const homeHash = "view=full&zoom=150";
+const scrolledDown = 250;
+
+// rewriteHashBeforeSettle は、全体の図を下へスクロールし、位置を # に書く前に、# を左上の 150% に書き換える。位置を書く時間を過ぎるまで待つ
+async function rewriteHashBeforeSettle(page, pause) {
+  await pause();
+  await page.evaluate(
+    async ({ top, hash }) => {
+      const view = document.querySelector(".diagram-scroll");
+      const scrolled = new Promise((resolve) => {
+        view.addEventListener("scroll", resolve, { once: true });
+      });
+      view.scrollTop = top;
+      await scrolled;
+      const changed = new Promise((resolve) => {
+        addEventListener("hashchange", resolve, { once: true });
+      });
+      location.hash = hash;
+      await changed;
+    },
+    { top: scrolledDown, hash: homeHash },
+  );
+  await page.waitForTimeout(settleMs);
+  await pause();
+}
+
 const narrow = { width: 400, height: 800 };
 
 // narrowWindow は、広い幅で開いた画面を、版の一覧が横 1 列になる幅に狭める
@@ -262,6 +288,19 @@ export const zoomScenes = {
     page: fullPage,
     video: true,
     act: (page, pause) => rewriteHash(page, pause),
+    corner: "bottom-left",
+  },
+  // 2 回目の見直しの 2。下へスクロールした直後に # を左上の 150% に書き換え、位置を書く時間を過ぎたところ。① は図
+  "er-full-hash-home-after-scroll": {
+    page: fullPage,
+    act: (page, pause) => rewriteHashBeforeSettle(page, pause),
+    marks: (page) => [page.getByRole("region", { name: "ER 図" })],
+    corner: "bottom-left",
+  },
+  "er-full-hash-home-after-scroll-step": {
+    page: fullPage,
+    video: true,
+    act: (page, pause) => rewriteHashBeforeSettle(page, pause),
     corner: "bottom-left",
   },
   // 1 回目の見直しの 5。広い幅で開き、版の一覧が横 1 列になる幅に狭めたところ。① は版の一覧
