@@ -350,6 +350,31 @@ func TestSQLFlowShapes(t *testing.T) {
 			sql:    "SELECT q.v, a.id FROM LATERAL (SELECT 1 AS v) q CROSS JOIN a",
 			stages: "read:3/join:3/select:3",
 		},
+		{
+			name:   "流すたびに条件の結果が変わり、元の UPDATE と書き換えた行の数が合わなければ 1 段階に落とす（#38）",
+			sql:    "UPDATE sq SET v = 9 WHERE nextval('s') > 1",
+			setup:  "CREATE SEQUENCE s; CREATE TABLE sq (v int); INSERT INTO sq VALUES (0)",
+			stages: "whole:0",
+			whole:  true,
+		},
+		{
+			name:   "全く同じ値の行の一部だけを書き換えたら、どの行か見分けられないので 1 段階に落とす（#38）",
+			sql:    "UPDATE dup d SET k = 9 WHERE d.ctid = '(0,2)'::tid",
+			stages: "whole:0",
+			whole:  true,
+		},
+		{
+			name:   "全く同じ値の行の一部だけを消したら、どの行か見分けられないので 1 段階に落とす（#38）",
+			sql:    "DELETE FROM dup d WHERE d.ctid = '(0,1)'::tid",
+			stages: "whole:0",
+			whole:  true,
+		},
+		{
+			name:    "全く同じ値の行を全部、同じ値に書き換えるなら分ける（#38）",
+			sql:     "UPDATE dup d SET k = 9 WHERE d.id = 1",
+			stages:  "read:3/filter:2/update:2",
+			dropped: "2 condition",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
