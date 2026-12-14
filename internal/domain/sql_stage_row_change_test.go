@@ -92,6 +92,15 @@ func TestPlanSQLStagesRowChange(t *testing.T) {
 			used:      []string{":id,s", ":y,id"},
 		},
 		{
+			name:      "SET の左辺の添字の「別名.列」は、FROM の項目の列として引く",
+			sql:       "UPDATE ut SET arr[s.i] = s.y FROM s WHERE ut.id = s.id",
+			statement: domain.SQLStatementUpdate,
+			stages:    []string{"read 1-1 ", "join 1-1 s", "filter 1-1 ut.id = s.id", "update 1-1 arr[s.i] = s.y"},
+			last:      "UPDATE ut SET arr[s.i] = s.y FROM s WHERE ut.id = s.id\n" + updateReturning,
+			columns:   "0.arr",
+			used:      []string{":id,arr", ":i,y,id"},
+		},
+		{
 			name:       "WHERE だけの DELETE",
 			sql:        "DELETE FROM ONLY orders WHERE orders.id = $1",
 			statement:  domain.SQLStatementDelete,
