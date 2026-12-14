@@ -13,14 +13,33 @@ import { readRelationKey, readViewState, viewHash } from "./view-state";
 // 関連は線の外部キーで見分ける。# には載せない（テーブルの選択と同じ）。
 type Picked = { kind: "table"; id: string } | { kind: "relation"; foreignKey: ForeignKey } | null;
 
-// linkedPick は、リレーション定義の画面の行から開いたとき（URL の # の relation）に選ぶ関連。鍵が同じで、版で消えて
-// いない線を選ぶ。無ければ何も選ばない。
-function linkedPick(data: ErPageData, hash: string): Picked {
+// linkedRelation は、リレーション定義の画面の行から開いたとき（URL の # の relation）に選ぶ関連の線。鍵が同じで、版で
+// 消えていない線。tenant は、線の端の列にテナントの列があるか。無ければ null。
+function linkedRelation(data: ErPageData, hash: string): { foreignKey: ForeignKey; tenant: boolean } | null {
   const key = readRelationKey(hash);
-  const foreignKey = [...data.diagram, ...data.unchanged]
-    .flatMap((t) => t.foreignKeys)
-    .find((fk) => fk.key === key && !fk.dropped);
-  return foreignKey === undefined ? null : { kind: "relation", foreignKey };
+  if (key === null) {
+    return null;
+  }
+  const tables = [...data.diagram, ...data.unchanged];
+  const isTenant = (id: string, names: string[]) =>
+    tables.some((t) => t.id === id && t.columns.some((c) => c.tenant && names.includes(c.name)));
+  for (const t of tables) {
+    const foreignKey = t.foreignKeys.find((fk) => fk.key === key && !fk.dropped);
+    if (foreignKey !== undefined) {
+      return {
+        foreignKey,
+        tenant: isTenant(t.id, foreignKey.columns) || isTenant(foreignKey.table, foreignKey.referencedColumns),
+      };
+    }
+  }
+  return null;
+}
+
+// linkedView は、URL の # の表示。行から開いた関連の端にテナントの列があれば、隠したテナントの列では線を描かないので、
+// テナントの列を出す。
+export function linkedView(data: ErPageData, hash: string): ViewState {
+  const view = readViewState(hash);
+  return linkedRelation(data, hash)?.tenant === true ? { ...view, tenants: true } : view;
 }
 
 // usePicked は、ER 図の画面で選んだテーブルか関連を持つ。リレーション定義の画面の行から開いたときは、その関連を選んで始め、
@@ -30,13 +49,16 @@ export function usePicked(
   data: ErPageData,
   view: ViewState,
 ): { selection: Selection; relationSelection: RelationSelection; line: Line | undefined; clear: () => void } {
-  const [picked, setPicked] = useState<Picked>(() => linkedPick(data, globalThis.location.hash));
+  const [picked, setPicked] = useState<Picked>(() => {
+    const linked = linkedRelation(data, globalThis.location.hash);
+    return linked === null ? null : { kind: "relation", foreignKey: linked.foreignKey };
+  });
   useEffect(() => {
     const { hash, pathname, search } = globalThis.location;
     if (readRelationKey(hash) !== null) {
-      globalThis.history.replaceState(null, "", pathname + search + viewHash(readViewState(hash)));
+      globalThis.history.replaceState(null, "", pathname + search + viewHash(linkedView(data, hash)));
     }
-  }, []);
+  }, [data]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {

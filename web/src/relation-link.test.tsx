@@ -1,0 +1,128 @@
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { App } from "./app";
+import { column, newForeignKey, table, v1022 } from "./diagram-fixture";
+import type { DiagramTable, ErPageData, ForeignKey } from "./page-data";
+
+// リレーション定義の画面の行から、ER 図でその関連を選んで開く（#31）。
+
+afterEach(() => {
+  cleanup();
+  globalThis.history.replaceState(null, "", "/");
+});
+
+const detail = (text: string): ForeignKey["detail"] => ({
+  inference: text,
+  grounds: [],
+  since: "1.0.15",
+  requests: [],
+  recordNotes: [],
+});
+
+const toOrders = newForeignKey({
+  key: '"public"."order_items" "k&#"',
+  columns: ["order_id"],
+  columnLabels: ["order_id"],
+  table: "public.orders",
+  referenced: "zeroOrOne",
+  state: "inferred",
+  detail: detail("列名 order_id から orders を指すと推定"),
+});
+
+const toTenants = newForeignKey({
+  key: "tenant-key",
+  columns: ["tenant_id"],
+  columnLabels: ["tenant_id"],
+  table: "public.tenants",
+  referenced: "zeroOrOne",
+  state: "inferred",
+  detail: detail("列名 tenant_id から tenants を指すと推定"),
+});
+
+const orderItems = table("order_items", {
+  comment: "注文の明細",
+  status: "neighbor",
+  columns: [column("id", "bigint", { primaryKey: true, inKeys: true }), column("order_id", "bigint", { inKeys: true })],
+  foreignKeys: [toOrders],
+});
+
+// withTenantLine は、customers に、テナントの列 tenant_id から tenants への線を持たせる。線の端の列は、Go が「主キーと変更」でも
+// 出す列にする
+function withTenantLine(t: DiagramTable): DiagramTable {
+  if (t.name !== "customers") {
+    return t;
+  }
+  const columns = t.columns.map((c) => (c.name === "tenant_id" ? { ...c, inKeys: true } : c));
+  return { ...t, columns, foreignKeys: [toTenants] };
+}
+
+// slot は、行の数を問わない枠。箱の高さはこの試験では見ない
+const slot = (id: string) => ({ id, keyRows: 1, allRows: 1, keyRowsNoTenant: 1, allRowsNoTenant: 1 });
+
+const data: ErPageData = {
+  screen: "er",
+  version: "1.0.22",
+  prev: null,
+  next: null,
+  links: { er: "index.html", relations: "relations.html", history: "history.html", sqlFlow: "sql-flow.html" },
+  versions: [],
+  diagram: [...v1022.map((t) => withTenantLine(t)), orderItems],
+  panel: { file: "V1_0_22__add_invoices.sql", description: "請求書を発行する。", objectChanges: [] },
+  unchanged: [table("tenants", { status: "unchanged" })],
+  groups: [
+    {
+      name: "注文と請求",
+      tables: [
+        slot("public.customers"),
+        slot("public.orders"),
+        slot("public.order_items"),
+        slot("public.invoices"),
+        slot("public.tenants"),
+      ],
+    },
+  ],
+  tenantColumns: true,
+};
+
+function openAt(hash: string) {
+  globalThis.history.replaceState(null, "", `/#${hash}`);
+  render(<App data={data} />);
+}
+
+function inference(): string {
+  const panel = screen.getByRole("complementary", { name: "関連の詳細" });
+  return within(panel).getByText("erv の推定").nextElementSibling?.textContent ?? "";
+}
+
+function tenantsShown(): boolean {
+  const box = screen.getByRole("checkbox", { name: "テナントの列" });
+  return box instanceof HTMLInputElement && box.checked;
+}
+
+describe("リレーション定義の行から開く", () => {
+  it("# の relation の鍵の線を全体の図で選んで開き、# からは relation を消して表示だけを残す", () => {
+    openAt(new URLSearchParams({ view: "full", relation: '"public"."order_items" "k&#"' }).toString());
+
+    expect(inference()).toBe("列名 order_id から orders を指すと推定");
+    expect(screen.getByRole("button", { name: "全体" }).getAttribute("aria-pressed")).toBe("true");
+    expect(tenantsShown()).toBe(false);
+    expect(globalThis.location.hash).toBe("#view=full");
+  });
+
+  it("テナントの列から出る関連は、隠したテナントの列では線を描かないので、テナントの列を出して開く", () => {
+    openAt("view=full&relation=tenant-key");
+
+    expect(inference()).toBe("列名 tenant_id から tenants を指すと推定");
+    expect(tenantsShown()).toBe(true);
+    expect(globalThis.location.hash).toBe("#view=full&tenants=shown");
+  });
+
+  it("鍵の線が無ければ何も選ばず、版の説明を出す", () => {
+    openAt("view=full&relation=missing");
+
+    expect(screen.getByRole("complementary", { name: "版の説明" })).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "関連の詳細" })).toBeNull();
+    expect(globalThis.location.hash).toBe("#view=full");
+  });
+});

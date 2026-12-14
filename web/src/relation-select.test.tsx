@@ -302,35 +302,3 @@ describe("ER 図で関連を選ぶ：テナントの列の線", () => {
     expect(screen.getByRole("complementary", { name: "版の説明" })).toBeDefined();
   });
 });
-
-describe("リレーション定義の行から開く", () => {
-  const linked: ErPageData = {
-    ...data,
-    diagram: [...v1022, { ...orderItems, foreignKeys: [{ ...toOrders, key: '"public"."order_items" "k&#"' }] }],
-  };
-
-  it("# の relation の鍵の線を選んで開き、# からは relation を消して表示だけを残す", () => {
-    globalThis.history.replaceState(
-      null,
-      "",
-      `/#${new URLSearchParams({ view: "full", relation: '"public"."order_items" "k&#"' }).toString()}`,
-    );
-    render(<App data={linked} />);
-
-    expect(facts()["erv の推定"]).toBe("列名 order_id から orders を指すと推定");
-    expect(lineClasses(inferredLine)).toContain("diagram-line--selected");
-    expect(screen.getByRole("group", { name: "表示範囲" }).querySelector('[aria-pressed="true"]')?.textContent).toBe(
-      "全体",
-    );
-    expect(globalThis.location.hash).toBe("#view=full");
-  });
-
-  it("鍵の線が無ければ何も選ばず、版の説明を出す", () => {
-    globalThis.history.replaceState(null, "", "/#view=full&relation=missing");
-    render(<App data={linked} />);
-
-    expect(screen.getByRole("complementary", { name: "版の説明" })).toBeTruthy();
-    expect(screen.queryByRole("complementary", { name: "関連の詳細" })).toBeNull();
-    expect(globalThis.location.hash).toBe("#view=full");
-  });
-});
