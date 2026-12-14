@@ -22,13 +22,16 @@ import (
 // 索引やシーケンスを引いたなら、名前の引き方が変わったので、テーブルを分からないものにする。
 // 名前は 16 進の文字で送り受けし、接続の今の client_encoding に左右されないようにする。$1 は書いた名前のバイト、
 // $2 は文を受け取ったときの client_encoding で、サーバーが文を直したのと同じに直す。$3 は返す名前の文字コード。
+// 文と同じ接続で引くので、文が search_path を pg_catalog より前に置いたスキーマの演算子を使わないよう、演算子も
+// pg_catalog で書く。
 const resolveTableSQL = `SELECT
   pg_catalog.encode(pg_catalog.convert_to(
-    CASE WHEN n.oid = pg_catalog.pg_my_temp_schema() THEN 'pg_temp' ELSE n.nspname::text END, $3), 'hex'),
+    CASE WHEN n.oid OPERATOR(pg_catalog.=) pg_catalog.pg_my_temp_schema() THEN 'pg_temp' ELSE n.nspname::text END, $3),
+    'hex'),
   pg_catalog.encode(pg_catalog.convert_to(c.relname::text, $3), 'hex')
-FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE c.oid = pg_catalog.to_regclass(pg_catalog.convert_from(pg_catalog.decode($1, 'hex'), $2))
-  AND c.relkind IN ('r', 'p', 'v', 'f')`
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass(pg_catalog.convert_from(pg_catalog.decode($1, 'hex'), $2))
+  AND c.relkind OPERATOR(pg_catalog.=) ANY ('{r,p,v,f}')`
 
 // rowLog は、1 本の接続で流した文が変えた行を、流した順に持つ。取り消した文の分は除く。
 type rowLog struct {
@@ -343,8 +346,10 @@ func (s *migrationSession) dataChange(
 // 外にいること。問い合わせの後も、トランザクションが終わるときに変わりうるものを返す。
 // トランザクションを閉じる文の後ろでは、変わりうるものを空にする。同じ問い合わせの中のセーブポイントまでの ROLLBACK TO の後ろでは、
 // セーブポイントを置いたときに戻す（atEndAfter）。
+// eventTriggers は、問い合わせの間にイベントトリガーが動いたかもしれないこと。そうなら、イベントトリガーを動かしうる後ろの文は、
+// どの名前の引き方も変えうるとする。
 func lookupSafety(
-	stmts []domain.PostgresStatement, atEnd domain.PostgresNameChange, idleAfter bool,
+	stmts []domain.PostgresStatement, atEnd domain.PostgresNameChange, idleAfter, eventTriggers bool,
 ) ([]bool, domain.PostgresNameChange) {
 	safe := make([]bool, len(stmts))
 	atEndAt := make([]domain.PostgresNameChange, len(stmts))
@@ -362,7 +367,13 @@ func lookupSafety(
 
 	for i := len(stmts) - 1; i >= 0; i-- {
 		safe[i] = !later.Covers(stmts[i]) && (!ended || !atEndAt[i].Covers(stmts[i]))
-		later = later.With(stmts[i].NameChange())
+
+		c := stmts[i].NameChange()
+		if eventTriggers && stmts[i].FiresEventTriggers() {
+			c = domain.PostgresNameChange{All: true}
+		}
+
+		later = later.With(c)
 		ended = ended || endsTransaction(stmts[i])
 	}
 
@@ -371,6 +382,64 @@ func lookupSafety(
 	}
 
 	return safe, atEnd
+}
+
+// eventTriggersSQL は、イベントトリガーがあるかを返す。止めた（evtenabled が D の）ものも入れる。問い合わせの中の関数が、
+// 止めたものを動かしてから止めうる。
+// 文と同じ接続で引くので、一時表を引かないよう、pg_catalog で書く。
+const eventTriggersSQL = `SELECT EXISTS (SELECT FROM pg_catalog.pg_event_trigger)`
+
+// eventTriggersBefore は、1 つの問い合わせの文 stmts を流す前に、流す間にイベントトリガーが動くかもしれないかを返す。
+// stmts にイベントトリガーを動かしうる文が無ければ偽を、イベントトリガーを作るか、変えるか、消す文か、利用者の関数を呼びうる文
+// （関数が作って消しうる）の後ろにイベントトリガーを動かしうる文があれば真を、引かずに返す。関数を呼んだ文そのものには、
+// 関数が作ったイベントトリガーは動かない。PostgreSQL は、文を始めたときにイベントトリガーが無ければ、動かす用意をしない。
+// ほかは、今イベントトリガーがあるかを引く。動いたイベントトリガーや問い合わせの中の関数が、それを止めるか消すと、
+// 流した後に引いても分からない。inTx（トランザクションの中にいる）で、stmts が SetsTransaction の文を含めば、
+// 先に引くとその SET が誤りになるので、引かずに真を返す。
+func eventTriggersBefore(
+	ctx context.Context,
+	conn *pgx.Conn,
+	stmts []domain.PostgresStatement,
+	inTx bool,
+) (bool, error) {
+	switch {
+	case !slices.ContainsFunc(stmts, domain.PostgresStatement.FiresEventTriggers):
+		return false, nil
+	case slices.ContainsFunc(stmts, domain.PostgresStatement.ChangesEventTriggers),
+		firesAfterFunction(stmts),
+		inTx && slices.ContainsFunc(stmts, domain.PostgresStatement.SetsTransaction):
+		return true, nil
+	}
+
+	return hasEventTriggers(ctx, conn)
+}
+
+// eventTriggersOn は、1 つの問い合わせの文 stmts を流す間に、イベントトリガーが動いたかもしれないかを返す（lookupSafety）。
+// before は、流す前の eventTriggersBefore。偽でも、stmts にイベントトリガーを動かしうる文があり、流した後にイベントトリガーが
+// あれば真。問い合わせの中の関数が作ったかもしれない。
+func eventTriggersOn(
+	ctx context.Context, conn *pgx.Conn, stmts []domain.PostgresStatement, before bool,
+) (bool, error) {
+	if before || !slices.ContainsFunc(stmts, domain.PostgresStatement.FiresEventTriggers) {
+		return before, nil
+	}
+
+	return hasEventTriggers(ctx, conn)
+}
+
+func firesAfterFunction(stmts []domain.PostgresStatement) bool {
+	i := slices.IndexFunc(stmts, domain.PostgresStatement.CallsFunctions)
+
+	return i >= 0 && slices.ContainsFunc(stmts[i+1:], domain.PostgresStatement.FiresEventTriggers)
+}
+
+func hasEventTriggers(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	var on bool
+	if err := conn.QueryRow(ctx, eventTriggersSQL, pgx.QueryExecModeExec).Scan(&on); err != nil {
+		return false, fmt.Errorf("postgres: read event triggers: %w", err)
+	}
+
+	return on, nil
 }
 
 // atEndMark は、問い合わせの中のセーブポイントの名前（分からなければ空）と、それを置いたときの、トランザクションが終わるときに

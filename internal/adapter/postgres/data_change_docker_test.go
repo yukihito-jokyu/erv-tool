@@ -312,6 +312,258 @@ func TestMigrationRunnerDataChanges(t *testing.T) {
 			want: []string{"insert ? 1", "insert ? 2", "insert ? 3", "insert ? 1", "insert ? 2"},
 		},
 		{
+			name: "後ろの DROP TABLE は、スキーマを書いた前の文のテーブルを引き、書いていない文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE old (id int); CREATE TABLE p1 (id int);" +
+					" CREATE TABLE s1.parent (id int) PARTITION BY RANGE (id);" +
+					" CREATE TABLE s1.p1 PARTITION OF s1.parent FOR VALUES FROM (0) TO (10);",
+				"INSERT INTO public.t VALUES (1); DROP TABLE IF EXISTS nope;",
+				"INSERT INTO t VALUES (1), (2); DROP TABLE old;",
+				"SET search_path TO s1, public;",
+				"INSERT INTO s1.p1 VALUES (1), (2), (3); DROP TABLE s1.parent;",
+				"INSERT INTO public.t VALUES (1), (2), (3), (4); DROP TABLE public.p1 CASCADE;",
+			},
+			want: []string{"insert public.t 1", "insert ? 2", "insert ? 3", "insert public.t 4"},
+		},
+		{
+			name: "後ろの ALTER … DROP … CASCADE は、頼るビューを消すので、スキーマを書いていない前の文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA a; CREATE TABLE v (id int); CREATE TABLE a.t (id int, c int);" +
+					" CREATE VIEW a.v AS SELECT id, c FROM a.t; CREATE TABLE a.p (id int PRIMARY KEY);" +
+					" CREATE TABLE a.k (id int); CREATE TABLE w (id int, update int);" +
+					" CREATE TABLE a.u (id int, update int);" +
+					" CREATE VIEW a.w AS SELECT id, update FROM a.u;",
+				"SET search_path TO a, public;",
+				"INSERT INTO v VALUES (1, 1), (2, 2); ALTER TABLE a.t DROP COLUMN c CASCADE;",
+				"INSERT INTO t VALUES (1), (2), (3); ALTER TABLE k ADD COLUMN r int REFERENCES p ON DELETE CASCADE;",
+				"INSERT INTO w VALUES (1, 1), (2, 2), (3, 3), (4, 4); ALTER TABLE a.u DROP COLUMN update CASCADE;",
+				"INSERT INTO k VALUES (1), (2), (3), (4), (5); ALTER TABLE public.v ADD COLUMN cascade int;",
+			},
+			want: []string{"insert ? 2", "insert a.t 3", "insert ? 4", "insert a.k 5"},
+		},
+		{
+			name: "後ろの ALTER の TO や SET SCHEMA の後ろの cascade は名前なので、前の文のテーブルを引く",
+			statements: []string{
+				"CREATE SCHEMA cascade; CREATE TABLE t (id int); CREATE TABLE other (x int); CREATE TABLE u (id int);",
+				"INSERT INTO t VALUES (1); ALTER TABLE other RENAME COLUMN x TO cascade;",
+				"INSERT INTO t VALUES (1), (2); ALTER TABLE u SET SCHEMA cascade;",
+			},
+			want: []string{"insert public.t 1", "insert public.t 2"},
+		},
+		{
+			name: "ON COMMIT DROP の一時表と一緒に消える一時のビューと継承の子に足した行は、テーブルを分からないものにする",
+			statements: []string{
+				"CREATE TABLE v (id int); CREATE TABLE c (id int);",
+				"BEGIN; CREATE TEMP TABLE y (id int) ON COMMIT DROP; CREATE TEMP VIEW v AS SELECT * FROM y;" +
+					" INSERT INTO v VALUES (1), (2); COMMIT;",
+				"BEGIN; CREATE TEMP TABLE y (id int) ON COMMIT DROP; CREATE TEMP TABLE c () INHERITS (y);" +
+					" INSERT INTO c VALUES (1), (2), (3); COMMIT;",
+			},
+			want: []string{"insert ? 2", "insert ? 3"},
+		},
+		{
+			name: "イベントトリガーが動くなら、後ろで DDL を流す前の文のテーブルを分からないものにする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.zz (id int);" +
+					" CREATE VIEW s1.vv AS SELECT 1;" +
+					" CREATE TABLE s1.yy (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
+					" CREATE TABLE public.t (id int); END $f$;",
+				"CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION ef();",
+				"INSERT INTO public.t VALUES (1); DROP TABLE s1.zz;",
+				"INSERT INTO public.t VALUES (1), (2); DROP VIEW s1.vv;",
+				"ALTER EVENT TRIGGER et DISABLE;",
+				"INSERT INTO public.t VALUES (1), (2), (3); DROP TABLE s1.yy;",
+			},
+			want: []string{"insert ? 1", "insert ? 2", "insert ? 3"},
+		},
+		{
+			name: "同じ問い合わせの中で作って消したイベントトリガーも、動くものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.zz (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" ALTER TABLE public.t RENAME TO t_old; CREATE TABLE public.t (id int); END $f$;",
+				"CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION ef(); INSERT INTO public.t VALUES (1);" +
+					" DROP TABLE s1.zz; DROP EVENT TRIGGER et;",
+			},
+			want: []string{"insert ? 1"},
+		},
+		{
+			name: "同じ問い合わせの中で関数が作って消したイベントトリガーも、動いたものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.zz (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" ALTER TABLE public.t RENAME TO t_old; CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION mk() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN" +
+					" CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION ef(); END $f$;" +
+					" CREATE FUNCTION rm() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN DROP EVENT TRIGGER et; END $f$;",
+				"SELECT mk(); INSERT INTO public.t VALUES (1); DROP TABLE s1.zz; SELECT rm();",
+			},
+			want: []string{"insert ? 1"},
+		},
+		{
+			name: "問い合わせを流す DDL の中で関数が作って消したイベントトリガーも、動いたものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.a (id int); CREATE TABLE s1.b (id int);" +
+					" CREATE TABLE s1.c (id int); CREATE TABLE s1.d (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
+					" CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION mk() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION public.ef(); RETURN 1; END $f$;" +
+					" CREATE FUNCTION rm() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" DROP EVENT TRIGGER et; RETURN 1; END $f$;" +
+					" CREATE MATERIALIZED VIEW mmk AS SELECT mk() WITH NO DATA;" +
+					" CREATE MATERIALIZED VIEW mrm AS SELECT rm() WITH NO DATA;",
+				"CREATE TABLE x1 AS SELECT mk(); INSERT INTO public.t VALUES (1); DROP TABLE s1.a;" +
+					" CREATE TABLE y1 AS SELECT rm();",
+				"CREATE MATERIALIZED VIEW x2 AS SELECT mk(); INSERT INTO public.t VALUES (1), (2); DROP TABLE s1.b;" +
+					" CREATE MATERIALIZED VIEW y2 AS SELECT rm();",
+				"REFRESH MATERIALIZED VIEW mmk; INSERT INTO public.t VALUES (1), (2), (3); DROP TABLE s1.c;" +
+					" REFRESH MATERIALIZED VIEW mrm;",
+				"SELECT mk() INTO x4; INSERT INTO public.t VALUES (1), (2), (3), (4); DROP TABLE s1.d;" +
+					" SELECT rm() INTO y4;",
+			},
+			want: []string{"insert ? 1", "insert ? 2", "insert ? 3", "insert ? 4"},
+		},
+		{
+			name: "DDL の式の中で関数が作って消したイベントトリガーも、動いたものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.a (id int); CREATE TABLE s1.b (id int);" +
+					" CREATE TABLE s1.q (id int); INSERT INTO s1.q VALUES (1);" +
+					" CREATE TABLE s1.p (id int) PARTITION BY RANGE (id);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
+					" CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION mk() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION public.ef(); RETURN 1; END $f$;" +
+					" CREATE FUNCTION rm() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" DROP EVENT TRIGGER et; RETURN 1; END $f$;",
+				"ALTER TABLE s1.q ADD COLUMN c int DEFAULT mk(); INSERT INTO public.t VALUES (1); DROP TABLE s1.a;" +
+					" ALTER TABLE s1.q ADD COLUMN d int DEFAULT rm();",
+				"CREATE TABLE s1.p1 PARTITION OF s1.p FOR VALUES FROM (mk()) TO (10);" +
+					" INSERT INTO public.t VALUES (1), (2); DROP TABLE s1.b;" +
+					" CREATE TABLE s1.p2 PARTITION OF s1.p FOR VALUES FROM (rm() + 10) TO (20);",
+			},
+			want: []string{"insert s1.q 1", "insert ? 1", "insert ? 2"},
+		},
+		{
+			name: "行を変える文の式と演算子の中で関数が作って消したイベントトリガーも、動いたものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE log (v int); CREATE TABLE s1.a (id int);" +
+					" CREATE TABLE s1.b (id int); CREATE TABLE s1.c (id int); CREATE TABLE s1.q (id int);" +
+					" CREATE TABLE s1.r (id int); INSERT INTO s1.q VALUES (1); INSERT INTO s1.r VALUES (1);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
+					" CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION mk() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION public.ef(); RETURN 1; END $f$;" +
+					" CREATE FUNCTION rm() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" DROP EVENT TRIGGER et; RETURN 1; END $f$;" +
+					" CREATE FUNCTION opmk(int, int) RETURNS bool LANGUAGE sql AS 'SELECT mk() > 0';" +
+					" CREATE FUNCTION oprm(int, int) RETURNS bool LANGUAGE sql AS 'SELECT rm() > 0';" +
+					" CREATE OPERATOR ##> (LEFTARG = int, RIGHTARG = int, FUNCTION = opmk);" +
+					" CREATE OPERATOR ##< (LEFTARG = int, RIGHTARG = int, FUNCTION = oprm);" +
+					" CREATE TABLE s1.d (id int);" +
+					" CREATE FUNCTION s1.lkmk(text, text) RETURNS bool LANGUAGE sql AS 'SELECT public.mk() > 0';" +
+					" CREATE FUNCTION s1.lkrm(text, text) RETURNS bool LANGUAGE sql AS 'SELECT public.rm() > 0';" +
+					" CREATE OPERATOR s1.~~ (LEFTARG = text, RIGHTARG = text, FUNCTION = s1.lkmk);" +
+					" CREATE OPERATOR s1.~~* (LEFTARG = text, RIGHTARG = text, FUNCTION = s1.lkrm);",
+				"INSERT INTO log SELECT mk(); INSERT INTO public.t VALUES (1); DROP TABLE s1.a;" +
+					" INSERT INTO log SELECT rm();",
+				"ALTER TABLE s1.q ADD CONSTRAINT k1 CHECK (id ##> 0);" +
+					" INSERT INTO public.t VALUES (1), (2); DROP TABLE s1.b;" +
+					" ALTER TABLE s1.q ADD CONSTRAINT k2 CHECK (id ##< 0);",
+				"UPDATE s1.r SET id = 2 WHERE id ##> 0; INSERT INTO public.t VALUES (1), (2), (3); DROP TABLE s1.c;" +
+					" UPDATE s1.r SET id = 3 WHERE id ##< 0;",
+				"SET search_path TO s1, pg_catalog, public; UPDATE s1.r SET id = 4 WHERE id::text LIKE 'x';" +
+					" INSERT INTO public.t VALUES (1); DROP TABLE s1.d;" +
+					" UPDATE s1.r SET id = 5 WHERE id::text ILIKE 'x';",
+			},
+			want: []string{
+				"insert s1.q 1", "insert s1.r 1",
+				"insert ? 1", "insert ? 1", "insert public.log 1",
+				"insert ? 2",
+				"update ? 1", "insert ? 3", "update s1.r 1",
+				"update ? 1", "insert ? 1", "update s1.r 1",
+			},
+		},
+		{
+			name: "関数を呼びうる文の後ろにイベントトリガーを動かしうる文が無ければ、関数が作ったイベントトリガーは動かない",
+			statements: []string{
+				"CREATE TABLE t (id int); CREATE TABLE u (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" ALTER TABLE public.t RENAME TO t_old; CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION mk() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" CREATE EVENT TRIGGER et ON ddl_command_end EXECUTE FUNCTION public.ef(); RETURN 1; END $f$;" +
+					" CREATE FUNCTION rm() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN" +
+					" DROP EVENT TRIGGER et; RETURN 1; END $f$;",
+				"INSERT INTO public.t VALUES (1); SELECT mk() INTO x; SELECT rm();",
+				"INSERT INTO public.t VALUES (1), (2); CREATE TABLE w (id int); SELECT * INTO TEMP u FROM public.t;",
+			},
+			want: []string{"insert public.t 1", "insert public.t 2"},
+		},
+		{
+			name: "流す前か後にイベントトリガーがあれば、止めたものも、問い合わせの中で止めるか消すものも、動いたものとする",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.a (id int); CREATE TABLE s1.b (id int);" +
+					" CREATE TABLE s1.c (id int); CREATE TABLE s1.d (id int);" +
+					" CREATE FUNCTION mv() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN" +
+					" EXECUTE format('ALTER TABLE public.t RENAME TO %I', 't_' || txid_current());" +
+					" CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" PERFORM mv(); ALTER EVENT TRIGGER et DISABLE; END $f$;" +
+					" CREATE FUNCTION on_et() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN" +
+					" ALTER EVENT TRIGGER et ENABLE; END $f$;",
+				"CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION ef();",
+				"INSERT INTO public.t VALUES (1); DROP TABLE s1.a;",
+				"SELECT on_et(); INSERT INTO public.t VALUES (1), (2); DROP TABLE s1.b;",
+				"CREATE OR REPLACE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" PERFORM mv(); DROP EVENT TRIGGER et; END $f$; ALTER EVENT TRIGGER et ENABLE;",
+				"INSERT INTO public.t VALUES (1), (2), (3); DROP TABLE s1.c;",
+				"INSERT INTO public.t VALUES (1), (2), (3), (4); DROP TABLE s1.d;",
+			},
+			want: []string{"insert ? 1", "insert ? 2", "insert ? 3", "insert public.t 4"},
+		},
+		{
+			name: "トランザクションの中で SET TRANSACTION を流す問い合わせは、前にイベントトリガーを引かずに、動いたものとする",
+			statements: []string{
+				"CREATE TABLE t (id int);",
+				"BEGIN;",
+				"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; INSERT INTO t VALUES (1); CREATE TABLE u (id int);",
+				"COMMIT;",
+				"INSERT INTO t VALUES (1), (2); CREATE TABLE w (id int);",
+			},
+			want: []string{"insert ? 1", "insert public.t 2"},
+		},
+		{
+			name: "pg_event_trigger という一時表があっても、カタログのイベントトリガーを引く",
+			statements: []string{
+				"CREATE SCHEMA s1; CREATE TABLE t (id int); CREATE TABLE s1.zz (id int);" +
+					" CREATE FUNCTION ef() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN" +
+					" ALTER TABLE public.t RENAME TO t_old; CREATE TABLE public.t (id int); END $f$;" +
+					" CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION ef();",
+				"CREATE TEMP TABLE pg_event_trigger (evtenabled char);",
+				"INSERT INTO public.t VALUES (1); DROP TABLE s1.zz;",
+				"DROP EVENT TRIGGER et; DROP TABLE pg_temp.pg_event_trigger;" +
+					" CREATE TEMP TABLE pg_event_trigger (id int);",
+				"INSERT INTO public.t VALUES (1), (2); CREATE TABLE other (id int);",
+			},
+			want: []string{"insert ? 1", "insert public.t 2"},
+		},
+		{
+			name: "search_path で pg_catalog より前のスキーマの演算子があっても、カタログの演算子でテーブルを引く",
+			statements: []string{
+				"CREATE TABLE aaa (id int); CREATE TABLE t (id int);" +
+					" CREATE FUNCTION myeq(oid, regclass) RETURNS bool LANGUAGE sql AS 'SELECT true';" +
+					" CREATE OPERATOR public.= (LEFTARG = oid, RIGHTARG = regclass, FUNCTION = myeq);",
+				"SET search_path = public, pg_catalog;",
+				"INSERT INTO t VALUES (1);",
+			},
+			want: []string{"insert public.t 1"},
+		},
+		{
 			name: "COMMIT・ROLLBACK TO の後ろで、名前の引き方を変える PREPARE した文を EXECUTE する前の文は、テーブルを分からないものにする",
 			statements: []string{
 				"CREATE SCHEMA s1; CREATE TABLE items (id int); CREATE TABLE s1.items (id int);",

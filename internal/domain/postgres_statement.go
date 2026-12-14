@@ -144,7 +144,7 @@ func (s PostgresStatement) NestsRowChange() bool {
 // 行を変える文が始まりうれば（headsRowChange）真。EXPLAIN のタグには、変えた行の数が出ない。
 func (s PostgresStatement) AnalyzesRowChange() bool {
 	toks := lexPostgres(s.sql)
-	if len(toks) < 2 || toks[0].word != "EXPLAIN" {
+	if len(toks) < 2 || toks[0].word != wordExplain {
 		return false
 	}
 
@@ -237,6 +237,10 @@ func (s PostgresStatement) TransactionStep() (PostgresTransactionStep, string) {
 type PostgresNameChange struct {
 	// All は、どの名前の引き方も変えうること（search_path を変える SET、スキーマを作る・消す文、DO など）。
 	All bool
+	// Unqualified は、スキーマを書いていない名前の引き方を、どれも変えうること。名前を書いていないもの（パーティションなど）を
+	// 消す文は、search_path の前のスキーマのものを消して、後ろのスキーマの同じ名前のものを引かせうる。スキーマを書いた名前は、
+	// 消えたものを引けなくなるだけで、別のものを引かない。
+	Unqualified bool
 	// Names は、作るか、消すか、名前やスキーマを変える、pg_class に入るもの（テーブル・ビュー・インデックス・シーケンス・型）
 	// の名前。
 	Names []PostgresRelation
@@ -251,7 +255,7 @@ type PostgresRelation struct {
 }
 
 // allNamesVerbs は、どの名前の引き方も変えうる文の最初の語。DO・CALL・EXECUTE は、中で何をするかが分からない。
-var allNamesVerbs = []string{"DISCARD", "IMPORT", "DO", "CALL", wordExecute}
+var allNamesVerbs = []string{"DISCARD", "IMPORT", "DO", wordCall, wordExecute}
 
 // lookupSettings は、テーブルの名前の引き方を変える設定。role と session_authorization は、search_path の $user と、
 // search_path のうち使えるスキーマを変える。
@@ -287,10 +291,11 @@ var namePrefixes = []string{"IF", "NOT", "EXISTS", "CONCURRENTLY", wordOnly}
 // NameChange は、文が、テーブルの名前の引き方をどう変えうるかを返す。
 // 1 つの問い合わせの後ろにこういう文があると、流した後に引いた前の文のテーブルは、流したときのものと違うかもしれない。
 // 最初の語が allNamesVerbs のどれかか、set_config を呼ぶか、pg_settings を書き換えるか、lookupSettings の設定を変える
-// SET・RESET か、スキーマ・拡張を作る・消す・変える文は、All を真にする。テーブルを消す DROP TABLE と、DROP … CASCADE も、
-// パーティションや継承の子、頼るビューなど、名前を書いていないものを消しうるので All を真にする。
+// SET・RESET か、スキーマ・拡張を作る・消す・変える文は、All を真にする。テーブル以外の DROP … CASCADE も All を真にする。
 // pg_class に入るものを作る・消す文（括弧で囲んだものも含めて SELECT … INTO を含む）と、その名前かスキーマを変える ALTER
 // （RENAME TO・SET SCHEMA）は、Names にその名前を入れる。名前が読めなければ All を真にする。EXPLAIN ANALYZE は、流す文で見る。
+// DROP TABLE と、ALTER … DROP COLUMN … CASCADE などは、パーティションや、CASCADE なら継承の子と頼るビューなど、名前を
+// 書いていないものも消すので、Unqualified も真にする。
 func (s PostgresStatement) NameChange() PostgresNameChange {
 	toks := executedTokens(s.sql, lexPostgres(s.sql))
 	for len(toks) > 0 && toks[0].kind == sqlTokenOpen {
@@ -315,6 +320,94 @@ func (s PostgresStatement) NameChange() PostgresNameChange {
 	return PostgresNameChange{}
 }
 
+// eventTriggerVerbs は、イベントトリガーを動かしうる文の最初の語。PostgreSQL の文書の Event Trigger Firing Matrix にある文。
+var eventTriggerVerbs = []string{
+	wordCreate, wordAlter, wordDrop, "COMMENT", "GRANT", "REVOKE", "SECURITY", "IMPORT", "REFRESH", "REINDEX",
+}
+
+// FiresEventTriggers は、文がイベントトリガー（ddl_command_start・sql_drop など）を動かしうるかを返す。イベントトリガーは
+// 何でもできるので、これを流すと、どの名前の引き方も変わりうる。テーブルを作る SELECT … INTO も動かす。
+func (s PostgresStatement) FiresEventTriggers() bool {
+	toks := executedTokens(s.sql, lexPostgres(s.sql))
+	for len(toks) > 0 && toks[0].kind == sqlTokenOpen {
+		toks = toks[1:]
+	}
+
+	switch {
+	case len(toks) == 0:
+		return false
+	case toks[0].word == wordSelect || toks[0].word == wordWith:
+		c := s.selectInto(toks)
+
+		return c.All || len(c.Names) > 0
+	}
+
+	return slices.Contains(eventTriggerVerbs, toks[0].word)
+}
+
+var eventTriggerKind = []string{"EVENT", "TRIGGER"}
+
+// ChangesEventTriggers は、文がイベントトリガーを作るか、変えるか、消すかを返す。
+func (s PostgresStatement) ChangesEventTriggers() bool {
+	toks := lexPostgresN(s.sql, len(eventTriggerKind)+1)
+	if len(toks) <= len(eventTriggerKind) || !slices.Contains([]string{wordCreate, wordAlter, wordDrop}, toks[0].word) {
+		return false
+	}
+
+	for i, w := range eventTriggerKind {
+		if toks[i+1].word != w {
+			return false
+		}
+	}
+
+	return true
+}
+
+var functionVerbs = []string{
+	wordSelect, wordWith, wordValues, wordTable, wordCall, wordExecute, "DO", wordExplain, wordFetch, "MOVE", wordCopy,
+	"REFRESH",
+}
+
+// CallsFunctions は、文が利用者の関数を呼びうるかを返す。関数は、イベントトリガーを作ってから消しうる。
+// 問い合わせを流す DDL（SELECT … INTO・CREATE TABLE … AS・CREATE MATERIALIZED VIEW・REFRESH MATERIALIZED VIEW）も真とする。
+// 式を評価する文（ALTER と、索引か FOR VALUES の境界を持つ CREATE と、行を変える文。主の文が行を変える WITH と、
+// COPY … FROM を含む）は、関数の呼び出しと読める字句か演算子があれば真とする（callsInExpression）。ほかの CREATE の式
+// （列の DEFAULT・CHECK など）は、作るときには評価しない。行トリガーと列の既定値の中の関数は読まない。
+func (s PostgresStatement) CallsFunctions() bool {
+	toks := lexPostgres(s.sql)
+	for len(toks) > 0 && toks[0].kind == sqlTokenOpen {
+		toks = toks[1:]
+	}
+
+	switch {
+	case len(toks) == 0:
+		return false
+	case toks[0].word == wordCreate:
+		return createsFromQuery(toks) || (createEvaluates(toks) && callsInExpression(s.sql, toks))
+	case toks[0].word == wordAlter, slices.Contains(rowChangeVerbs, toks[0].word),
+		toks[0].word == wordWith && changesRowsAfterWith(toks), s.CopiesIn():
+		return callsInExpression(s.sql, toks)
+	}
+
+	return slices.Contains(functionVerbs, toks[0].word)
+}
+
+// SetsTransaction は、文が今のトランザクションの特性を決める SET（SET [LOCAL | SESSION] TRANSACTION … と、
+// transaction_isolation などの transaction_ で始まる設定の SET）かを返す。PostgreSQL は、トランザクションの中で問い合わせを
+// 流した後にこれを流すと、分離レベルなどを変えるものを誤りにする。引用符で囲んだ設定の名前は読まずに、真とする。
+func (s PostgresStatement) SetsTransaction() bool {
+	toks := lexPostgresN(s.sql, maxSetTransactionTokens)
+	if len(toks) < 2 || toks[0].word != wordSet {
+		return false
+	}
+
+	if toks[1].word == wordLocal || toks[1].word == wordSession {
+		toks = toks[1:]
+	}
+
+	return len(toks) > 1 && (toks[1].word == "" || strings.HasPrefix(toks[1].word, "TRANSACTION"))
+}
+
 // TargetName は、Target のテーブルの名前の最後の部分（スキーマを除いたもの）を、PostgreSQL が引くときの形
 // （引用符を解き、引用符の無いものは ASCII の英字を小文字にしたもの）で返す。読めないか、erv が名前のバイトを
 // PostgreSQL と同じに作れなければ空。
@@ -328,6 +421,7 @@ func (s PostgresStatement) TargetName() string {
 // lookupSettings の設定を変える SET LOCAL と set_config は、トランザクションが終わると設定が戻るので All を真にする。
 // 中で何をするかが分からない DO・CALL・EXECUTE も All を真にする。
 // CREATE … TEMP TABLE … ON COMMIT DROP は、トランザクションが終わるとテーブルが消えるので、Names にその名前を入れる。
+// 消すときは CASCADE と同じく、頼る一時のビューや継承の子など、名前を書いていないものも消すので、Unqualified も真にする。
 // 前に流した文のテーブルを、トランザクションが終わった後に引くと、流したときのものと違うかもしれない。
 func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 	toks := executedTokens(s.sql, lexPostgres(s.sql))
@@ -335,12 +429,15 @@ func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 	switch {
 	case len(toks) == 0:
 		return PostgresNameChange{}
-	case toks[0].word == "DO", toks[0].word == "CALL", toks[0].word == wordExecute, callsSetConfig(s.sql, toks):
+	case toks[0].word == "DO", toks[0].word == wordCall, toks[0].word == wordExecute, callsSetConfig(s.sql, toks):
 		return PostgresNameChange{All: true}
 	case len(toks) > 1 && toks[0].word == wordSet && toks[1].word == wordLocal:
 		return PostgresNameChange{All: setsLookup(s.sql, toks)}
 	case toks[0].word == wordCreate && dropsOnCommit(toks):
-		return s.relationChange(toks)
+		c := s.relationChange(toks)
+		c.Unqualified = !c.All
+
+		return c
 	}
 
 	return PostgresNameChange{}
@@ -348,15 +445,18 @@ func (s PostgresStatement) NameChangeAtTransactionEnd() PostgresNameChange {
 
 // Covers は、c が、文 st の対象のテーブル（Target）の引き方を変えうるかを返す。c の名前が対象の名前と同じか、対象の名前が
 // 分からないもので、どちらかのスキーマが分からないか、スキーマも同じなら覆う。一時表のスキーマ（pg_temp と
-// pg_temp_<番号>）は同じとみなす。
+// pg_temp_<番号>）は同じとみなす。Unqualified なら、スキーマを書いていない対象も覆う。
 func (c PostgresNameChange) Covers(st PostgresStatement) bool {
 	if c.All {
 		return true
 	}
 
 	target, ok := st.targetRelation()
+	if !ok {
+		return false
+	}
 
-	return ok && slices.ContainsFunc(c.Names, func(r PostgresRelation) bool {
+	return (c.Unqualified && target.Schema == "") || slices.ContainsFunc(c.Names, func(r PostgresRelation) bool {
 		return (target.Name == "" || r.Name == target.Name) &&
 			(r.Schema == "" || target.Schema == "" || sameSchema(r.Schema, target.Schema))
 	})
@@ -368,7 +468,7 @@ func (c PostgresNameChange) With(o PostgresNameChange) PostgresNameChange {
 		return PostgresNameChange{All: true}
 	}
 
-	return PostgresNameChange{Names: slices.Concat(c.Names, o.Names)}
+	return PostgresNameChange{Unqualified: c.Unqualified || o.Unqualified, Names: slices.Concat(c.Names, o.Names)}
 }
 
 // maxTargetTokens は、Target が読む、文の先頭の字句の数の上限。
@@ -381,22 +481,32 @@ const (
 	wordCopy      = "COPY"
 	wordWith      = "WITH"
 	wordSet       = "SET"
+	wordValues    = "VALUES"
+	wordUsing     = "USING"
+	wordBetween   = "BETWEEN"
+	wordDistinct  = "DISTINCT"
+	wordCase      = "CASE"
 	wordAlter     = "ALTER"
 	wordTable     = "TABLE"
 	wordIndex     = "INDEX"
 	wordSavepoint = "SAVEPOINT"
 	wordLocal     = "LOCAL"
+	wordSession   = "SESSION"
+	wordExplain   = "EXPLAIN"
+	wordCall      = "CALL"
+	wordFetch     = "FETCH"
 	wordSchema    = "SCHEMA"
 	wordSelect    = "SELECT"
 	wordCreate    = "CREATE"
 	wordDrop      = "DROP"
 	// maxTransactionTokens は、TransactionStep が読む、文の先頭の字句の数。ROLLBACK WORK TO SAVEPOINT <名前> の 5 つ。
-	maxTransactionTokens = 5
-	wordInsert           = "INSERT"
-	wordUpdate           = "UPDATE"
-	wordDelete           = "DELETE"
-	wordMerge            = "MERGE"
-	wordExecute          = "EXECUTE"
+	maxTransactionTokens    = 5
+	maxSetTransactionTokens = 3
+	wordInsert              = "INSERT"
+	wordUpdate              = "UPDATE"
+	wordDelete              = "DELETE"
+	wordMerge               = "MERGE"
+	wordExecute             = "EXECUTE"
 	// wordOnly は、継承の子のテーブルを含めないことを表す語。対象のテーブルの前に書ける。
 	wordOnly = "ONLY"
 	// tempSchema は、一時表のスキーマの名前。接続ごとのスキーマは、後ろに _<番号> が付く。
@@ -888,7 +998,7 @@ func optionValue(sql string, tok sqlToken) string {
 // executedTokens は、文の字句 toks が EXPLAIN なら、流す文の字句を返す。ANALYZE の無い EXPLAIN は流さないので空を返す。
 // EXPLAIN でなければ toks をそのまま返す。
 func executedTokens(sql string, toks []sqlToken) []sqlToken {
-	if len(toks) < 2 || toks[0].word != "EXPLAIN" {
+	if len(toks) < 2 || toks[0].word != wordExplain {
 		return toks
 	}
 
@@ -914,14 +1024,14 @@ func setsLookup(sql string, toks []sqlToken) bool {
 
 	i := 1
 	// SET の後ろの LOCAL・SESSION は効く範囲。SESSION AUTHORIZATION の SESSION は設定の名前。
-	if toks[0].word == wordSet && (word(i) == wordLocal || (word(i) == "SESSION" && word(i+1) != "AUTHORIZATION")) {
+	if toks[0].word == wordSet && (word(i) == wordLocal || (word(i) == wordSession && word(i+1) != "AUTHORIZATION")) {
 		i++
 	}
 
 	switch {
 	case i >= len(toks):
 		return true
-	case word(i) == wordSchema, word(i) == "ALL", word(i) == "SESSION" && word(i+1) == "AUTHORIZATION":
+	case word(i) == wordSchema, word(i) == "ALL", word(i) == wordSession && word(i+1) == "AUTHORIZATION":
 		return true
 	case !isNameToken(toks[i]) && toks[i].kind != sqlTokenUnicodeQuoted:
 		return true
@@ -1149,7 +1259,7 @@ var intoFollowers = []string{
 	"ORDER",
 	"LIMIT",
 	"OFFSET",
-	"FETCH",
+	wordFetch,
 	"FOR",
 }
 
@@ -1299,7 +1409,8 @@ func skipObjectModifiers(toks []sqlToken) (int, bool) {
 	return i, temp
 }
 
-func cascades(toks []sqlToken) bool {
+// hasWord は、toks の括弧の外に、語 w があるかを返す。
+func hasWord(toks []sqlToken, w string) bool {
 	depth := 0
 
 	for _, t := range toks {
@@ -1308,12 +1419,332 @@ func cascades(toks []sqlToken) bool {
 			depth++
 		case t.kind == sqlTokenClose:
 			depth--
-		case depth == 0 && t.word == "CASCADE":
+		case depth == 0 && t.word == w:
 			return true
 		}
 	}
 
 	return false
+}
+
+// createsFromQuery は、CREATE で始まる toks が、問い合わせを流して中身を作る CREATE TABLE … AS か
+// CREATE MATERIALIZED VIEW かを返す。
+func createsFromQuery(toks []sqlToken) bool {
+	i, _ := skipObjectModifiers(toks)
+
+	switch {
+	case i >= len(toks):
+		return false
+	case toks[i].word == "VIEW":
+		return hasWord(toks[:i], "MATERIALIZED")
+	}
+
+	return toks[i].word == wordTable && hasWord(toks[i+1:], "AS")
+}
+
+// createEvaluates は、CREATE で始まる toks が、作るときに式を評価しうるかを返す。索引は式と WHERE を行ごとに評価し、
+// パーティションは FOR VALUES の境界の式を評価する。
+func createEvaluates(toks []sqlToken) bool {
+	i, _ := skipObjectModifiers(toks)
+
+	return (i < len(toks) && toks[i].word == wordIndex) || hasWord(toks, wordValues)
+}
+
+// syntaxParenWords は、すぐ後ろに「(」を書いても関数の呼び出しにならない語。PostgreSQL の予約語と、関数の名前にできない語
+// （pg_get_keywords の catcode が R か C）のうち、「(」の前に書けるもの。型の修飾子を取る組み込みの型（VARCHAR など）も含む。
+var syntaxParenWords = strings.Fields(`
+	ALL AND ANY ARRAY AS ASC BETWEEN BIT CASE CAST CHAR CHARACTER CHECK COALESCE COLLATE CONSTRAINT DEC
+	DECIMAL DEFAULT DESC DISTINCT DO ELSE EXCEPT EXISTS EXTRACT FLOAT FOR FROM GREATEST GROUP GROUPING
+	HAVING IN INTERSECT INTERVAL INTO LATERAL LEAST LIMIT NCHAR NOT NULLIF NUMERIC OFFSET ON OR ORDER
+	OVERLAY POSITION RETURNING ROW SELECT SOME SUBSTRING TABLE THEN TIME TIMESTAMP TO TREAT TRIM UNION
+	UNIQUE USING VALUES VARCHAR WHEN WHERE WINDOW WITH
+`)
+
+// clauseParenWords は、関数の名前にもできるが、名前か「)」か「::」の後ろでは、句の語（PRIMARY KEY (…)・INCLUDE (…)・
+// SET (…)・PARTITION BY RANGE (…) など）か、型の修飾子を取る型（timestamptz(3) など）になる語。
+var clauseParenWords = strings.Fields(`
+	BPCHAR COLUMNS CONFLICT EXCLUDE FILTER HASH IDENTITY INCLUDE INHERITS KEY LIST OPTIONS OVER RANGE
+	RESET SET TIMESTAMPTZ TIMETZ VARBIT VARYING
+`)
+
+// exprWords は、後ろに式が来る語。clauseParenWords の語がこの後ろにあれば、関数の呼び出しとする。
+var exprWords = strings.Fields(`AND BETWEEN CASE DEFAULT ELSE FROM IN IS NOT OR SELECT THEN TO USING WHEN WHERE`)
+
+// signatureWords は、すぐ後ろの名前と「(」が、関数の呼び出しでなく、ものの名前と列の並び（ON t (…)・INSERT INTO t (…)・
+// REFERENCES t (…)・WITH x (…) AS）か、関数の宣言（FUNCTION f(int)）になる語。
+var signatureWords = strings.Fields(`
+	AGGREGATE FUNCTION INTO OF ON ONLY PROCEDURE RECURSIVE REFERENCES ROUTINE TABLE VIEW WITH
+`)
+
+// callsInExpression は、toks の最初の「;」までに、関数の呼び出しと読める「名前（修飾してもよい）の直後の (」か、演算子か、
+// 演算子を引く語の式（operatorWordAt）があるかを返す。組み込みの関数と演算子も、search_path で前に置いたスキーマの同じ名前のものに替わりうるので数える。
+// syntaxParenWords の語と、句の位置の clauseParenWords の語と、signatureWords の後ろの名前と、アクセスメソッドは、
+// 関数の呼び出しとしない。UPDATE の SET の並びと、SET (…)・WITH (…) の設定の並びで値を入れる「=」（UPDATE … SET c = …・
+// SET (fillfactor = 70) など）と、すべての列を表す「*」は、演算子としない。
+// ほかは、読み分けられなくても関数の呼び出しか演算子とする。「;」の後ろは、COPY … FROM STDIN のデータ。
+func callsInExpression(sql string, toks []sqlToken) bool {
+	var sets assignments
+
+	for i, t := range toks {
+		switch {
+		case t.kind == sqlTokenSemicolon:
+			return false
+		case t.kind == sqlTokenOpen && i > 0 && callsAt(sql, toks, i-1):
+			return true
+		case t.kind == sqlTokenOther && strings.Contains(operatorChars, sql[t.start:t.end]):
+			if !sets.assigns(sql, toks, i) && !starAt(sql, toks, i) {
+				return true
+			}
+
+			continue
+
+		case t.kind == sqlTokenWord && operatorWordAt(toks, i, sets.openers):
+			return true
+		}
+
+		sets.read(toks, i)
+	}
+
+	return false
+}
+
+// operatorWordAt は、語 toks[i] が、search_path で演算子を引く式（LIKE・ILIKE・SIMILAR TO・IN・BETWEEN・
+// IS DISTINCT FROM・NULLIF(…)・CASE x WHEN …）の語かを返す。openers は、toks[i] を囲む括弧の直前の語で、外から順。
+// 演算子を引かない文法の語（FOR VALUES IN (…)・IN SCHEMA・position(a IN b)・substring(a SIMILAR b ESCAPE c)・SELECT DISTINCT・
+// CASE WHEN）は偽。
+func operatorWordAt(toks []sqlToken, i int, openers []string) bool {
+	var prev, next sqlToken
+	if i > 0 {
+		prev = toks[i-1]
+	}
+
+	if i+1 < len(toks) {
+		next = toks[i+1]
+	}
+
+	var opener string
+	if len(openers) > 0 {
+		opener = openers[len(openers)-1]
+	}
+
+	switch toks[i].word {
+	case "LIKE", "ILIKE", wordBetween:
+		return true
+	case "SIMILAR":
+		return opener != "SUBSTRING"
+	case "IN":
+		return prev.word != wordValues && next.word != "SCHEMA" && opener != "POSITION"
+	case wordDistinct:
+		return next.word == clauseFrom && (prev.word == "IS" || prev.word == wordNot)
+	case "NULLIF":
+		return next.kind == sqlTokenOpen
+	case wordCase:
+		return next.word != "WHEN"
+	}
+
+	return false
+}
+
+// operatorChars は、演算子の名前に使える字。
+const operatorChars = "+-*/<>=~!@#%^&|`?"
+
+// starWords は、すぐ後ろの「*」が、掛け算でなく、すべての列（SELECT *・RETURNING *）になる語。
+var starWords = strings.Fields(`ALL DISTINCT RETURNING SELECT`)
+
+// starAt は、演算子の字 toks[i] が、すべての列を表す「*」かを返す。左に値の無い「*」は、掛け算にならない。
+func starAt(sql string, toks []sqlToken, i int) bool {
+	if sql[toks[i].start:toks[i].end] != "*" || i == 0 {
+		return false
+	}
+
+	prev := toks[i-1]
+
+	return prev.kind == sqlTokenOpen || prev.kind == sqlTokenComma || prev.kind == sqlTokenDot ||
+		slices.Contains(starWords, prev.word)
+}
+
+// setListEnds は、UPDATE … SET の並びの後ろに来る句の最初の語。
+var setListEnds = strings.Fields(`FROM RETURNING WHEN WHERE`)
+
+// assignments は、字句を前から読み、値を入れる並び（UPDATE・ON CONFLICT DO UPDATE・MERGE の UPDATE の SET c = …, d = … と、
+// SET (…)・WITH (…) の設定の並び）を追う。lists は、並びのある括弧の深さごとに、その深さの次の「=」が値を入れるものかを
+// 持つ。updates は、UPDATE の語の後ろで、まだ SET が来ていない括弧の深さ。openers は、今いる括弧の直前の語で、外から順。
+type assignments struct {
+	depth   int
+	lists   map[int]bool
+	updates map[int]bool
+	openers []string
+}
+
+// read は、演算子でない字句 toks[i] を読む。
+func (a *assignments) read(toks []sqlToken, i int) {
+	t := toks[i]
+
+	switch {
+	case t.kind == sqlTokenOpen:
+		a.depth++
+		a.openers = append(a.openers, toks[max(i-1, 0)].word)
+
+		if i > 0 && (toks[i-1].word == wordSet || toks[i-1].word == wordWith) {
+			a.arm()
+		}
+
+	case t.kind == sqlTokenClose:
+		delete(a.lists, a.depth)
+		delete(a.updates, a.depth)
+
+		a.depth--
+		a.openers = a.openers[:max(len(a.openers)-1, 0)]
+
+	case t.word == wordUpdate:
+		if a.updates == nil {
+			a.updates = map[int]bool{}
+		}
+
+		a.updates[a.depth] = true
+
+	case t.word == wordSet && a.updates[a.depth]:
+		delete(a.updates, a.depth)
+		a.arm()
+	case t.kind == sqlTokenComma:
+		if _, ok := a.lists[a.depth]; ok {
+			a.arm()
+		}
+
+	case slices.Contains(setListEnds, t.word):
+		delete(a.lists, a.depth)
+	}
+}
+
+// arm は、今の深さの次の「=」を、値を入れるものとする。
+func (a *assignments) arm() {
+	if a.lists == nil {
+		a.lists = map[int]bool{}
+	}
+
+	a.lists[a.depth] = true
+}
+
+// assigns は、演算子の字 toks[i] が、値を入れる「=」かを返す。そうなら、同じ並びの次の「,」まで、「=」を演算子とする。
+func (a *assignments) assigns(sql string, toks []sqlToken, i int) bool {
+	next, ok := a.lists[a.depth]
+	if !ok || !next || sql[toks[i].start:toks[i].end] != "=" ||
+		(i+1 < len(toks) && toks[i+1].kind == sqlTokenOther && toks[i+1].start == toks[i].end) {
+		return false
+	}
+
+	a.lists[a.depth] = false
+
+	return true
+}
+
+// callsAt は、「(」の直前の字句 toks[n] が、関数の名前と読めるかを返す。
+func callsAt(sql string, toks []sqlToken, n int) bool {
+	t := toks[n]
+	if t.kind != sqlTokenQuoted && t.kind != sqlTokenUnicodeQuoted &&
+		(t.kind != sqlTokenWord || (t.word[0] >= '0' && t.word[0] <= '9')) {
+		return false
+	}
+
+	qualified := n > 1 && toks[n-1].kind == sqlTokenDot
+	if !qualified && t.kind == sqlTokenWord {
+		switch {
+		case slices.Contains(syntaxParenWords, t.word):
+			return false
+		case slices.Contains(clauseParenWords, t.word) && n > 0 && clausePosition(sql, toks[n-1]):
+			return false
+		}
+	}
+
+	j := n
+	for j > 1 && toks[j-1].kind == sqlTokenDot && isNameToken(toks[j-2]) {
+		j -= 2
+	}
+
+	return j == 0 || !slices.Contains(signatureWords, toks[j-1].word) && !methodAt(toks, j)
+}
+
+// methodAt は、toks[j] の名前が、索引か EXCLUDE の制約のアクセスメソッド（USING btree (…)）かを返す。CREATE の USING の
+// 後ろと、EXCLUDE USING の後ろだけを見る。ALTER の USING の後ろは、型を変えるときの式。
+func methodAt(toks []sqlToken, j int) bool {
+	return toks[j-1].word == wordUsing && (toks[0].word == wordCreate || (j > 1 && toks[j-2].word == "EXCLUDE"))
+}
+
+// clausePosition は、clauseParenWords の語の直前の字句 prev から、その語が句の語か型の位置にあるかを返す。
+func clausePosition(sql string, prev sqlToken) bool {
+	if prev.kind == sqlTokenWord {
+		return !slices.Contains(exprWords, prev.word)
+	}
+
+	return prev.kind == sqlTokenClose || prev.kind == sqlTokenQuoted ||
+		(prev.kind == sqlTokenOther && sql[prev.start:prev.end] == ":")
+}
+
+// rowChangeVerbs は、行を変える文の最初の語。
+var rowChangeVerbs = []string{wordInsert, wordUpdate, wordDelete, wordMerge}
+
+// changesRowsAfterWith は、WITH で始まる toks の主の文が、行を変える文かを返す。括弧の外で、「)」のすぐ後ろに行を変える文の
+// 最初の語があれば真。CTE の名前は「)」のすぐ後ろに来ない。SEARCH・CYCLE の後ろの主の文は読まずに偽とする。
+func changesRowsAfterWith(toks []sqlToken) bool {
+	depth := 0
+
+	for i, t := range toks {
+		switch {
+		case t.kind == sqlTokenOpen:
+			depth++
+		case t.kind == sqlTokenClose:
+			depth--
+		case depth == 0 && i > 0 && toks[i-1].kind == sqlTokenClose && slices.Contains(rowChangeVerbs, t.word):
+			return true
+		}
+	}
+
+	return false
+}
+
+// dropsCascade は、ALTER の toks に、頼るものも消す CASCADE があるかを返す。PostgreSQL の文法では、それを書けるのは
+// DROP で始まる動作（DROP [COLUMN] …・DROP CONSTRAINT …・ALTER TYPE の DROP ATTRIBUTE …）の終わりだけ。ほかの動作の終わりの
+// cascade は、名前（型・親のテーブル・新しい名前など）か、型付きのテーブルへ広げる CASCADE（ALTER TYPE の ADD ATTRIBUTE など）
+// か、外部キーの ON DELETE CASCADE で、何も消さない。DROP で始まる動作の終わりの cascade は、消すものの名前と読めるとき
+// （droppedName）のほかは、消し方とする。kind は ALTER の後ろのものの種類の語で、ATTRIBUTE は TYPE でだけ語として読む。
+func dropsCascade(kind string, toks []sqlToken) bool {
+	depth, drop := 0, false
+
+	for i, t := range toks {
+		switch {
+		case t.kind == sqlTokenOpen:
+			depth++
+		case t.kind == sqlTokenClose:
+			depth--
+		case depth > 0:
+		case t.kind == sqlTokenComma:
+			drop = false
+		case t.word == wordDrop:
+			drop = true
+		case drop && t.word == "CASCADE" && endsAction(toks, i+1) && !droppedName(kind, toks, i):
+			return true
+		}
+	}
+
+	return false
+}
+
+func endsAction(toks []sqlToken, i int) bool {
+	return i >= len(toks) || toks[i].kind == sqlTokenComma || toks[i].kind == sqlTokenSemicolon
+}
+
+func droppedName(kind string, toks []sqlToken, i int) bool {
+	j := i - 1
+	if j >= 1 && toks[j].word == "EXISTS" && toks[j-1].word == "IF" {
+		j -= 2
+	}
+
+	if j >= 0 &&
+		(toks[j].word == "COLUMN" || toks[j].word == "CONSTRAINT" || (kind == "TYPE" && toks[j].word == "ATTRIBUTE")) {
+		j--
+	}
+
+	return j >= 0 && toks[j].word == wordDrop
 }
 
 func setsSchema(toks []sqlToken) bool {
@@ -1506,10 +1937,10 @@ func (s PostgresStatement) relationChange(toks []sqlToken) PostgresNameChange {
 	case i >= len(toks):
 		return PostgresNameChange{}
 	case slices.Contains(allNamesKinds, toks[i].word),
-		verb == wordDrop && (toks[i].word == wordTable || cascades(toks)):
+		verb == wordDrop && toks[i].word != wordTable && hasWord(toks, "CASCADE"):
 		return PostgresNameChange{All: true}
 	case !slices.Contains(relationKinds, toks[i].word), verb == wordAlter && !movesName(toks):
-		return PostgresNameChange{}
+		return PostgresNameChange{Unqualified: dropsUnnamed(verb, toks[i].word, toks)}
 	}
 
 	kind := toks[i].word
@@ -1543,7 +1974,12 @@ func (s PostgresStatement) relationChange(toks []sqlToken) PostgresNameChange {
 		names = append(names, renamed...)
 	}
 
-	return PostgresNameChange{Names: names}
+	return PostgresNameChange{Unqualified: dropsUnnamed(verb, kind, toks), Names: names}
+}
+
+// DROP TABLE はパーティションを消し、ALTER … DROP COLUMN … CASCADE などは頼るビューを消す。
+func dropsUnnamed(verb, kind string, toks []sqlToken) bool {
+	return (verb == wordDrop && kind == wordTable) || (verb == wordAlter && dropsCascade(kind, toks))
 }
 
 // rollbackStep は、ROLLBACK の後ろの字句 rest から、ROLLBACK か ROLLBACK TO <名前> かを返す。

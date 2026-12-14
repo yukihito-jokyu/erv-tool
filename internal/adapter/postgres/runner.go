@@ -140,6 +140,16 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 
 	inTx := s.conn.PgConn().TxStatus() != txStatusIdle
 
+	var split []domain.PostgresStatement
+	if !unsplit {
+		split = domain.SplitPostgresSQL(sql)
+	}
+
+	triggersBefore, err := eventTriggersBefore(ctx, s.conn, split, inTx)
+	if err != nil {
+		return err
+	}
+
 	tags, err := execTags(ctx, s.conn.PgConn(), sql)
 	if err != nil {
 		return execError(err, sql, line)
@@ -158,11 +168,16 @@ func (s *migrationSession) exec(ctx context.Context, sql string, line int) error
 		s.atEnd = domain.PostgresNameChange{}
 	}
 
+	eventTriggers, err := eventTriggersOn(ctx, s.conn, stmts, triggersBefore)
+	if err != nil {
+		return err
+	}
+
 	idleAfter := s.conn.PgConn().TxStatus() == txStatusIdle
 
 	var lookupSafe []bool
 
-	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, idleAfter)
+	lookupSafe, s.atEnd = lookupSafety(stmts, s.atEnd, idleAfter, eventTriggers)
 
 	// 組めない問い合わせが、トランザクションが終わるときに名前の引き方を変える文（SET LOCAL など）を流したかは分からない。
 	if !paired && !idleAfter {

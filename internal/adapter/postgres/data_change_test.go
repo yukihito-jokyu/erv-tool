@@ -225,22 +225,25 @@ func TestPairStatements(t *testing.T) {
 func TestLookupSafety(t *testing.T) {
 	t.Parallel()
 
-	items := domain.PostgresNameChange{Names: []domain.PostgresRelation{{Schema: "pg_temp", Name: "items"}}}
+	items := domain.PostgresNameChange{
+		Unqualified: true, Names: []domain.PostgresRelation{{Schema: "pg_temp", Name: "items"}},
+	}
 
 	tests := []struct {
-		name      string
-		sql       string
-		atEnd     domain.PostgresNameChange
-		idleAfter bool
-		want      []bool
-		wantAtEnd domain.PostgresNameChange
+		name          string
+		sql           string
+		atEnd         domain.PostgresNameChange
+		idleAfter     bool
+		eventTriggers bool
+		want          []bool
+		wantAtEnd     domain.PostgresNameChange
 	}{
 		{
-			name: "ON COMMIT DROP の一時表に足し、問い合わせの後にトランザクションが終わっていれば引かない",
+			name: "ON COMMIT DROP の一時表を作り、問い合わせの後にトランザクションが終わっていれば、スキーマを書いていない文は引かない",
 			sql: "CREATE TEMP TABLE items (id int) ON COMMIT DROP; INSERT INTO items VALUES (1);" +
-				" INSERT INTO log VALUES (1)",
+				" INSERT INTO log VALUES (1); INSERT INTO public.log VALUES (1)",
 			idleAfter: true,
-			want:      []bool{false, true},
+			want:      []bool{false, false, true},
 		},
 		{
 			name: "ON COMMIT DROP の一時表に足し、後ろの COMMIT でトランザクションが終わるなら引かない",
@@ -318,13 +321,40 @@ func TestLookupSafety(t *testing.T) {
 			idleAfter: true,
 			want:      []bool{false, true},
 		},
+		{
+			name:      "後ろの ALTER が update という列を CASCADE で消すなら、スキーマを書いていない文は引かない",
+			sql:       "INSERT INTO v VALUES (1, 1); ALTER TABLE a.t DROP COLUMN update CASCADE",
+			idleAfter: true,
+			want:      []bool{false},
+		},
+		{
+			name: "イベントトリガーが動くなら、後ろで DDL を流す文は、スキーマを書いた対象も引かない",
+			sql: "INSERT INTO public.t VALUES (1); DROP VIEW s1.v; INSERT INTO public.t VALUES (1);" +
+				" GRANT SELECT ON u TO r",
+			idleAfter:     true,
+			eventTriggers: true,
+			want:          []bool{false, false},
+		},
+		{
+			name:          "イベントトリガーが動いても、後ろに DDL が無い文は引く",
+			sql:           "DROP TABLE s1.zz; INSERT INTO public.t VALUES (1); INSERT INTO t VALUES (1)",
+			idleAfter:     true,
+			eventTriggers: true,
+			want:          []bool{true, true},
+		},
+		{
+			name:      "後ろの ALTER が cascade という列を足すだけなら引く",
+			sql:       "INSERT INTO t VALUES (1); ALTER TABLE public.other ADD COLUMN cascade int",
+			idleAfter: true,
+			want:      []bool{true},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			stmts := domain.SplitPostgresSQL(tt.sql)
-			safe, atEnd := lookupSafety(stmts, tt.atEnd, tt.idleAfter)
+			safe, atEnd := lookupSafety(stmts, tt.atEnd, tt.idleAfter, tt.eventTriggers)
 
 			var got []bool
 
@@ -338,7 +368,8 @@ func TestLookupSafety(t *testing.T) {
 				t.Errorf("lookupSafety(%q) = %v, want %v", tt.sql, got, tt.want)
 			}
 
-			if atEnd.All != tt.wantAtEnd.All || !slices.Equal(atEnd.Names, tt.wantAtEnd.Names) {
+			if atEnd.All != tt.wantAtEnd.All || atEnd.Unqualified != tt.wantAtEnd.Unqualified ||
+				!slices.Equal(atEnd.Names, tt.wantAtEnd.Names) {
 				t.Errorf("lookupSafety(%q) atEnd = %+v, want %+v", tt.sql, atEnd, tt.wantAtEnd)
 			}
 		})

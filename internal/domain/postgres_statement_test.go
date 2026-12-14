@@ -623,6 +623,173 @@ func TestPostgresStatementAnalyzesRowChange(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementFiresEventTriggers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql            string
+		fires          bool
+		changesEvtT    bool
+		callsFunctions bool
+	}{
+		{sql: "DROP TABLE s1.zz", fires: true},
+		{sql: "create index on t (id)", fires: true},
+		{sql: "COMMENT ON TABLE t IS 'x'", fires: true},
+		{sql: "GRANT SELECT ON t TO r", fires: true},
+		{sql: "REFRESH MATERIALIZED VIEW mv", fires: true, callsFunctions: true},
+		{sql: "SELECT * INTO t2 FROM t", fires: true, callsFunctions: true},
+		{sql: "EXPLAIN ANALYZE CREATE TABLE c AS SELECT 1", fires: true, callsFunctions: true},
+		{sql: "CREATE EVENT TRIGGER et ON sql_drop EXECUTE FUNCTION f()", fires: true, changesEvtT: true},
+		{sql: "alter event trigger et disable", fires: true, changesEvtT: true},
+		{sql: "DROP EVENT TRIGGER IF EXISTS et", fires: true, changesEvtT: true},
+		{sql: "INSERT INTO t VALUES (1)", fires: false},
+		{sql: "SELECT * FROM t", fires: false, callsFunctions: true},
+		{sql: "TRUNCATE t", fires: false},
+		{sql: "DROP TRIGGER tr ON t", fires: true},
+		{sql: "SELECT * INTO t3 FROM f()", fires: true, callsFunctions: true},
+		{sql: "WITH x AS (SELECT 1) SELECT * INTO t4 FROM x", fires: true, callsFunctions: true},
+		{sql: "CREATE TABLE x AS SELECT mk()", fires: true, callsFunctions: true},
+		{sql: "create temp table x on commit drop as select 1", fires: true, callsFunctions: true},
+		{sql: "CREATE TABLE x AS EXECUTE q", fires: true, callsFunctions: true},
+		{sql: "CREATE MATERIALIZED VIEW m AS SELECT mk()", fires: true, callsFunctions: true},
+		{sql: "CREATE VIEW v AS SELECT mk()", fires: true},
+		{sql: "CREATE TABLE g (a int GENERATED ALWAYS AS (1) STORED)", fires: true},
+		{sql: "select mk()", callsFunctions: true},
+		{sql: "(SELECT mk())", callsFunctions: true},
+		{sql: "WITH x AS (SELECT mk()) SELECT * FROM x", callsFunctions: true},
+		{sql: "WITH d AS (SELECT mk()) INSERT INTO t SELECT * FROM d", callsFunctions: true},
+		{sql: "WITH x (a) AS (SELECT 1), y AS (SELECT 2) UPDATE t SET id = 1"},
+		{sql: "WITH insert AS (SELECT mk()) SELECT * FROM insert", callsFunctions: true},
+		{sql: "VALUES (mk())", callsFunctions: true},
+		{sql: "TABLE v", callsFunctions: true},
+		{sql: "CALL p()", callsFunctions: true},
+		{sql: "EXECUTE q", callsFunctions: true},
+		{sql: "DO $$ BEGIN END $$", callsFunctions: true},
+		{sql: "EXPLAIN SELECT mk()", callsFunctions: true},
+		{sql: "COPY (SELECT mk()) TO STDOUT", callsFunctions: true},
+		{sql: "COPY public.t FROM PROGRAM 'seq 1 5'"},
+		{sql: "FETCH c", callsFunctions: true},
+		{sql: "ALTER TABLE s1.q ADD COLUMN c int DEFAULT mk()", fires: true, callsFunctions: true},
+		{sql: "alter table q add column c int default last()", fires: true, callsFunctions: true},
+		{sql: "ALTER TABLE q ALTER COLUMN c TYPE int USING s.f(c)", fires: true, callsFunctions: true},
+		{sql: `ALTER TABLE q ADD CONSTRAINT k CHECK ("f"(id) > 0)`, fires: true, callsFunctions: true},
+		{sql: "ALTER DOMAIN d ADD CONSTRAINT k CHECK (VALUE > set(1))", fires: true, callsFunctions: true},
+		{sql: "CREATE INDEX i ON q (lower(c))", fires: true, callsFunctions: true},
+		{sql: "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (mk()) TO (10)", fires: true, callsFunctions: true},
+		{sql: "ALTER TABLE q ALTER COLUMN c TYPE varchar(20), ALTER COLUMN d TYPE numeric(5, 2)", fires: true},
+		{sql: "ALTER TABLE q ALTER COLUMN c TYPE timestamptz(3) USING c::timestamptz(3)", fires: true},
+		{sql: "ALTER TABLE q ADD CONSTRAINT k PRIMARY KEY (id) INCLUDE (c)", fires: true},
+		{sql: "ALTER TABLE q ADD CONSTRAINT k FOREIGN KEY (id) REFERENCES s.p(id) ON DELETE CASCADE", fires: true},
+		{sql: "ALTER TABLE q SET (fillfactor = 70)", fires: true},
+		{sql: "ALTER FUNCTION f(int) OWNER TO x", fires: true},
+		{sql: "CREATE INDEX i ON ONLY q USING btree (c) INCLUDE (d)", fires: true},
+		{sql: "ALTER TABLE q ADD CONSTRAINT k EXCLUDE USING gist (c WITH &&)", fires: true, callsFunctions: true},
+		{sql: "ALTER TABLE q ALTER COLUMN c TYPE int USING btree(c)", fires: true, callsFunctions: true},
+		{sql: "CREATE TABLE x (c int DEFAULT mk(), CHECK (mk() > 0))", fires: true},
+		{sql: "CREATE DOMAIN d AS int DEFAULT mk() CHECK (VALUE > mk())", fires: true},
+		{sql: "CREATE FUNCTION f(a int DEFAULT mk()) RETURNS int LANGUAGE sql AS 'SELECT 1'", fires: true},
+		{sql: "CREATE TRIGGER tr AFTER INSERT ON q FOR EACH ROW EXECUTE FUNCTION f()", fires: true},
+		{sql: "INSERT INTO log SELECT mk()", callsFunctions: true},
+		{sql: "insert into t values (1, now())", callsFunctions: true},
+		{sql: "UPDATE t SET v = s.f(v)", callsFunctions: true},
+		{sql: "DELETE FROM t WHERE id ##> 0", callsFunctions: true},
+		{sql: "INSERT INTO log SELECT 1 WHERE 1 ##> 0", callsFunctions: true},
+		{sql: "MERGE INTO t USING u ON t.id OPERATOR(s.===) u.id WHEN MATCHED THEN DELETE", callsFunctions: true},
+		{sql: "COPY t FROM STDIN WHERE id ##> 0", callsFunctions: true},
+		{sql: "COPY t FROM STDIN;\n1\t-2\tf(x)\n\\.\n"},
+		{sql: "INSERT INTO t VALUES (1, 'a', NULL)"},
+		{sql: "INSERT INTO t (id, v) VALUES (1, 'a')"},
+		{sql: "INSERT INTO t SELECT u.*, * FROM u RETURNING *"},
+		{sql: "INSERT INTO t SELECT 2 * 3", callsFunctions: true},
+		{sql: "UPDATE t SET v = 1, (a, b) = (2, 3), c[1] = 4 RETURNING *"},
+		{sql: "UPDATE t SET v = 1 WHERE id = 2", callsFunctions: true},
+		{sql: "UPDATE t SET v = 1 FROM u, w WHERE u.id = w.id", callsFunctions: true},
+		{sql: "UPDATE t SET v = 1 - 2", callsFunctions: true},
+		{sql: "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET v = EXCLUDED.v"},
+		{sql: "MERGE INTO t USING u ON true WHEN MATCHED THEN UPDATE SET v = 1"},
+		{sql: "WITH d AS (UPDATE t SET v = 1 RETURNING *) DELETE FROM u"},
+		{sql: "DELETE FROM t WHERE set = 1", callsFunctions: true},
+		{sql: "UPDATE t SET set = 1 WHERE set = 2", callsFunctions: true},
+		{sql: "ALTER TABLE q ALTER COLUMN c SET DATA TYPE bool USING c = 'y'", fires: true, callsFunctions: true},
+		{
+			sql:   "ALTER TABLE q ALTER COLUMN c SET NOT NULL, ALTER COLUMN d TYPE bool USING d = 1",
+			fires: true, callsFunctions: true,
+		},
+		{
+			sql:            "ALTER TABLE q ALTER COLUMN c SET NOT NULL, ADD COLUMN d bool DEFAULT 1 = 1",
+			fires:          true,
+			callsFunctions: true,
+		},
+		{sql: "DELETE FROM t WHERE v LIKE 'a%'", callsFunctions: true},
+		{sql: "UPDATE t SET v = 1 WHERE v NOT ILIKE 'a'", callsFunctions: true},
+		{sql: "DELETE FROM t WHERE v SIMILAR TO 'a'", callsFunctions: true},
+		{sql: "DELETE FROM t WHERE id IN (1, 2)", callsFunctions: true},
+		{sql: "DELETE FROM t WHERE id NOT IN (SELECT id FROM u)", callsFunctions: true},
+		{sql: "DELETE FROM t WHERE id BETWEEN 1 AND 2", callsFunctions: true},
+		{sql: "DELETE FROM t WHERE id IS NOT DISTINCT FROM 1", callsFunctions: true},
+		{sql: "INSERT INTO t VALUES (NULLIF(1, 2))", callsFunctions: true},
+		{sql: "INSERT INTO t VALUES (CASE 1 WHEN 1 THEN 2 END)", callsFunctions: true},
+		{sql: "ALTER TABLE q ADD CONSTRAINT k CHECK (c IN ('a', 'b'))", fires: true, callsFunctions: true},
+		{sql: "INSERT INTO t VALUES (CASE WHEN true THEN 1 END)"},
+		{sql: "INSERT INTO t VALUES (position('a' in 'b'), substring('a' similar 'b' escape '#'))"},
+		{sql: "INSERT INTO t SELECT DISTINCT * FROM u"},
+		{sql: "ALTER TABLE p ATTACH PARTITION p1 FOR VALUES IN (1)", fires: true},
+		{sql: "ALTER DEFAULT PRIVILEGES IN SCHEMA s GRANT SELECT ON TABLES TO r", fires: true},
+		{sql: "ALTER TABLE s1.q ADD CONSTRAINT k CHECK (id ##> 0)", fires: true, callsFunctions: true},
+		{sql: "CREATE INDEX i ON q (c) WHERE c ##> 0", fires: true, callsFunctions: true},
+		{sql: "BEGIN"},
+		{sql: "SET search_path TO s1"},
+		{sql: "LOCK TABLE t"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			st := domain.SplitPostgresSQL(tt.sql)[0]
+			if got := st.FiresEventTriggers(); got != tt.fires {
+				t.Errorf("FiresEventTriggers(%q) = %v, want %v", tt.sql, got, tt.fires)
+			}
+
+			if got := st.ChangesEventTriggers(); got != tt.changesEvtT {
+				t.Errorf("ChangesEventTriggers(%q) = %v, want %v", tt.sql, got, tt.changesEvtT)
+			}
+
+			if got := st.CallsFunctions(); got != tt.callsFunctions {
+				t.Errorf("CallsFunctions(%q) = %v, want %v", tt.sql, got, tt.callsFunctions)
+			}
+		})
+	}
+}
+
+func TestPostgresStatementSetsTransaction(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		sql  string
+		want bool
+	}{
+		{sql: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", want: true},
+		{sql: "set local transaction read write", want: true},
+		{sql: "SET SESSION TRANSACTION DEFERRABLE", want: true},
+		{sql: "SET transaction_isolation = 'serializable'", want: true},
+		{sql: "SET TRANSACTION SNAPSHOT '00000003-0000001B-1'", want: true},
+		{sql: "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE", want: false},
+		{sql: "SET default_transaction_isolation = 'serializable'", want: false},
+		{sql: "SET LOCAL lock_timeout = '1s'", want: false},
+		{sql: `SET "transaction_isolation" = 'serializable'`, want: true},
+		{sql: "BEGIN ISOLATION LEVEL SERIALIZABLE", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			t.Parallel()
+
+			if got := domain.SplitPostgresSQL(tt.sql)[0].SetsTransaction(); got != tt.want {
+				t.Errorf("SetsTransaction(%q) = %v, want %v", tt.sql, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPostgresStatementNameChange(t *testing.T) {
 	t.Parallel()
 
@@ -639,6 +806,11 @@ func TestPostgresStatementNameChange(t *testing.T) {
 
 			c.Names = append(c.Names, domain.PostgresRelation{Schema: schema, Name: name})
 		}
+
+		return c
+	}
+	unqualified := func(c domain.PostgresNameChange) domain.PostgresNameChange {
+		c.Unqualified = true
 
 		return c
 	}
@@ -709,21 +881,26 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{
 			sql:       "CREATE TEMP TABLE items (id int) ON COMMIT DROP",
 			want:      names("pg_temp.items"),
-			wantAtEnd: names("pg_temp.items"),
+			wantAtEnd: unqualified(names("pg_temp.items")),
 		},
 		{
 			sql:       "CREATE GLOBAL TEMPORARY TABLE IF NOT EXISTS Items ON COMMIT DROP AS SELECT 1",
 			want:      names("pg_temp.items"),
-			wantAtEnd: names("pg_temp.items"),
+			wantAtEnd: unqualified(names("pg_temp.items")),
 		},
 		{
 			sql:       "CREATE TABLE pg_temp.items (id int) ON COMMIT DROP",
 			want:      names("pg_temp.items"),
-			wantAtEnd: names("pg_temp.items"),
+			wantAtEnd: unqualified(names("pg_temp.items")),
 		},
 		{sql: "CREATE TEMP TABLE items (id int) ON COMMIT DELETE ROWS", want: names("pg_temp.items")},
-		{sql: "DROP TABLE IF EXISTS public.items, s.other CASCADE", want: all},
-		{sql: "DROP TABLE s1.parent", want: all},
+		{
+			sql:  "DROP TABLE IF EXISTS public.items, s.other CASCADE",
+			want: unqualified(names("public.items", "s.other")),
+		},
+		{sql: "DROP TABLE s1.parent", want: unqualified(names("s1.parent"))},
+		{sql: "drop foreign table if exists Ft restrict", want: unqualified(names("ft"))},
+		{sql: "DROP TABLE", want: all},
 		{sql: "DROP VIEW v CASCADE", want: all},
 		{sql: "DROP VIEW IF EXISTS public.v, w", want: names("public.v", "w")},
 		{sql: "DROP INDEX ix", want: names("ix")},
@@ -854,7 +1031,7 @@ func TestPostgresStatementNameChange(t *testing.T) {
 			want: names("pg_temp." + strings.Repeat("n", 63)),
 		},
 		{sql: `CREATE TABLE "` + strings.Repeat("é", 33) + `" (id int)`, want: names(strings.Repeat("é", 31))},
-		{sql: "DROP TABLE " + strings.Repeat("N", 64) + " CASCADE", want: all},
+		{sql: "DROP TABLE " + strings.Repeat("N", 64) + " CASCADE", want: unqualified(names(strings.Repeat("n", 63)))},
 		{sql: "DROP VIEW " + strings.Repeat("V", 64), want: names(strings.Repeat("v", 63))},
 		{sql: "SELECT * INTO", want: all},
 		{sql: "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", want: names()},
@@ -864,6 +1041,43 @@ func TestPostgresStatementNameChange(t *testing.T) {
 		{sql: "EXPLAIN (ANALYZE) SELECT 1 INTO c", want: names("c")},
 		{sql: "EXPLAIN CREATE TABLE c AS SELECT 1", want: names()},
 		{sql: "ALTER TABLE items ADD COLUMN v int", want: names()},
+		{sql: "ALTER TABLE a.t DROP COLUMN c CASCADE", want: unqualified(names())},
+		{sql: "alter table if exists t drop constraint k cascade, add column x int", want: unqualified(names())},
+		{sql: "ALTER TABLE t ADD COLUMN r int REFERENCES p ON DELETE CASCADE ON UPDATE CASCADE", want: names()},
+		{sql: "ALTER TABLE a.t DROP COLUMN update CASCADE", want: unqualified(names())},
+		{sql: "ALTER TABLE a.t DROP delete CASCADE", want: unqualified(names())},
+		{sql: `ALTER TABLE a.t DROP "update" CASCADE`, want: unqualified(names())},
+		{sql: "ALTER TABLE t DROP COLUMN exists CASCADE", want: unqualified(names())},
+		{sql: "ALTER TABLE t DROP attribute CASCADE", want: unqualified(names())},
+		{sql: "ALTER TYPE ct DROP ATTRIBUTE b CASCADE", want: unqualified(names())},
+		{sql: "ALTER TABLE t DROP CONSTRAINT IF EXISTS k CASCADE", want: unqualified(names())},
+		{
+			sql:  "ALTER TABLE t ADD r int REFERENCES p ON UPDATE CASCADE, DROP COLUMN c CASCADE",
+			want: unqualified(names()),
+		},
+		{sql: "ALTER TABLE public.other ADD COLUMN cascade int", want: names()},
+		{sql: `ALTER TABLE public.other ADD COLUMN "cascade" int`, want: names()},
+		{sql: "ALTER TABLE t DROP COLUMN cascade", want: names()},
+		{sql: "ALTER TABLE t DROP COLUMN IF EXISTS cascade RESTRICT", want: names()},
+		{sql: "ALTER TABLE t DROP COLUMN a, ADD COLUMN cascade int", want: names()},
+		{sql: "ALTER TYPE ct DROP ATTRIBUTE cascade, ADD ATTRIBUTE c int", want: names()},
+		{sql: "ALTER TABLE t DROP COLUMN cascade CASCADE", want: unqualified(names())},
+		{sql: "ALTER TABLE t RENAME TO cascade", want: names("t", "cascade")},
+		{sql: "ALTER TABLE other RENAME COLUMN x TO cascade", want: names()},
+		{sql: "ALTER TABLE t RENAME CONSTRAINT k TO cascade", want: names()},
+		{sql: "ALTER TABLE t OWNER TO cascade", want: names()},
+		{sql: "ALTER TABLE t SET SCHEMA cascade", want: names("t")},
+		{sql: "ALTER TABLE t OWNER TO cascade, DROP COLUMN c CASCADE", want: unqualified(names())},
+		{sql: "ALTER TYPE pair RENAME ATTRIBUTE a TO b CASCADE", want: names()},
+		{sql: "ALTER TABLE public.other ADD COLUMN c cascade", want: names()},
+		{sql: "ALTER TABLE public.other INHERIT cascade", want: names()},
+		{sql: "ALTER TABLE t NO INHERIT cascade", want: names()},
+		{sql: "ALTER TABLE t ALTER COLUMN c TYPE cascade", want: names()},
+		{sql: "ALTER TYPE ct ADD ATTRIBUTE c int CASCADE", want: names()},
+		{sql: "ALTER TYPE ct ALTER ATTRIBUTE c TYPE text CASCADE", want: names()},
+		{sql: "ALTER TABLE t ADD COLUMN c cascade, DROP COLUMN d CASCADE", want: unqualified(names())},
+		{sql: "ALTER DOMAIN d DROP CONSTRAINT k CASCADE", want: unqualified(names())},
+		{sql: `ALTER TABLE t DROP COLUMN U&"x" UESCAPE '!' CASCADE`, want: unqualified(names())},
 		{sql: "ALTER TABLE items SET (fillfactor = 50)", want: names()},
 		{sql: "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'", want: names()},
 		{sql: "DROP TRIGGER IF EXISTS tr ON t", want: names()},
@@ -876,12 +1090,11 @@ func TestPostgresStatementNameChange(t *testing.T) {
 			t.Parallel()
 
 			st := domain.SplitPostgresSQL(tt.sql)[0]
-			if got := st.NameChange(); got.All != tt.want.All || !sameRelations(got.Names, tt.want.Names) {
+			if got := st.NameChange(); !sameNameChange(got, tt.want) {
 				t.Errorf("NameChange(%q) = %+v, want %+v", tt.sql, got, tt.want)
 			}
 
-			got := st.NameChangeAtTransactionEnd()
-			if got.All != tt.wantAtEnd.All || !sameRelations(got.Names, tt.wantAtEnd.Names) {
+			if got := st.NameChangeAtTransactionEnd(); !sameNameChange(got, tt.wantAtEnd) {
 				t.Errorf("NameChangeAtTransactionEnd(%q) = %+v, want %+v", tt.sql, got, tt.wantAtEnd)
 			}
 		})
@@ -946,6 +1159,30 @@ func TestPostgresNameChangeCovers(t *testing.T) {
 			),
 			sql:  "INSERT INTO log VALUES (1)",
 			want: true,
+		},
+		{
+			name:   "Unqualified は、スキーマを書いていない対象を覆う",
+			change: domain.PostgresNameChange{Unqualified: true},
+			sql:    "INSERT INTO items VALUES (1)",
+			want:   true,
+		},
+		{
+			name:   "Unqualified は、スキーマを書いた対象を覆わない",
+			change: domain.PostgresNameChange{Unqualified: true},
+			sql:    "DELETE FROM public.items",
+			want:   false,
+		},
+		{
+			name:   "Unqualified は、pg_temp を書いた対象を覆わない",
+			change: domain.PostgresNameChange{Unqualified: true},
+			sql:    "UPDATE pg_temp.items SET id = 1",
+			want:   false,
+		},
+		{
+			name:   "Unqualified を足せば、スキーマを書いていない対象を覆う",
+			change: s1Items.With(domain.PostgresNameChange{Unqualified: true}),
+			sql:    "TRUNCATE log",
+			want:   true,
 		},
 		{
 			name: "All を足せば All",
@@ -1373,6 +1610,10 @@ func TestSQLLineAt(t *testing.T) {
 
 func sameRelations(a, b []domain.PostgresRelation) bool {
 	return len(a) == len(b) && (len(a) == 0 || slices.Equal(a, b))
+}
+
+func sameNameChange(a, b domain.PostgresNameChange) bool {
+	return a.All == b.All && a.Unqualified == b.Unqualified && sameRelations(a.Names, b.Names)
 }
 
 // connection は、文を流す接続。零値は、文字コードが分からない接続。
