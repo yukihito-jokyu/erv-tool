@@ -104,7 +104,7 @@ async function selectFromCardBody(page, pause) {
 // fullStep は、全体に切り替えて前後の版へ移り、すべての列に切り替えてもう一度移る（#21）。箱は版を移っても動かない
 async function fullStep(page, pause) {
   await pause();
-  await page.getByRole("button", { name: "全体" }).click();
+  await page.getByRole("button", { name: "全体", exact: true }).click();
   await pause();
   await stepBackAndForth(page, pause);
   await page.getByRole("button", { name: "すべての列" }).click();
