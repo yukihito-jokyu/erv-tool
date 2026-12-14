@@ -120,6 +120,27 @@ describe("ER 図「差分のみ」の関連の線", () => {
     expect(screen.queryAllByRole("img").map((line) => line.getAttribute("aria-label"))).toStrictEqual(want);
   });
 
+  it("指される側も 0 以上（期間付きの外部キー）の線は、N:N と読む", () => {
+    const parent = table("parent", { status: "neighbor" });
+    const child = table("child", {
+      status: "added",
+      columns: [column("id", "bigint", { primaryKey: true, foreignKey: true, inKeys: true })],
+      foreignKeys: [
+        {
+          columns: ["id"],
+          table: "public.parent",
+          referencedColumns: ["id"],
+          referencing: "many",
+          referenced: "many",
+          dropped: false,
+        },
+      ],
+    });
+    render(<ErDiff tables={[child, parent]} tenants={false} selection={selection} />);
+
+    expect(screen.getByRole("img").getAttribute("aria-label")).toBe("child.id から parent.id へ、外部キー、N:N・任意");
+  });
+
   it("凡例に多重度の記号を並べる", () => {
     render(<Legend />);
 

@@ -167,6 +167,43 @@ describe("routeLines", () => {
   });
 });
 
+describe("routeLines：複合の外部キー", () => {
+  // orders の行の真ん中は id が 106、その次が 134、その次が 162。線は customer_id の行から、customers の id の行へつなぐ
+  it.each([
+    {
+      name: "テナントの列を先頭に含むときは、隠したテナントの列の代わりに、両端で箱に出ている対の列をつなぐ",
+      first: "tenant_id",
+      y: "134 -> 134",
+    },
+    {
+      name: "対の列が片方の箱にしか出ていなければ、両端で出ている次の対の列をつなぐ",
+      first: "shop_id",
+      y: "162 -> 162",
+    },
+  ])("$name", ({ first, y }) => {
+    const customers = table("customers", {
+      status: "neighbor",
+      columns: [
+        column("tenant_id", "bigint", { primaryKey: true, inKeys: true, tenant: true }),
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+      ],
+    });
+    const orders = table("orders", {
+      status: "added",
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column(first, "bigint", { foreignKey: true, inKeys: true, tenant: first === "tenant_id" }),
+        column("customer_id", "bigint", { foreignKey: true, inKeys: true }),
+      ],
+      foreignKeys: [fk([first, "customer_id"], "customers", { referencedColumns: ["tenant_id", "id"] })],
+    });
+
+    expect(lines([orders, customers]).map((l) => `${l.label} | ${l.from.y} -> ${l.to.y}`)).toStrictEqual([
+      `orders.(${first}, customer_id) から customers.(tenant_id, id) へ、外部キー、N:1・必須 | ${y}`,
+    ]);
+  });
+});
+
 describe("routeLines：自分を指す線と、消したものにつながる線", () => {
   it("同じ列を指す自分への外部キーは、右の縁から出て、同じ行の右の縁へ高さのある輪で戻る。両端の記号を重ねない", () => {
     const loop = table("self_loop", {
