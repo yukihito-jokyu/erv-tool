@@ -2,6 +2,11 @@
 
 export type Size = { width: number; height: number };
 
+// Zoom は、図の倍率と、スクロールの位置（左上からの px）
+export type Zoom = { scale: number; left: number; top: number };
+
+export const homeZoom: Zoom = { scale: 1, left: 0, top: 0 };
+
 // 段は、ブラウザの拡大の段に近い 25% から 200% まで
 const zoomSteps = {
   "25%": 0.25,

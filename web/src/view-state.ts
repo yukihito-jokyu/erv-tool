@@ -1,5 +1,7 @@
 // ER 図の画面の表示の切り替え。版の画面は別々の HTML なので、URL の # に載せて、版のリンクで持ち越す。
-// 既定（差分のみ・主キーと変更）では # を付けない。
+// 既定（差分のみ・主キーと変更・100%・左上）では # を付けない。
+import type { Zoom } from "./zoom";
+import { homeZoom, maxZoom, minZoom } from "./zoom";
 
 // ViewMode は、表示範囲。diff は ER 図「差分のみ」、full は「全体」。
 export type ViewMode = "diff" | "full";
@@ -7,17 +9,54 @@ export type ViewMode = "diff" | "full";
 // ColumnMode は、ER 図「全体」の箱に出す列。keys は「主キーと変更」、all は「すべての列」。
 export type ColumnMode = "keys" | "all";
 
-export type ViewState = { view: ViewMode; columns: ColumnMode };
+// zoom は、全体の図の倍率とスクロールの位置（#23）。全体の図は箱の場所が版を通して変わらないので、版を移っても同じ所を見せる。
+// 差分のみの図は版ごとに大きさも並びも違うので、持ち越さない（読まず、書かない）。
+export type ViewState = { view: ViewMode; columns: ColumnMode; zoom: Zoom };
 
-export const defaultView: ViewState = { view: "diff", columns: "keys" };
+export const defaultView: ViewState = { view: "diff", columns: "keys", zoom: homeZoom };
+
+const percent = 100;
+
+// readCount は、0 以上の整数の文字列を数にする。それ以外は null
+function readCount(text: string | null): number | null {
+  if (text === null || !/^\d{1,7}$/u.test(text)) {
+    return null;
+  }
+  return Number(text);
+}
+
+// readZoom は、zoom（%）・x・y を読む。倍率が範囲の外か、どれかが読めなければ 100%・左上にする
+function readZoom(params: URLSearchParams): Zoom {
+  const scale = readCount(params.get("zoom") ?? String(percent));
+  const left = readCount(params.get("x") ?? "0");
+  const top = readCount(params.get("y") ?? "0");
+  if (scale === null || left === null || top === null || scale < minZoom * percent || scale > maxZoom * percent) {
+    return homeZoom;
+  }
+  return { scale: scale / percent, left, top };
+}
 
 // readViewState は、URL の # の中身（先頭の # はあってもなくてもよい）から表示を読む。知らない値は既定にする。
 export function readViewState(hash: string): ViewState {
   const params = new URLSearchParams(hash.replace(/^#/u, ""));
+  const view = params.get("view") === "full" ? "full" : "diff";
   return {
-    view: params.get("view") === "full" ? "full" : "diff",
+    view,
     columns: params.get("columns") === "all" ? "all" : "keys",
+    zoom: view === "full" ? readZoom(params) : homeZoom,
   };
+}
+
+function writeZoom(params: URLSearchParams, zoom: Zoom) {
+  if (zoom.scale !== homeZoom.scale) {
+    params.set("zoom", String(Math.round(zoom.scale * percent)));
+  }
+  if (zoom.left !== homeZoom.left) {
+    params.set("x", String(Math.round(zoom.left)));
+  }
+  if (zoom.top !== homeZoom.top) {
+    params.set("y", String(Math.round(zoom.top)));
+  }
 }
 
 // viewHash は、state を URL の # にする。既定の値は書かない。全部が既定なら空。
@@ -28,6 +67,9 @@ export function viewHash(state: ViewState): string {
   }
   if (state.columns !== defaultView.columns) {
     params.set("columns", state.columns);
+  }
+  if (state.view === "full") {
+    writeZoom(params, state.zoom);
   }
   const text = params.toString();
   return text === "" ? "" : `#${text}`;
