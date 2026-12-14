@@ -1,21 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { Selection } from "./er-diff";
-import { ErDiff, Legend } from "./er-diff";
-import { ErFull } from "./er-full";
+import { ErMain } from "./er-main";
 import { ErHeader, SubHeader } from "./header";
 import { HistoryPage } from "./history";
 import type { ErPageData, OtherPageData, PageData } from "./page-data";
-import { Segmented } from "./segmented";
+import { usePicked } from "./picked";
+import { SidePanel } from "./relation-panel";
 import { VersionList } from "./version-list";
-import { VersionPanel } from "./version-panel";
-import type { ColumnMode, ViewState } from "./view-state";
+import type { ViewState } from "./view-state";
 import { readViewState, viewHash } from "./view-state";
-
-const columnOptions: ReadonlyArray<{ value: ColumnMode; text: string }> = [
-  { value: "keys", text: "主キーと変更" },
-  { value: "all", text: "すべての列" },
-];
 
 // useViewState は、URL の # に載せた表示の切り替え。変えたら # を書き換え、版のリンクで持ち越せるようにする。
 // 利用者が # を書き換えたとき（アドレス欄や戻る）も読み直し、読み直した回数 reads を数える。
@@ -51,91 +44,10 @@ const titles: Record<OtherPageData["screen"], string> = {
   sqlFlow: "SQL の動き",
 };
 
-// ErMain は、版の ER 図。表示範囲が全体なら版にある全部のテーブルを帯ごとに、差分のみなら変わったテーブルを出す。
-// 全体には版で消したテーブルを出さず、その枠を空けておく（#16）。
-function ErMain({
-  data,
-  version,
-  view,
-  setView,
-  hashReads,
-  selection,
-}: {
-  data: ErPageData;
-  version: string;
-  view: ViewState;
-  setView: (update: (current: ViewState) => ViewState) => void;
-  hashReads: number;
-  selection: Selection;
-}) {
-  if (view.view === "diff") {
-    return (
-      <main className="main">
-        <div className="main-head">
-          <h1 className="title">{version}</h1>
-          <Legend />
-        </div>
-        <ErDiff tables={data.diagram} tenants={view.tenants} inferred={view.inferred} selection={selection} />
-      </main>
-    );
-  }
-  const tables = [...data.diagram.filter((t) => t.status !== "dropped"), ...data.unchanged];
-  return (
-    <main className="main">
-      <div className="main-head">
-        <h1 className="title">
-          {version}
-          <span className="title-note">全体・{tables.length} テーブル</span>
-        </h1>
-        <div className="column-mode">
-          列
-          <Segmented
-            label="箱に出す列"
-            options={columnOptions}
-            value={view.columns}
-            onChange={(next) => {
-              setView((current) => ({ ...current, columns: next }));
-            }}
-            className="seg--columns"
-          />
-        </div>
-      </div>
-      {/* # を読み直したら図を開き直し、倍率と位置を # から当てる。スクロールが止まるのを待っている古い位置は捨てる */}
-      <ErFull
-        key={hashReads}
-        groups={data.groups}
-        tables={tables}
-        columns={view.columns}
-        tenants={view.tenants}
-        inferred={view.inferred}
-        selection={selection}
-        zoom={view.zoom}
-        onZoom={(zoom) => {
-          setView((current) => ({ ...current, zoom }));
-        }}
-      />
-    </main>
-  );
-}
-
-// ErPage は、ER 図の画面。図とパネルで選んだテーブルと、表示の切り替えを持つ。Esc で選んだものを外す。
+// ErPage は、ER 図の画面。図とパネルで選んだテーブルか関連（usePicked）と、表示の切り替えを持つ。
 function ErPage({ data }: { data: ErPageData }) {
-  const [selected, setSelected] = useState<string | null>(null);
   const [view, setView, hashReads] = useViewState();
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setSelected(null);
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-    };
-  }, []);
-  const onSelect = (id: string) => {
-    setSelected((current) => (current === id ? null : id));
-  };
+  const { selection, relationSelection, line, clear } = usePicked(data, view);
   return (
     <div className="page">
       <ErHeader
@@ -166,12 +78,11 @@ function ErPage({ data }: { data: ErPageData }) {
             view={view}
             setView={setView}
             hashReads={hashReads}
-            selection={{ selected, onSelect }}
+            selection={selection}
+            relationSelection={relationSelection}
           />
         )}
-        {data.panel !== null && (
-          <VersionPanel panel={data.panel} tables={data.diagram} selected={selected} onSelect={onSelect} />
-        )}
+        <SidePanel data={data} line={line} selection={selection} onBack={clear} />
       </div>
     </div>
   );

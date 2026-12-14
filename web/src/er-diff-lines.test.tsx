@@ -34,6 +34,7 @@ function foreignKey(
     referenced,
     dropped: false,
     state: "confirmed",
+    detail: null,
   };
 }
 

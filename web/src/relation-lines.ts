@@ -3,7 +3,7 @@
 
 import type { Box, Row } from "./diff-layout";
 import { headerHeight, rowHeight } from "./diff-layout";
-import type { DiagramTable, Multiplicity } from "./page-data";
+import type { DiagramTable, ForeignKey, Multiplicity } from "./page-data";
 import type { Relation } from "./relations";
 
 export type Side = "left" | "right";
@@ -14,10 +14,12 @@ export type End = { x: number; y: number; side: Side; multiplicity: Multiplicity
 export type Point = { x: number; y: number };
 
 // Line は、描く線 1 本。path は線、marks は多重度の記号の線、circles は 0 か 1 の丸の中心。inferred は推定の関連の線（#28）。
+// selectable は、押して詳細を出せる線（#29）。削除の線と、Go が詳細を持たせなかった線は選べない。
 export type Line = {
   relation: Relation;
   dropped: boolean;
   inferred: boolean;
+  selectable: boolean;
   from: End;
   to: End;
   path: string;
@@ -112,7 +114,8 @@ function mark(end: End): { path: string; circle: Point | null } {
   }
 }
 
-function columnsText(table: DiagramTable, columns: string[]): string {
+// columnsText は、線の一方の端を「<テーブル>.<列>」の形にする。列が 2 つ以上なら「<テーブル>.(<列>, <列>)」。
+export function columnsText(table: DiagramTable, columns: string[]): string {
   const list = columns.length === 1 ? (columns[0] ?? "") : `(${columns.join(", ")})`;
   return `${table.label}.${list}`;
 }
@@ -121,14 +124,18 @@ function countOf(multiplicity: Multiplicity): string {
   return multiplicity === "many" ? "N" : "1";
 }
 
-const stateNames = { confirmed: "確認済み", inferred: "推定" } as const;
+export const stateNames = { confirmed: "確認済み", inferred: "推定" } as const;
+
+// multiplicityText は、関連の数を「N:1・必須」の形にする。指される側が必ず 1 なら必須、そうでなければ任意。
+export function multiplicityText(foreignKey: ForeignKey): string {
+  const count = `${countOf(foreignKey.referencing)}:${countOf(foreignKey.referenced)}`;
+  return `${count}・${foreignKey.referenced === "one" ? "必須" : "任意"}`;
+}
 
 // lineLabel は、線の読み上げの名前。「<指す側> から <指される側> へ、確認済み、N:1・必須」の形にする（デザインの差分のみ）。
 function lineLabel({ from, foreignKey, to }: Relation, dropped: boolean): string {
-  const count = `${countOf(foreignKey.referencing)}:${countOf(foreignKey.referenced)}`;
-  const required = foreignKey.referenced === "one" ? "必須" : "任意";
   const head = dropped ? "削除した " : "";
-  return `${head}${columnsText(from, foreignKey.columnLabels)} から ${columnsText(to, foreignKey.referencedColumnLabels)} へ、${stateNames[foreignKey.state]}、${count}・${required}`;
+  return `${head}${columnsText(from, foreignKey.columnLabels)} から ${columnsText(to, foreignKey.referencedColumnLabels)} へ、${stateNames[foreignKey.state]}、${multiplicityText(foreignKey)}`;
 }
 
 // placeEnds は、線の両端の箱と、線をつなぐ行を返す。行は、外部キーの列と指される列の対のうち、両端の箱に出ている最初の
@@ -222,6 +229,7 @@ export function routeLines(list: Relation[], boxes: PlacedBox[], width: number):
       relation,
       dropped,
       inferred: relation.foreignKey.state === "inferred",
+      selectable: !dropped && relation.foreignKey.detail !== null,
       from,
       to,
       path: curve(from, to, sameRow),

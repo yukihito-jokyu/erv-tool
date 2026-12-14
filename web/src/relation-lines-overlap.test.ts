@@ -17,6 +17,7 @@ function fk(extra: Partial<ForeignKey>): ForeignKey {
     referenced: "one",
     dropped: false,
     state: "confirmed",
+    detail: null,
     ...extra,
   };
 }

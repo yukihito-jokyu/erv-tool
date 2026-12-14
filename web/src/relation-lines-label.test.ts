@@ -21,6 +21,7 @@ describe("routeLines の読み上げの名前", () => {
           referenced: "one",
           dropped: false,
           state: "confirmed",
+          detail: null,
         },
       ],
     });
