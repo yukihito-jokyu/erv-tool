@@ -180,12 +180,24 @@ button {
   background: var(--surface);
 }
 
-/* 一覧の 232px と、図の 560px に左右の余白 48px を足した幅が 1 行に収まらず、図が一覧の下へ回る幅では、一覧を全幅にし、境目を下の線にする */
+/* 一覧の 232px と、図の 560px に左右の余白 48px を足した幅が 1 行に収まらず、図が一覧の下へ回る幅では、一覧を全幅にし、境目を下の線にする。
+   版を横 1 列に並べて横にスクロールさせ、図と右下の拡大・縮小の操作が最初の画面に入るようにする（#23） */
 @container er-body (width < 840px) {
   .version-list {
     flex-basis: 100%;
+    min-width: 0;
+    padding: var(--space-sm) 0 0;
     border-right: 0;
     border-bottom: 1px solid var(--hairline);
+  }
+
+  .version-list .version-list-items {
+    flex-direction: row;
+    overflow-x: auto;
+  }
+
+  .version-list-items > li {
+    flex: none;
   }
 }
 
@@ -324,12 +336,21 @@ button {
 /* ER 図を拡大・縮小し、ドラッグで動かす場所（#23）。高さは画面に合わせて決め、図が大きければ中でスクロールする。
    140px は、上の帯と、版の名前の行と、上下の余白の分 */
 .zoom-frame {
-  position: relative;
+  display: flex;
+  flex-direction: column;
   height: max(360px, calc(100dvh - 140px));
 }
 
+/* 版の一覧が上に横 1 列で並び、上の帯も折り返す幅では、その分も引く */
+@container er-body (width < 840px) {
+  .zoom-frame {
+    height: max(240px, calc(100dvh - 320px));
+  }
+}
+
 .diagram-scroll {
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   cursor: grab;
 }
@@ -345,15 +366,16 @@ button {
   transform-origin: 0 0;
 }
 
-/* 右下の拡大・縮小の操作。形はデザインの Main・Full の右下から取った */
+/* 右下の拡大・縮小の操作。形はデザインの Main・Full の右下から取った。図の下の端が画面の外に出ているときは、
+   画面の下の端に付いて見えるままにする（sticky）。上の負の余白は、操作の高さ 50px と下の余白 20px の分で、図の上に重ねる */
 .zoom-controls {
-  position: absolute;
-  right: 20px;
+  position: sticky;
   bottom: 20px;
+  align-self: flex-end;
   display: flex;
   align-items: center;
   gap: 2px;
-  margin: 0;
+  margin: -70px 20px 20px 0;
   min-inline-size: 0;
   padding: 4px;
   background: var(--surface);
