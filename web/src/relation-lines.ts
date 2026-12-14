@@ -1,7 +1,7 @@
 // ER 図の関連の線（#22）。線は外部キーの行の横から出て、指す先の行の横に入る S 字にする（#16）。
 // 両端には多重度の記号を描く。寸法はデザイン「erv 画面デザイン」の差分のみから取った。箱の幅を引数に取り、どの配置でも使える。
 
-import type { Box } from "./diff-layout";
+import type { Box, Row } from "./diff-layout";
 import { headerHeight, rowHeight } from "./diff-layout";
 import type { DiagramTable, Multiplicity } from "./page-data";
 import type { Relation } from "./relations";
@@ -9,8 +9,8 @@ import { label } from "./table-label";
 
 export type Side = "left" | "right";
 
-// End は、線の端。x は箱の縁、y は行の縦の真ん中。side は箱のどちらの縁か。
-export type End = { x: number; y: number; side: Side; multiplicity: Multiplicity };
+// End は、線の端。x は箱の縁、y は行の縦の真ん中。side は箱のどちらの縁か。rows は、端の外部キーの列の行。
+export type End = { x: number; y: number; side: Side; multiplicity: Multiplicity; rows: Row[] };
 
 export type Point = { x: number; y: number };
 
@@ -26,13 +26,15 @@ export type Line = {
   label: string;
 };
 
-// LinkedRow は、線がつながる列。side は線が出入りする側で、両側なら both。dropped は削除の線だけがつながること。
+// LinkedRow は、線がつながる列の行。side は線が出入りする側で、両側なら both。dropped は削除の線だけがつながること。
 export type LinkedRow = { side: Side | "both"; dropped: boolean };
 
 type PlacedBox = Pick<Box, "table" | "rows" | "x" | "y">;
 
 const stub = 12;
 const loop = 24;
+// 同じ行に戻る線は、出る端を上に、入る端を下にずらし、両端の記号を重ねない。
+const loopSpread = 7;
 // 多重度の記号の寸法。鳥の足は箱から 10px で開き幅 ±7、縦棒は箱から 5px と 10px で高さ ±6、丸は箱から 14px で半径 4。
 const footLength = 10;
 const footSpread = 7;
@@ -42,8 +44,18 @@ const barHalf = 6;
 const circleAt = 14;
 const halves = 2;
 
-function rowY(box: PlacedBox, name: string | undefined): number {
-  const i = box.rows.findIndex((r) => r.kind === "column" && r.column.change !== "dropped" && r.column.name === name);
+// columnRow は、box の行のうち、線の端の列 name がつながる行。削除の線は消した列の行を、ほかの線は消していない列の行を
+// 先に探し、無ければもう一方を使う。同じ版で消して足し直した列は、同じ名前で 2 行になるため。
+function columnRow(box: PlacedBox, name: string, dropped: boolean): Row | undefined {
+  const find = (droppedRow: boolean) =>
+    box.rows.find(
+      (r) => r.kind === "column" && r.column.name === name && (r.column.change === "dropped") === droppedRow,
+    );
+  return find(dropped) ?? find(!dropped);
+}
+
+function rowY(box: PlacedBox, row: Row | undefined): number {
+  const i = row === undefined ? -1 : box.rows.indexOf(row);
   return i < 0 ? box.y + headerHeight / halves : box.y + headerHeight + i * rowHeight + rowHeight / halves;
 }
 
@@ -117,19 +129,29 @@ export function routeLines(list: Relation[], boxes: PlacedBox[], width: number):
     const [fromSide, toSide] = sides(fromBox, toBox, width);
     const edge = (box: PlacedBox, side: Side) => (side === "right" ? box.x + width : box.x);
     const { foreignKey } = relation;
+    const dropped = foreignKey.dropped || relation.from.status === "dropped" || relation.to.status === "dropped";
+    const rowsOf = (box: PlacedBox, columns: string[]) =>
+      columns.flatMap((name) => columnRow(box, name, dropped) ?? []);
+    const fromRows = rowsOf(fromBox, foreignKey.columns);
+    const toRows = rowsOf(toBox, foreignKey.referencedColumns);
     const from: End = {
       x: edge(fromBox, fromSide),
-      y: rowY(fromBox, foreignKey.columns[0]),
+      y: rowY(fromBox, columnRow(fromBox, foreignKey.columns[0] ?? "", dropped)),
       side: fromSide,
       multiplicity: foreignKey.referencing,
+      rows: fromRows,
     };
     const to: End = {
       x: edge(toBox, toSide),
-      y: rowY(toBox, foreignKey.referencedColumns[0]),
+      y: rowY(toBox, columnRow(toBox, foreignKey.referencedColumns[0] ?? "", dropped)),
       side: toSide,
       multiplicity: foreignKey.referenced,
+      rows: toRows,
     };
-    const dropped = relation.from.status === "dropped" || relation.to.status === "dropped";
+    if (from.x === to.x && from.y === to.y) {
+      from.y -= loopSpread;
+      to.y += loopSpread;
+    }
     const ends = [mark(from), mark(to)];
     return [
       {
@@ -146,26 +168,25 @@ export function routeLines(list: Relation[], boxes: PlacedBox[], width: number):
   });
 }
 
-// linkedRows は、線の両端の列を、テーブルの id ごと・列の名前ごとに返す。削除でない線が 1 本でもつながる列は、削除にしない。
-export function linkedRows(lines: Line[]): Map<string, Map<string, LinkedRow>> {
-  const out = new Map<string, Map<string, LinkedRow>>();
-  const link = (table: DiagramTable, columns: string[], side: Side, dropped: boolean) => {
-    const rows = out.get(table.id) ?? new Map<string, LinkedRow>();
+// linkedRows は、線の両端の列の行を、テーブルの id ごと・行ごとに返す。削除でない線が 1 本でもつながる行は、削除にしない。
+export function linkedRows(lines: Line[]): Map<string, Map<Row, LinkedRow>> {
+  const out = new Map<string, Map<Row, LinkedRow>>();
+  const link = (table: DiagramTable, end: End, dropped: boolean) => {
+    const rows = out.get(table.id) ?? new Map<Row, LinkedRow>();
     out.set(table.id, rows);
-    for (const name of columns) {
-      const known = rows.get(name);
+    for (const row of end.rows) {
+      const known = rows.get(row);
       rows.set(
-        name,
+        row,
         known === undefined
-          ? { side, dropped }
-          : { side: known.side === side ? side : "both", dropped: known.dropped && dropped },
+          ? { side: end.side, dropped }
+          : { side: known.side === end.side ? end.side : "both", dropped: known.dropped && dropped },
       );
     }
   };
   for (const line of lines) {
-    const { from, foreignKey, to } = line.relation;
-    link(from, foreignKey.columns, line.from.side, line.dropped);
-    link(to, foreignKey.referencedColumns, line.to.side, line.dropped);
+    link(line.relation.from, line.from, line.dropped);
+    link(line.relation.to, line.to, line.dropped);
   }
   return out;
 }

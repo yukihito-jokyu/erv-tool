@@ -124,7 +124,7 @@ function RowView({
   table: DiagramTable;
   row: Row;
   selectFor: string | null;
-  links: ReadonlyMap<string, LinkedRow> | undefined;
+  links: ReadonlyMap<Row, LinkedRow> | undefined;
 }) {
   switch (row.kind) {
     case "more": {
@@ -145,7 +145,7 @@ function RowView({
     case "column": {
       const { column } = row;
       const mark = columnMark(table, column);
-      const link = column.change === "dropped" ? undefined : links?.get(column.name);
+      const link = links?.get(row);
       return (
         <RowShell
           className={`diagram-row diagram-row--${column.change || "same"}${linkClass(link)}`}
@@ -186,7 +186,7 @@ export function TableBox({
 }: {
   box: Box;
   selection: Selection;
-  links?: ReadonlyMap<string, LinkedRow> | undefined;
+  links?: ReadonlyMap<Row, LinkedRow> | undefined;
 }) {
   const { table } = box;
   const tag = badge(table);

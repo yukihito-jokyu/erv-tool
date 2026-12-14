@@ -1,4 +1,4 @@
-// 図に描く関連（#22）。差分のみの配置（diff-layout.ts）と線（relation-lines.ts）が同じものを使う。
+// 図に描く関連（#22）。線（relation-lines.ts）に渡す。
 
 import type { DiagramTable, ForeignKey } from "./page-data";
 
