@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { Selection } from "./er-diff";
 import { ErDiff, Legend } from "./er-diff";
@@ -18,24 +18,32 @@ const columnOptions: ReadonlyArray<{ value: ColumnMode; text: string }> = [
 ];
 
 // useViewState は、URL の # に載せた表示の切り替え。変えたら # を書き換え、版のリンクで持ち越せるようにする。
-// 利用者が # を書き換えたとき（アドレス欄や戻る）も読み直す。
-function useViewState(): [ViewState, (next: ViewState) => void] {
+// 利用者が # を書き換えたとき（アドレス欄や戻る）も読み直し、読み直した回数 reads を数える。
+// 変えるときは、今の表示から次の表示を作る関数を渡す。スクロールが止まってから位置を知らせるときのように、
+// 前に描いたときの表示を持つ関数から呼ばれても、その後の切り替えを消さない。
+function useViewState(): [ViewState, (update: (current: ViewState) => ViewState) => void, number] {
   const [view, setView] = useState(() => readViewState(globalThis.location.hash));
+  const [reads, setReads] = useState(0);
+  const latest = useRef(view);
   useEffect(() => {
     const onHash = () => {
-      setView(readViewState(globalThis.location.hash));
+      latest.current = readViewState(globalThis.location.hash);
+      setView(latest.current);
+      setReads((count) => count + 1);
     };
     globalThis.addEventListener("hashchange", onHash);
     return () => {
       globalThis.removeEventListener("hashchange", onHash);
     };
   }, []);
-  const change = (next: ViewState) => {
+  const change = (update: (current: ViewState) => ViewState) => {
+    const next = update(latest.current);
+    latest.current = next;
     setView(next);
     const { pathname, search } = globalThis.location;
     globalThis.history.replaceState(null, "", pathname + search + viewHash(next));
   };
-  return [view, change];
+  return [view, change, reads];
 }
 
 const titles: Record<OtherPageData["screen"], string> = {
@@ -50,12 +58,14 @@ function ErMain({
   version,
   view,
   setView,
+  hashReads,
   selection,
 }: {
   data: ErPageData;
   version: string;
   view: ViewState;
-  setView: (next: ViewState) => void;
+  setView: (update: (current: ViewState) => ViewState) => void;
+  hashReads: number;
   selection: Selection;
 }) {
   if (view.view === "diff") {
@@ -84,18 +94,24 @@ function ErMain({
             options={columnOptions}
             value={view.columns}
             onChange={(next) => {
-              setView({ ...view, columns: next });
+              setView((current) => ({ ...current, columns: next }));
             }}
             className="seg--columns"
           />
         </div>
       </div>
+      {/* # を読み直したら図を開き直し、倍率と位置を # から当てる。スクロールが止まるのを待っている古い位置は捨てる */}
       <ErFull
+        key={hashReads}
         groups={data.groups}
         tables={tables}
         columns={view.columns}
         tenants={view.tenants}
         selection={selection}
+        zoom={view.zoom}
+        onZoom={(zoom) => {
+          setView((current) => ({ ...current, zoom }));
+        }}
       />
     </main>
   );
@@ -104,7 +120,7 @@ function ErMain({
 // ErPage は、ER 図の画面。図とパネルで選んだテーブルと、表示の切り替えを持つ。Esc で選んだものを外す。
 function ErPage({ data }: { data: ErPageData }) {
   const [selected, setSelected] = useState<string | null>(null);
-  const [view, setView] = useViewState();
+  const [view, setView, hashReads] = useViewState();
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -125,10 +141,10 @@ function ErPage({ data }: { data: ErPageData }) {
         data={data}
         view={view}
         onView={(next) => {
-          setView({ ...view, view: next });
+          setView((current) => ({ ...current, view: next }));
         }}
         onTenants={(shown) => {
-          setView({ ...view, tenants: shown });
+          setView((current) => ({ ...current, tenants: shown }));
         }}
       />
       <div className="er-body">
@@ -140,7 +156,14 @@ function ErPage({ data }: { data: ErPageData }) {
             </div>
           </main>
         ) : (
-          <ErMain data={data} version={data.version} view={view} setView={setView} selection={{ selected, onSelect }} />
+          <ErMain
+            data={data}
+            version={data.version}
+            view={view}
+            setView={setView}
+            hashReads={hashReads}
+            selection={{ selected, onSelect }}
+          />
         )}
         {data.panel !== null && (
           <VersionPanel panel={data.panel} tables={data.diagram} selected={selected} onSelect={onSelect} />

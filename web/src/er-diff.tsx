@@ -11,6 +11,7 @@ import { RelationLines } from "./relation-svg";
 import { relations } from "./relations";
 import { label } from "./table-label";
 import { dataNames } from "./version-summary";
+import { ZoomView } from "./zoom-view";
 
 const marks: Record<TableStatus, string> = {
   added: "+ ",
@@ -280,7 +281,7 @@ export function Legend() {
 }
 
 // ErDiff は、ER 図「差分のみ」を描く。関連の線は箱の下に描き、線の両端の列を強調する（#22）。
-// 変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。
+// 変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。拡大・縮小とドラッグは ZoomView に任せる（#23）。
 // 関わるだけのテーブルはパネルにカードが無いので選べない。tenants は、テナントの列を箱に出すか。
 export function ErDiff({
   tables,
@@ -298,13 +299,11 @@ export function ErDiff({
   const lines = routeLines(relations(tables), layout.boxes, boxWidth);
   const links = linkedRows(lines);
   return (
-    <div className="diagram-scroll">
-      <div className="diagram" style={{ width: layout.width, height: layout.height }}>
-        <RelationLines lines={lines} width={layout.width} height={layout.height} />
-        {layout.boxes.map((box) => (
-          <TableBox key={box.table.id} box={box} selection={selection} links={links.get(box.table.id)} />
-        ))}
-      </div>
-    </div>
+    <ZoomView width={layout.width} height={layout.height} label="ER 図">
+      <RelationLines lines={lines} width={layout.width} height={layout.height} />
+      {layout.boxes.map((box) => (
+        <TableBox key={box.table.id} box={box} selection={selection} links={links.get(box.table.id)} />
+      ))}
+    </ZoomView>
   );
 }
