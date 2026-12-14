@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // DiagramTableStatus は、ER 図「差分のみ」に出すテーブルが、版でどう変わったか。
@@ -112,7 +114,17 @@ func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges) Dif
 
 	tables := make([]DiagramTable, 0, len(shown))
 	for name, e := range shown {
-		tables = append(tables, newDiagramTable(e, changes[name], beforeTables[name], ends[name]))
+		t := newDiagramTable(e, changes[name], beforeTables[name], ends[name])
+		if e.status != DiagramTableDropped {
+			dropped := droppedForeignKeys(t, beforeTables[name], beforeTables, afterTables)
+			t.foreignKeys = append(t.foreignKeys, dropped...)
+
+			for _, fk := range dropped {
+				t.ends = markEnds(t.ends, fk.constraint.columns)
+			}
+		}
+
+		tables = append(tables, t)
 	}
 
 	slices.SortFunc(tables, func(a, b DiagramTable) int {
@@ -321,18 +333,6 @@ func newDiagramTable(e diagramEntry, changes []Change, before Table, ends map[st
 	t.foreignKeys = diagramForeignKeys(e.table)
 	t.ends = maps.Clone(ends)
 
-	if e.status != DiagramTableDropped {
-		for _, fk := range diagramForeignKeys(before) {
-			if slices.ContainsFunc(t.foreignKeys, fk.sameLink) {
-				continue
-			}
-
-			fk.dropped = true
-			t.foreignKeys = append(t.foreignKeys, fk)
-			t.ends = markEnds(t.ends, fk.constraint.columns)
-		}
-	}
-
 	if e.status == DiagramTableAdded {
 		t.addedIndexes = slices.Clone(e.table.indexes)
 	}
@@ -383,12 +383,55 @@ func diagramForeignKeys(table Table) []DiagramForeignKey {
 	return out
 }
 
-// sameLink は、f と g が同じ列から同じテーブルの同じ列を指すかを返す。制約の名前は見ない。
-func (f DiagramForeignKey) sameLink(g DiagramForeignKey) bool {
-	a, b := f.constraint, g.constraint
+// droppedForeignKeys は、前の版のテーブル before の外部キーのうち、図のテーブル t に無いものを、消えた外部キーとして返す。
+// beforeTables・afterTables は、指される側の列を前の版と版で引くのに使う。
+func droppedForeignKeys(
+	t DiagramTable,
+	before Table,
+	beforeTables, afterTables map[TableName]Table,
+) []DiagramForeignKey {
+	live := map[string]bool{}
+	for _, fk := range t.foreignKeys {
+		live[linkOf(fk.constraint, t.table, afterTables[fk.constraint.referencedTable])] = true
+	}
 
-	return a.referencedTable == b.referencedTable && slices.Equal(a.columns, b.columns) &&
-		slices.Equal(a.referencedColumns, b.referencedColumns)
+	var out []DiagramForeignKey
+
+	for _, fk := range diagramForeignKeys(before) {
+		if !live[linkOf(fk.constraint, before, beforeTables[fk.constraint.referencedTable])] {
+			fk.dropped = true
+			out = append(out, fk)
+		}
+	}
+
+	return out
+}
+
+// linkOf は、own の外部キー c が何から何を指すかを、指される側のテーブル target とあわせて文字列にする。
+// 列は番号で書くので、名前を変えた列も同じ外部キーと見る。制約の名前は見ない。
+func linkOf(c Constraint, own, target Table) string {
+	return c.referencedTable.Key() + " " + columnNumbers(
+		own,
+		c.columns,
+	) + " " + columnNumbers(
+		target,
+		c.referencedColumns,
+	)
+}
+
+// columnNumbers は、t の列 names の番号を並べた文字列を返す。t に無い列は名前で書く。
+func columnNumbers(t Table, names []string) string {
+	parts := make([]string, 0, len(names))
+
+	for _, name := range names {
+		if col, ok := t.column(name); ok {
+			parts = append(parts, strconv.Itoa(col.number))
+		} else {
+			parts = append(parts, "?"+name)
+		}
+	}
+
+	return strings.Join(parts, ",")
 }
 
 // referencedColumns は、schemas のテーブルの外部キーが指す列の名前を、指されるテーブルごとに返す。
