@@ -57,7 +57,6 @@ function VersionEntry({ version }: { version: HistoryVersion }) {
         ) : (
           <ul className="history-rows" aria-label={`${version.version} の変更`}>
             {rows.map((row, i) => (
-              // 変更は種類と名前で見分けられない（継承は名前が空など）。行は版ごとに決まり、並べ替えないので位置で見分ける。
               // oxlint-disable-next-line react/no-array-index-key -- 並べ替えない一覧で、位置のほかに見分ける値が無い
               <Row key={i} row={row} />
             ))}

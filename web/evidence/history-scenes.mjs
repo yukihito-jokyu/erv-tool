@@ -6,7 +6,6 @@ const order = (page) => page.getByRole("group", { name: "並び順" });
 
 const version = (page, name) => page.getByRole("region", { name });
 
-// switchOrder は、古い順に切り替え、新しい順に戻す
 async function switchOrder(page, pause) {
   await pause();
   await order(page).getByRole("button", { name: "古い順" }).click();
@@ -15,7 +14,6 @@ async function switchOrder(page, pause) {
   await pause();
 }
 
-// openDiagram は、1.0.22 の「ER 図を開く」でその版の ER 図へ移る
 async function openDiagram(page, pause) {
   await pause();
   await page.getByRole("link", { name: "1.0.22 の ER 図を開く" }).click();

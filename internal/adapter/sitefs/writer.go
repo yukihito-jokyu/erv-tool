@@ -81,8 +81,7 @@ type pageData struct {
 
 // historyVersion は、web/src/page-data.ts の HistoryVersion と同じ形。配列は空でも null にしない。
 type historyVersion struct {
-	Version string `json:"version"`
-	// Href は、その版の ER 図のファイル。
+	Version     string          `json:"version"`
 	Href        string          `json:"href"`
 	Description string          `json:"description"`
 	Changes     []historyChange `json:"changes"`

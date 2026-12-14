@@ -4,7 +4,6 @@
 import type { ChangeKind, HistoryChange, HistoryData, HistoryDataKind } from "./page-data";
 import { label } from "./table-label";
 
-// Tone は、行の札の色。added は追加、dropped は削除、changed は変更、data はデータの変更。
 export type Tone = "added" | "dropped" | "changed" | "data";
 
 // HistoryRow は、変更履歴の 1 行。badge は札（「+ テーブル追加」など）、target は変わったもの、values は前後の値
