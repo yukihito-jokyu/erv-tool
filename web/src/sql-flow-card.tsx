@@ -38,20 +38,22 @@ function Row({ row, shown, reasons }: { row: CardRow; shown: number[]; reasons: 
 
 // SqlCard は、テーブルのカード 1 つ。行の状態は Go が決めたものを色と打ち消し線で出す。
 // 列は、allColumns でなければ、FROM の項目の最初の列と SQL が使う列だけにし、隠した列と行の数を下に書く。
+// title を渡せば、見出しをそれにする（部分の最後の段階の「<部分の呼び名> の結果」など）。
 export function SqlCard({
   card,
   stage,
   sources,
   parts,
   allColumns,
+  title = cardTitle(card, stage, sources, parts),
 }: {
   card: Card;
   stage: Stage;
   sources: SqlSource[];
   parts: SqlPart[];
   allColumns: boolean;
+  title?: string;
 }) {
-  const title = cardTitle(card, stage, sources, parts);
   const shown = visibleColumns(card, stage, sources, allColumns);
   const hiddenColumns = card.columns.length - shown.length;
   const hiddenRows = card.total - card.rows.length;

@@ -152,6 +152,7 @@ function Canvas({ flow, stage, allColumns }: { flow: SqlFlow; stage: number; all
           sources={step.sources}
           parts={step.parts}
           allColumns={allColumns}
+          title={c.kind === "middle" && step.ending !== "" ? `${step.ending} の結果` : undefined}
         />
       ));
   const reads = card("read", "part");

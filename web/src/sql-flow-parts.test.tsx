@@ -37,7 +37,7 @@ function arm(table: string, line: number, ids: string[]): SqlPart {
     sources: [{ relation: table, alias: "", columns: ["id"] }],
     stages: [
       stage("read", "", line, [card("read", 0, ids)]),
-      stage("select", `${table}.id`, line, [card("read", 0, ids), card("result", -1, ids)]),
+      stage("select", `${table}.id`, line, [card("read", 0, ids), card("middle", -1, ids)]),
     ],
     parts: [],
   };
@@ -106,6 +106,16 @@ describe("UNION と CTE の SQL の動き", () => {
       ).toBe(ids);
     }
     expect(screen.getByText("3 行")).toBeTruthy();
+  });
+
+  it("腕の最後の段階では、行を腕の結果として途中に出し、SQL の結果の箱は保留のままにする", () => {
+    globalThis.history.replaceState(null, "", "/sql-flow.html#stage=2");
+    render(<App data={{ screen: "sqlFlow", links, flows: [union] }} />);
+
+    const region = screen.getByRole("region", { name: "1 つ目の SELECT の結果" });
+    expect(within(region).getByText("途中")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "結果" }).textContent).toContain("最後の段階まで進むと出ます");
+    expect(screen.queryByText("2 行")).toBeNull();
   });
 
   it("腕の段階では、その腕の表のカードと、腕の行を目立たせる", () => {
