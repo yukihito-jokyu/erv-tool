@@ -327,6 +327,13 @@ func TestSnapshotsRelationsSince(t *testing.T) {
 
 		return p
 	}
+	// withID は、内部の番号（PostgreSQL の oid）が id の、customer_id を持つテーブル name。
+	withID := func(id uint32, name string) domain.TableParams {
+		p := renamed(name)
+		p.ID = id
+
+		return p
+	}
 	items := func(columns ...domain.ColumnParams) domain.TableParams {
 		p := orders(columns...)
 		p.ID, p.Name = 10, "items"
@@ -447,6 +454,34 @@ func TestSnapshotsRelationsSince(t *testing.T) {
 				schema(customers, renamed("purchases")),
 			},
 			want: []string{"purchases.customer_id 1.0.3"},
+		},
+		{
+			name: "PostgreSQL で同じ版に消して作り直したテーブル（内部の番号が変わる）の列は、作り直した版",
+			schemas: []domain.SchemaParams{
+				schema(customers, withID(1, "orders")),
+				schema(customers, withID(1, "orders")),
+				schema(customers, withID(2, "orders")),
+			},
+			want: []string{"orders.customer_id 1.0.3"},
+		},
+		{
+			name: "PostgreSQL で同じ版に名前を変え、前の名前で作ったテーブルの列は、作った版",
+			schemas: []domain.SchemaParams{
+				schema(customers, withID(1, "orders")),
+				schema(customers, withID(1, "orders")),
+				schema(customers, withID(1, "old_orders"), withID(2, "orders")),
+			},
+			want: []string{"old_orders.customer_id 1.0.3", "orders.customer_id 1.0.3"},
+		},
+		{
+			name: "MySQL のテーブルは内部の番号が 0 なので、同じ名前のテーブルの列の版を引き継ぐ",
+			schemas: []domain.SchemaParams{
+				schema(customers, withID(0, "orders")),
+				schema(customers, withID(0, "orders")),
+				schema(customers, withID(0, "orders")),
+			},
+			dialect: domain.DialectMySQL,
+			want:    []string{"orders.customer_id 1.0.1"},
 		},
 		{
 			name: "パーティションの子の列は、親で名前を変えても、前の名前の列を足した版",
