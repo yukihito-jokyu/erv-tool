@@ -174,6 +174,10 @@ func (c Change) After() string {
 type SchemaDiff struct {
 	version MigrationVersion
 	changes []Change
+	// columns は、前と後の両方にある同じ名前・同じ種類のテーブルの、列の変更。changes と違い、親から伝わった変更も子に持つ。
+	columns map[TableName][]Change
+	// recreated は、前と後の両方に同じ名前であるが、内部の番号が変わったテーブル。版の中で消して作り直したもの。
+	recreated map[TableName]bool
 }
 
 // Version は版を返す。
@@ -238,14 +242,14 @@ func (s Snapshots) Diffs(format MigrationFormat, dialect Dialect) []SchemaDiff {
 	var before Schema
 
 	for _, snap := range s.items {
-		diffs = append(diffs, SchemaDiff{version: snap.version, changes: rules.diffSchemas(before, snap)})
+		diffs = append(diffs, rules.diffSchemas(before, snap))
 		before = snap.schema
 	}
 
 	return diffs
 }
 
-func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
+func (r diffRules) diffSchemas(before Schema, snap Snapshot) SchemaDiff {
 	var changes []Change
 
 	after := snap.schema
@@ -300,7 +304,12 @@ func (r diffRules) diffSchemas(before Schema, snap Snapshot) []Change {
 	changes = append(changes, r.diffSequences(before, after)...)
 	changes = append(changes, diffFunctions(before.functions, after.functions)...)
 
-	return append(changes, diffExtensions(before.extensions, after.extensions)...)
+	changes = append(changes, diffExtensions(before.extensions, after.extensions)...)
+
+	return SchemaDiff{
+		version: snap.version, changes: changes, columns: columns.named,
+		recreated: r.recreatedTables(beforeTables, after.tables),
+	}
 }
 
 // columnRenames は、テーブルごとの、列の前の名前から後の名前への対応。
@@ -457,9 +466,28 @@ func (r diffRules) diffTable(before, after Table, renames columnRenames, columns
 // 名前で追い、作り直したビューの列を名前の変更に取り違えないようにする。消して作り直したテーブル（内部の番号が変わった
 // もの）も、同じ理由で名前で追う。
 func (r diffRules) diffColumns(before, after Table, own map[string]string) []Change {
-	tracksNumber := r.tracking == trackByNumber && after.kind == TableKindTable && before.id == after.id
+	tracksNumber := r.tracking == trackByNumber && after.kind == TableKindTable && !r.recreated(before, after)
 
 	return columnTracker(after.name, tracksNumber, own).diff(before.columns, after.columns)
+}
+
+// recreated は、同じ名前のテーブル before と after が、内部の番号の違う別のテーブルかを返す。テーブルを内部の番号で
+// 追うときだけ見分ける。版ごとに新しい DB に流した形式の番号は版をまたいで比べられず、MySQL には番号が無い（0）。
+func (r diffRules) recreated(before, after Table) bool {
+	return r.tracking == trackByNumber && after.kind == TableKindTable && before.id != after.id
+}
+
+// recreatedTables は、前と後の両方に同じ名前・同じ種類であり、内部の番号の変わったテーブルを返す。
+func (r diffRules) recreatedTables(before map[TableName]Table, after []Table) map[TableName]bool {
+	recreated := map[TableName]bool{}
+
+	for _, a := range after {
+		if b, ok := before[a.name]; ok && b.kind == a.kind && r.recreated(b, a) {
+			recreated[a.name] = true
+		}
+	}
+
+	return recreated
 }
 
 type allColumnChanges struct {

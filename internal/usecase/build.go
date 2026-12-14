@@ -61,6 +61,9 @@ type VersionOutput struct {
 	// Unchanged は、版のスキーマのテーブルのうち Diagram に無いもの（Status は "unchanged"）。名前の順に並ぶ。
 	// ER 図「全体」は Diagram と合わせて出す。無ければ nil。
 	Unchanged []DiagramTableOutput
+	// Relations は、版のスキーマの関連（外部キーと、列名からの推定）。テーブルの名前の順、同じテーブルの中では列の順に並ぶ。
+	// 無ければ nil。
+	Relations []RelationOutput
 }
 
 // DiagramGroupOutput は、ER 図「全体」の帯 1 つ。
@@ -490,6 +493,7 @@ func summarize(
 ) ([]VersionOutput, []DiagramGroupOutput) {
 	all := migrations.All()
 	diffs := snapshots.Diffs(setting.MigrationsFormat(), setting.Dialect())
+	relations := snapshots.Relations(diffs)
 	out := make([]VersionOutput, 0, snapshots.Len())
 	full := make([][]domain.DiagramTable, 0, snapshots.Len())
 	tenants := setting.TenantColumns()
@@ -520,6 +524,7 @@ func summarize(
 			SummaryTables: summary.Tables(),
 			Diagram:       diagramOutputs(diagram.Tables(), tenants),
 			Unchanged:     diagramOutputs(unchanged, tenants),
+			Relations:     relationOutputs(relations[i]),
 		}
 
 		for _, t := range s.Schema().Tables() {
