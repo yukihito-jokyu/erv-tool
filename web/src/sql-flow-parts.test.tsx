@@ -161,3 +161,56 @@ describe("flowSteps", () => {
     expect(flowSteps(flow).map((s) => s.group)).toStrictEqual([""]);
   });
 });
+
+// nested は、(SELECT a.id FROM a UNION SELECT b.id FROM b) / INTERSECT / SELECT c.id FROM c の SQL の動き。
+// 1 つ目の腕は、括弧の中に腕 2 つと UNION で合わせる段階を持つ。段階は、中の腕 2 つ（4 段階）・UNION（5）・
+// 2 つ目の腕（6・7）・INTERSECT（8）の順に並ぶ。
+const nestedArm: SqlPart = {
+  ...arm("a", 1, []),
+  stages: [
+    stage("combine", "UNION", 1, [
+      card("part", 0, ["1", "2"]),
+      card("part", 1, ["3"]),
+      card("middle", -1, ["1", "2", "3"]),
+    ]),
+  ],
+  parts: [arm("a", 1, ["1", "2"]), arm("b", 1, ["3"])],
+};
+const nested: SqlFlow = {
+  ...union,
+  sql: "(SELECT a.id FROM a UNION SELECT b.id FROM b)\nINTERSECT\nSELECT c.id FROM c",
+  stages: [
+    stage("combine", "INTERSECT", secondArmLine - 1, [
+      card("part", 0, ["1", "2", "3"]),
+      card("part", 1, ["1"]),
+      card("result", -1, ["1"]),
+    ]),
+  ],
+  parts: [nestedArm, arm("c", secondArmLine, ["1"])],
+};
+
+function cardTitles(): Array<string | null> {
+  return Array.from(document.querySelectorAll(".sql-card-title"), (t) => t.textContent);
+}
+
+describe("入れ子の腕のカードの見出し", () => {
+  it.each([
+    ["中の 1 つ目の腕の最後", "2", ["a", "1 つ目の SELECT › 1 つ目の SELECT の結果", "結果"]],
+    [
+      "中の腕を UNION で合わせる",
+      "5",
+      [
+        "1 つ目の SELECT › 1 つ目の SELECT の結果",
+        "1 つ目の SELECT › 2 つ目の SELECT の結果",
+        "1 つ目の SELECT の結果",
+        "結果",
+      ],
+    ],
+    ["本体の INTERSECT", "8", ["1 つ目の SELECT の結果", "2 つ目の SELECT の結果", "結果"]],
+  ])("%s 段階のカードを、段階の一覧と同じ道筋で呼ぶ", (_name, n, want) => {
+    globalThis.history.replaceState(null, "", `/sql-flow.html#stage=${n}`);
+    render(<App data={{ screen: "sqlFlow", links, flows: [nested] }} />);
+
+    expect(cardTitles()).toStrictEqual(want);
+  });
+});
