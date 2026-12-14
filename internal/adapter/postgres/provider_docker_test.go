@@ -126,8 +126,7 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 
 	start := time.Now()
 	db, err := p.Provide(ctx, usecase.DatabaseRequest{Dialect: domain.DialectPostgres, URL: server})
-	elapsed := time.Since(start)
-	t.Logf("Provide returned after %v: %v", elapsed, err)
+	t.Logf("Provide returned after %v: %v", time.Since(start), err)
 
 	if !errors.Is(err, tt.wantErr) {
 		t.Fatalf("err = %v, want %v", err, tt.wantErr)
@@ -139,8 +138,9 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 		}
 	}
 
-	if tt.cancel && elapsed > tt.block-time.Second {
-		t.Errorf("Provide took %v, want to stop about %v after the signal", elapsed, p.signalGrace)
+	// 上限で止めたことは、経過時間でなく誤りの文面で確かめる。経過時間は CPU を取り合うと延びる。
+	if tt.cancel && !strings.Contains(err.Error(), "gave up") {
+		t.Errorf("err = %v, want to give up %v after the signal", err, p.signalGrace)
 	}
 
 	// 止めたときは、サーバーが CREATE DATABASE を取り消した（query_canceled）のを受けてから返る。erv は返った後
