@@ -84,7 +84,7 @@ output:
 | --- | --- | --- |
 | `migrations.dir` | 要る | マイグレーションのフォルダ |
 | `migrations.format` | 要る | `flyway`・`golang-migrate`・`goose`・`liquibase`・`prisma`・`declarative` のどれか |
-| `migrations.paths` | `declarative` のときだけ要る | 宣言型のスキーマのファイルの列。`migrations.dir` からの相対パスで書く。erv は、このファイルを変えた git のコミットを版として読む |
+| `migrations.paths` | `declarative` のときだけ要る | 宣言型のスキーマ（完成形の SQL）のファイルかフォルダの列。`migrations.dir` からの相対パスで書く。erv は、このパスを変えた git のコミットを版とし、その下の `.sql` のファイルを読む |
 | `database.dialect` | 要る | `postgres` か `mysql` |
 | `database.url` | 省ける | 使い捨ての DB を作るサーバーの接続先。省くと Docker で DB を立てる（下の「使い捨ての DB」） |
 | `database.version` | 省ける | Docker で立てる DB の版。公式イメージ（`postgres`・`mysql`）の tag で書く。省くと PostgreSQL は `18.7-alpine3.24`、MySQL は `9.7.4.1-oraclelinux9`。`database.url` と一緒には書けない |
@@ -161,10 +161,10 @@ relations:
 
 推定した関連は、AI にコードを調べてもらって、記録ファイルに書きます。
 
-1. `erv-site/index.html`（ER 図の画面）を開き、関連の線を選ぶ
+1. `erv-site/index.html` か `erv-site/er-<版>.html`（ER 図の画面）を開き、関連の線をクリックする。推定の線は、上の「推定の関連」にチェックがあるときに描く
 2. 右に出る関連の詳細で、「確認済みにする」か「除外する」を押す。AI への依頼文と、記録ファイルに貼る下書きがコピーされる
 3. コードのあるところで動く AI に、コピーした依頼文を貼る
-4. AI が確かめられたら、`erv-relations.yaml` の `relations:` の下に下書きが足され、`reason` に根拠が書かれる
+4. AI の答えを見る。依頼文は、確かめられたら `erv-relations.yaml` の `relations:` の下に下書きを足して `reason` に根拠を書き、確かめられなければ記録を書かずに分かったことを返すよう頼んでいる
 5. もう一度 `erv build` を流す
 
 下書きは次の形で、`reason` は空です。空のまま貼ると、`erv build` は `relations[0].reason: is required` のように誤りを出して止まります。
@@ -180,7 +180,7 @@ relations:
     reason: ""
 ```
 
-ブラウザがクリップボードへの書き込みを許さないとき（`file://` で開いたときなど）は、依頼文を選んだ欄が出ます。その欄の文をコピーします。
+ブラウザがクリップボードへの書き込みを許さないときは、依頼文を選んだ欄が出ます。その欄の文をコピーします。
 
 関連によっては、ボタンが出ず、わけが出ます。外部キーのある関連は除外にできず、2 列以上の関連は記録ファイルに書けません。
 
