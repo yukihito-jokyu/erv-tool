@@ -12,8 +12,6 @@ const (
 	wordAll       = "ALL"
 	wordFor       = "FOR"
 	wordColumns   = "COLUMNS"
-	wordOver      = "OVER"
-	wordInterval  = "INTERVAL"
 	wordReturning = "RETURNING"
 )
 
@@ -56,8 +54,8 @@ type scopeItem struct {
 	unsure bool
 }
 
-// sqlRef は、SQL の中の「別名.列」「schema.table.列」か裸の名前 1 つ。qualifier は列の前の名前（0 から 2 つ）、column は
-// 列の名前で、「別名.*」なら空。
+// sqlRef は、SQL の中の「別名.列」「schema.table.列」1 つ。qualifier は列の前の名前（1 つか 2 つ）、column は列の名前で、
+// 「別名.*」なら空。
 type sqlRef struct {
 	qualifier []string
 	column    string
@@ -121,16 +119,11 @@ func (sc *sqlScopes) addArms(s selectSQL, parent, first, last int, arms []scopeA
 
 // resolve は、字句 i から始まる「別名.列」か「schema.table.列」が指す、SQL 全体の FROM の項目の番号と、列の名前を返す。
 // 副問い合わせの中の項目を指すもの、名前の位置（型・関数・演算子・FROM の項目の名前）、どれを指すか分からないものは、
-// 項目を返さない。名前を読めない問い合わせは、そこで定めた項目が無いとして外へ引き、unsure にする。裸の名前は
-// resolveBare で引く。
+// 項目を返さない。名前を読めない問い合わせは、そこで定めた項目が無いとして外へ引き、unsure にする。
 func (sc *sqlScopes) resolve(s selectSQL, i int) sqlResolved {
 	ref, ok := readRef(s, i)
-
-	switch {
-	case !ok:
+	if !ok {
 		return sqlResolved{}
-	case len(ref.qualifier) == 0:
-		return sc.resolveBare(s, i, ref.column)
 	}
 
 	unsure := false
@@ -166,328 +159,6 @@ func (sc *sqlScopes) resolve(s selectSQL, i int) sqlResolved {
 	}
 
 	return sqlResolved{}
-}
-
-// scopeLevel は、字句から引ける項目を、問い合わせ 1 つ分まとめたもの。n は問い合わせの番号。
-type scopeLevel struct {
-	n     int
-	items []indexedItem
-}
-
-// resolveBare は、字句 i の裸の名前 name が、SQL 全体の FROM の項目の列の別名の並びにある列か、項目の行全体を指すなら、
-// その項目の番号を返す（列の名前は空）。PostgreSQL と同じく、まずどの問い合わせの項目の列かを内から外へ引き、無ければ項目の
-// 名前として内から外へ引く。項目の列は別名の並びでしか分からないので、並びに無ければ項目の名前として引く（同じ名前の列が
-// あっても、前の項目を使う側に倒す）。値の式でない位置（nonValueName）の名前は引かない。行全体として引くのは、
-// wholeRowPosition の位置だけにする。
-func (sc *sqlScopes) resolveBare(s selectSQL, i int, name string) sqlResolved {
-	if nonValueName(s, i) || sc.orderByOutput(s, i, name) {
-		return sqlResolved{}
-	}
-
-	levels, ok := sc.levelsAt(i)
-	if !ok {
-		return sqlResolved{}
-	}
-
-	if lv, it, ok := aliasColumnOf(levels, name); ok {
-		if lv.n == 0 && it.index >= 0 {
-			return sqlResolved{sources: []int{it.index}}
-		}
-
-		return sqlResolved{}
-	}
-
-	if !wholeRowPosition(s, i) {
-		return sqlResolved{}
-	}
-
-	for _, lv := range levels {
-		found, _ := matchRef(sqlRef{qualifier: []string{name}}, lv.items)
-
-		switch {
-		case len(found) == 0:
-			continue
-		case lv.n != 0:
-			return sqlResolved{}
-		}
-
-		return sqlResolved{sources: found}
-	}
-
-	return sqlResolved{}
-}
-
-// nonValueName は、字句 i の裸の名前が、値の式ではない位置にあるかを返す。名前付き引数の名前（名前 => 値・名前 := 値）、
-// EXTRACT(フィールド FROM …) のフィールド、2 語以上の型の名前の続きの語、窓の名前（OVER w・OVER (w …)・
-// WINDOW w AS (…)・AS (w …)）、JOIN の USING (…) の列。
-func nonValueName(s selectSQL, i int) bool {
-	toks := s.toks
-	open := enclosingOpen(toks, i)
-	first := open >= 0 && open == i-1 && open > 0
-	next := i + 1
-
-	switch {
-	case operatorAt(s, next, "=>") || operatorAt(s, next, ":="):
-		return true
-	case first && slices.Contains([]string{"EXTRACT", wordOver, "AS"}, toks[open-1].word):
-		return true
-	case open > 0 && toks[open-1].word == wordUsing:
-		return true
-	case tokenAt(toks, i-1).word == wordOver:
-		return true
-	case tokenAt(toks, next).word == "AS" && tokenAt(toks, next+1).kind == sqlTokenOpen:
-		return true
-	}
-
-	return typeNameWord(toks, i)
-}
-
-// intervalFields は、INTERVAL の型と値に続けるフィールドの語。
-var intervalFields = []string{"YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"}
-
-// typeNameWord は、字句 i が、2 語以上の型の名前（DOUBLE PRECISION・CHARACTER VARYING・WITH TIME ZONE・
-// INTERVAL YEAR TO MONTH など）と AT TIME ZONE の、2 語目からの語かを返す。
-func typeNameWord(toks []sqlToken, i int) bool {
-	prev := tokenAt(toks, i-1)
-
-	switch toks[i].word {
-	case "PRECISION":
-		return prev.word == "DOUBLE"
-	case "VARYING":
-		return slices.Contains([]string{"CHARACTER", "CHAR", "NCHAR", "BIT"}, prev.word)
-	case "TIME":
-		return slices.Contains([]string{"WITH", "WITHOUT", "AT"}, prev.word) && tokenAt(toks, i+1).word == "ZONE"
-	case "ZONE":
-		return prev.word == "TIME"
-	}
-
-	if !slices.Contains(intervalFields, toks[i].word) {
-		return false
-	}
-
-	before := tokenAt(toks, i-1-1)
-
-	return prev.word == wordInterval || prev.kind == sqlTokenString && before.word == wordInterval ||
-		prev.word == "TO" && slices.Contains(intervalFields, before.word)
-}
-
-// orderItemEnds は、ORDER BY の項目の後ろに続く語。
-var orderItemEnds = []string{
-	"ASC", "DESC", "NULLS", wordUsing, clauseLimit, clauseOffset, wordFetch, wordFor, wordUnion, wordIntersect,
-	wordExcept,
-}
-
-// orderItemStops は、ORDER BY の項目か調べるとき、前へ戻るのを止める語。
-var orderItemStops = []string{
-	wordSelect, clauseFrom, clauseWhere, clauseHaving, clauseWindow, "BY", clauseLimit, clauseOffset, wordValues,
-	wordReturning, "SET", "ON", wordUsing,
-}
-
-// orderByOutput は、字句 i の名前 name が、問い合わせの ORDER BY の項目そのもの（ORDER BY t・ORDER BY 1, t DESC）で、
-// 同じ問い合わせの SELECT の並びに同じ名前の出力列があるかを返す。PostgreSQL は、その名前を出力列として引く。
-// 窓や集約の中の ORDER BY と GROUP BY は、入力の列から引くので入れない。
-func (sc *sqlScopes) orderByOutput(s selectSQL, i int, name string) bool {
-	toks := s.toks
-	if !orderByItem(toks, i) {
-		return false
-	}
-
-	if open := enclosingOpen(toks, i); open >= 0 && !opensQuery(toks, open) {
-		return false
-	}
-
-	scope := sc.scopes[sc.of[i]]
-
-	arm := scope.armAt(i)
-	if arm == nil {
-		return false
-	}
-
-	if arm.first > arm.last {
-		arm = &scope.arms[0]
-	}
-
-	return slices.Contains(outputNames(s, *arm), name)
-}
-
-// orderByItem は、字句 i の名前が、ORDER BY の項目そのものかを返す。
-func orderByItem(toks []sqlToken, i int) bool {
-	prev, next := tokenAt(toks, i-1), tokenAt(toks, i+1)
-	if prev.word != "BY" && prev.kind != sqlTokenComma {
-		return false
-	}
-
-	if i+1 < len(toks) &&
-		!slices.Contains([]sqlTokenKind{sqlTokenComma, sqlTokenClose, sqlTokenSemicolon}, next.kind) &&
-		!slices.Contains(orderItemEnds, next.word) {
-		return false
-	}
-
-	depth := 0
-
-	for j := i - 1; j > 0; j-- {
-		depth -= depthDelta(toks[j])
-
-		switch {
-		case depth < 0:
-			return false
-		case depth == 0 && toks[j].kind == sqlTokenWord && slices.Contains(orderItemStops, toks[j].word):
-			return toks[j].word == "BY" && toks[j-1].word == clauseOrder
-		}
-	}
-
-	return false
-}
-
-// outputNames は、腕の SELECT の並びの、各項目の出力列の名前を返す。項目の最後の字句が名前なら、それを出力列の名前とする
-// （x AS n・x n・t.n・n）。関数などで名前の分からない項目は入れない。
-func outputNames(s selectSQL, arm scopeArm) []string {
-	toks := s.toks
-	if arm.first > arm.last || toks[arm.first].word != wordSelect {
-		return nil
-	}
-
-	start := arm.first + 1
-
-	switch tokenAt(toks, start).word {
-	case wordAll:
-		start++
-	case wordDistinct:
-		start++
-		if tokenAt(toks, start).word == "ON" && tokenAt(toks, start+1).kind == sqlTokenOpen {
-			start = matchClose(toks, start+1) + 1
-		}
-	}
-
-	end := arm.last + 1
-	for j := wordAtDepth0(toks, start, arm.last, selectListEnd, end); j < end; {
-		if !isDistinctFrom(toks, j) {
-			end = j
-
-			break
-		}
-
-		j = wordAtDepth0(toks, j+1, arm.last, selectListEnd, end)
-	}
-
-	var names []string
-
-	if start >= end {
-		return nil
-	}
-
-	for _, item := range splitTopLevel(s, start, end-1) {
-		if last := item[1]; item[0] <= last && isName(toks[last]) {
-			names = append(names, sourceName(s.sql, toks[last]))
-		}
-	}
-
-	return names
-}
-
-func selectListEnd(w string) bool {
-	return w == clauseFrom || w == "INTO" || slices.Contains(fromEnds, w)
-}
-
-// wholeRowPosition は、字句 i の裸の名前が、PostgreSQL の資料（8.16.5・4.2.4・4.2.6・4.2.13）が行全体の参照に挙げる
-// 位置にあるかを返す。関数の引数そのもの（f(t)・f(a, t)・ROW(t)）、型の変換（t::型）、フィールドの選択（(t).列）。
-// 資料ではほかの値の式でも項目の名前は行全体を表すが、同じ綴りの別の名前と取り違えないよう、この位置に絞る。
-func wholeRowPosition(s selectSQL, i int) bool {
-	toks := s.toks
-	if operatorAt(s, i+1, "::") {
-		return true
-	}
-
-	open := enclosingOpen(toks, i)
-	if open < 0 || i+1 >= len(toks) || opensQuery(toks, open) {
-		return false
-	}
-
-	prev, next := toks[i-1], toks[i+1]
-	if prev.kind != sqlTokenOpen && prev.kind != sqlTokenComma ||
-		next.kind != sqlTokenClose && next.kind != sqlTokenComma {
-		return false
-	}
-
-	if open > 0 && isName(toks[open-1]) {
-		return !slices.Contains([]string{wordOver, "AS", "ON", "IN", wordUsing, "BY"}, toks[open-1].word)
-	}
-
-	after := i + 1 + 1
-
-	return prev.kind == sqlTokenOpen && next.kind == sqlTokenClose &&
-		(tokenAt(toks, after).kind == sqlTokenDot || operatorAt(s, after, "::"))
-}
-
-// enclosingOpen は、字句 i を囲む一番内側の「(」の番号を返す。無ければ -1。
-func enclosingOpen(toks []sqlToken, i int) int {
-	depth := 0
-
-	for j := i - 1; j >= 0; j-- {
-		depth -= depthDelta(toks[j])
-		if depth < 0 {
-			return j
-		}
-	}
-
-	return -1
-}
-
-// operatorAt は、字句 j から、空白を挟まずに演算子 op（2 文字）が続くかを返す。
-func operatorAt(s selectSQL, j int, op string) bool {
-	if j+1 >= len(s.toks) || s.toks[j].kind != sqlTokenOther || s.toks[j+1].kind != sqlTokenOther {
-		return false
-	}
-
-	return s.sql[s.toks[j].start:s.toks[j+1].end] == op
-}
-
-// tokenAt は、字句 j を返す。範囲の外なら、種類が sqlTokenOther の空の字句を返す。
-func tokenAt(toks []sqlToken, j int) sqlToken {
-	if j < 0 || j >= len(toks) {
-		return sqlToken{kind: sqlTokenOther}
-	}
-
-	return toks[j]
-}
-
-// levelsAt は、字句 i から引ける項目を、内の問い合わせから順に返す。FROM を読めない問い合わせは飛ばす。i が名前の位置
-// （FROM の項目の名前・別名・WITH の名前）なら ok は偽。
-func (sc *sqlScopes) levelsAt(i int) ([]scopeLevel, bool) {
-	var levels []scopeLevel
-
-	for n := sc.of[i]; n >= 0; n = sc.scopes[n].parent {
-		arm := sc.scopes[n].armAt(i)
-		if arm == nil || n == sc.of[i] && i < arm.first {
-			return nil, false
-		}
-
-		if arm.unread {
-			continue
-		}
-
-		visible, ok := arm.visible(i)
-		if !ok {
-			return nil, false
-		}
-
-		levels = append(levels, scopeLevel{n: n, items: visible})
-	}
-
-	return levels, true
-}
-
-// aliasColumnOf は、列の別名の並びに name を持つ項目を、内の問い合わせから探す。
-func aliasColumnOf(levels []scopeLevel, name string) (scopeLevel, indexedItem, bool) {
-	for _, lv := range levels {
-		for _, it := range lv.items {
-			if slices.Contains(it.item.src.aliasColumns, name) {
-				return lv, it, true
-			}
-		}
-	}
-
-	return scopeLevel{}, indexedItem{}, false
 }
 
 // matchRef は、引ける項目 items のうち ref が指すものの番号を返す。名前を解けない項目があれば maybe は真。
@@ -770,7 +441,6 @@ func parseOnlyParenthesized(s selectSQL, e fromEntry) (SQLSource, bool) {
 	if alias >= 0 {
 		src.alias, src.ref, src.refName, src.schema = s.text(alias, alias), s.text(alias, alias),
 			sourceName(s.sql, toks[alias]), ""
-		src.aliasColumns = aliasColumns(s, alias)
 	}
 
 	return src, true
@@ -807,10 +477,7 @@ func (f *fromScope) addNestedJoin(s selectSQL, k int) bool {
 	f.nested[k] = inner
 
 	if alias >= 0 {
-		src := SQLSource{
-			alias: s.text(alias, alias), refName: sourceName(s.sql, s.toks[alias]), body: [2]int{-1, -1},
-			aliasColumns: aliasColumns(s, alias),
-		}
+		src := SQLSource{alias: s.text(alias, alias), refName: sourceName(s.sql, s.toks[alias]), body: [2]int{-1, -1}}
 		f.items = append(f.items, scopeItem{src: src, entry: k, unsure: src.refName == ""})
 
 		return true
@@ -823,8 +490,8 @@ func (f *fromScope) addNestedJoin(s selectSQL, k int) bool {
 	return true
 }
 
-// readRef は、字句 i から始まる「別名.列」「別名.*」「schema.table.列」と、裸の名前（qualifier は空）を読む。名前の位置
-// （関数・型・演算子・照合順序・型付きの文字列の型）と、4 つ以上つないだ名前は読まない。
+// readRef は、字句 i から始まる「別名.列」「別名.*」「schema.table.列」を読む。名前の位置（関数・型・演算子・照合順序・
+// 型付きの文字列の型）と、4 つ以上つないだ名前は読まない。
 func readRef(s selectSQL, i int) (sqlRef, bool) {
 	toks := s.toks
 	if !isName(toks[i]) || toks[i].kind == sqlTokenWord && isDigitByte(s.sql[toks[i].start]) ||
@@ -847,7 +514,7 @@ func readRef(s selectSQL, i int) (sqlRef, bool) {
 		ref.qualifier, ref.column = parts[:len(parts)-1], parts[len(parts)-1]
 	}
 
-	if len(ref.qualifier) > 2 || slices.Contains(parts, "") {
+	if len(ref.qualifier) == 0 || len(ref.qualifier) > 2 || slices.Contains(parts, "") {
 		return sqlRef{}, false
 	}
 
