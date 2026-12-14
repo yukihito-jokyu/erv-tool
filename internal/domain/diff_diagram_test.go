@@ -357,6 +357,19 @@ func TestDiagramTableForeignKeys(t *testing.T) {
 			},
 			want: []string{"order_id,line_no -> public.orders: many/many"},
 		},
+		{
+			name:    "確かめられていない外部キー（NOT VALID・NOT ENFORCED）は、NOT NULL の列でも、指される側を 0 か 1",
+			columns: []domain.ColumnParams{col(1, "id", "bigint"), notNull(col(2, "order_id", "bigint"))},
+			constraints: []domain.ConstraintParams{
+				pk("items_pkey", "id"),
+				{
+					Name: "fk_items_order", Kind: domain.ConstraintKindForeignKey, Columns: []string{"order_id"},
+					ReferencedNamespace: "public", ReferencedTable: "orders", ReferencedColumns: []string{"id"},
+					Unverified: true, Definition: "FOREIGN KEY (order_id) REFERENCES orders(id) NOT VALID",
+				},
+			},
+			want: []string{"order_id -> public.orders: many/zeroOrOne"},
+		},
 	}
 
 	for _, tt := range tests {

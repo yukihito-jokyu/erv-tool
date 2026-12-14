@@ -67,6 +67,17 @@ CREATE TABLE bookings (
     valid_at daterange,
     CONSTRAINT fk_bookings_room FOREIGN KEY (id, PERIOD valid_at) REFERENCES rooms (id, PERIOD valid_at)
 );
+CREATE TABLE owners (id integer PRIMARY KEY);
+CREATE TABLE pets (
+    id integer PRIMARY KEY,
+    owner_new integer NOT NULL,
+    owner_old integer NOT NULL,
+    owner_free integer NOT NULL
+);
+ALTER TABLE pets ADD CONSTRAINT fk_pets_new FOREIGN KEY (owner_new) REFERENCES owners (id) NOT VALID;
+ALTER TABLE pets ADD CONSTRAINT fk_pets_old FOREIGN KEY (owner_old) REFERENCES owners (id) NOT VALID;
+ALTER TABLE pets VALIDATE CONSTRAINT fk_pets_old;
+ALTER TABLE pets ADD CONSTRAINT fk_pets_free FOREIGN KEY (owner_free) REFERENCES owners (id) NOT ENFORCED;
 CREATE TABLE sys_checks (
     id integer,
     CONSTRAINT ck_sys_checks_oid CHECK (tableoid <> 0),
@@ -198,6 +209,7 @@ func TestCatalogReaderReadsFixture(t *testing.T) {
 		{name: "拡張が入れた表と、それを指す外部キーを含めない", check: checkFixtureExtensionTable},
 		{name: "外部キーの側で同じ列を 2 度使う外部キーを読む", check: checkFixtureRepeatedForeignKeyColumn},
 		{name: "期間付きの外部キー（PERIOD）を見分け、WITHOUT OVERLAPS の主キーとふつうの外部キーには印を付けない", check: checkFixturePeriodForeignKey},
+		{name: "NOT VALID・NOT ENFORCED の外部キーは指される側を任意にし、VALIDATE したものは必須に戻す", check: checkFixtureUnverifiedForeignKey},
 		{name: "CHECK の列にシステムの列と行全体を含めない", check: checkFixtureSystemColumnCheck},
 		{name: "パーティションに写されたトリガーを、読む親にだけ読む", check: checkFixturePartitionTrigger},
 		{name: "パーティションと継承の親を読み、読まない表の親は含めない", check: checkFixtureParents},
@@ -662,8 +674,10 @@ func checkFixtureTables(t *testing.T, s domain.Schema) {
 		"public.logs",
 		"public.multi",
 		"public.nullables",
+		"public.owners",
 		"public.pair_refs",
 		"public.pairs",
+		"public.pets",
 		"public.rooms",
 		"public.shop_counts",
 		"public.sys_checks",
@@ -886,6 +900,33 @@ func checkFixturePeriodForeignKey(t *testing.T, s domain.Schema) {
 
 	if !maps.Equal(got, want) {
 		t.Errorf("period = %v, want %v", got, want)
+	}
+}
+
+func checkFixtureUnverifiedForeignKey(t *testing.T, s domain.Schema) {
+	t.Helper()
+
+	got := map[string]string{}
+
+	for _, tbl := range domain.UnchangedTables(s, domain.DiffDiagram{}) {
+		if tbl.Table().Name().String() != "public.pets" {
+			continue
+		}
+
+		for _, fk := range tbl.ForeignKeys() {
+			c := fk.Constraint()
+			got[c.Name()] = fmt.Sprintf("unverified=%t referenced=%s", c.Unverified(), fk.Referenced())
+		}
+	}
+
+	want := map[string]string{
+		"fk_pets_new":  "unverified=true referenced=zeroOrOne",
+		"fk_pets_old":  "unverified=false referenced=one",
+		"fk_pets_free": "unverified=true referenced=zeroOrOne",
+	}
+
+	if !maps.Equal(got, want) {
+		t.Errorf("foreign keys = %v, want %v", got, want)
 	}
 }
 
