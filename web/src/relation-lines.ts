@@ -57,9 +57,8 @@ function columnRow(box: PlacedBox, name: string, dropped: boolean): Row | undefi
   return find(dropped) ?? find(!dropped);
 }
 
-function rowY(box: PlacedBox, row: Row | undefined): number {
-  const i = row === undefined ? -1 : box.rows.indexOf(row);
-  return i < 0 ? box.y + headerHeight / halves : box.y + headerHeight + i * rowHeight + rowHeight / halves;
+function rowY(box: PlacedBox, row: Row): number {
+  return box.y + headerHeight + box.rows.indexOf(row) * rowHeight + rowHeight / halves;
 }
 
 function sides(from: PlacedBox, to: PlacedBox, width: number): [Side, Side] {
@@ -125,33 +124,50 @@ function lineLabel({ from, foreignKey, to }: Relation, dropped: boolean): string
   return `${head}${columnsText(from, foreignKey.columns)} から ${columnsText(to, foreignKey.referencedColumns)} へ、外部キー、${count}・${required}`;
 }
 
-// routeLines は、relations の線を、boxes の箱の場所から引く。箱の無いテーブルの線は描かない。width は箱の幅。
+// placeEnds は、線の両端の箱と、線をつなぐ行（外部キーの最初の列の行）を返す。どちらかが無ければ undefined。
+function placeEnds(
+  { from, to, foreignKey }: Relation,
+  boxOf: Map<string, PlacedBox>,
+  dropped: boolean,
+): { fromBox: PlacedBox; toBox: PlacedBox; fromRow: Row; toRow: Row } | undefined {
+  const fromBox = boxOf.get(from.id);
+  const toBox = boxOf.get(to.id);
+  const fromRow = fromBox && columnRow(fromBox, foreignKey.columns[0] ?? "", dropped);
+  const toRow = toBox && columnRow(toBox, foreignKey.referencedColumns[0] ?? "", dropped);
+  if (fromBox === undefined || toBox === undefined || fromRow === undefined || toRow === undefined) {
+    return undefined;
+  }
+  return { fromBox, toBox, fromRow, toRow };
+}
+
+// routeLines は、relations の線を、boxes の箱の場所から引く。width は箱の幅。箱の無いテーブルの線と、端の列の行が箱に無い
+// 線（隠したテナントの列から出る線など）は描かない。見出しに刺さる線にしない。
 export function routeLines(list: Relation[], boxes: PlacedBox[], width: number): Line[] {
   const boxOf = new Map(boxes.map((b) => [b.table.id, b]));
   return list.flatMap((relation) => {
-    const fromBox = boxOf.get(relation.from.id);
-    const toBox = boxOf.get(relation.to.id);
-    if (fromBox === undefined || toBox === undefined) {
-      return [];
-    }
-    const [fromSide, toSide] = sides(fromBox, toBox, width);
-    const edge = (box: PlacedBox, side: Side) => (side === "right" ? box.x + width : box.x);
     const { foreignKey } = relation;
     const dropped = foreignKey.dropped || relation.from.status === "dropped" || relation.to.status === "dropped";
+    const placed = placeEnds(relation, boxOf, dropped);
+    if (placed === undefined) {
+      return [];
+    }
+    const { fromBox, toBox, fromRow, toRow } = placed;
+    const [fromSide, toSide] = sides(fromBox, toBox, width);
+    const edge = (box: PlacedBox, side: Side) => (side === "right" ? box.x + width : box.x);
     const rowsOf = (box: PlacedBox, columns: string[]) =>
       columns.flatMap((name) => columnRow(box, name, dropped) ?? []);
     const fromRows = rowsOf(fromBox, foreignKey.columns);
     const toRows = rowsOf(toBox, foreignKey.referencedColumns);
     const from: End = {
       x: edge(fromBox, fromSide),
-      y: rowY(fromBox, columnRow(fromBox, foreignKey.columns[0] ?? "", dropped)),
+      y: rowY(fromBox, fromRow),
       side: fromSide,
       multiplicity: foreignKey.referencing,
       rows: fromRows,
     };
     const to: End = {
       x: edge(toBox, toSide),
-      y: rowY(toBox, columnRow(toBox, foreignKey.referencedColumns[0] ?? "", dropped)),
+      y: rowY(toBox, toRow),
       side: toSide,
       multiplicity: foreignKey.referenced,
       rows: toRows,

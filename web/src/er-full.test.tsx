@@ -155,6 +155,7 @@ describe("ER 図「全体」", () => {
     ]);
 
     fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));
+    fireEvent.click(screen.getByRole("button", { name: "すべての列" }));
 
     expect(screen.getAllByRole("img").map((line) => line.getAttribute("aria-label"))).toContain(tenantLine);
     expect(document.querySelectorAll('[class*="diagram-row--link"]')).toHaveLength(0);
