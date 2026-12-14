@@ -141,7 +141,6 @@ function stageNumber(): string | undefined {
 }
 
 describe("再生", () => {
-
   const scenes: Array<{ name: string; toLast: () => void }> = [
     {
       name: "再生で最後の段階に着く",
