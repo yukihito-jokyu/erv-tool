@@ -116,7 +116,7 @@ func planRowChange(sql string, toks []sqlToken, params []SQLParam) (SQLStagePlan
 	}
 
 	s.scopes = newRowChangeScopes(s, sources, entries)
-	markUsedColumns(s, sources)
+	markRowChangeColumns(s, sources)
 
 	stages := rowChangeStages(s, sources, entries, statement)
 	renumberStageParams(stages, params)
@@ -329,6 +329,37 @@ func (s selectSQL) clauseStart() int {
 	}
 
 	return first
+}
+
+// markRowChangeColumns は、markUsedColumns と同じく、文が「別名.列」で使う列を項目に足す。SET の左辺（書き換える列と、
+// そのフィールド・添字）は常に対象の表の列なので飛ばす。SET s.x の s を、FROM の同じ名前の項目と読まないため。
+// 書き換える列は changeStage が対象に足す。
+func markRowChangeColumns(s selectSQL, sources []SQLSource) {
+	first := 0
+
+	if set, ok := s.clauses[clauseSet]; ok {
+		for _, item := range splitTopLevel(s, set.first, set.last) {
+			addUsedColumns(sources, qualifiedColumns(s, first, item[0]-1))
+
+			first = setValueStart(s, item)
+		}
+	}
+
+	addUsedColumns(sources, qualifiedColumns(s, first, len(s.toks)-1))
+}
+
+// setValueStart は、SET の項目 item の、左辺の後ろの「=」の次の字句の番号を返す。「=」が無ければ項目の次の字句。
+func setValueStart(s selectSQL, item [2]int) int {
+	depth := 0
+
+	for i := item[0]; i <= item[1]; i++ {
+		depth += s.nestDelta(i)
+		if depth == 0 && s.toks[i].kind == sqlTokenOther && s.sql[s.toks[i].start:s.toks[i].end] == "=" {
+			return i + 1
+		}
+	}
+
+	return item[1] + 1
 }
 
 // setColumns は、SET の句で書き換える列の名前を返す。a = …, b = … は各項目の最初の名前、(a, b) = (…) は括弧の中の名前。

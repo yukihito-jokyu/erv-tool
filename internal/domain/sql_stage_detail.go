@@ -211,7 +211,12 @@ func (s SQLSource) Columns() []string {
 
 // markUsedColumns は、SQL の中の「別名.列」と「schema.table.列」から、項目ごとに使う列を集める。
 func markUsedColumns(s selectSQL, sources []SQLSource) {
-	for _, c := range qualifiedColumns(s, 0, len(s.toks)-1) {
+	addUsedColumns(sources, qualifiedColumns(s, 0, len(s.toks)-1))
+}
+
+// addUsedColumns は、列 cols を、それぞれの項目の使う列に足す。同じ列は 1 つにする。
+func addUsedColumns(sources []SQLSource, cols []SQLColumn) {
+	for _, c := range cols {
 		if !slices.Contains(sources[c.source].columns, c.name) {
 			sources[c.source].columns = append(sources[c.source].columns, c.name)
 		}
