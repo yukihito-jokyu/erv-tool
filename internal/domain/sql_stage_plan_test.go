@@ -174,6 +174,168 @@ func TestPlanSQLStages(t *testing.T) {
 			reads:   2,
 		},
 		{
+			name:    "3 つつないだ名前（schema.table.列）の先頭は、前の項目の別名と同じ綴りでも別名と照らさない（#107）",
+			sql:     "SELECT s.id, g FROM lt s, generate_series(1, (SELECT max(s.\"left\".id) FROM s.\"left\")) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, (SELECT max(s.\"left\".id) FROM s.\"left\")) g", "s.id, g"},
+			reads:   2,
+		},
+		{
+			name: "3 つつないだ名前は、副問い合わせの中の別名の無い schema.table の列と読む（#107）",
+			sql: "SELECT public.k, g FROM dso public, generate_series(1, (SELECT max(public.dso.id) FROM " +
+				"public.dso)) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, (SELECT max(public.dso.id) FROM public.dso)) g", "public.k, g"},
+			reads:   2,
+		},
+		{
+			name: "演算子・U&\"…\" の関数・型付きの文字列・COLLATE の名前の前置きは、前の項目の別名と照らさない（#107）",
+			sql: "SELECT pg_catalog.id, g FROM lt pg_catalog, generate_series(1, 2 OPERATOR(pg_catalog.+) 1) g, " +
+				"generate_series(1, pg_catalog.U&\"abs\"(-3)) h, generate_series(1, pg_catalog.int4 '3') i, " +
+				"generate_series(1, length('a' COLLATE pg_catalog.\"C\")) j",
+			kinds: "read/join/join/join/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, 2 OPERATOR(pg_catalog.+) 1) g",
+				"generate_series(1, pg_catalog.U&\"abs\"(-3)) h",
+				"generate_series(1, pg_catalog.int4 '3') i",
+				"generate_series(1, length('a' COLLATE pg_catalog.\"C\")) j",
+				"pg_catalog.id, g",
+			},
+			reads: 5,
+		},
+		{
+			name: "UNION ALL の腕の中で同じ別名を定めた列は、前の項目の列にしない（#107）",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(t.n) FROM lt t UNION ALL SELECT 1 " +
+				"LIMIT 1)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(t.n) FROM lt t UNION ALL SELECT 1 LIMIT 1)) g",
+				"t.id, g",
+			},
+			reads: 2,
+		},
+		{
+			name:  "UNION ALL の別の腕から前の項目の列を使えば、読む段階に出さない（#107）",
+			sql:   "SELECT t.id, g FROM lt t, generate_series(1, (SELECT 1 FROM lt t UNION ALL SELECT t.id LIMIT 1)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT 1 FROM lt t UNION ALL SELECT t.id LIMIT 1)) g",
+				"t.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name:    "括弧の結合の中で同じ別名を定めた列は、前の項目の列にしない（#107）",
+			sql:     "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(t.n) FROM (lt t JOIN lt u ON true))) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, (SELECT max(t.n) FROM (lt t JOIN lt u ON true))) g", "t.id, g"},
+			reads:   2,
+		},
+		{
+			name: "括弧の結合のある副問い合わせから前の項目の列を使えば、読む段階に出さない（#107）",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(x.n) FROM (lt x JOIN lt u ON true) " +
+				"WHERE x.id = t.id)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(x.n) FROM (lt x JOIN lt u ON true) WHERE x.id = t.id)) g",
+				"t.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name:    "副問い合わせの中の U&\"…\" の別名も、同じ別名として照らす（#107）",
+			sql:     "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(t.n) FROM lt U&\"t\")) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, (SELECT max(t.n) FROM lt U&\"t\")) g", "t.id, g"},
+			reads:   2,
+		},
+		{
+			name:    "別名の無い schema.table は、3 つつないだ列の名前で照らす（#107）",
+			sql:     "SELECT dso.k, g FROM public.dso, generate_series(1, public.dso.id) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, public.dso.id) g", "dso.k, g"},
+			reads:   1,
+		},
+		{
+			name:    "スキーマの無い表は、どのスキーマの表か分からないので、3 つつないだ列の名前と照らさない（#107）",
+			sql:     "SELECT dso.k, g FROM dso, generate_series(1, public.dso.id) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, public.dso.id) g", "dso.k, g"},
+			reads:   2,
+		},
+		{
+			name:  "U&\"…\" の「別名.」も、解いた名前で照らす（#107）",
+			sql:   "SELECT d.k, g FROM dso d, generate_series(1, U&\"d\".id) g, generate_series(1, U&\"\\0064\".id) h",
+			kinds: "read/join/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, U&\"d\".id) g",
+				"generate_series(1, U&\"\\0064\".id) h",
+				"d.k, g",
+			},
+			reads: 1,
+		},
+		{
+			name: "副問い合わせの FROM で同じ別名が定まる前の項目の引数からは、前の項目の列を使う（#107）",
+			sql: "SELECT t.id, g FROM lt t," +
+				" generate_series(1, (SELECT max(x) FROM generate_series(1, t.id) x, lt t)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(x) FROM generate_series(1, t.id) x, lt t)) g",
+				"t.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name: "副問い合わせの FROM で同じ別名が定まる前の JOIN の ON からは、前の項目の列を使う（#107）",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(a.n) FROM lt a JOIN lt b ON b.id = " +
+				"t.id JOIN lt t ON true)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(a.n) FROM lt a JOIN lt b ON b.id = t.id JOIN lt t ON true)) g",
+				"t.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name:    "副問い合わせの FROM の LATERAL でない副問い合わせからは、同じ FROM の別名が見えず、前の項目の列を使う（#107）",
+			sql:     "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(q.id) FROM (SELECT t.id) q, lt t)) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, (SELECT max(q.id) FROM (SELECT t.id) q, lt t)) g", "t.id, g"},
+			reads:   1,
+		},
+		{
+			name: "WITH の副問い合わせからは、同じ問い合わせの FROM の別名が見えず、前の項目の列を使う（#107）",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, (WITH w AS (SELECT t.id) SELECT max(w.id) FROM w, " +
+				"lt t)) g",
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (WITH w AS (SELECT t.id) SELECT max(w.id) FROM w, lt t)) g",
+				"t.id, g",
+			},
+			reads: 1,
+		},
+		{
+			name: "別名の無い副問い合わせと FETCH のある副問い合わせからも、前の項目の列を使う",
+			sql: "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(x) FROM (SELECT t.id AS x))) g, " +
+				"generate_series(1, (SELECT x.n FROM lt x WHERE x.id = t.id FETCH FIRST 1 ROW ONLY)) h",
+			kinds: "read/join/join/select",
+			clauses: []string{
+				"",
+				"generate_series(1, (SELECT max(x) FROM (SELECT t.id AS x))) g",
+				"generate_series(1, (SELECT x.n FROM lt x WHERE x.id = t.id FETCH FIRST 1 ROW ONLY)) h",
+				"t.id, g",
+			},
+			reads: 1,
+		},
+		{
 			name: "LATERAL は読む段階に出さない。副問い合わせと関数",
 			sql: "SELECT * FROM (SELECT 1 AS id) s CROSS JOIN LATERAL (SELECT s.id) l" +
 				" JOIN generate_series(1, 2) ON true",

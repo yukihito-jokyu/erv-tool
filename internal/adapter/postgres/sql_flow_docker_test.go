@@ -321,6 +321,26 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped: "",
 		},
 		{
+			name:    "3 つつないだ名前の先頭が前の項目の別名と同じ綴りでも、前の項目を使わないので読む段階に出す（#107）",
+			sql:     `SELECT s.id, g FROM a s, generate_series(1, (SELECT max(s."left".id) FROM s."left")) g`,
+			setup:   `CREATE SCHEMA s; CREATE TABLE s."left" (id int); INSERT INTO s."left" VALUES (1), (2)`,
+			stages:  "read:3,2/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name:    "別名の無い schema.table の列を 3 つつないだ名前で使う関数は、読む段階に出さずに分ける（#107）",
+			sql:     "SELECT dso.k, g FROM public.dso, generate_series(1, public.dso.id) g",
+			stages:  "read:3/join:8/select:8",
+			dropped: "",
+		},
+		{
+			name: "副問い合わせの FROM で同じ別名が定まる前の項目から前の項目の列を使えば、読む段階に出さない（#107）",
+			sql: "SELECT d.k, g FROM dso d," +
+				" generate_series(1, (SELECT max(x) FROM generate_series(1, d.id) x, a d)) g",
+			stages:  "read:3/join:8/select:8",
+			dropped: "",
+		},
+		{
 			name:       "FROM の項目が 1 つなら、絞り込んだ後の全部 NULL の行も元の行を指す（#88）",
 			sql:        "SELECT n.id FROM allnull n WHERE n.id IS NULL",
 			stages:     "read:2/filter:1/select:1",
