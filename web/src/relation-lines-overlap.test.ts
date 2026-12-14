@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { column, table } from "./diagram-fixture";
 import { boxWidth, layoutDiff } from "./diff-layout";
 import type { DiagramTable, ForeignKey } from "./page-data";
-import { routeLines } from "./relation-lines";
+import { linkedRows, routeLines } from "./relation-lines";
 import { relations } from "./relations";
 
 function fk(extra: Partial<ForeignKey>): ForeignKey {
@@ -55,5 +55,35 @@ describe("routeLines：同じ両端の線", () => {
 
     expect(alone?.ys).toBe("106 -> 106");
     expect(withInferred?.ys).not.toBe(alone?.ys);
+  });
+});
+
+// links は、線がつながる行を「<テーブル> <列> <側>[ dropped][ inferred]」で並べる
+function links(list: DiagramTable[]): string[] {
+  const lines = routeLines(relations(list), layoutDiff(list).boxes, boxWidth);
+  return [...linkedRows(lines)].flatMap(([id, rows]) =>
+    [...rows].map(
+      ([row, link]) =>
+        `${id} ${row.kind === "column" ? row.column.name : row.kind} ${link.side}${link.dropped ? " dropped" : ""}${link.inferred ? " inferred" : ""}`,
+    ),
+  );
+}
+
+describe("linkedRows：同じ行につながる削除の線・推定の線・確認済みの線", () => {
+  const removed = fk({ dropped: true });
+  const inferred = fk({ state: "inferred", referenced: "zeroOrOne" });
+  const confirmed = fk({});
+
+  it.each([
+    { name: "削除の線と推定の線なら推定", foreignKeys: [removed, inferred], want: " inferred" },
+    { name: "推定の線と削除の線なら推定", foreignKeys: [inferred, removed], want: " inferred" },
+    { name: "削除の線と確認済みの線なら確認済み", foreignKeys: [removed, confirmed], want: "" },
+    { name: "推定の線と確認済みの線なら確認済み", foreignKeys: [inferred, confirmed], want: "" },
+    { name: "削除の線だけなら削除", foreignKeys: [removed], want: " dropped" },
+  ])("$name", ({ foreignKeys, want }) => {
+    expect(links(tables(foreignKeys))).toStrictEqual([
+      `public.orders customer_id right${want}`,
+      `public.customers id left${want}`,
+    ]);
   });
 });
