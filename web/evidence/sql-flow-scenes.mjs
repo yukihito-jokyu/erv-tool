@@ -131,10 +131,11 @@ export const sqlFlowScenes = {
     ],
     corner: "bottom-left",
   },
-  // 下の 3 つは、上の UPDATE・DELETE の設定に、主キーの無い表 dup_rows とシーケンス flow_seq を作る版 1.0.26 を足し、
+  // 下の 4 つは、上の UPDATE・DELETE の設定に、主キーの無い表 dup_rows とシーケンス flow_seq を作る版 1.0.26 を足し、
   // 4 つ目に同じ値の 2 行の 2 行目だけを ctid で書き換える UPDATE、5 つ目に nextval を条件に呼ぶ UPDATE、6 つ目に CTE の名前が
-  // update の SELECT（WITH update AS (SELECT 42 AS n) SELECT n FROM update）の動きを足して書き出したサイトで開く（PR #148 の
-  // 見直し 1 回目）。① は真ん中の行のカード（行を出せないときはその言葉）、② は右の結果
+  // update の SELECT（WITH update AS (SELECT 42 AS n) SELECT n FROM update）、7 つ目に利用者の RETURNING のある UPDATE の
+  // 動きを足して書き出したサイトで開く（PR #148 の見直し 1 回目）。① は真ん中の行のカード（行を出せないときはその言葉）、
+  // ② は右の結果
   "sql-flow-cte-update": {
     page: "sql-flow.html#flow=6",
     viewport: { width: 1440, height: 1000 },
@@ -149,6 +150,12 @@ export const sqlFlowScenes = {
   },
   "sql-flow-volatile-update": {
     page: "sql-flow.html#flow=5&stage=3",
+    viewport: { width: 1440, height: 1000 },
+    marks: canvasAndResult,
+    corner: "bottom-left",
+  },
+  "sql-flow-returning-update": {
+    page: "sql-flow.html#flow=7",
     viewport: { width: 1440, height: 1000 },
     marks: canvasAndResult,
     corner: "bottom-left",
