@@ -255,6 +255,11 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 		return SQLStagePlan{}, err
 	}
 
+	// 読む段階は、LATERAL でない項目を読む。どれも LATERAL なら、読む段階の集まりが無く、後の段階の行と比べられない。
+	if !slices.ContainsFunc(sources, func(src SQLSource) bool { return !src.lateral }) {
+		return SQLStagePlan{}, fmt.Errorf("%w: no FROM item can be read alone", ErrSQLStageUnsupported)
+	}
+
 	markUsedColumns(s, sources)
 
 	stages := buildStages(s, sources, entries)
