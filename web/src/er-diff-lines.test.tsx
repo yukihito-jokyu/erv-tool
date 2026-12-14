@@ -22,7 +22,7 @@ function linkOf(box: string, name: string): string {
 
 describe("ER 図「差分のみ」の関連の線", () => {
   it("V1_0_22：線を箱の下に描き、線ごとに読み上げの名前を付ける", () => {
-    render(<ErDiff tables={v1022} selection={selection} />);
+    render(<ErDiff tables={v1022} tenants={false} selection={selection} />);
 
     const lines = screen.getAllByRole("img");
     expect(lines.map((line) => line.getAttribute("aria-label"))).toStrictEqual([
@@ -39,7 +39,7 @@ describe("ER 図「差分のみ」の関連の線", () => {
   });
 
   it("V1_0_22：線の両端の列を、線の出入りする側で強調する。削除の線の端は削除の色にする", () => {
-    render(<ErDiff tables={v1022} selection={selection} />);
+    render(<ErDiff tables={v1022} tenants={false} selection={selection} />);
 
     expect(linkOf("invoices 請求書（追加）", "customer_id")).toBe("diagram-row--link-right");
     expect(linkOf("legacy_bills 旧請求(廃止)（削除）", "customer_id")).toBe(
@@ -54,7 +54,7 @@ describe("ER 図「差分のみ」の関連の線", () => {
     style.textContent = css;
     document.head.append(style);
     try {
-      render(<ErDiff tables={v1022} selection={selection} />);
+      render(<ErDiff tables={v1022} tenants={false} selection={selection} />);
 
       const background = (box: string) => {
         const row = rowOf(box, "customer_id");
@@ -88,7 +88,7 @@ describe("ER 図「差分のみ」の関連の線", () => {
         },
       ],
     });
-    render(<ErDiff tables={[parent, child]} selection={selection} />);
+    render(<ErDiff tables={[parent, child]} tenants={false} selection={selection} />);
 
     expect(linkOf("live_parent（変更）", "code")).toBe("diagram-row--link-left diagram-row--link-dropped");
   });

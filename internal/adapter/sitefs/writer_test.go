@@ -262,11 +262,11 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`"kind":"table","status":"changed","data":"",` +
 				`"columns":[` +
 				`{"name":"id","type":"bigint","primaryKey":true,"foreignKey":false,"change":"","typeBefore":"",` +
-				`"inKeys":true},` +
+				`"inKeys":true,"tenant":false},` +
 				`{"name":"customer_id","type":"bigint","primaryKey":false,"foreignKey":true,"change":"",` +
-				`"typeBefore":"","inKeys":true},` +
+				`"typeBefore":"","inKeys":true,"tenant":false},` +
 				`{"name":"amount","type":"bigint","primaryKey":false,"foreignKey":false,"change":"changed",` +
-				`"typeBefore":"integer","inKeys":true}],` +
+				`"typeBefore":"integer","inKeys":true,"tenant":false}],` +
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
 				`"foreignKeys":[{"columns":["customer_id"],"table":"\"public\".\"customers\"",` +
 				`"referencedColumns":["id"],"referencing":"zeroOrOne","referenced":"one","dropped":true}],` +
@@ -297,6 +297,10 @@ func TestWriterWriteDiagram(t *testing.T) {
 				if got := rawDiagram(t, filepath.Join(out, name)); got != tt.want {
 					t.Errorf("%s: diagram = %s, want %s", name, got, tt.want)
 				}
+
+				if got := rawField(t, filepath.Join(out, name), "tenantColumns"); got != "" {
+					t.Errorf("%s: tenantColumns = %s, want omitted", name, got)
+				}
 			}
 		})
 	}
@@ -308,11 +312,18 @@ func TestWriterWriteFullDiagram(t *testing.T) {
 
 	tenants := usecase.DiagramTableOutput{
 		ID: `"public"."tenants"`, Schema: "public", Name: "tenants", Kind: "table", Status: "unchanged",
-		Columns: []usecase.DiagramColumnOutput{{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true}},
+		Columns: []usecase.DiagramColumnOutput{
+			{Name: "id", Type: "bigint", PrimaryKey: true, InKeys: true},
+			{Name: "tenant_id", Type: "bigint", Tenant: true},
+		},
 	}
 	groups := []usecase.DiagramGroupOutput{
-		{Name: "取引先", Tables: []usecase.DiagramSlotOutput{{ID: `"public"."customers"`, KeyRows: 2, AllRows: 8}}},
-		{Name: "未分類", Tables: []usecase.DiagramSlotOutput{{ID: `"public"."tenants"`, KeyRows: 1, AllRows: 2}}},
+		{Name: "取引先", Tables: []usecase.DiagramSlotOutput{
+			{ID: `"public"."customers"`, KeyRows: 3, AllRows: 8, KeyRowsNoTenant: 2, AllRowsNoTenant: 7},
+		}},
+		{Name: "未分類", Tables: []usecase.DiagramSlotOutput{
+			{ID: `"public"."tenants"`, KeyRows: 1, AllRows: 2, KeyRowsNoTenant: 1, AllRowsNoTenant: 2},
+		}},
 	}
 
 	out := t.TempDir()
@@ -322,18 +333,23 @@ func TestWriterWriteFullDiagram(t *testing.T) {
 			{Version: "1"},
 			{Version: "2", Unchanged: []usecase.DiagramTableOutput{tenants}},
 		},
-		Groups: groups,
+		Groups:        groups,
+		TenantColumns: true,
 	}
 
 	if err := NewWriter().Write(t.Context(), site); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
-	wantGroups := `[{"name":"取引先","tables":[{"id":"\"public\".\"customers\"","keyRows":2,"allRows":8}]},` +
-		`{"name":"未分類","tables":[{"id":"\"public\".\"tenants\"","keyRows":1,"allRows":2}]}]`
+	wantGroups := `[{"name":"取引先","tables":[{"id":"\"public\".\"customers\"","keyRows":3,"allRows":8,` +
+		`"keyRowsNoTenant":2,"allRowsNoTenant":7}]},` +
+		`{"name":"未分類","tables":[{"id":"\"public\".\"tenants\"","keyRows":1,"allRows":2,` +
+		`"keyRowsNoTenant":1,"allRowsNoTenant":2}]}]`
 	wantTenants := `[{"id":"\"public\".\"tenants\"","schema":"public","name":"tenants","comment":"","kind":"table",` +
 		`"status":"unchanged","data":"","columns":[{"name":"id","type":"bigint","primaryKey":true,` +
-		`"foreignKey":false,"change":"","typeBefore":"","inKeys":true}],"addedIndexes":[],"indexChanged":false,` +
+		`"foreignKey":false,"change":"","typeBefore":"","inKeys":true,"tenant":false},` +
+		`{"name":"tenant_id","type":"bigint","primaryKey":false,"foreignKey":false,"change":"","typeBefore":"",` +
+		`"inKeys":false,"tenant":true}],"addedIndexes":[],"indexChanged":false,` +
 		`"foreignKeys":[],"constraints":0,"triggers":[],"changes":[]}]`
 
 	tests := []struct {
@@ -351,6 +367,10 @@ func TestWriterWriteFullDiagram(t *testing.T) {
 
 		if got := rawField(t, name, "unchanged"); got != tt.unchanged {
 			t.Errorf("%s: unchanged = %s, want %s", tt.page, got, tt.unchanged)
+		}
+
+		if got := rawField(t, name, "tenantColumns"); got != "true" {
+			t.Errorf("%s: tenantColumns = %s, want true", tt.page, got)
 		}
 	}
 }

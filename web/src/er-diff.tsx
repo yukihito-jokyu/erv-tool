@@ -5,8 +5,9 @@ import type { Box, Row } from "./diff-layout";
 import { hasCard } from "./change-places";
 import { boxWidth, layoutDiff } from "./diff-layout";
 import type { DiagramColumn, DiagramTable, TableKind, TableStatus } from "./page-data";
-import type { Line, LinkedRow } from "./relation-lines";
+import type { LinkedRow } from "./relation-lines";
 import { linkedRows, routeLines } from "./relation-lines";
+import { RelationLines } from "./relation-svg";
 import { relations } from "./relations";
 import { label } from "./table-label";
 import { dataNames } from "./version-summary";
@@ -278,34 +279,22 @@ export function Legend() {
   );
 }
 
-// RelationLines は、関連の線を描く。箱より先に置き、箱の下に描く（#16）。線ごとに svg を分け、読み上げの名前を付ける。
-export function RelationLines({ lines, width, height }: { lines: Line[]; width: number; height: number }) {
-  return lines.map((line, i) => (
-    <svg
-      key={`${String(i)}:${line.relation.from.id}:${line.relation.foreignKey.columns.join(",")}`}
-      role="img"
-      aria-label={line.label}
-      className={line.dropped ? "diagram-line diagram-line--dropped" : "diagram-line"}
-      width={width}
-      height={height}
-    >
-      <path d={line.path} />
-      <path d={line.marks} />
-      {line.circles.map((c) => (
-        <circle key={`${String(c.x)},${String(c.y)}`} cx={c.x} cy={c.y} r="4" />
-      ))}
-    </svg>
-  ));
-}
-
 // ErDiff は、ER 図「差分のみ」を描く。関連の線は箱の下に描き、線の両端の列を強調する（#22）。
 // 変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。
-// 関わるだけのテーブルはパネルにカードが無いので選べない。
-export function ErDiff({ tables, selection }: { tables: DiagramTable[]; selection: Selection }) {
+// 関わるだけのテーブルはパネルにカードが無いので選べない。tenants は、テナントの列を箱に出すか。
+export function ErDiff({
+  tables,
+  tenants,
+  selection,
+}: {
+  tables: DiagramTable[];
+  tenants: boolean;
+  selection: Selection;
+}) {
   if (tables.length === 0) {
     return <p className="diagram-empty">この版で変わったテーブルはありません。</p>;
   }
-  const layout = layoutDiff(tables);
+  const layout = layoutDiff(tables, tenants);
   const lines = routeLines(relations(tables), layout.boxes, boxWidth);
   const links = linkedRows(lines);
   return (

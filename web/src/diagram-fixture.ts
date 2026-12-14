@@ -2,9 +2,20 @@ import type { Change, ChangeKind, DiagramColumn, DiagramTable, ForeignKey } from
 
 // テストで使う、examples/postgres の V1_0_22 の差分（erv build の出力を縮めたもの）。
 // inKeys は erv build と同じく、主キー・外部キー・変わった列と、足したテーブルと消したテーブルの列で true にする。
+// tenant は、examples/postgres の設定（tenantColumns: [tenant_id]）と同じく、変わっていない tenant_id で true にする。
 
 export function column(name: string, type: string, extra: Partial<DiagramColumn> = {}): DiagramColumn {
-  return { name, type, primaryKey: false, foreignKey: false, change: "", typeBefore: "", inKeys: false, ...extra };
+  return {
+    name,
+    type,
+    primaryKey: false,
+    foreignKey: false,
+    change: "",
+    typeBefore: "",
+    inKeys: false,
+    tenant: false,
+    ...extra,
+  };
 }
 
 export function change(kind: ChangeKind, name = "", before = "", after = ""): Change {
@@ -96,7 +107,7 @@ export const v1022: DiagramTable[] = [
     status: "neighbor",
     columns: [
       column("id", "bigint", { primaryKey: true, inKeys: true }),
-      column("tenant_id", "bigint"),
+      column("tenant_id", "bigint", { tenant: true }),
       column("code", "text"),
       column("name", "text"),
       column("email", "text"),

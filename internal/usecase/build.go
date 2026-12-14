@@ -76,8 +76,11 @@ type DiagramSlotOutput struct {
 	// ID は、DiagramTableOutput.ID。
 	ID string
 	// KeyRows・AllRows は、全部の版（テーブルを消した版を除く）を通した、箱の見出しの下の行の数の最大。列の表示が「主キーと変更」と「すべての列」のとき。
-	KeyRows int
-	AllRows int
+	// テナントの列を出したときの数で、KeyRowsNoTenant・AllRowsNoTenant は隠したときの数。
+	KeyRows         int
+	AllRows         int
+	KeyRowsNoTenant int
+	AllRowsNoTenant int
 }
 
 // DiagramTableOutput は、ER 図「差分のみ」に出すテーブル 1 つ。
@@ -124,6 +127,8 @@ type DiagramColumnOutput struct {
 	TypeBefore string
 	// InKeys は、列の表示が「主キーと変更」のときも箱に出す列か。
 	InKeys bool
+	// Tenant は、ヘッダの「テナントの列」を隠したとき、箱から外す列か。
+	Tenant bool
 }
 
 // DiagramIndexOutput は、索引 1 つ。
@@ -254,7 +259,10 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 
 		versions, groups = summarize(setting, migrations, snapshots, runs)
 
-		site := Site{OutputPath: setting.OutputPath(), Versions: versions, Groups: groups}
+		site := Site{
+			OutputPath: setting.OutputPath(), Versions: versions, Groups: groups,
+			TenantColumns: setting.TenantColumns().Any(),
+		}
 		if writeErr := u.writer.Write(ctx, site); writeErr != nil {
 			return fmt.Errorf("write site: %w", writeErr)
 		}
@@ -476,6 +484,7 @@ func summarize(
 	diffs := snapshots.Diffs(setting.MigrationsFormat(), setting.Dialect())
 	out := make([]VersionOutput, 0, snapshots.Len())
 	full := make([][]domain.DiagramTable, 0, snapshots.Len())
+	tenants := setting.TenantColumns()
 
 	var before domain.Schema
 
@@ -501,8 +510,8 @@ func summarize(
 			DataChanges:   dataChangeOutputs(runs[i].data),
 			SchemaSummary: string(summary.Schema()),
 			SummaryTables: summary.Tables(),
-			Diagram:       diagramOutputs(diagram.Tables()),
-			Unchanged:     diagramOutputs(unchanged),
+			Diagram:       diagramOutputs(diagram.Tables(), tenants),
+			Unchanged:     diagramOutputs(unchanged, tenants),
 		}
 
 		for _, t := range s.Schema().Tables() {
@@ -515,7 +524,7 @@ func summarize(
 		out = append(out, v)
 	}
 
-	return out, groupOutputs(domain.NewDiagramSlots(setting.TableGroups(), full))
+	return out, groupOutputs(domain.NewDiagramSlots(setting.TableGroups(), tenants, full))
 }
 
 // groupOutputs は、ER 図「全体」の帯を結果の形にする。帯が無ければ nil を返す。
@@ -526,9 +535,11 @@ func groupOutputs(slots domain.DiagramSlots) []DiagramGroupOutput {
 		o := DiagramGroupOutput{Name: g.Name()}
 		for _, s := range g.Slots() {
 			o.Tables = append(o.Tables, DiagramSlotOutput{
-				ID:      s.Table().Key(),
-				KeyRows: s.Rows(domain.DiagramRowsKeys),
-				AllRows: s.Rows(domain.DiagramRowsAll),
+				ID:              s.Table().Key(),
+				KeyRows:         s.Rows(domain.DiagramRowsKeys, true),
+				AllRows:         s.Rows(domain.DiagramRowsAll, true),
+				KeyRowsNoTenant: s.Rows(domain.DiagramRowsKeys, false),
+				AllRowsNoTenant: s.Rows(domain.DiagramRowsAll, false),
 			})
 		}
 
@@ -538,19 +549,19 @@ func groupOutputs(slots domain.DiagramSlots) []DiagramGroupOutput {
 	return out
 }
 
-// diagramOutputs は、図に出すテーブルを版の結果の形にする。無ければ nil を返す。
-func diagramOutputs(tables []domain.DiagramTable) []DiagramTableOutput {
+// diagramOutputs は、図に出すテーブルを版の結果の形にする。tenants はテナントの列の型。無ければ nil を返す。
+func diagramOutputs(tables []domain.DiagramTable, tenants domain.TenantColumns) []DiagramTableOutput {
 	var out []DiagramTableOutput
 
 	for _, dt := range tables {
-		out = append(out, diagramTableOutput(dt))
+		out = append(out, diagramTableOutput(dt, tenants))
 	}
 
 	return out
 }
 
 // diagramTableOutput は、図に出すテーブル 1 つを版の結果の形にする。
-func diagramTableOutput(dt domain.DiagramTable) DiagramTableOutput {
+func diagramTableOutput(dt domain.DiagramTable, tenants domain.TenantColumns) DiagramTableOutput {
 	t := dt.Table()
 	o := DiagramTableOutput{
 		ID:           t.Name().Key(),
@@ -583,6 +594,7 @@ func diagramTableOutput(dt domain.DiagramTable) DiagramTableOutput {
 			Change:     string(c.Change()),
 			TypeBefore: typeBefore,
 			InKeys:     dt.InKeys(c),
+			Tenant:     tenants.Hides(c),
 		})
 	}
 

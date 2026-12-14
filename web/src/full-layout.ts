@@ -27,8 +27,11 @@ export type FullLayout = { bands: Band[]; boxes: Box[]; width: number; height: n
 
 export const fullWidth = marginX + perRow * fullBoxWidth + (perRow - 1) * columnGap + marginX;
 
-function slotRows(slot: DiagramSlot, columns: ColumnMode): number {
-  return columns === "all" ? slot.allRows : slot.keyRows;
+function slotRows(slot: DiagramSlot, columns: ColumnMode, tenants: boolean): number {
+  if (tenants) {
+    return columns === "all" ? slot.allRows : slot.keyRows;
+  }
+  return columns === "all" ? slot.allRowsNoTenant : slot.keyRowsNoTenant;
 }
 
 function chunks<T>(items: T[], size: number): T[][] {
@@ -41,7 +44,13 @@ function chunks<T>(items: T[], size: number): T[][] {
 
 // layoutFull は、ER 図「全体」の帯の見出しと箱の場所を決める。groups は全部の版で同じ枠、tables は版のテーブル
 // （差分のみのテーブルと変わっていないテーブル）。枠の無いテーブルは出さない（Go は版のテーブルすべてに枠を作る）。
-export function layoutFull(groups: DiagramGroup[], tables: DiagramTable[], columns: ColumnMode): FullLayout {
+// tenants は、テナントの列を箱に出すか。出す・隠すのどちらでも、Go がその組で全部の版を通した高さを渡すので、版で箱が動かない。
+export function layoutFull(
+  groups: DiagramGroup[],
+  tables: DiagramTable[],
+  columns: ColumnMode,
+  tenants = false,
+): FullLayout {
   const byId = new Map(tables.map((t) => [t.id, t]));
   const bands: Band[] = [];
   const boxes: Box[] = [];
@@ -54,12 +63,12 @@ export function layoutFull(groups: DiagramGroup[], tables: DiagramTable[], colum
       for (const [i, slot] of row.entries()) {
         const table = byId.get(slot.id);
         if (table !== undefined) {
-          const shown = visibleRows(table, columns);
+          const shown = visibleRows(table, columns, tenants);
           const x = marginX + i * (fullBoxWidth + columnGap);
           boxes.push({ table, rows: shown, x, y: top, height: boxHeight(shown.length) });
         }
       }
-      top += boxHeight(Math.max(...row.map((slot) => slotRows(slot, columns)))) + rowGap;
+      top += boxHeight(Math.max(...row.map((slot) => slotRows(slot, columns, tenants)))) + rowGap;
     }
     y = top - rowGap + bandGap;
   }

@@ -895,6 +895,52 @@ label.change-card-body {
   width: 260px;
 }
 
+/* チェックボックス。デザインの st-check から取った */
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.check input {
+  appearance: none;
+  display: grid;
+  flex: none;
+  place-content: center;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  border: 1.5px solid var(--muted);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+  transition:
+    background-color 0.2s,
+    border-color 0.2s;
+}
+
+.check input:checked {
+  border-color: var(--brand);
+  background: var(--brand);
+}
+
+.check input:checked::after {
+  content: "";
+  width: 10px;
+  height: 5px;
+  border-bottom: 2.5px solid var(--surface);
+  border-left: 2.5px solid var(--surface);
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.check input:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
 /* ER 図「全体」。寸法はデザインの全体から取った */
 .title-note {
   margin-left: var(--space-sm);

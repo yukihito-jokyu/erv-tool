@@ -73,6 +73,8 @@ type pageData struct {
 	Unchanged []diagramTable `json:"unchanged,omitempty"`
 	// Groups は、ER 図「全体」の帯と枠。全部の版の画面が同じものを持つ。無ければ省く。
 	Groups []diagramGroup `json:"groups,omitempty"`
+	// TenantColumns は、設定にテナントの列の型があるか。版の ER 図の画面だけが持ち、無ければ省く。
+	TenantColumns bool `json:"tenantColumns,omitempty"`
 }
 
 // diagramGroup は、web/src/page-data.ts の DiagramGroup と同じ形。
@@ -82,9 +84,11 @@ type diagramGroup struct {
 }
 
 type diagramSlot struct {
-	ID      string `json:"id"`
-	KeyRows int    `json:"keyRows"`
-	AllRows int    `json:"allRows"`
+	ID              string `json:"id"`
+	KeyRows         int    `json:"keyRows"`
+	AllRows         int    `json:"allRows"`
+	KeyRowsNoTenant int    `json:"keyRowsNoTenant"`
+	AllRowsNoTenant int    `json:"allRowsNoTenant"`
 }
 
 // panel は、web/src/page-data.ts の Panel と同じ形。テーブルごとの変更は diagram の changes にある。
@@ -142,6 +146,7 @@ type diagramColumn struct {
 	Change     string `json:"change"`
 	TypeBefore string `json:"typeBefore"`
 	InKeys     bool   `json:"inKeys"`
+	Tenant     bool   `json:"tenant"`
 }
 
 type diagramIndex struct {
@@ -186,7 +191,7 @@ func NewWriter() *Writer {
 // Write は site.OutputPath に、画面の HTML と、画面が読む JS・CSS・フォントを書き出す。
 // 同じ名前のファイルは上書きし、ほかのファイルには触れない。
 func (*Writer) Write(_ context.Context, s usecase.Site) error {
-	pages, err := files(s.Versions, s.Groups)
+	pages, err := files(s)
 	if err != nil {
 		return err
 	}
@@ -221,7 +226,9 @@ func erFileName(version string) (string, error) {
 	return "er-" + version + ".html", nil
 }
 
-func files(versions []usecase.VersionOutput, groupOutputs []usecase.DiagramGroupOutput) ([]file, error) {
+func files(site usecase.Site) ([]file, error) {
+	versions, tenantColumns := site.Versions, site.TenantColumns
+
 	names := make([]string, len(versions))
 	for i, v := range versions {
 		name, err := erFileName(v.Version)
@@ -240,7 +247,7 @@ func files(versions []usecase.VersionOutput, groupOutputs []usecase.DiagramGroup
 		})
 	}
 
-	bands := groups(groupOutputs)
+	bands := groups(site.Groups)
 
 	erPage := func(i int) pageData {
 		d := pageData{
@@ -254,8 +261,9 @@ func files(versions []usecase.VersionOutput, groupOutputs []usecase.DiagramGroup
 				Description:   versions[i].Description,
 				ObjectChanges: changes(versions[i].ObjectChanges),
 			},
-			Unchanged: diagram(versions[i].Unchanged),
-			Groups:    bands,
+			Unchanged:     diagram(versions[i].Unchanged),
+			Groups:        bands,
+			TenantColumns: tenantColumns,
 		}
 		if i > 0 {
 			d.Prev = names[i-1]
@@ -292,7 +300,10 @@ func groups(gs []usecase.DiagramGroupOutput) []diagramGroup {
 	for _, g := range gs {
 		d := diagramGroup{Name: g.Name, Tables: make([]diagramSlot, 0, len(g.Tables))}
 		for _, s := range g.Tables {
-			d.Tables = append(d.Tables, diagramSlot{ID: s.ID, KeyRows: s.KeyRows, AllRows: s.AllRows})
+			d.Tables = append(d.Tables, diagramSlot{
+				ID: s.ID, KeyRows: s.KeyRows, AllRows: s.AllRows,
+				KeyRowsNoTenant: s.KeyRowsNoTenant, AllRowsNoTenant: s.AllRowsNoTenant,
+			})
 		}
 
 		out = append(out, d)

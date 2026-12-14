@@ -1,8 +1,9 @@
 import type { Selection } from "./er-diff";
-import { RelationLines, TableBox } from "./er-diff";
+import { TableBox } from "./er-diff";
 import { fullBoxWidth, layoutFull } from "./full-layout";
 import type { DiagramGroup, DiagramTable } from "./page-data";
 import { routeLines } from "./relation-lines";
+import { RelationLines } from "./relation-svg";
 import { fullRelations } from "./relations";
 import type { ColumnMode } from "./view-state";
 
@@ -13,17 +14,19 @@ export function ErFull({
   groups,
   tables,
   columns,
+  tenants,
   selection,
 }: {
   groups: DiagramGroup[];
   tables: DiagramTable[];
   columns: ColumnMode;
+  tenants: boolean;
   selection: Selection;
 }) {
   if (tables.length === 0) {
     return <p className="diagram-empty">この版にテーブルはありません。</p>;
   }
-  const layout = layoutFull(groups, tables, columns);
+  const layout = layoutFull(groups, tables, columns, tenants);
   const lines = routeLines(fullRelations(tables), layout.boxes, fullBoxWidth);
   return (
     <div className="diagram-scroll">

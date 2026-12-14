@@ -351,15 +351,111 @@ func TestBuildUsecaseBuildFullDiagram(t *testing.T) {
 	}
 
 	wantGroups := []usecase.DiagramGroupOutput{
-		{Name: "取引先", Tables: []usecase.DiagramSlotOutput{{ID: `"public"."customers"`, KeyRows: 1, AllRows: 1}}},
+		{Name: "取引先", Tables: []usecase.DiagramSlotOutput{
+			{ID: `"public"."customers"`, KeyRows: 1, AllRows: 1, KeyRowsNoTenant: 1, AllRowsNoTenant: 1},
+		}},
 		{Name: "未分類", Tables: []usecase.DiagramSlotOutput{
 			// 主キーと変更は、1 版目は足したのですべての列（3）、2 版目は足した列と「ほか 3 列」（2）。
-			{ID: `"public"."orders"`, KeyRows: 3, AllRows: 4},
+			{ID: `"public"."orders"`, KeyRows: 3, AllRows: 4, KeyRowsNoTenant: 3, AllRowsNoTenant: 4},
 			// 1 版目は足したのですべての列（2）。2 版目は「ほか 2 列」の 1 行だけなので、最大は 2。
-			{ID: `"public"."tenants"`, KeyRows: 2, AllRows: 2},
-			{ID: `"public"."order_totals"`, KeyRows: 2, AllRows: 2},
+			{ID: `"public"."tenants"`, KeyRows: 2, AllRows: 2, KeyRowsNoTenant: 2, AllRowsNoTenant: 2},
+			{ID: `"public"."order_totals"`, KeyRows: 2, AllRows: 2, KeyRowsNoTenant: 2, AllRowsNoTenant: 2},
 		}},
 	}
+
+	if !reflect.DeepEqual(writer.gotGroups, wantGroups) {
+		t.Errorf("groups = %+v, want %+v", writer.gotGroups, wantGroups)
+	}
+}
+
+// TestBuildUsecaseBuildTenantColumns は、設定のテナントの列の型に合う列に印を付け、全体の枠の行の数を、
+// テナントの列を出したときと隠したときの両方で出すことを確かめる。
+func TestBuildUsecaseBuildTenantColumns(t *testing.T) {
+	t.Parallel()
+
+	column := func(number int, name string) domain.ColumnParams {
+		return domain.ColumnParams{Number: number, Name: name, Type: "bigint"}
+	}
+	tenants := domain.TableParams{
+		ID:        1,
+		Namespace: "public",
+		Name:      "tenants",
+		Kind:      domain.TableKindTable,
+		Columns:   []domain.ColumnParams{column(1, "id")},
+		Constraints: []domain.ConstraintParams{{
+			Name: "tenants_pkey", Kind: domain.ConstraintKindPrimaryKey, Columns: []string{"id"},
+			Definition: "PRIMARY KEY (id)",
+		}},
+	}
+	customers := domain.TableParams{
+		ID: 2, Namespace: "public", Name: "customers", Kind: domain.TableKindTable,
+		Columns: []domain.ColumnParams{column(1, "id"), column(2, "tenant_id"), column(3, "name")},
+		Constraints: []domain.ConstraintParams{
+			{
+				Name: "customers_pkey", Kind: domain.ConstraintKindPrimaryKey, Columns: []string{"id"},
+				Definition: "PRIMARY KEY (id)",
+			},
+			{
+				Name: "fk_customers_tenant_id", Kind: domain.ConstraintKindForeignKey, Columns: []string{"tenant_id"},
+				ReferencedNamespace: "public", ReferencedTable: "tenants", ReferencedColumns: []string{"id"},
+				Definition: "FOREIGN KEY (tenant_id) REFERENCES tenants(id)",
+			},
+		},
+	}
+	noted := customers
+	noted.Columns = append(slices.Clone(customers.Columns), column(4, "note"))
+
+	db := newFakeDB()
+	db.schemas = []domain.SchemaParams{
+		{Tables: []domain.TableParams{tenants, customers}},
+		{Tables: []domain.TableParams{tenants, noted}},
+	}
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: "postgres",
+		DatabaseURL: "postgres://erv:" + password + "@db.example.com/app", OutputDir: "out",
+		TenantColumns: []string{"tenant_id"},
+	})
+	if err != nil {
+		t.Fatalf("NewBuildSetting: %v", err)
+	}
+
+	writer := &fakeWriter{}
+	u := usecase.NewBuildUsecase(
+		&fakeReader{setting: setting},
+		usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: newMigrations(t, "1", "2")}},
+		usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(&fakeProvider{}, db)},
+		writer,
+		db.now,
+	)
+
+	got, err := u.Build(t.Context(), usecase.BuildInput{ConfigPath: "erv.yaml"})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	if !writer.gotTenants {
+		t.Error("site.TenantColumns = false, want true")
+	}
+
+	var tenantCols []string
+
+	for _, d := range got.Versions[1].Diagram {
+		for _, c := range d.Columns {
+			if c.Tenant {
+				tenantCols = append(tenantCols, d.Name+"."+c.Name)
+			}
+		}
+	}
+
+	if want := []string{"customers.tenant_id"}; !slices.Equal(tenantCols, want) {
+		t.Errorf("tenant columns = %v, want %v", tenantCols, want)
+	}
+
+	wantGroups := []usecase.DiagramGroupOutput{{Name: "未分類", Tables: []usecase.DiagramSlotOutput{
+		{ID: `"public"."customers"`, KeyRows: 4, AllRows: 4, KeyRowsNoTenant: 3, AllRowsNoTenant: 4},
+		{ID: `"public"."tenants"`, KeyRows: 1, AllRows: 1, KeyRowsNoTenant: 1, AllRowsNoTenant: 1},
+	}}}
 
 	if !reflect.DeepEqual(writer.gotGroups, wantGroups) {
 		t.Errorf("groups = %+v, want %+v", writer.gotGroups, wantGroups)

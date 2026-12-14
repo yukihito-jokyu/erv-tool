@@ -4,6 +4,7 @@
 // 画面の幅を変えて撮る画像の場面は、viewport に { width, height } を書く。省くと capture.mjs の幅で撮る。
 
 import { relationScenes } from "./relation-scenes.mjs";
+import { tenantScenes } from "./tenant-scenes.mjs";
 
 const maxBackSteps = 2;
 
@@ -320,6 +321,7 @@ export const scenes = {
     act: (page, pause) => fullStep(page, pause),
     corner: "bottom-left",
   },
+  ...tenantScenes,
   relations: {
     page: "relations.html",
     marks: (page) => [page.getByRole("link", { name: "ER 図" })],
