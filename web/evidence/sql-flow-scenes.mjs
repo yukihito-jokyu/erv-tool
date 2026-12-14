@@ -1,7 +1,7 @@
 // SQL の動きの画面（#37）の場面。examples/postgres の設定（デザインの SQL と仮の行）で書き出したサイトで開く。
 
 const stepCount = 5;
-const stage3 = 2;
+const stage3Index = 2;
 
 async function stepThrough(page, pause) {
   await pause();
@@ -11,7 +11,7 @@ async function stepThrough(page, pause) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- 段階を順に進む
     await pause();
   }
-  await page.locator(".sql-stage").nth(stage3).click();
+  await page.locator(".sql-stage").nth(stage3Index).click();
   await pause();
 }
 
