@@ -287,9 +287,9 @@ func TestPlanSQLStagesMySQLUnsplit(t *testing.T) {
 		},
 		{
 			name: "副問い合わせの中の別名の無い表の名前が、外の別名と大文字と小文字だけ違う",
-			sql: "SELECT C.id FROM orders AS C\n" +
-				"WHERE EXISTS (SELECT 1 FROM customers WHERE customers.id = C.customer_id)",
-			want: "aliases",
+			sql: "SELECT Customers.id FROM orders AS Customers\n" +
+				"WHERE EXISTS (SELECT 1 FROM customers WHERE customers.id = Customers.customer_id)",
+			want: "aliases customers that differ only in case",
 		},
 		{
 			name: "派生表の中の別名が、外の別名と大文字と小文字だけ違う",

@@ -40,10 +40,6 @@ func planMySQL(sql string, params []SQLParam) (SQLStagePlan, error) {
 		return SQLStagePlan{}, err
 	}
 
-	if aliasErr := checkMySQLAliases(plan.sources); aliasErr != nil {
-		return SQLStagePlan{}, aliasErr
-	}
-
 	return restoreMySQLPlan(plan, sql, params), nil
 }
 
@@ -233,21 +229,59 @@ func checkMySQLSelectModifiers(toks []sqlToken) error {
 	return nil
 }
 
-// checkMySQLAliases は、FROM の項目の名前（別名）が、大文字と小文字の違いだけで重なれば誤りにする。MySQL（Linux）は表の
-// 別名の大文字と小文字を区別するが、erv は ` の有無に依らず名前を小文字にそろえて比べる（selectSQL.refName）ので、
-// 別の項目を同じ項目と読んでしまう。
-func checkMySQLAliases(sources []SQLSource) error {
-	seen := map[string]bool{}
+// checkMySQLAliases は、SQL 全体（副問い合わせ・WITH・派生表の中を含む）の FROM の項目の名前（別名・表の名前）に、大文字と
+// 小文字の違いだけで重なるものがあれば誤りにする。MySQL（Linux）は表の別名の大文字と小文字を区別するが、erv は ` の有無に
+// 依らず名前を小文字にそろえて比べる（selectSQL.refName）ので、別の項目を同じ項目と読んでしまう。外の O と副問い合わせの
+// 中の o では、中の o が外の O を隠すと読み、O.k を外の項目の列にできない。
+// 同じ書き方の名前の重なり（副問い合わせの中で外と同じ別名を定める）は、erv も MySQL と同じく内の項目を引くので、誤りにしない。
+// PostgreSQL では誤りにしない。
+func checkMySQLAliases(s selectSQL) error {
+	if s.dialect != DialectMySQL {
+		return nil
+	}
 
-	for _, src := range sources {
-		if seen[src.refName] {
-			return fmt.Errorf("%w: aliases %s that differ only in case", ErrSQLStageUnsupported, src.refName)
+	var items []scopeItem
+
+	for _, sc := range s.scopes.scopes {
+		for _, arm := range sc.arms {
+			items = appendScopeItems(items, arm.from)
+		}
+	}
+
+	spelled := map[string]string{}
+
+	for _, item := range items {
+		name := mysqlSpelling(item.src.ref)
+		if prev, ok := spelled[item.src.refName]; ok && prev != name {
+			return fmt.Errorf("%w: aliases %s that differ only in case", ErrSQLStageUnsupported, item.src.refName)
 		}
 
-		seen[src.refName] = true
+		spelled[item.src.refName] = name
 	}
 
 	return nil
+}
+
+// appendScopeItems は、FROM の項目 f の、名前を引ける項目と、括弧の結合の中の項目を items に足す。
+func appendScopeItems(items []scopeItem, f fromScope) []scopeItem {
+	items = append(items, f.items...)
+	for _, k := range slices.Sorted(maps.Keys(f.nested)) {
+		items = appendScopeItems(items, f.nested[k])
+	}
+
+	return items
+}
+
+// mysqlSpelling は、FROM の項目を指す名前 ref（別名・表の名前。schema.table も）の最後の名前を、` を外して書いたとおりに返す。
+func mysqlSpelling(ref string) string {
+	toks := lexMySQL(ref, MySQLVersion{})
+	if len(toks) == 0 {
+		return ""
+	}
+
+	last := toks[len(toks)-1]
+
+	return identifierValue(last, ref[last.start:last.end])
 }
 
 // restoreMySQLPlan は、? を $k に置き換えた SQL で分けた plan を、元の SQL sql の書き方に戻す。段階の SQL は $k を ? に

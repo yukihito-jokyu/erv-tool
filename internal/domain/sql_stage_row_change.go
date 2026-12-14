@@ -124,6 +124,10 @@ func planRowChange(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, 
 	}
 
 	s.scopes = newRowChangeScopes(s, sources, entries)
+	if aliasErr := checkMySQLAliases(s); aliasErr != nil {
+		return SQLStagePlan{}, aliasErr
+	}
+
 	markRowChangeColumns(s, sources)
 
 	stages := rowChangeStages(s, sources, entries, statement)

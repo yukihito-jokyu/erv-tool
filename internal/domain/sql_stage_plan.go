@@ -293,9 +293,8 @@ func planStatement(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, 
 	s.scopes = newScopes(s)
 	markLateral(s, sources, entries)
 
-	// 読む段階は、LATERAL でない項目を読む。どれも LATERAL なら、読む段階の集まりが無く、後の段階の行と比べられない。
-	if !slices.ContainsFunc(sources, func(src SQLSource) bool { return !src.lateral }) {
-		return SQLStagePlan{}, fmt.Errorf("%w: no FROM item can be read alone", ErrSQLStageUnsupported)
+	if err := checkSources(s, sources); err != nil {
+		return SQLStagePlan{}, err
 	}
 
 	markUsedColumns(s, sources)
@@ -314,6 +313,21 @@ func planStatement(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, 
 		limited:    s.has(clauseLimit) || s.has(clauseOffset),
 		groupsKept: s.has(clauseGroup) && !s.has(clauseHaving) && !distinct,
 	}, nil
+}
+
+// checkSources は、FROM の項目を段階に分けられなければ誤りにする。MySQL で大文字と小文字だけが違う名前がある
+// （checkMySQLAliases）か、どの項目も LATERAL なら誤り。読む段階は LATERAL でない項目を読むので、どれも LATERAL なら
+// 読む段階の集まりが無く、後の段階の行と比べられない。
+func checkSources(s selectSQL, sources []SQLSource) error {
+	if err := checkMySQLAliases(s); err != nil {
+		return err
+	}
+
+	if !slices.ContainsFunc(sources, func(src SQLSource) bool { return !src.lateral }) {
+		return fmt.Errorf("%w: no FROM item can be read alone", ErrSQLStageUnsupported)
+	}
+
+	return nil
 }
 
 // renumberStageParams は、段階の SQL の $n を、その SQL で使うものだけに振り直す。
