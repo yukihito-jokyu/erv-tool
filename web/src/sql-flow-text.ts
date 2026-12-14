@@ -12,7 +12,7 @@ function sourceRef(source: SqlSource): string {
   return source.alias === "" ? source.relation : source.alias;
 }
 
-function orderName(order: Order): string {
+function orderName(order: Order, clause: string): string {
   const keys = order.keys.map((k) => `${k.expr} の${k.desc ? "大きい" : "小さい"}順`).join("、");
   const sorted = keys === "" ? "" : `${keys}に `;
   if (order.limit !== "" && order.offset !== "") {
@@ -24,7 +24,7 @@ function orderName(order: Order): string {
   if (order.offset !== "") {
     return `${sorted}${order.offset} 件を飛ばす`;
   }
-  return `${keys}に並べる`;
+  return keys === "" ? `絞らない ${clause}` : `${keys}に並べる`;
 }
 
 function readName(stage: Stage, sources: SqlSource[]): string {
@@ -45,7 +45,7 @@ const stageNames: Record<Stage["kind"], (stage: Stage, sources: SqlSource[]) => 
   group: (stage) => `${stage.clause} でまとめる`,
   having: (stage) => `まとめた後の条件 ${stage.clause}`,
   select: () => "列を選ぶ",
-  order: (stage) => (stage.order === null ? `並べて絞る ${stage.clause}` : orderName(stage.order)),
+  order: (stage) => (stage.order === null ? `並べて絞る ${stage.clause}` : orderName(stage.order, stage.clause)),
   whole: () => "SQL を流す",
 };
 

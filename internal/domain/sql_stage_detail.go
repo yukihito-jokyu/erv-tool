@@ -62,18 +62,18 @@ func (o SQLOrder) Keys() []SQLOrderKey {
 	return slices.Clone(o.keys)
 }
 
-// Limit は LIMIT の値を SQL に書いたとおりに返す。無ければ空。
+// Limit は LIMIT の件数を SQL に書いたとおりに返す。無いか、上限なし（ALL・NULL）なら空。
 func (o SQLOrder) Limit() string {
 	return o.limit
 }
 
-// Offset は OFFSET の値を SQL に書いたとおりに返す。無ければ空。
+// Offset は OFFSET の件数を SQL に書いたとおりに返す。無いか、読み飛ばしなし（NULL）なら空。
 func (o SQLOrder) Offset() string {
 	return o.offset
 }
 
-// parseOrder は、ORDER BY・LIMIT・OFFSET を並べ方と件数に分ける。NULLS・USING のある並べ方と、
-// ROW・ROWS の付いた OFFSET は、読み違えないよう分けずに false を返す。
+// parseOrder は、ORDER BY・LIMIT・OFFSET を並べ方と件数に分ける。NULLS・USING のある並べ方と、件数が数でない
+// LIMIT・OFFSET（$1・式・ROW・ROWS の付いたもの）は、読み違えないよう分けずに false を返す。
 func parseOrder(s selectSQL) (SQLOrder, bool) {
 	var order SQLOrder
 
@@ -88,21 +88,40 @@ func parseOrder(s selectSQL) (SQLOrder, bool) {
 		}
 	}
 
-	if c, ok := s.clauses[clauseLimit]; ok {
-		order.limit = s.text(c.first, c.last)
+	limit, ok := rowCount(s, clauseLimit)
+	if !ok {
+		return SQLOrder{}, false
 	}
 
-	if c, ok := s.clauses[clauseOffset]; ok {
-		if slices.ContainsFunc(s.toks[c.first:c.last+1], func(t sqlToken) bool {
-			return t.word == "ROW" || t.word == "ROWS"
-		}) {
-			return SQLOrder{}, false
-		}
-
-		order.offset = s.text(c.first, c.last)
+	offset, ok := rowCount(s, clauseOffset)
+	if !ok {
+		return SQLOrder{}, false
 	}
+
+	order.limit, order.offset = limit, offset
 
 	return order, true
+}
+
+// rowCount は、LIMIT か OFFSET の句 name の件数を返す。句が無いか、NULL（LIMIT なら ALL も）なら、上限なし・
+// 読み飛ばしなしなので空。件数が数 1 つでなければ false。
+func rowCount(s selectSQL, name string) (string, bool) {
+	c, ok := s.clauses[name]
+	if !ok {
+		return "", true
+	}
+
+	if c.first != c.last {
+		return "", false
+	}
+
+	if w := s.toks[c.first].word; w == "NULL" || name == clauseLimit && w == "ALL" {
+		return "", true
+	}
+
+	text := s.text(c.first, c.last)
+
+	return text, strings.Trim(text, "0123456789") == ""
 }
 
 func orderKey(s selectSQL, first, last int) (SQLOrderKey, bool) {
