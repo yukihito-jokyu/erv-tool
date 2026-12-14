@@ -7,6 +7,9 @@ const search = (page) => page.getByRole("searchbox", { name: "テーブル名で
 const row = (page, from) => page.getByRole("row").filter({ has: page.getByRole("link", { name: from, exact: true }) });
 const panel = (page) => page.getByRole("complementary", { name: "関連の詳細" });
 
+// droppedKey は、最後の版で消したテーブル draft_notes の、テナントの列 tenant_id から tenants を指す外部キーの鍵
+const droppedKey = '"public"."draft_notes" "fk_draft_notes_tenant"';
+
 const halves = 2;
 const stateCell = 2;
 
@@ -64,6 +67,16 @@ export const relationsListScenes = {
       const from = page.locator(".relations-from").filter({ hasText: /^source\./u });
       return [from.nth(0), from.nth(1)];
     },
+    corner: "bottom-right",
+  },
+  // 最後の版で消したテーブルの外部キーの鍵で ER 図を開いた後の画面。① は「テナントの列」。一覧にはその行が無いので、行のリンク
+  // （relationLink）と同じ形の # で開く。examples/postgres には無いので、PR #151 の見直しで draft_notes を足して消す版を足した
+  // 写しで書き出したサイトで開く
+  "relations-open-dropped": {
+    page: `index.html#${new URLSearchParams({ view: "full", relation: droppedKey }).toString()}`,
+    viewport: { width: 1440, height: 900 },
+    act: (page, pause) => pause(),
+    marks: (page) => [page.getByRole("checkbox", { name: "テナントの列" }).locator("..")],
     corner: "bottom-right",
   },
   // 行を押して ER 図でその関連を選んだ画面に移る。記録だけの確認済み（orders.billing_ref）を押し、戻って推定（order_items.order_id）を押す
