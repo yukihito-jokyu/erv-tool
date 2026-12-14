@@ -86,6 +86,7 @@ type BuildSettingParams struct {
 	OutputDir        string
 	SQLFlows         []SQLFlowParams
 	TableGroups      []TableGroupParams
+	TenantColumns    []string
 }
 
 // BuildSetting は erv build の設定。フォルダは BaseDir からの相対パスで持つ。
@@ -100,6 +101,7 @@ type BuildSetting struct {
 	outputDir        string
 	sqlFlows         []SQLFlow
 	tableGroups      []TableGroup
+	tenantColumns    TenantColumns
 }
 
 // NewBuildSetting は値を検証して BuildSetting を作る。
@@ -121,6 +123,8 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 	errs = append(errs, flowErrs...)
 	tableGroups, groupErrs := newTableGroups(p.TableGroups)
 	errs = append(errs, groupErrs...)
+	tenantColumns, tenantErrs := newTenantColumns(p.TenantColumns)
+	errs = append(errs, tenantErrs...)
 
 	if err := errors.Join(errs...); err != nil {
 		return BuildSetting{}, err
@@ -142,6 +146,7 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 		outputDir:        p.OutputDir,
 		sqlFlows:         sqlFlows,
 		tableGroups:      tableGroups,
+		tenantColumns:    tenantColumns,
 	}, nil
 }
 
@@ -195,6 +200,11 @@ func (s BuildSetting) SQLFlows() []SQLFlow {
 // TableGroups は、ER 図「全体」のテーブルのグループを、設定に書いた順に返す。帯もこの順に並ぶ。
 func (s BuildSetting) TableGroups() []TableGroup {
 	return slices.Clone(s.tableGroups)
+}
+
+// TenantColumns は、ER 図で出す・隠すを切り替えるテナントの列の型を返す。
+func (s BuildSetting) TenantColumns() TenantColumns {
+	return s.tenantColumns
 }
 
 func validateRelativeDir(field, dir string) error {

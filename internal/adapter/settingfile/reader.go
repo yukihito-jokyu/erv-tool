@@ -64,6 +64,13 @@ type section struct {
 	leaves []leaf
 }
 
+// tenantColumnsLeaf は、テナントの列の型の列。項目が無いか null なら、テナントの列は無い。
+var tenantColumnsLeaf = leaf{
+	key:   domain.FieldTenantColumns,
+	field: domain.FieldTenantColumns,
+	item:  domain.FieldTenantColumn,
+}
+
 var schema = []section{
 	{key: "migrations", leaves: []leaf{
 		{key: "dir", field: domain.FieldMigrationsDir},
@@ -116,6 +123,11 @@ var domainDescriptions = map[error]string{
 	domain.ErrTablePatternHasControlChar: noInvisible,
 	domain.ErrTablePatternTooLong: "must be at most " + strconv.Itoa(
 		domain.MaxTablePatternLength,
+	) + " characters",
+	domain.ErrTenantColumnsTooMany:        "must have at most " + strconv.Itoa(domain.MaxTenantColumns) + " items",
+	domain.ErrColumnPatternHasControlChar: noInvisible,
+	domain.ErrColumnPatternTooLong: "must be at most " + strconv.Itoa(
+		domain.MaxColumnPatternLength,
 	) + " characters",
 }
 
@@ -274,6 +286,7 @@ func parse(path string, data []byte) (domain.BuildSetting, error) {
 		OutputDir:        w.values[domain.FieldOutputDir],
 		SQLFlows:         w.sqlFlows,
 		TableGroups:      w.tableGroups,
+		TenantColumns:    w.lists[domain.FieldTenantColumns],
 	})
 	w.addDomainErrorsSkippingTypeErrored(err)
 
@@ -387,6 +400,11 @@ func (w *walker) walkRoot(doc *yaml.Node) {
 
 			case domain.FieldTableGroups:
 				w.walkTableGroups(k, v)
+
+				return true
+
+			case domain.FieldTenantColumns:
+				w.walkListLeafNullAtKey(tenantColumnsLeaf, k, v)
 
 				return true
 			}

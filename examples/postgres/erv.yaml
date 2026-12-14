@@ -12,6 +12,7 @@ groups:
     tables: [orders, order_items, invoices]
   - name: 商品
     tables: [products, categories]
+tenantColumns: [tenant_id]
 sqlFlows:
   - name: 未請求の注文を取引先ごとに集計する
     version: "1.0.25"

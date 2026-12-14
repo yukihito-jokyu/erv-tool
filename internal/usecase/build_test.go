@@ -67,12 +67,14 @@ type fakeWriter struct {
 	gotPaths    []string
 	gotVersions []string
 	gotGroups   []usecase.DiagramGroupOutput
+	gotTenants  bool
 }
 
 func (f *fakeWriter) Write(_ context.Context, site usecase.Site) error {
 	f.gotPaths = append(f.gotPaths, site.OutputPath)
 	f.gotVersions = append(f.gotVersions, joinVersions(site.Versions))
 	f.gotGroups = site.Groups
+	f.gotTenants = site.TenantColumns
 
 	return f.err
 }
