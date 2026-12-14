@@ -24,7 +24,6 @@ type RelationOutput struct {
 	Since string
 }
 
-// relationOutputs は、版の関連を結果の形にする。無ければ nil を返す。
 func relationOutputs(relations []domain.Relation) []RelationOutput {
 	var out []RelationOutput
 

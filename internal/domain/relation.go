@@ -60,14 +60,12 @@ type Relation struct {
 	referencedColumns []string
 	state             RelationState
 	comparison        RelationComparison
-	// constraint は、外部キーの制約の名前。推定では空。
-	constraint string
+	constraint        string
 	// rule は、推定した規則。推定でなければ空。確認済みでも、推定と一致すればその規則。
 	rule InferenceRule
 	// matched は、推定でテーブルに合わせた語（role_prefix の customer など）。
 	matched string
-	// since は、列を足した版。
-	since MigrationVersion
+	since   MigrationVersion
 }
 
 // Table は、指している列のテーブルを返す。
@@ -228,7 +226,6 @@ func (e columnEvents) carried(table TableName, name string) (string, bool) {
 	return name, true
 }
 
-// relationsOf は、schema の関連を返す。since は列を足した版。
 func relationsOf(schema Schema, since columnSince) []Relation {
 	byKey := map[string][]Table{}
 
@@ -314,7 +311,6 @@ func relatable(t Table) bool {
 	return t.kind == TableKindTable && t.parentKind != ParentKindPartition
 }
 
-// tableKey は、テーブルの名前を、大文字と小文字と「_」を区別しない形にする。
 func tableKey(name string) string {
 	return strings.ToLower(strings.ReplaceAll(name, "_", ""))
 }
