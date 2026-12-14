@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./app";
 import type { Links } from "./page-data";
-import type { SqlFlow } from "./sql-flow-data";
+import type { Card, CardRow, SqlFlow, Stage } from "./sql-flow-data";
 import { parseSqlFlows } from "./sql-flow-data";
 import fixture from "./sql-flow-fixture.json";
 
@@ -100,7 +100,7 @@ describe("SQL の動きの画面", () => {
       sql: "SELECT 1",
       params: [],
       unsplit: "sql stage: unsupported: dialect mysql",
-      resultRowCount: 0,
+      resultRowCount: null,
       sources: [],
       stages: [],
     };
@@ -109,6 +109,13 @@ describe("SQL の動きの画面", () => {
     expect(screen.getByRole("heading", { level: 2, name: "結果" }).parentElement?.textContent).toBe(
       "結果SQL を流していません（sql stage: unsupported: dialect mysql）",
     );
+  });
+
+  it("SELECT の SQL の動きには、書き換えた行・消した行の凡例を出さない", () => {
+    render(<App data={{ screen: "sqlFlow", links, flows }} />);
+
+    expect(screen.queryByText("書き換えた行")).toBeNull();
+    expect(screen.queryByText("消した行")).toBeNull();
   });
 
   it("SQL の動きが無ければ、書き方を案内する", () => {
@@ -183,5 +190,139 @@ describe("再生", () => {
 
     expect(stageNumber()).toBe("2 / 6");
     expect(screen.getByRole("button", { name: "止める" }).getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
+// UPDATE・DELETE の SQL の動き。orders（id・customer_id・status・amount）の 101・102 を読み、102 を書き換える・消す。
+const changeColumns = ["id", "customer_id", "status", "amount"].map((name) => ({ source: 0, name }));
+const statusColumn = 2;
+
+function changeCard(kind: Card["kind"], rows: CardRow[]): Card {
+  return { kind, source: kind === "read" ? 0 : -1, columns: changeColumns, rows, total: rows.length };
+}
+
+function cardRow(values: string[], state: CardRow["state"], before: string[] = [], changed: number[] = []): CardRow {
+  return { values, state, drop: "", clause: "", before, changed };
+}
+
+function changeFlow(kind: "update" | "delete", result: CardRow[], read: CardRow[]): SqlFlow {
+  const base = { joined: -1, firstLine: 1, lastLine: 1, columns: [], order: null };
+  const plain = [cardRow(["101", "11", "placed", "12000"], "plain"), cardRow(["102", "11", "placed", "8500"], "plain")];
+  const stages: Stage[] = [
+    { ...base, kind: "read", clause: "", cards: [changeCard("read", plain)] },
+    {
+      ...base,
+      kind,
+      clause: kind === "update" ? "status = 'billed'" : "",
+      cards: [changeCard("read", read), changeCard("result", result)],
+    },
+  ];
+  return {
+    name: kind,
+    version: "1.0.25",
+    erHref: null,
+    sql:
+      kind === "update"
+        ? "UPDATE orders o SET status = 'billed' WHERE o.id = 102"
+        : "DELETE FROM orders o WHERE o.id = 102",
+    params: [],
+    unsplit: null,
+    resultRowCount: 1,
+    sources: [{ relation: "orders", alias: "o", columns: kind === "update" ? ["id", "status"] : ["id"] }],
+    stages,
+  };
+}
+
+const wholeStage: Stage = {
+  kind: "whole",
+  clause: "",
+  joined: -1,
+  firstLine: 1,
+  lastLine: 1,
+  columns: [],
+  order: null,
+  cards: [],
+};
+
+describe("UPDATE・DELETE の SQL の動き", () => {
+  it("書き換えた行は、前の値を打ち消し線で添えて新しい値を出し、書き換えた行の数を出す", () => {
+    const flow = changeFlow(
+      "update",
+      [
+        cardRow(["101", "11", "placed", "12000"], "plain"),
+        cardRow(["102", "11", "billed", "8500"], "updated", ["102", "11", "placed", "8500"], [statusColumn]),
+      ],
+      [cardRow(["101", "11", "placed", "12000"], "excluded"), cardRow(["102", "11", "placed", "8500"], "updated")],
+    );
+    globalThis.history.replaceState(null, "", "/sql-flow.html#stage=2");
+    render(<App data={{ screen: "sqlFlow", links, flows: [flow] }} />);
+
+    expect(screen.getByRole("button", { current: "step" }).textContent).toBe("2orders を書き換える");
+    expect(rowsOf("書き換えた後の orders")).toStrictEqual(["plain 101placed", "updated 102placed billed"]);
+    expect(screen.getByRole("region", { name: "書き換えた後の orders" }).querySelector("s")?.textContent).toBe(
+      "placed",
+    );
+    expect(rowsOf("orders o")).toStrictEqual(["excluded 101placed", "updated 102placed"]);
+    expect(screen.getByText("書き換えた行")).toBeTruthy();
+    expect(screen.getByText("消した行")).toBeTruthy();
+    expect(screen.getByText("1 行を書き換えた")).toBeTruthy();
+  });
+
+  it("消した行は、値を残して消した行にし、消した行の数を出す", () => {
+    const flow = changeFlow(
+      "delete",
+      [cardRow(["101", "11", "placed", "12000"], "plain"), cardRow(["102", "11", "placed", "8500"], "deleted")],
+      [cardRow(["101", "11", "placed", "12000"], "excluded"), cardRow(["102", "11", "placed", "8500"], "deleted")],
+    );
+    globalThis.history.replaceState(null, "", "/sql-flow.html#stage=2");
+    render(<App data={{ screen: "sqlFlow", links, flows: [flow] }} />);
+
+    expect(screen.getByRole("button", { current: "step" }).textContent).toBe("2orders から消す");
+    expect(rowsOf("消した後の orders")).toStrictEqual(["plain 101", "deleted 102"]);
+    expect(screen.getByText("1 行を消した")).toBeTruthy();
+  });
+
+  it("Go がカードと行数を出さない段階（段階に分けなかった UPDATE など）は、行が無いと言い切らない", () => {
+    const whole: SqlFlow = {
+      ...changeFlow("update", [], []),
+      unsplit: "RETURNING",
+      resultRowCount: null,
+      sources: [],
+      stages: [{ ...wholeStage, cards: [] }],
+    };
+    render(<App data={{ screen: "sqlFlow", links, flows: [whole] }} />);
+
+    expect(screen.getByRole("heading", { level: 2, name: "結果" }).parentElement?.textContent).toBe(
+      "結果段階に分けずに流しました（RETURNING）",
+    );
+    expect(screen.queryByText("行がありません")).toBeNull();
+    expect(screen.getByText("この SQL の行は出せません。")).toBeTruthy();
+  });
+
+  it("段階に分けずに流した SQL でも、Go が結果のカードと行数を出せば出す（CTE の名前が update の SELECT）", () => {
+    const select: SqlFlow = {
+      ...changeFlow("update", [], []),
+      sql: "WITH update AS (SELECT 42 AS n) SELECT n FROM update",
+      unsplit: "not a plain SELECT",
+      sources: [],
+      stages: [
+        {
+          ...wholeStage,
+          cards: [
+            {
+              kind: "result",
+              source: -1,
+              columns: [{ source: -1, name: "n" }],
+              rows: [cardRow(["42"], "plain")],
+              total: 1,
+            },
+          ],
+        },
+      ],
+    };
+    render(<App data={{ screen: "sqlFlow", links, flows: [select] }} />);
+
+    expect(screen.getByText("1 行")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "結果" }).textContent).toContain("42");
   });
 });

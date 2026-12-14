@@ -52,23 +52,38 @@ func (f *fakeQueryRunner) Connect(_ context.Context, _ domain.DatabaseURL) (usec
 		return usecase.SQLQuerySession{}, f.connectErr
 	}
 
+	query := func(_ context.Context, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error) {
+		var ps []string
+		for _, p := range params {
+			ps = append(ps, p.Text())
+		}
+
+		f.queries = append(f.queries, sql+" "+fmt.Sprint(ps))
+
+		if len(f.answers) == 0 {
+			return domain.SQLQueryResult{}, errLost
+		}
+
+		a := f.answers[0]
+		f.answers = f.answers[1:]
+
+		return a.res, a.err
+	}
+
 	return usecase.SQLQuerySession{
-		Query: func(_ context.Context, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error) {
-			var ps []string
-			for _, p := range params {
-				ps = append(ps, p.Text())
+		Query: query,
+		// QueryThen は、sql と then に、answers を 1 つずつ返す。sql が誤りなら then は流さない。
+		QueryThen: func(
+			ctx context.Context, sql string, params []domain.SQLParam, then string,
+		) (domain.SQLQueryResult, domain.SQLQueryResult, error) {
+			res, err := query(ctx, sql, params)
+			if err != nil {
+				return domain.SQLQueryResult{}, domain.SQLQueryResult{}, err
 			}
 
-			f.queries = append(f.queries, sql+" "+fmt.Sprint(ps))
+			after, err := query(ctx, then, nil)
 
-			if len(f.answers) == 0 {
-				return domain.SQLQueryResult{}, errLost
-			}
-
-			a := f.answers[0]
-			f.answers = f.answers[1:]
-
-			return a.res, a.err
+			return res, after, err
 		},
 		Close: func(_ context.Context) error {
 			f.closed = true
@@ -191,8 +206,9 @@ func TestSQLFlowUsecaseCollect(t *testing.T) {
 			checkCollected(t, out, tt.want, tt.wantDropped, tt.wantUnsplit)
 			checkLastValues(t, out, tt.wantLast)
 
-			if out.Name != "q" || out.ResultRowCount != 2 || len(runner.queries) != tt.wantQueries || !runner.closed {
-				t.Errorf("name %q, %d result rows, queries %q, closed %v", out.Name, out.ResultRowCount, runner.queries,
+			if out.Name != "q" || out.ResultRowCount == nil || *out.ResultRowCount != 2 ||
+				len(runner.queries) != tt.wantQueries || !runner.closed {
+				t.Errorf("name %q, %v result rows, queries %q, closed %v", out.Name, out.ResultRowCount, runner.queries,
 					runner.closed)
 			}
 
@@ -226,6 +242,153 @@ func TestSQLFlowUsecaseCollectParams(t *testing.T) {
 
 	if !slices.Equal(runner.queries, want) {
 		t.Errorf("queries = %q, want %q", runner.queries, want)
+	}
+}
+
+// updateSQL は、読む・条件・書き換えるの 3 段階に分かれる UPDATE。
+const updateSQL = "UPDATE orders o SET status = 'billed' WHERE o.id > $1"
+
+// TestSQLFlowUsecaseCollectRowChange は、UPDATE の書き換えた行の数・書き換える前の値と変わった列を出すことと、
+// 書き換える段階の SQL を DB が断れば（PostgreSQL 17 以前の RETURNING WITH (OLD …)）1 段階に落とすことを確かめる。
+func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
+	t.Parallel()
+
+	cols := []string{"id", "status", "erv:end"}
+	read := func(t *testing.T) domain.SQLQueryResult {
+		t.Helper()
+
+		return queryResult(t, cols, "5|placed|NULL", "6|placed|NULL")
+	}
+
+	tests := []struct {
+		name string
+		// affected は、元の UPDATE が書き換えた行の数。
+		affected int64
+		last     answer
+		// after は、書き換えた後に読み直した表。
+		after       []answer
+		want        string
+		wantDropped string
+		wantUnsplit error
+		// wantResult は、結果のカードの行ごとの「状態 値 書き換える前の値 変わった列」。
+		wantResult []string
+		// wantCount は結果の行数。-1 なら行数を出さない。
+		wantCount int
+	}{
+		{
+			name: "書き換えた行を出す", affected: 1,
+			last:  answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
+			after: []answer{{res: queryResult(t, cols, "6|billed|NULL", "5|placed|NULL")}},
+			want:  "read:2 filter:1 update:1", wantDropped: "0/0/0 condition o.id > $1",
+			wantResult: []string{"plain [5 placed] [] []", "updated [6 billed] [6 placed] [1]"},
+			wantCount:  1,
+		},
+		{
+			name:  "元の UPDATE と、書き換える段階の書き換えた行の数が違えば 1 段階に落とす（流すたびに変わる条件）",
+			last:  answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
+			after: []answer{{res: queryResult(t, cols, "5|placed|NULL", "6|billed|NULL")}},
+			want:  "whole:0", wantUnsplit: domain.ErrSQLStageMismatch, wantCount: -1,
+		},
+		{
+			name:     "書き換えた後の表で、書き換えなかった行も変わっていれば 1 段階に落とす（AFTER のトリガー・自己参照の CASCADE）",
+			affected: 1,
+			last:     answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
+			after:    []answer{{res: queryResult(t, cols, "5|billed|NULL", "6|billed|NULL")}},
+			want:     "whole:0", wantUnsplit: domain.ErrSQLStageMismatch, wantCount: -1,
+		},
+		{
+			name: "書き換えた後の表を読み直す SQL を DB が断れば 1 段階に落とす", affected: 1,
+			last:  answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
+			after: []answer{{err: errRejected}},
+			want:  "whole:0", wantUnsplit: domain.ErrSQLQueryRejected, wantCount: -1,
+		},
+		{
+			name: "書き換える段階を DB が断れば 1 段階に落とす", affected: 1,
+			last: answer{err: errRejected},
+			want: "whole:0", wantUnsplit: domain.ErrSQLQueryRejected, wantCount: -1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			runner := &fakeQueryRunner{answers: slices.Concat([]answer{
+				{
+					res: commandResult(t, tt.affected),
+				},
+				{res: read(t)},
+				{res: queryResult(t, cols, "6|placed|NULL")},
+				tt.last,
+			}, tt.after)}
+
+			out, err := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner).
+				Collect(t.Context(), flowInput(t, updateSQL))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			checkCollected(t, out, tt.want, tt.wantDropped, tt.wantUnsplit)
+			checkRowChangeResult(t, out, tt.wantResult, tt.wantCount)
+		})
+	}
+}
+
+// TestSQLFlowUsecaseCollectNoRows は、段階に分けずに流した、行を返さない文の結果の行数を 0 と言い切らないことを確かめる（#12）。
+func TestSQLFlowUsecaseCollectNoRows(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		res  func(t *testing.T) domain.SQLQueryResult
+		// want は「段階の種類:行の数」。
+		want string
+		// wantCount は結果の行数。-1 なら行数を出さない。
+		wantCount int
+		wantCards int
+	}{
+		{
+			name: "RETURNING の無い INSERT は、入れた行があっても行数とカードを出さない",
+			sql:  "INSERT INTO orders (id) VALUES (7), (8)",
+			res: func(t *testing.T) domain.SQLQueryResult {
+				t.Helper()
+
+				return commandResult(t, 2)
+			},
+			want: "whole:0", wantCount: -1,
+		},
+		{
+			name: "RETURNING のある INSERT は、返した行のカードと行数を出す",
+			sql:  "INSERT INTO orders (id) VALUES (7) RETURNING id",
+			res: func(t *testing.T) domain.SQLQueryResult {
+				t.Helper()
+
+				return queryResult(t, []string{"id"}, "7")
+			},
+			want: "whole:1", wantCount: 1, wantCards: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			runner := &fakeQueryRunner{answers: []answer{{res: tt.res(t)}}}
+
+			out, err := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner).Collect(t.Context(), flowInput(t, tt.sql))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			checkCollected(t, out, tt.want, "", domain.ErrSQLStageUnsupported)
+
+			if got := out.ResultRowCount; (got == nil) != (tt.wantCount < 0) || got != nil && *got != tt.wantCount {
+				t.Errorf("result rows = %v, want %d", got, tt.wantCount)
+			}
+
+			if cards := out.Stages[0].Cards; len(cards) != tt.wantCards {
+				t.Errorf("cards = %v, want %d", cards, tt.wantCards)
+			}
+		})
 	}
 }
 
@@ -409,4 +572,61 @@ func checkLastValues(t *testing.T, out usecase.SQLFlowOutput, want string) {
 	if got := strings.Join(vals, " "); got != want {
 		t.Errorf("last stage values = %q, want %q", got, want)
 	}
+}
+
+// describeResultCard は、段階に分けたときの最後の段階の結果のカードの行を「状態 値 書き換える前の値 変わった列」にする。
+func describeResultCard(out usecase.SQLFlowOutput) []string {
+	if out.Unsplit != "" {
+		return nil
+	}
+
+	cards := out.Stages[len(out.Stages)-1].Cards
+	texts := func(values []*string) []string {
+		out := []string{}
+		for _, v := range values {
+			out = append(out, *v)
+		}
+
+		return out
+	}
+
+	var rows []string
+	for _, r := range cards[len(cards)-1].Rows {
+		rows = append(
+			rows,
+			fmt.Sprintf("%s %v %v %v", r.State, texts(r.Values), texts(r.Before), append([]int{}, r.Changed...)),
+		)
+	}
+
+	return rows
+}
+
+// checkRowChangeResult は、結果のカードと行数を確かめる。wantCount が -1 なら、段階に分けなかった UPDATE で、
+// 結果が書き換えた行ではないので、カードも行数も出さない。
+func checkRowChangeResult(t *testing.T, out usecase.SQLFlowOutput, wantResult []string, wantCount int) {
+	t.Helper()
+
+	if got := describeResultCard(out); !slices.Equal(got, wantResult) {
+		t.Errorf("result card = %q, want %q", got, wantResult)
+	}
+
+	if got := out.ResultRowCount; (got == nil) != (wantCount < 0) || got != nil && *got != wantCount {
+		t.Errorf("result rows = %v, want %d", got, wantCount)
+	}
+
+	if cards := out.Stages[len(out.Stages)-1].Cards; wantCount < 0 && len(cards) != 0 {
+		t.Errorf("cards of the unsplit UPDATE = %v, want none", cards)
+	}
+}
+
+// commandResult は、行を返さず、affected 行を書き換えた UPDATE の結果。
+func commandResult(t *testing.T, affected int64) domain.SQLQueryResult {
+	t.Helper()
+
+	res, err := domain.NewSQLCommandResult(nil, nil, affected)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return res
 }

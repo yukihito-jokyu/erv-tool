@@ -125,6 +125,11 @@ type SQLQuerySession struct {
 	// DB が SQL を断ったら domain.ErrSQLQueryRejected を、パラメータの型が決まらなければ domain.ErrSQLParamType も包む。
 	// 流した SQL の変更は、成功しても断られても取り消す。断られた後も、同じ接続で次の SQL を流せる。
 	Query func(ctx context.Context, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error)
+	// QueryThen は、Query と同じく sql を流し、その変更を取り消す前に、同じ savepoint の中で then（パラメータ無し）を流す。
+	// sql と then の結果を返す。sql の変更が DB に何を残したかを then で読むため。
+	QueryThen func(
+		ctx context.Context, sql string, params []domain.SQLParam, then string,
+	) (domain.SQLQueryResult, domain.SQLQueryResult, error)
 	// Close は流したものを取り消し、接続を閉じる。
 	Close func(ctx context.Context) error
 }

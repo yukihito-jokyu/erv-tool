@@ -49,7 +49,14 @@ func (*SQLQueryRunner) Connect(ctx context.Context, url domain.DatabaseURL) (use
 
 	return usecase.SQLQuerySession{
 		Query: func(ctx context.Context, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error) {
-			return query(ctx, tx, sql, params)
+			res, _, err := query(ctx, tx, sql, params, "")
+
+			return res, err
+		},
+		QueryThen: func(
+			ctx context.Context, sql string, params []domain.SQLParam, then string,
+		) (domain.SQLQueryResult, domain.SQLQueryResult, error) {
+			return query(ctx, tx, sql, params, then)
 		},
 		Close: func(ctx context.Context) error {
 			rollbackErr := tx.Rollback(ctx)
@@ -63,17 +70,20 @@ func (*SQLQueryRunner) Connect(ctx context.Context, url domain.DatabaseURL) (use
 }
 
 // query は、sql を savepoint の中で流し、成功しても断られても savepoint まで戻す。元の SQL が呼んだ関数の変更を
-// 後の SQL に見せず、断られた後も同じトランザクションで次の SQL を流せるようにする。
+// 後の SQL に見せず、断られた後も同じトランザクションで次の SQL を流せるようにする。then が空でなければ、sql の後、
+// 戻す前に同じ savepoint の中で流し、その結果も返す。
 // 値は文字の形（text format）で受け取り、DB が文字にしたままの値にする。
-func query(ctx context.Context, tx pgx.Tx, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error) {
-	res, err := queryInSavepoint(ctx, tx, sql, params)
+func query(
+	ctx context.Context, tx pgx.Tx, sql string, params []domain.SQLParam, then string,
+) (domain.SQLQueryResult, domain.SQLQueryResult, error) {
+	res, after, err := queryInSavepoint(ctx, tx, sql, params, then)
 	if err == nil {
-		return res, nil
+		return res, after, nil
 	}
 
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && ctx.Err() == nil {
 		if pgErr.Code == indeterminateDatatype || pgErr.Code == ambiguousParameter {
-			return domain.SQLQueryResult{}, fmt.Errorf(
+			return domain.SQLQueryResult{}, domain.SQLQueryResult{}, fmt.Errorf(
 				"postgres: %w: %w: %w",
 				domain.ErrSQLQueryRejected,
 				domain.ErrSQLParamType,
@@ -81,10 +91,12 @@ func query(ctx context.Context, tx pgx.Tx, sql string, params []domain.SQLParam)
 			)
 		}
 
-		return domain.SQLQueryResult{}, fmt.Errorf("postgres: %w: %w", domain.ErrSQLQueryRejected, err)
+		return domain.SQLQueryResult{}, domain.SQLQueryResult{}, fmt.Errorf(
+			"postgres: %w: %w", domain.ErrSQLQueryRejected, err,
+		)
 	}
 
-	return domain.SQLQueryResult{}, fmt.Errorf("postgres: %w", err)
+	return domain.SQLQueryResult{}, domain.SQLQueryResult{}, fmt.Errorf("postgres: %w", err)
 }
 
 func queryInSavepoint(
@@ -92,10 +104,11 @@ func queryInSavepoint(
 	tx pgx.Tx,
 	sql string,
 	params []domain.SQLParam,
-) (domain.SQLQueryResult, error) {
+	then string,
+) (domain.SQLQueryResult, domain.SQLQueryResult, error) {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return domain.SQLQueryResult{}, fmt.Errorf("savepoint: %w", err)
+		return domain.SQLQueryResult{}, domain.SQLQueryResult{}, fmt.Errorf("savepoint: %w", err)
 	}
 
 	args := make([]any, 0, len(params)+1)
@@ -109,20 +122,29 @@ func queryInSavepoint(
 		}
 	}
 
-	var res domain.SQLQueryResult
+	res, err := run(ctx, sp, sql, args)
 
-	rows, err := sp.Query(ctx, sql, args...)
-	if err == nil {
-		res, err = collect(rows)
-	} else {
-		err = fmt.Errorf("query: %w", err)
+	var after domain.SQLQueryResult
+	if err == nil && then != "" {
+		after, err = run(ctx, sp, then, []any{pgx.QueryResultFormats{pgx.TextFormatCode}})
 	}
 
 	if rollbackErr := sp.Rollback(ctx); rollbackErr != nil {
-		return domain.SQLQueryResult{}, errors.Join(err, fmt.Errorf("rollback to savepoint: %w", rollbackErr))
+		return domain.SQLQueryResult{}, domain.SQLQueryResult{}, errors.Join(
+			err, fmt.Errorf("rollback to savepoint: %w", rollbackErr),
+		)
 	}
 
-	return res, err
+	return res, after, err
+}
+
+func run(ctx context.Context, sp pgx.Tx, sql string, args []any) (domain.SQLQueryResult, error) {
+	rows, err := sp.Query(ctx, sql, args...)
+	if err != nil {
+		return domain.SQLQueryResult{}, fmt.Errorf("query: %w", err)
+	}
+
+	return collect(rows)
 }
 
 func collect(rows pgx.Rows) (domain.SQLQueryResult, error) {
@@ -156,7 +178,9 @@ func collect(rows pgx.Rows) (domain.SQLQueryResult, error) {
 		return domain.SQLQueryResult{}, fmt.Errorf("read rows: %w", err)
 	}
 
-	res, err := domain.NewSQLQueryResult(columns, values)
+	rows.Close()
+
+	res, err := domain.NewSQLCommandResult(columns, values, rows.CommandTag().RowsAffected())
 	if err != nil {
 		return domain.SQLQueryResult{}, fmt.Errorf("read rows: %w", err)
 	}

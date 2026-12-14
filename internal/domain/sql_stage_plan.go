@@ -65,6 +65,13 @@ type SQLStageSQL struct {
 	params []SQLParam
 	// sources は、行が持つ FROM の項目の番号を、列の順に並べたもの。空なら、行は SELECT の列そのもの。
 	sources []int
+	// then は、sql の後に同じ savepoint の中で流す SQL（パラメータは無い）。無ければ空。
+	then string
+}
+
+// Then は、SQL の後に、その変更を戻す前に流す SQL を返す。無ければ空。
+func (q SQLStageSQL) Then() string {
+	return q.then
 }
 
 // SQL は流す SQL を返す。$n は、この SQL で使うものだけを $1 から振り直してある。
@@ -120,6 +127,7 @@ type SQLStagePlan struct {
 	// 変わるのは、行の順で決まる集約（string_agg・sum(float8) など）の値だけ。HAVING・DISTINCT があると、
 	// その値で残るまとまりや、まとまりと行の対応が変わりうる。
 	groupsKept bool
+	statement  SQLStatementKind
 	// unsplit は、段階に分けなかった理由。分けたら nil。
 	unsplit error
 }
@@ -162,7 +170,8 @@ func wholePlan(sql string, reason error) SQLStagePlan {
 		stages: []SQLPlannedStage{{
 			kind: SQLStageWhole, clause: strings.TrimSpace(sql), joined: -1, lines: trimmedLines(sql),
 		}},
-		unsplit: reason,
+		statement: sqlStatementOf(sql),
+		unsplit:   reason,
 	}
 }
 
@@ -225,6 +234,10 @@ func qualifies(sql string, t sqlToken) bool {
 
 func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 	toks := lexSelect(sql)
+	if len(toks) > 0 && (toks[0].word == wordUpdate || toks[0].word == wordDelete) {
+		return planRowChange(sql, toks, params)
+	}
+
 	if len(toks) == 0 || toks[0].word != wordSelect {
 		return SQLStagePlan{}, fmt.Errorf("%w: not a plain SELECT", ErrSQLStageUnsupported)
 	}
@@ -263,12 +276,7 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 	markUsedColumns(s, sources)
 
 	stages := buildStages(s, sources, entries)
-	for i := range stages {
-		for j := range stages[i].queries {
-			q := &stages[i].queries[j]
-			q.sql, q.params = renumberParams(q.sql, params)
-		}
-	}
+	renumberStageParams(stages, params)
 
 	distinct := len(toks) > 1 && toks[1].word == "DISTINCT"
 
@@ -276,10 +284,21 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 		sql:        sql,
 		sources:    sources,
 		stages:     stages,
+		statement:  SQLStatementSelect,
 		ordered:    s.has(clauseOrder),
 		limited:    s.has(clauseLimit) || s.has(clauseOffset),
 		groupsKept: s.has(clauseGroup) && !s.has(clauseHaving) && !distinct,
 	}, nil
+}
+
+// renumberStageParams は、段階の SQL の $n を、その SQL で使うものだけに振り直す。
+func renumberStageParams(stages []SQLPlannedStage, params []SQLParam) {
+	for i := range stages {
+		for j := range stages[i].queries {
+			q := &stages[i].queries[j]
+			q.sql, q.params = renumberParams(q.sql, params)
+		}
+	}
 }
 
 const (
@@ -855,44 +874,64 @@ func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPla
 		})
 	}
 
-	if where, ok := s.clauses[clauseWhere]; ok {
-		cols, idx := sourceColumns(sources, len(sources)-1)
-		fromText := s.text(from.first, from.last)
-		ranges := splitConditions(s, where.first, where.last)
-		conds := make([]string, 0, len(ranges))
-
-		for _, r := range ranges {
-			conds = append(conds, s.text(r[0], r[1]))
-		}
-
-		for i, c := range conds {
-			where := "(" + strings.Join(conds[:i+1], ")\n  AND (") + ")"
-			stages = append(stages, SQLPlannedStage{
-				kind:    SQLStageFilter,
-				clause:  c,
-				joined:  -1,
-				lines:   s.tokenLines(ranges[i][0], ranges[i][1]),
-				columns: clauseColumns(s, sources, ranges[i][0], ranges[i][1]),
-				queries: []SQLStageSQL{
-					{sql: "SELECT " + cols + "\nFROM " + fromText + "\nWHERE " + where, sources: idx},
-				},
-			})
-		}
-	}
+	stages = append(stages, filterStages(s, sources, s.text(from.first, from.last))...)
 
 	return append(stages, shapeStages(s)...)
 }
 
+// filterStages は、WHERE の条件 1 つごとの段階を作る。fromText は、段階の SQL の FROM に置く項目。
+func filterStages(s selectSQL, sources []SQLSource, fromText string) []SQLPlannedStage {
+	where, ok := s.clauses[clauseWhere]
+	if !ok {
+		return nil
+	}
+
+	cols, idx := sourceColumns(sources, len(sources)-1)
+	ranges := splitConditions(s, where.first, where.last)
+	conds := make([]string, 0, len(ranges))
+
+	for _, r := range ranges {
+		conds = append(conds, s.text(r[0], r[1]))
+	}
+
+	stages := make([]SQLPlannedStage, 0, len(conds))
+
+	for i, c := range conds {
+		where := "(" + strings.Join(conds[:i+1], ")\n  AND (") + ")"
+		stages = append(stages, SQLPlannedStage{
+			kind:    SQLStageFilter,
+			clause:  c,
+			joined:  -1,
+			lines:   s.tokenLines(ranges[i][0], ranges[i][1]),
+			columns: clauseColumns(s, sources, ranges[i][0], ranges[i][1]),
+			queries: []SQLStageSQL{
+				{sql: "SELECT " + cols + "\nFROM " + fromText + "\nWHERE " + where, sources: idx},
+			},
+		})
+	}
+
+	return stages
+}
+
 func readStage(s selectSQL, sources []SQLSource, entries []fromEntry) SQLPlannedStage {
 	from := s.clauses[clauseFrom]
-	stage := SQLPlannedStage{kind: SQLStageRead, joined: -1, lines: s.tokenLines(from.kw, from.last)}
+
+	return SQLPlannedStage{
+		kind: SQLStageRead, joined: -1, lines: s.tokenLines(from.kw, from.last),
+		queries: readQueries(s, sources, entries),
+	}
+}
+
+// readQueries は、FROM の項目ごとに、その項目だけを読む SQL を返す。LATERAL のものは単独で読めないので除く。
+func readQueries(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLStageSQL {
+	var queries []SQLStageSQL
 
 	for i, src := range sources {
 		if src.lateral {
 			continue
 		}
 
-		stage.queries = append(stage.queries, SQLStageSQL{
+		queries = append(queries, SQLStageSQL{
 			sql: "SELECT " + src.ref + `.*, NULL AS "` + sqlPartEnd + `"` + "\nFROM " + s.text(
 				entries[i].first,
 				entries[i].last,
@@ -901,7 +940,7 @@ func readStage(s selectSQL, sources []SQLSource, entries []fromEntry) SQLPlanned
 		})
 	}
 
-	return stage
+	return queries
 }
 
 // shapeStages は、行の形を変える段階（まとめる・列を選ぶ）と、並べて絞る段階を作る。どれも元の SQL の前の部分を流す。

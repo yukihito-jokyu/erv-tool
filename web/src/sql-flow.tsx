@@ -21,6 +21,12 @@ const legends: ReadonlyArray<{ state: string; text: string }> = [
   { state: "excluded", text: "対象外" },
 ];
 
+// changeLegends は、書き換える・消す段階のある SQL の動きにだけ足す凡例。SELECT では出ないので出さない。
+const changeLegends: ReadonlyArray<{ state: string; text: string }> = [
+  { state: "updated", text: "書き換えた行" },
+  { state: "deleted", text: "消した行" },
+];
+
 // usePosition は、見ている SQL と段階。URL の # から読み、変えたら # を書き換える。
 function usePosition(flows: SqlFlow[]): [FlowPosition, (next: FlowPosition) => void] {
   const counts = flows.map((f) => f.stages.length);
@@ -83,10 +89,19 @@ function FlowHeader({
   );
 }
 
-function Legend({ allColumns, onAllColumns }: { allColumns: boolean; onAllColumns: (all: boolean) => void }) {
+function Legend({
+  flow,
+  allColumns,
+  onAllColumns,
+}: {
+  flow: SqlFlow;
+  allColumns: boolean;
+  onAllColumns: (all: boolean) => void;
+}) {
+  const changes = flow.stages.some((s) => s.kind === "update" || s.kind === "delete");
   return (
     <div className="sql-legend">
-      {legends.map((l) => (
+      {(changes ? [...legends, ...changeLegends] : legends).map((l) => (
         <span key={l.state} className="sql-legend-item">
           <span className={`sql-swatch sql-swatch--${l.state}`} aria-hidden="true" />
           {l.text}
@@ -120,6 +135,9 @@ function Canvas({ flow, stage, allColumns }: { flow: SqlFlow; stage: number; all
   const current = flow.stages[stage];
   if (current === undefined) {
     return <p className="sql-empty">段階がありません。{flow.unsplit ?? ""}</p>;
+  }
+  if (current.cards.length === 0) {
+    return <p className="sql-empty">この SQL の行は出せません。</p>;
   }
   const card = (kind: string) =>
     current.cards
@@ -211,7 +229,7 @@ export function SqlFlowPage({ data }: { data: SqlFlowPageData }) {
       ) : (
         <div className="sql-body">
           <main className="sql-main">
-            <Legend allColumns={allColumns} onAllColumns={setAllColumns} />
+            <Legend flow={flow} allColumns={allColumns} onAllColumns={setAllColumns} />
             <Canvas flow={flow} stage={position.stage} allColumns={allColumns} />
           </main>
           <SqlPanel flow={flow} move={move} />

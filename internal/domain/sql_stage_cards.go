@@ -10,7 +10,7 @@ const (
 	SQLCardRead SQLCardKind = "read"
 	// SQLCardMiddle は、途中の段階の行のカード。
 	SQLCardMiddle SQLCardKind = "middle"
-	// SQLCardResult は、最後の段階の行（SQL の結果）のカード。
+	// SQLCardResult は、最後の段階の行（SQL の結果）のカード。UPDATE・DELETE では、対象の書き換えた後のテーブル。
 	SQLCardResult SQLCardKind = "result"
 )
 
@@ -36,6 +36,19 @@ type SQLCardRow struct {
 	state  SQLRowState
 	drop   SQLDropKind
 	clause string
+	// before と changed は、書き換えた行の、書き換える前の値と、値が変わった列の番号。
+	before  []SQLValue
+	changed []int
+}
+
+// Before は、書き換えた行の、書き換える前の値を列の順に返す。ほかの行では空。
+func (r SQLCardRow) Before() []SQLValue {
+	return slices.Clone(r.before)
+}
+
+// Changed は、書き換えた行で、値が変わった列の番号を返す。ほかの行では空。
+func (r SQLCardRow) Changed() []int {
+	return slices.Clone(r.changed)
 }
 
 // Values は、カードの列の順の値を返す。外れた行で、カードの列を前の段階の行が持たなければ NULL にする。
@@ -100,8 +113,12 @@ func (c SQLCard) Total() int {
 // どの行を元にしたか見分けられないときは、対象外とも条件に合うとも言い切らない。
 // 段階の行のカードでは、条件の段階で残った行を「条件に合う」、ほかの段階の行を「途中でできた」にし、
 // 段階 i で外れた前の段階の行（結合の相手が無くて外れた読む段階の行を除く）を後ろに足す。
+// 書き換える・消す段階では、対象の読む行のカードの書き換えた・消した行を「書き換えた」「消した」にし（値は書き換える前のまま）、
+// 結果のカードを対象の書き換えた後のテーブルにする（changedTableCard）。
+// 段階に分けなかった UPDATE・DELETE では、元の文の結果が書き換えた・消した行ではないので、カードを出さない。
+// 行を返さない文（RETURNING の無い INSERT・MERGE など）も、結果の行が無いのは返さないからなので、カードを出さない。
 func (s SQLStages) Cards(i, limit int) []SQLCard {
-	if i < 0 || i >= len(s.stages) {
+	if i < 0 || i >= len(s.stages) || s.uncounted {
 		return nil
 	}
 
@@ -115,6 +132,10 @@ func (s SQLStages) Cards(i, limit int) []SQLCard {
 
 	if i == 0 && len(s.stages) > 1 {
 		return cards
+	}
+
+	if k := s.stages[i].kind; k == SQLStageUpdate || k == SQLStageDelete {
+		return append(cards, s.changedTableCard(i, limit))
 	}
 
 	kind := SQLCardMiddle
@@ -141,6 +162,7 @@ func (s SQLStages) readCard(i, setIndex, limit int) SQLCard {
 
 	referenced, traced := s.referencedReadRows(i, set.source)
 	matches := s.stages[i].kind == SQLStageFilter && slices.Contains(s.stages[i].Uses(), set.source)
+	changed := s.changedReadRows(i, set.source)
 
 	for r, row := range set.rows[:min(len(set.rows), limit)] {
 		out := SQLCardRow{values: row.Values(), state: SQLRowPlain}
@@ -148,6 +170,8 @@ func (s SQLStages) readCard(i, setIndex, limit int) SQLCard {
 		switch d, ok := dropped[r]; {
 		case ok:
 			out.state, out.drop, out.clause = SQLRowDropped, d.kind, d.clause
+		case changed[r] != "":
+			out.state = changed[r]
 		case !traced:
 		case !referenced[r]:
 			out.state = SQLRowExcluded

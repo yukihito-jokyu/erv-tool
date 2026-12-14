@@ -33,14 +33,26 @@ func (v SQLValue) Text() string {
 	return v.text
 }
 
-// SQLQueryResult は、SQL を 1 つ流した結果。列の名前と、行ごとの値。
+// SQLQueryResult は、SQL を 1 つ流した結果。列の名前と、行ごとの値と、文が扱った行の数。
 type SQLQueryResult struct {
 	columns []string
 	rows    [][]SQLValue
+	// affected は、文が扱った行の数（PostgreSQL のコマンドタグの行の数）。RETURNING の無い UPDATE・DELETE では、
+	// 書き換えた・消した行の数で、返した行の数とは違う。SHOW・EXPLAIN はコマンドタグに数が無く、行を返しても 0。
+	affected int64
 }
 
-// NewSQLQueryResult は、行の値の数が列の数と同じかを確かめて SQLQueryResult を作る。
+// maxSQLQueryAffected は、SQL の結果の、文が扱った行の数の上限。
+const maxSQLQueryAffected = 2147483647
+
+// NewSQLQueryResult は、行の値の数が列の数と同じかを確かめて SQLQueryResult を作る。文が扱った行の数は、返した行の数にする。
 func NewSQLQueryResult(columns []string, rows [][]SQLValue) (SQLQueryResult, error) {
+	return NewSQLCommandResult(columns, rows, int64(len(rows)))
+}
+
+// NewSQLCommandResult は、NewSQLQueryResult と同じく確かめ、文が扱った行の数を affected にした SQLQueryResult を作る。
+// affected は 0 から maxSQLQueryAffected まで。
+func NewSQLCommandResult(columns []string, rows [][]SQLValue, affected int64) (SQLQueryResult, error) {
 	for i, r := range rows {
 		if len(r) != len(columns) {
 			return SQLQueryResult{}, fmt.Errorf("%w: row %d has %d values for %d columns",
@@ -48,12 +60,16 @@ func NewSQLQueryResult(columns []string, rows [][]SQLValue) (SQLQueryResult, err
 		}
 	}
 
+	if affected < 0 || affected > maxSQLQueryAffected {
+		return SQLQueryResult{}, fmt.Errorf("%w: %d", ErrSQLQueryResultAffected, affected)
+	}
+
 	out := make([][]SQLValue, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, slices.Clone(r))
 	}
 
-	return SQLQueryResult{columns: slices.Clone(columns), rows: out}, nil
+	return SQLQueryResult{columns: slices.Clone(columns), rows: out, affected: affected}, nil
 }
 
 // Columns は列の名前を返す。
@@ -244,6 +260,9 @@ type SQLStages struct {
 	sources []SQLSource
 	stages  []SQLStage
 	unsplit error
+	// uncounted は、段階に分けなかった文の結果の行が、行数として出せないこと。UPDATE・DELETE では結果の行が書き換えた・
+	// 消した行ではなく、行を返さない文（RETURNING の無い INSERT・MERGE など）では行が無いのは返さないからである。
+	uncounted bool
 }
 
 // Sources は FROM の項目を返す。分けなかったら空。
@@ -261,17 +280,27 @@ func (s SQLStages) Unsplit() error {
 	return s.unsplit
 }
 
-// ResultRowCount は、最後の段階の行の数（SQL の結果の行数）を返す。
-func (s SQLStages) ResultRowCount() int {
-	if len(s.stages) == 0 || len(s.stages[len(s.stages)-1].sets) == 0 {
-		return 0
+// ResultRowCount は、最後の段階の行の数（SQL の結果の行数）を返す。UPDATE・DELETE を段階に分けたものでは、
+// 書き換えた・消した行の数。段階に分けなかった UPDATE・DELETE と、行を返さない文（RETURNING の無い INSERT・MERGE など）は
+// false。
+func (s SQLStages) ResultRowCount() (int, bool) {
+	if s.uncounted {
+		return 0, false
 	}
 
-	return len(s.stages[len(s.stages)-1].sets[0].rows)
+	if len(s.stages) == 0 || len(s.stages[len(s.stages)-1].sets) == 0 {
+		return 0, true
+	}
+
+	return len(s.stages[len(s.stages)-1].sets[0].rows), true
 }
 
 // WholeSQLStages は、段階に分けず、元の SQL の結果を 1 段階にしたものを返す。reason は分けなかった理由。
+// 種類を見分けられない文（INSERT・MERGE・SHOW など）は、結果に列が無ければ行を返さない文とみなし、行数を出さない。
+// 列の無い SELECT（SELECT FROM t）は行を返すので数える。
 func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages {
+	kind := sqlStatementOf(sql)
+
 	return SQLStages{
 		stages: []SQLStage{{
 			kind:   SQLStageWhole,
@@ -281,6 +310,8 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 			lines:  trimmedLines(sql),
 		}},
 		unsplit: reason,
+		uncounted: kind == SQLStatementUpdate || kind == SQLStatementDelete ||
+			kind == SQLStatementOther && len(original.columns) == 0,
 	}
 }
 
@@ -289,6 +320,8 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 // 最後の段階が original と違うか、条件・HAVING・LIMIT の段階の行が前の段階の行に含まれないか、
 // 並べ替えの段階の LIMIT・OFFSET の前の行が前の段階の行と同じでないか、結合の結果の同じ値の行が読む段階の行の組の数より
 // 多ければ、分け方を誤ったとみなして ErrSQLStageMismatch を返す。
+// UPDATE・DELETE の元の文は行を返さないので、書き換えた・消した行の数を original が扱った行の数と比べ、行を前の段階と
+// 照らし合わせる（changedRows）。段階の SQL を流し直すたびに結果が変わる文（nextval を呼ぶ条件など）は、数が合わなくなる。
 func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQLQueryResult) (SQLStages, error) {
 	if !plan.Split() {
 		return WholeSQLStages(plan.sql, original, plan.Unsplit()), nil
@@ -306,13 +339,25 @@ func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQ
 	c := collector{plan: plan}
 
 	for i, ps := range plan.stages {
-		if err := c.add(i, ps, results[i]); err != nil {
+		add := c.add
+		if ps.kind == SQLStageUpdate || ps.kind == SQLStageDelete {
+			add = c.addChange
+		}
+
+		if err := add(i, ps, results[i]); err != nil {
 			return SQLStages{}, err
 		}
 	}
 
-	if err := sameResult(c.stages[len(c.stages)-1].sets[0], original, plan.ordered); err != nil {
-		return SQLStages{}, err
+	last := c.stages[len(c.stages)-1].sets[0]
+
+	if plan.statement == SQLStatementSelect {
+		if err := sameResult(last, original, plan.ordered); err != nil {
+			return SQLStages{}, err
+		}
+	} else if n := int64(len(last.rows)); n != original.affected {
+		return SQLStages{}, fmt.Errorf("%w: %d rows changed, but the sql changed %d", ErrSQLStageMismatch, n,
+			original.affected)
 	}
 
 	return SQLStages{sources: slices.Clone(plan.sources), stages: c.stages}, nil
@@ -519,7 +564,7 @@ func (c *collector) drops(i int, ps SQLPlannedStage, stage SQLStage) ([]SQLDropp
 		return c.subsetDrops(i, stage.sets[0], SQLDropHaving, ps.clause)
 	case SQLStageOrder:
 		return c.subsetDrops(i, stage.sets[0], SQLDropOutsideLimit, ps.clause)
-	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole:
+	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole, SQLStageUpdate, SQLStageDelete:
 		return nil, nil
 	}
 

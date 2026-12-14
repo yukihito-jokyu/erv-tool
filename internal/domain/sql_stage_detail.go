@@ -204,6 +204,7 @@ func (s SQLPlannedStage) Order() (SQLOrder, bool) {
 
 // Columns は、SQL がこの項目の別名（無ければ表の名前）を付けて使う列の名前を、SQL に出てくる順に返す。
 // 別名を付けずに使う列（ORDER BY total など）は、どの項目の列か分からないので入れない。
+// UPDATE の対象では、SET で書き換える列を後ろに足す。
 func (s SQLSource) Columns() []string {
 	return slices.Clone(s.columns)
 }
