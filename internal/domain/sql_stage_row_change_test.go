@@ -352,8 +352,10 @@ func TestCollectSQLStagesRowChange(t *testing.T) {
 			t.Parallel()
 
 			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(2))
+			results := tt.results(t)
+			changed := len(results[len(results)-1][0].Rows())
 
-			stages, err := domain.CollectSQLStages(plan, result(t, nil), tt.results(t))
+			stages, err := domain.CollectSQLStages(plan, command(t, changed), results)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -379,7 +381,7 @@ func TestSQLStagesCardsUpdatedValues(t *testing.T) {
 		{result(t, slices.Concat(targetCols, targetCols), returned("101|11|placed>101|12|placed")...)},
 	}
 
-	stages, err := domain.CollectSQLStages(plan, result(t, nil), results)
+	stages, err := domain.CollectSQLStages(plan, command(t, 1), results)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,9 +446,40 @@ func TestCollectSQLStagesRowChangeMismatch(t *testing.T) {
 				{result(t, tt.columns, tt.returned...)},
 			}
 
-			if _, err := domain.CollectSQLStages(plan, result(t, nil), results); !errors.Is(
+			if _, err := domain.CollectSQLStages(plan, command(t, len(tt.returned)), results); !errors.Is(
 				err, domain.ErrSQLStageMismatch) {
 				t.Errorf("err = %v, want %v", err, domain.ErrSQLStageMismatch)
+			}
+		})
+	}
+}
+
+// 書き換えた行の数が、元の UPDATE が書き換えた行の数と違えば、段階の SQL を流し直して結果が変わったので、誤りにする。
+func TestCollectSQLStagesRowChangeCount(t *testing.T) {
+	t.Parallel()
+
+	sql := "UPDATE orders o SET status = 'billed' WHERE nextval('s') > 1"
+	results := [][]domain.SQLQueryResult{
+		{result(t, targetCols, read(targetRows[0])...)},
+		{result(t, targetCols, read(targetRows[0])...)},
+		{result(t, slices.Concat(targetCols, targetCols), bill("101")...)},
+	}
+
+	tests := []struct {
+		name     string
+		affected int
+		want     error
+	}{
+		{name: "元の UPDATE は 0 行を書き換えた", affected: 0, want: domain.ErrSQLStageMismatch},
+		{name: "元の UPDATE も 1 行を書き換えた", affected: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, sql, nil)
+			if _, err := domain.CollectSQLStages(plan, command(t, tt.affected), results); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
 			}
 		})
 	}
@@ -611,4 +644,16 @@ func checkUsedColumns(t *testing.T, plan domain.SQLStagePlan, wantColumns string
 	if columns[len(columns)-1] != wantColumns || !slices.Equal(used, wantUsed) {
 		t.Errorf("columns = %q, used = %q; want %q, %q", columns[len(columns)-1], used, wantColumns, wantUsed)
 	}
+}
+
+// command は、行を返さず、affected 行を書き換えた・消した UPDATE・DELETE の結果。
+func command(t *testing.T, affected int) domain.SQLQueryResult {
+	t.Helper()
+
+	res, err := domain.NewSQLCommandResult(nil, nil, int64(affected))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return res
 }

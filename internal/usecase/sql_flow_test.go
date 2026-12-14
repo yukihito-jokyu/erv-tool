@@ -244,10 +244,11 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 
 		return queryResult(t, cols, "5|placed|NULL", "6|placed|NULL")
 	}
-	none := queryResult(t, nil)
 
 	tests := []struct {
-		name        string
+		name string
+		// affected は、元の UPDATE が書き換えた行の数。
+		affected    int64
 		last        answer
 		want        string
 		wantDropped string
@@ -258,14 +259,19 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 		wantCount int
 	}{
 		{
-			name: "書き換えた行を出す",
+			name: "書き換えた行を出す", affected: 1,
 			last: answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
 			want: "read:2 filter:1 update:1", wantDropped: "0/0/0 condition o.id > $1",
 			wantResult: []string{"plain [5 placed] [] []", "updated [6 billed] [6 placed] [1]"},
 			wantCount:  1,
 		},
 		{
-			name: "書き換える段階を DB が断れば 1 段階に落とす",
+			name: "元の UPDATE と、書き換える段階の書き換えた行の数が違えば 1 段階に落とす（流すたびに変わる条件）",
+			last: answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
+			want: "whole:0", wantUnsplit: domain.ErrSQLStageMismatch, wantCount: -1,
+		},
+		{
+			name: "書き換える段階を DB が断れば 1 段階に落とす", affected: 1,
 			last: answer{err: errRejected},
 			want: "whole:0", wantUnsplit: domain.ErrSQLQueryRejected, wantCount: -1,
 		},
@@ -275,7 +281,12 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 			t.Parallel()
 
 			runner := &fakeQueryRunner{answers: []answer{
-				{res: none}, {res: read(t)}, {res: queryResult(t, cols, "6|placed|NULL")}, tt.last,
+				{
+					res: commandResult(t, tt.affected),
+				},
+				{res: read(t)},
+				{res: queryResult(t, cols, "6|placed|NULL")},
+				tt.last,
 			}}
 
 			out, err := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner).
@@ -515,4 +526,16 @@ func checkRowChangeResult(t *testing.T, out usecase.SQLFlowOutput, wantResult []
 	if cards := out.Stages[len(out.Stages)-1].Cards; wantCount < 0 && len(cards) != 0 {
 		t.Errorf("cards of the unsplit UPDATE = %v, want none", cards)
 	}
+}
+
+// commandResult は、行を返さず、affected 行を書き換えた UPDATE の結果。
+func commandResult(t *testing.T, affected int64) domain.SQLQueryResult {
+	t.Helper()
+
+	res, err := domain.NewSQLCommandResult(nil, nil, affected)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return res
 }

@@ -33,14 +33,26 @@ func (v SQLValue) Text() string {
 	return v.text
 }
 
-// SQLQueryResult は、SQL を 1 つ流した結果。列の名前と、行ごとの値。
+// SQLQueryResult は、SQL を 1 つ流した結果。列の名前と、行ごとの値と、文が扱った行の数。
 type SQLQueryResult struct {
 	columns []string
 	rows    [][]SQLValue
+	// affected は、文が扱った行の数（PostgreSQL のコマンドタグの行の数）。RETURNING の無い UPDATE・DELETE では、
+	// 書き換えた・消した行の数で、返した行の数とは違う。
+	affected int64
 }
 
-// NewSQLQueryResult は、行の値の数が列の数と同じかを確かめて SQLQueryResult を作る。
+// maxSQLQueryAffected は、SQL の結果の、文が扱った行の数の上限。
+const maxSQLQueryAffected = 2147483647
+
+// NewSQLQueryResult は、行の値の数が列の数と同じかを確かめて SQLQueryResult を作る。文が扱った行の数は、返した行の数にする。
 func NewSQLQueryResult(columns []string, rows [][]SQLValue) (SQLQueryResult, error) {
+	return NewSQLCommandResult(columns, rows, int64(len(rows)))
+}
+
+// NewSQLCommandResult は、NewSQLQueryResult と同じく確かめ、文が扱った行の数を affected にした SQLQueryResult を作る。
+// affected は、返した行の数から maxSQLQueryAffected まで。
+func NewSQLCommandResult(columns []string, rows [][]SQLValue, affected int64) (SQLQueryResult, error) {
 	for i, r := range rows {
 		if len(r) != len(columns) {
 			return SQLQueryResult{}, fmt.Errorf("%w: row %d has %d values for %d columns",
@@ -48,12 +60,16 @@ func NewSQLQueryResult(columns []string, rows [][]SQLValue) (SQLQueryResult, err
 		}
 	}
 
+	if affected < int64(len(rows)) || affected > maxSQLQueryAffected {
+		return SQLQueryResult{}, fmt.Errorf("%w: %d for %d rows", ErrSQLQueryResultAffected, affected, len(rows))
+	}
+
 	out := make([][]SQLValue, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, slices.Clone(r))
 	}
 
-	return SQLQueryResult{columns: slices.Clone(columns), rows: out}, nil
+	return SQLQueryResult{columns: slices.Clone(columns), rows: out, affected: affected}, nil
 }
 
 // Columns は列の名前を返す。
@@ -297,7 +313,8 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 // 最後の段階が original と違うか、条件・HAVING・LIMIT の段階の行が前の段階の行に含まれないか、
 // 並べ替えの段階の LIMIT・OFFSET の前の行が前の段階の行と同じでないか、結合の結果の同じ値の行が読む段階の行の組の数より
 // 多ければ、分け方を誤ったとみなして ErrSQLStageMismatch を返す。
-// UPDATE・DELETE の元の文は行を返さないので original とは比べず、書き換えた・消した行を前の段階と照らし合わせる（changedRows）。
+// UPDATE・DELETE の元の文は行を返さないので、書き換えた・消した行の数を original が扱った行の数と比べ、行を前の段階と
+// 照らし合わせる（changedRows）。段階の SQL を流し直すたびに結果が変わる文（nextval を呼ぶ条件など）は、数が合わなくなる。
 func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQLQueryResult) (SQLStages, error) {
 	if !plan.Split() {
 		return WholeSQLStages(plan.sql, original, plan.Unsplit()), nil
@@ -325,10 +342,15 @@ func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQ
 		}
 	}
 
+	last := c.stages[len(c.stages)-1].sets[0]
+
 	if plan.statement == SQLStatementSelect {
-		if err := sameResult(c.stages[len(c.stages)-1].sets[0], original, plan.ordered); err != nil {
+		if err := sameResult(last, original, plan.ordered); err != nil {
 			return SQLStages{}, err
 		}
+	} else if n := int64(len(last.rows)); n != original.affected {
+		return SQLStages{}, fmt.Errorf("%w: %d rows changed, but the sql changed %d", ErrSQLStageMismatch, n,
+			original.affected)
 	}
 
 	return SQLStages{sources: slices.Clone(plan.sources), stages: c.stages}, nil

@@ -595,6 +595,34 @@ func TestNewSQLQueryResult(t *testing.T) {
 	}
 }
 
+func TestNewSQLCommandResult(t *testing.T) {
+	t.Parallel()
+
+	one := [][]domain.SQLValue{{domain.SQLValueText("1")}}
+
+	tests := []struct {
+		name     string
+		rows     [][]domain.SQLValue
+		affected int64
+		want     error
+	}{
+		{name: "返した行の数と同じ", rows: one, affected: 1},
+		{name: "行を返さない UPDATE", affected: 3},
+		{name: "上限", affected: 2147483647},
+		{name: "返した行の数より少ない", rows: one, affected: 0, want: domain.ErrSQLQueryResultAffected},
+		{name: "上限を超える", affected: 2147483648, want: domain.ErrSQLQueryResultAffected},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := domain.NewSQLCommandResult([]string{"a"}, tt.rows, tt.affected); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
 // designResults は、デザインの行に注文 106（取引先 11、請求済み）を足した行で、デザインの SQL の段階を流した結果。
 // 106 は段階 4 で外れるが、取引先 11 は注文 101・102 で残る。
 func designResults(t *testing.T) [][]domain.SQLQueryResult {

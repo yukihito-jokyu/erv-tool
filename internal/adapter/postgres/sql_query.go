@@ -156,7 +156,9 @@ func collect(rows pgx.Rows) (domain.SQLQueryResult, error) {
 		return domain.SQLQueryResult{}, fmt.Errorf("read rows: %w", err)
 	}
 
-	res, err := domain.NewSQLQueryResult(columns, values)
+	rows.Close()
+
+	res, err := domain.NewSQLCommandResult(columns, values, rows.CommandTag().RowsAffected())
 	if err != nil {
 		return domain.SQLQueryResult{}, fmt.Errorf("read rows: %w", err)
 	}

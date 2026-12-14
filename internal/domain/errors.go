@@ -161,6 +161,9 @@ var (
 	ErrSQLStageMismatch = errors.New("sql stages: the stages do not lead to the result of the sql")
 	// ErrSQLQueryResultWidth は、SQL の結果の行の値の数が、列の数と違うことを表す。
 	ErrSQLQueryResultWidth = errors.New("sql query: a row must have one value for each column")
+	// ErrSQLQueryResultAffected は、文が扱った行の数が、返した行の数より少ないか、上限を超えることを表す。
+	ErrSQLQueryResultAffected = errors.New(
+		"sql query: affected rows must be between the returned rows and 2147483647")
 	// ErrSQLQueryRejected は、DB が SQL を誤りとして断ったことを表す。接続が切れたなどの誤りは含めない。
 	ErrSQLQueryRejected = errors.New("sql query: the database rejected the sql")
 	// ErrSQLParamType は、DB がパラメータの型を決められなかったことを表す。SQL に $1::int のように型を書くと流せる。
