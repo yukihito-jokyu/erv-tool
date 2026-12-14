@@ -552,22 +552,45 @@ func TestCollectSQLStagesRowChangeIdentical(t *testing.T) {
 }
 
 // 段階に分けなかった UPDATE・DELETE の元の文の結果は、書き換えた・消した行ではないので、カードも行数も出さない。
+// 行を返さない INSERT・MERGE も、結果の行が無いのは行を返さないからなので、カードも行数も出さない（#12）。
 // 文の種類は WITH の本体で決めるので、CTE の名前が update の SELECT は、結果のカードと行数を出す。
 func TestWholeSQLStagesRowChange(t *testing.T) {
 	t.Parallel()
 
+	n := []string{"n"}
+
 	tests := []struct {
-		name  string
-		sql   string
+		name string
+		sql  string
+		// cols は、元の SQL の結果の列。行を返さない文（RETURNING の無い INSERT など）では nil。
+		cols  []string
 		rows  []string
 		cards []string
 		count int
 	}{
-		{name: "UPDATE", sql: "UPDATE orders SET a = 1 RETURNING *", rows: []string{"1"}, count: -1},
+		{name: "UPDATE", sql: "UPDATE orders SET a = 1 RETURNING *", cols: n, rows: []string{"1"}, count: -1},
 		{name: "WITH で始まる DELETE", sql: "WITH x AS (SELECT 1) DELETE FROM orders", count: -1},
 		{
 			name: "CTE の名前が update の SELECT", sql: "WITH update AS (SELECT 42 AS n) SELECT n FROM update",
-			rows: []string{"42"}, cards: []string{"result 42"}, count: 1,
+			cols: n, rows: []string{"42"}, cards: []string{"result 42"}, count: 1,
+		},
+		{name: "行を返さない INSERT", sql: "INSERT INTO orders (id) VALUES (1), (2)", count: -1},
+		{
+			name:  "行を返さない MERGE",
+			sql:   "MERGE INTO orders o USING src s ON o.id = s.id WHEN NOT MATCHED THEN INSERT VALUES (s.id)",
+			count: -1,
+		},
+		{
+			name: "RETURNING のある INSERT は、返した行を出す", sql: "INSERT INTO orders (id) VALUES (1) RETURNING id",
+			cols: n, rows: []string{"1"}, cards: []string{"result 1"}, count: 1,
+		},
+		{
+			name: "行を返す SHOW", sql: "SHOW server_version",
+			cols: n, rows: []string{"18.7"}, cards: []string{"result 18.7"}, count: 1,
+		},
+		{
+			name: "行の無い SELECT は 0 行", sql: "SELECT 1 AS n WHERE false UNION SELECT 2 WHERE false",
+			cols: n, cards: []string{"result"}, count: 0,
 		},
 	}
 	for _, tt := range tests {
@@ -576,7 +599,7 @@ func TestWholeSQLStagesRowChange(t *testing.T) {
 
 			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
 
-			stages, err := domain.CollectSQLStages(plan, result(t, []string{"n"}, tt.rows...), nil)
+			stages, err := domain.CollectSQLStages(plan, result(t, tt.cols, tt.rows...), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

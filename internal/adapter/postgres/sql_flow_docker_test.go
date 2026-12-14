@@ -133,6 +133,8 @@ func TestSQLFlowShapes(t *testing.T) {
 		sourceRows string
 		setup      string
 		values     string
+		// count は、結果の行数。-1 なら行数もカードも出さない。空なら比べない。
+		count string
 	}{
 		{
 			name:    "LEFT JOIN は相手の無い右の行だけを外す",
@@ -374,6 +376,28 @@ func TestSQLFlowShapes(t *testing.T) {
 			sql:    "SHOW server_version",
 			stages: "whole:1",
 			whole:  true,
+			count:  "1",
+		},
+		{
+			name:   "RETURNING の無い INSERT は行を返さないので、入れた行があっても行数を 0 と言い切らない（#12）",
+			sql:    "INSERT INTO b VALUES (7), (8)",
+			stages: "whole:0",
+			whole:  true,
+			count:  "-1",
+		},
+		{
+			name:   "RETURNING の無い MERGE は行を返さないので、行数を 0 と言い切らない（#12）",
+			sql:    "MERGE INTO b USING a ON a.id = b.id WHEN NOT MATCHED THEN INSERT VALUES (a.id)",
+			stages: "whole:0",
+			whole:  true,
+			count:  "-1",
+		},
+		{
+			name:   "RETURNING のある INSERT は、返した行を出す",
+			sql:    "INSERT INTO b VALUES (7), (8) RETURNING id",
+			stages: "whole:2",
+			whole:  true,
+			count:  "2",
 		},
 		{
 			name:   "行を返してもコマンドタグに行の数の無い EXPLAIN は、1 段階で行を出す（#38）",
@@ -414,6 +438,8 @@ func TestSQLFlowShapes(t *testing.T) {
 			if got := describeValues(out); tt.values != "" && got != tt.values {
 				t.Errorf("values = %s, want %s", got, tt.values)
 			}
+
+			checkShapeCount(t, out, tt.count)
 		})
 	}
 }
@@ -735,6 +761,19 @@ func usedSourceRows(out usecase.SQLFlowOutput, stage, source int) []string {
 	slices.Sort(ids)
 
 	return ids
+}
+
+// checkShapeCount は、結果の行数が count かを確かめる。count が -1 なら、行数もカードも出さないこと。空なら比べない。
+func checkShapeCount(t *testing.T, out usecase.SQLFlowOutput, count string) {
+	t.Helper()
+
+	if got := strconv.Itoa(rowCount(out)); count != "" && got != count {
+		t.Errorf("result rows = %s, want %s", got, count)
+	}
+
+	if cards := out.Stages[len(out.Stages)-1].Cards; count == "-1" && len(cards) != 0 {
+		t.Errorf("cards = %v, want none", cards)
+	}
 }
 
 // rowCount は結果の行数。行数を出さなければ -1。

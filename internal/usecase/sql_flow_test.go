@@ -301,6 +301,65 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 	}
 }
 
+// TestSQLFlowUsecaseCollectNoRows は、段階に分けずに流した、行を返さない文の結果の行数を 0 と言い切らないことを確かめる（#12）。
+func TestSQLFlowUsecaseCollectNoRows(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+		res  func(t *testing.T) domain.SQLQueryResult
+		// want は「段階の種類:行の数」。
+		want string
+		// wantCount は結果の行数。-1 なら行数を出さない。
+		wantCount int
+		wantCards int
+	}{
+		{
+			name: "RETURNING の無い INSERT は、入れた行があっても行数とカードを出さない",
+			sql:  "INSERT INTO orders (id) VALUES (7), (8)",
+			res: func(t *testing.T) domain.SQLQueryResult {
+				t.Helper()
+
+				return commandResult(t, 2)
+			},
+			want: "whole:0", wantCount: -1,
+		},
+		{
+			name: "RETURNING のある INSERT は、返した行のカードと行数を出す",
+			sql:  "INSERT INTO orders (id) VALUES (7) RETURNING id",
+			res: func(t *testing.T) domain.SQLQueryResult {
+				t.Helper()
+
+				return queryResult(t, []string{"id"}, "7")
+			},
+			want: "whole:1", wantCount: 1, wantCards: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			runner := &fakeQueryRunner{answers: []answer{{res: tt.res(t)}}}
+
+			out, err := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner).Collect(t.Context(), flowInput(t, tt.sql))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			checkCollected(t, out, tt.want, "", domain.ErrSQLStageUnsupported)
+
+			if got := out.ResultRowCount; (got == nil) != (tt.wantCount < 0) || got != nil && *got != tt.wantCount {
+				t.Errorf("result rows = %v, want %d", got, tt.wantCount)
+			}
+
+			if cards := out.Stages[0].Cards; len(cards) != tt.wantCards {
+				t.Errorf("cards = %v, want %d", cards, tt.wantCards)
+			}
+		})
+	}
+}
+
 func TestSQLFlowUsecaseCollectFails(t *testing.T) {
 	t.Parallel()
 
