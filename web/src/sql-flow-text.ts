@@ -69,7 +69,8 @@ export function cardTitle(card: Card, stage: Stage, sources: SqlSource[]): strin
     if (source === undefined) {
       return "?";
     }
-    return source.alias === "" ? source.relation : `${sourceLabel(source)} ${source.alias}`;
+    const label = sourceLabel(source);
+    return source.alias === "" || label === source.alias ? label : `${label} ${source.alias}`;
   }
   const refs = cardSources(card).map((s) => (sources[s] === undefined ? "?" : sourceRef(sources[s])));
   if (stage.kind === "group" || stage.kind === "having") {
