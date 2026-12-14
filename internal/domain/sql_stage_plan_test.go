@@ -572,6 +572,68 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 3,
 		},
 		{
+			name: "EXTRACT の FROM の前のフィールドは、前の項目の名前と同じ綴りでも行全体にしないので、読む段階に出す（#107）",
+			sql: `SELECT "year".n, g.n FROM (VALUES (1)) AS "year" (n),` +
+				` generate_series(1, extract(year FROM DATE '0003-01-01')::int) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, extract(year FROM DATE '0003-01-01')::int) AS g (n)`,
+				`"year".n, g.n`,
+			},
+			reads: 2,
+		},
+		{
+			name: "名前付き引数の名前は、前の項目の列の別名と同じ綴りでも列にしないので、読む段階に出す（#107）",
+			sql: `SELECT s.month, g.n FROM (VALUES (1)) AS s (month),` +
+				` generate_series(1, make_date(year => 2000, month => 1, day => 3) - DATE '2000-01-01') AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, make_date(year => 2000, month => 1, day => 3) - DATE '2000-01-01') AS g (n)`,
+				`s.month, g.n`,
+			},
+			reads: 2,
+		},
+		{
+			name: "2 語の型の名前の後ろの語は、前の項目の名前と同じ綴りでも行全体にしないので、読む段階に出す（#107）",
+			sql: `SELECT "precision".n, g.n FROM (VALUES (1)) AS "precision" (n),` +
+				` generate_series(1, CAST(3 AS double precision)::int) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, CAST(3 AS double precision)::int) AS g (n)`,
+				`"precision".n, g.n`,
+			},
+			reads: 2,
+		},
+		{
+			name: "ORDER BY の出力列の別名は、前の項目の名前と同じ綴りでも行全体にしないので、読む段階に出す（#107）",
+			sql: `SELECT t.n, g.n FROM (VALUES (1)) AS t (n),` +
+				` generate_series(1, (SELECT x.n AS t FROM (VALUES (3)) AS x (n) ORDER BY 1, t DESC LIMIT 1)) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, (SELECT x.n AS t FROM (VALUES (3)) AS x (n) ORDER BY 1, t DESC LIMIT 1)) AS g (n)`,
+				`t.n, g.n`,
+			},
+			reads: 2,
+		},
+		{
+			name: "WINDOW と OVER の窓の名前は、前の項目の名前と同じ綴りでも行全体にしないので、読む段階に出す（#107）",
+			sql: `SELECT w.n, g.n FROM (VALUES (1)) AS w (n),` +
+				` generate_series(1, (SELECT row_number() OVER w + row_number() OVER (w) FROM (VALUES` +
+				` (1)) AS x (n) WINDOW w AS ())::int) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, (SELECT row_number() OVER w + row_number() OVER (w) FROM (VALUES` +
+					` (1)) AS x (n) WINDOW w AS ())::int) AS g (n)`,
+				`w.n, g.n`,
+			},
+			reads: 2,
+		},
+		{
 			name:    "列の別名を付けた表の「別名.列」も、前の項目の列なので読む段階に出さない（#107）",
 			sql:     "SELECT t.a, g FROM lt AS t (a, b), generate_series(1, t.a) g",
 			kinds:   "read/join/select",

@@ -432,6 +432,41 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped: "",
 		},
 		{
+			name: "EXTRACT の FROM の前のフィールドは行全体ではないので、関数を読む段階に出す（#107）",
+			sql: `SELECT "year".id, g FROM a "year",` +
+				` generate_series(1, extract(year FROM DATE '0003-01-01')::int) g`,
+			stages:  "read:3,3/join:9/select:9",
+			dropped: "",
+		},
+		{
+			name: "名前付き引数の名前は列ではないので、関数を読む段階に出す（#107）",
+			sql: `SELECT s.month, g FROM a AS s (month), generate_series(1, make_date(year => 2000,` +
+				` month => 1, day => 3) - DATE '2000-01-01') g`,
+			stages:  "read:3,2/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name: "2 語の型の名前の後ろの語は行全体ではないので、関数を読む段階に出す（#107）",
+			sql: `SELECT "precision".id, g FROM a "precision",` +
+				` generate_series(1, CAST(3 AS double precision)::int) g`,
+			stages:  "read:3,3/join:9/select:9",
+			dropped: "",
+		},
+		{
+			name: "副問い合わせの ORDER BY の出力列の別名は行全体ではないので、関数を読む段階に出す（#107）",
+			sql: `SELECT t.id, g FROM a t,` +
+				` generate_series(1, (SELECT x.id AS t FROM a x ORDER BY 1, t DESC LIMIT 1)) g`,
+			stages:  "read:3,1/join:3/select:3",
+			dropped: "",
+		},
+		{
+			name: "WINDOW と OVER の窓の名前は行全体ではないので、関数を読む段階に出す（#107）",
+			sql: `SELECT w.id, g FROM a w, generate_series(1, (SELECT row_number() OVER w +` +
+				` row_number() OVER (w) FROM a x WINDOW w AS () LIMIT 1)::int) g`,
+			stages:  "read:3,2/join:6/select:6",
+			dropped: "",
+		},
+		{
 			name:    "列の別名を付けた表の「別名.列」は前の項目の列なので、読む段階に出さない（#107）",
 			sql:     "SELECT t.x, g FROM a AS t (x, y), generate_series(1, t.y) g",
 			stages:  "read:3/join:4/select:4",
