@@ -32,7 +32,7 @@ const (
 //
 // 推定するのは、末尾が _id か Id の列（order_id・orderId）だけ。末尾を除いた語（order）を「語幹」と呼ぶ。
 // 指す先は、同じスキーマのテーブルで、主キーが 1 列のもの（主キーが無ければ、部分索引でない UNIQUE が 1 列だけのもの）。
-// その列と型が同じ（大文字と小文字は区別しない）でなければ推定しない。テーブルの名前は、大文字と小文字と「_」を区別せずに比べる。
+// その列と型が同じでなければ推定しない。テーブルの名前は、大文字と小文字と「_」を区別せずに比べる。
 // 誤った先を指すよりは推定しないほうを選び、次の形は推定しない。
 //   - 語幹に合うテーブルが 2 つ以上ある（category と categories など）
 //   - 語幹に _type を付けた列が同じテーブルにある（target_type と target_id）。種類ごとに別のテーブルを指すため
@@ -397,7 +397,7 @@ func matchTable(namespace string, words []string, byKey map[[2]string][]Table) (
 // 型が違うか、col 自身を指すなら、推定しない。
 func refer(t Table, col Column, target Table, rule InferenceRule, matched string) (Relation, bool) {
 	key, ok := singleKey(target)
-	if !ok || !strings.EqualFold(key.dataType, col.dataType) || (target.name == t.name && key.name == col.name) {
+	if !ok || key.dataType != col.dataType || (target.name == t.name && key.name == col.name) {
 		return Relation{}, false
 	}
 
