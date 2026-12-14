@@ -83,6 +83,15 @@ func TestPlanSQLStagesRowChange(t *testing.T) {
 			used: []string{"o:customer_id", "c:id", "t:"},
 		},
 		{
+			name:      "SET の左辺の「名前.フィールド」は対象の列のフィールドなので、FROM の同じ名前の項目の列にせず、右辺は引く",
+			sql:       "UPDATE ut SET s.x = s.y FROM s WHERE ut.id = s.id",
+			statement: domain.SQLStatementUpdate,
+			stages:    []string{"read 1-1 ", "join 1-1 s", "filter 1-1 ut.id = s.id", "update 1-1 s.x = s.y"},
+			last:      "UPDATE ut SET s.x = s.y FROM s WHERE ut.id = s.id\n" + updateReturning,
+			columns:   "0.s",
+			used:      []string{":id,s", ":y,id"},
+		},
+		{
 			name:       "WHERE だけの DELETE",
 			sql:        "DELETE FROM ONLY orders WHERE orders.id = $1",
 			statement:  domain.SQLStatementDelete,
