@@ -29,6 +29,8 @@ export const maxZoom = zoomSteps["200%"];
 // 全体を表示で段の間の倍率になっても、浮動小数の誤差で同じ段に留まらないよう、この差までは同じ倍率とみなす
 const epsilon = 0.001;
 const hundred = 100;
+// 464 / 800 * 100 が 57.99999999999999 になるような、割り算の誤差。切り捨てる前に足し、ちょうど収まる倍率を 1% 下げない
+const floatError = 1e-9;
 
 export function zoomIn(scale: number): number {
   return zoomLevels.find((level) => level > scale + epsilon) ?? maxZoom;
@@ -53,7 +55,7 @@ export function fitZoom(view: Size, content: Size): number {
     return 1;
   }
   const fit = Math.min(view.width / content.width, view.height / content.height, 1);
-  return Math.max(Math.floor(fit * hundred) / hundred, minZoom);
+  return Math.max(Math.floor(fit * hundred + floatError) / hundred, minZoom);
 }
 
 export function keepAnchor(scroll: number, anchor: number, from: number, to: number): number {
