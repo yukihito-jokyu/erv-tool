@@ -195,6 +195,46 @@ func TestPlanSQLStagesRowChangeUnsplit(t *testing.T) {
 			name: "括弧で始まる SELECT", sql: "(SELECT 1) UNION (SELECT 2)",
 			want: "not a plain SELECT", statement: domain.SQLStatementSelect,
 		},
+		{
+			name: "CTE の名前が update の SELECT", sql: "WITH update AS (SELECT 42 AS n) SELECT n FROM update",
+			want: "not a plain SELECT", statement: domain.SQLStatementSelect,
+		},
+		{
+			name: "2 つ目の CTE の名前が delete の SELECT",
+			sql:  "WITH a AS (SELECT 1), delete AS (SELECT 2) SELECT * FROM delete",
+			want: "not a plain SELECT", statement: domain.SQLStatementSelect,
+		},
+		{
+			name: "列の名前を付けた再帰の CTE の名前が update の SELECT",
+			sql: "WITH RECURSIVE update(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM update WHERE n < 3) " +
+				"SELECT n FROM update",
+			want: "not a plain SELECT", statement: domain.SQLStatementSelect,
+		},
+		{
+			name: "MATERIALIZED の CTE の名前が update で、本体が括弧で始まる SELECT",
+			sql:  "WITH update AS NOT MATERIALIZED (SELECT 1 AS n) (SELECT n FROM update)",
+			want: "not a plain SELECT", statement: domain.SQLStatementSelect,
+		},
+		{
+			name: "SEARCH の後の SET は UPDATE の SET でない",
+			sql: "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3) " +
+				"SEARCH DEPTH FIRST BY n SET ord SELECT n FROM t",
+			want: "not a plain SELECT", statement: domain.SQLStatementSelect,
+		},
+		{
+			name: "CYCLE の後に本体の DELETE",
+			sql: "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3) " +
+				"CYCLE n SET looped USING path DELETE FROM orders",
+			want: "not a plain SELECT", statement: domain.SQLStatementDelete,
+		},
+		{
+			name: "CTE の名前が insert の UPDATE", sql: "WITH insert AS (SELECT 1) UPDATE orders SET a = 1",
+			want: "not a plain SELECT", statement: domain.SQLStatementUpdate,
+		},
+		{
+			name: "CTE の後に本体が無い", sql: "WITH update AS (SELECT 1)",
+			want: "not a plain SELECT", statement: domain.SQLStatementOther,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
