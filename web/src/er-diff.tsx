@@ -3,12 +3,14 @@ import { useId } from "react";
 
 import type { Box, Row } from "./diff-layout";
 import { hasCard } from "./change-places";
-import { boxWidth, layoutDiff } from "./diff-layout";
+import { diffDrawing } from "./drawing";
 import type { DiagramColumn, DiagramTable, TableKind, TableStatus } from "./page-data";
 import type { LinkedRow } from "./relation-lines";
-import { linkedRows, routeLines } from "./relation-lines";
+import { linkedRows } from "./relation-lines";
+import type { BoxFocus } from "./relation-focus";
+import { boxFocus, chosenLine, focusRows } from "./relation-focus";
+import type { RelationSelection } from "./relation-svg";
 import { RelationLines } from "./relation-svg";
-import { diffTables, relations } from "./relations";
 import { dataNames } from "./version-summary";
 import { ZoomView } from "./zoom-view";
 
@@ -118,16 +120,23 @@ function linkClass(link: LinkedRow | undefined): string {
   return ` diagram-row--link-${link.side}${link.dropped ? " diagram-row--link-dropped" : ""}${link.inferred ? " diagram-row--link-inferred" : ""}`;
 }
 
+// chosenClass は、選んだ関連の線（#29）の端の列の行の印。線が出入りする側に縁を付ける。
+function chosenClass(chosen: LinkedRow | undefined): string {
+  return chosen === undefined ? "" : ` diagram-row--chosen diagram-row--chosen-${chosen.side}`;
+}
+
 function RowView({
   table,
   row,
   selectFor,
   links,
+  chosen,
 }: {
   table: DiagramTable;
   row: Row;
   selectFor: string | null;
   links: ReadonlyMap<Row, LinkedRow> | undefined;
+  chosen: ReadonlyMap<Row, LinkedRow> | undefined;
 }) {
   switch (row.kind) {
     case "more": {
@@ -151,7 +160,7 @@ function RowView({
       const link = links?.get(row);
       return (
         <RowShell
-          className={`diagram-row diagram-row--${column.change || "same"}${linkClass(link)}`}
+          className={`diagram-row diagram-row--${column.change || "same"}${linkClass(link)}${chosenClass(chosen?.get(row))}`}
           selectFor={selectFor}
         >
           <span className={mark.length > 1 ? "diagram-mark diagram-mark--key" : "diagram-mark"}>{mark}</span>
@@ -181,15 +190,24 @@ function RowView({
 // 選んでいるものなら外す。
 export type Selection = { selected: string | null; onSelect: (id: string) => void };
 
-// TableBox は、テーブルの箱 1 つ。差分のみと全体で使う。
+function focusClass(focus: BoxFocus | null): string {
+  if (focus === null) {
+    return "";
+  }
+  return focus.kind === "end" ? " diagram-table--relation-end" : " diagram-table--faded";
+}
+
+// TableBox は、テーブルの箱 1 つ。差分のみと全体で使う。focus は、関連を選んだときの見え方（#29）。
 export function TableBox({
   box,
   selection,
   links,
+  focus = null,
 }: {
   box: Box;
   selection: Selection;
   links?: ReadonlyMap<Row, LinkedRow> | undefined;
+  focus?: BoxFocus | null;
 }) {
   const { table } = box;
   const tag = badge(table);
@@ -197,9 +215,10 @@ export function TableBox({
   const selectable = hasCard(table);
   const selected = selectable && selection.selected === table.id;
   const selectId = useId();
+  const chosen = focus?.kind === "end" ? focus.rows : undefined;
   return (
     <article
-      className={`diagram-table diagram-table--${table.status}${selected ? " diagram-table--selected" : ""}`}
+      className={`diagram-table diagram-table--${table.status}${selected ? " diagram-table--selected" : ""}${focusClass(focus)}`}
       aria-label={boxName(table)}
       style={{ left: box.x, top: box.y }}
     >
@@ -236,7 +255,14 @@ export function TableBox({
         {tag !== "" && <span className="diagram-badge">{tag}</span>}
       </div>
       {box.rows.map((row) => (
-        <RowView key={rowKey(row)} table={table} row={row} selectFor={selectable ? selectId : null} links={links} />
+        <RowView
+          key={rowKey(row)}
+          table={table}
+          row={row}
+          selectFor={selectable ? selectId : null}
+          links={links}
+          chosen={chosen}
+        />
       ))}
     </article>
   );
@@ -246,29 +272,37 @@ export function TableBox({
 // 変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。拡大・縮小とドラッグは ZoomView に任せる（#23）。
 // 関わるだけのテーブルはパネルにカードが無いので選べない。tenants は、テナントの列を箱に出すか。inferred は、推定の関連を描くか
 // （#28）。描かない線（推定と、隠したテナントの列の線）だけで関わるテーブルは出さず、箱を並べ直す。
+// 線を押すと関連を選び、選んだ線と両端の箱と列を強調する（#29）。
 export function ErDiff({
   tables,
   tenants,
   inferred = true,
   selection,
+  relationSelection,
 }: {
   tables: DiagramTable[];
   tenants: boolean;
   inferred?: boolean;
   selection: Selection;
+  relationSelection?: RelationSelection | undefined;
 }) {
   if (tables.length === 0) {
     return <p className="diagram-empty">この版で変わったテーブルはありません。</p>;
   }
-  const shown = diffTables(tables, inferred, tenants);
-  const layout = layoutDiff(shown, tenants);
-  const lines = routeLines(relations(shown), layout.boxes, boxWidth);
+  const { layout, lines } = diffDrawing(tables, inferred, tenants);
   const links = linkedRows(lines);
+  const focus = focusRows(chosenLine(lines, relationSelection?.selected ?? null));
   return (
     <ZoomView width={layout.width} height={layout.height} label="ER 図">
-      <RelationLines lines={lines} width={layout.width} height={layout.height} />
+      <RelationLines lines={lines} width={layout.width} height={layout.height} selection={relationSelection} />
       {layout.boxes.map((box) => (
-        <TableBox key={box.table.id} box={box} selection={selection} links={links.get(box.table.id)} />
+        <TableBox
+          key={box.table.id}
+          box={box}
+          selection={selection}
+          links={links.get(box.table.id)}
+          focus={boxFocus(focus, box.table.id)}
+        />
       ))}
     </ZoomView>
   );

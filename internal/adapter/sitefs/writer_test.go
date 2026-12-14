@@ -249,6 +249,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 				Columns: []string{"invoice_id"}, ColumnLabels: []string{"invoice_id"}, Table: `"public"."invoices"`,
 				ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 				Referencing: "many", Referenced: "zeroOrOne", State: "inferred",
+				Detail: &usecase.RelationDetailOutput{Inference: "列名 invoice_id から invoices を指すと推定", Since: "1.0.21"},
 			},
 		},
 		Constraints: 2,
@@ -294,7 +295,8 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`"referencing":"zeroOrOne","referenced":"one","dropped":true,"state":"confirmed"},` +
 				`{"columns":["invoice_id"],"columnLabels":["invoice_id"],"table":"\"public\".\"invoices\"",` +
 				`"referencedColumns":["id"],"referencedColumnLabels":["id"],` +
-				`"referencing":"many","referenced":"zeroOrOne","dropped":false,"state":"inferred"}],` +
+				`"referencing":"many","referenced":"zeroOrOne","dropped":false,"state":"inferred",` +
+				`"detail":{"inference":"列名 invoice_id から invoices を指すと推定","grounds":[],"since":"1.0.21"}}],` +
 				`"constraints":2,` +
 				`"triggers":[{"name":"trg_orders_updated_at","label":"orders.trg_orders_updated_at"}],` +
 				`"changes":[{"kind":"column_type_changed","name":"amount","label":"orders.amount",` +

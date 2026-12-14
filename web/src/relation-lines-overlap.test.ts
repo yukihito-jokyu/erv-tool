@@ -17,6 +17,7 @@ function fk(extra: Partial<ForeignKey>): ForeignKey {
     referenced: "one",
     dropped: false,
     state: "confirmed",
+    detail: null,
     ...extra,
   };
 }
@@ -55,6 +56,69 @@ describe("routeLines：同じ両端の線", () => {
 
     expect(alone?.ys).toBe("106 -> 106");
     expect(withInferred?.ys).not.toBe(alone?.ys);
+  });
+});
+
+// hitGaps は、線を上から順に並べ、隣り合う線の縦の間と、押す当たりの太さを返す。当たりが隣の線の真ん中を覆わないなら、間は太さの半分より広い
+function hitGaps(list: DiagramTable[]): Array<{ gap: number; hit: number }> {
+  const got = routeLines(relations(list), layoutDiff(list).boxes, boxWidth).toSorted((a, b) => a.from.y - b.from.y);
+  return got.slice(1).map((line, i) => ({ gap: line.from.y - (got[i]?.from.y ?? 0), hit: line.hitWidth }));
+}
+
+// 当たりの太さの半分が、線から外へ覆う幅
+const halves = 2;
+
+describe("routeLines：線を押す当たり", () => {
+  const alone = 12;
+  const shared = 4;
+
+  it("1 本だけの線の当たりは 12px の太さのまま", () => {
+    const list = tables([fk({})]);
+    expect(routeLines(relations(list), layoutDiff(list).boxes, boxWidth).map((l) => l.hitWidth)).toStrictEqual([alone]);
+  });
+
+  it("同じ両端の線が 4 本なら、当たりを線の間まで細くし、隣の線の真ん中を覆わない", () => {
+    const gaps = hitGaps(tables(Array.from({ length: shared }, () => fk({}))));
+
+    expect(gaps).toHaveLength(shared - 1);
+    for (const { gap, hit } of gaps) {
+      expect(hit).toBeGreaterThan(0);
+      expect(gap).toBeGreaterThan(hit / halves);
+    }
+  });
+});
+
+function selfLoops(count: number): DiagramTable[] {
+  const fks = Array.from({ length: count }, () => fk({ table: "public.nodes", columns: ["id"], columnLabels: ["id"] }));
+  return [
+    table("nodes", {
+      status: "added",
+      columns: [column("id", "bigint", { primaryKey: true, foreignKey: true, inKeys: true })],
+      foreignKeys: fks,
+    }),
+  ];
+}
+
+describe("routeLines：同じ行に戻る線が 2 本以上", () => {
+  const loops = 2;
+
+  it("1 本目は 1 本だけのときと同じ輪にし、2 本目はその外を回る輪にして、重ねない", () => {
+    const [alone] = route(selfLoops(1));
+    const [inner, outer] = route(selfLoops(loops));
+
+    expect(inner).toStrictEqual(alone);
+    expect(outer?.path).not.toBe(inner?.path);
+    expect(outer?.ys).not.toBe(inner?.ys);
+  });
+
+  it("当たりは、隣の輪の真ん中を覆わない太さにする", () => {
+    const gaps = hitGaps(selfLoops(loops));
+
+    expect(gaps).toHaveLength(loops - 1);
+    for (const { gap, hit } of gaps) {
+      expect(hit).toBeGreaterThan(0);
+      expect(gap).toBeGreaterThan(hit / halves);
+    }
   });
 });
 

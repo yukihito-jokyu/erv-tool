@@ -468,8 +468,48 @@ button {
   stroke-dasharray: 5 4;
 }
 
+/* 関連を選ぶ（#29。デザインの Full）。選んだ線を太く濃くし、ほかの線を薄くする */
+.diagram-line--selected {
+  stroke: var(--ink);
+  stroke-width: 3;
+  opacity: 1;
+}
+
+.diagram-line--selected.diagram-line--inferred .diagram-line-path {
+  stroke-dasharray: 6 5;
+}
+
+.diagram-line--faded {
+  opacity: 0.25;
+}
+
+/* 線を押す当たり。線に沿った太い透明の線にし、帯の見出しより上、箱より下に置く。太さは線ごとに relation-svg.tsx で決める */
+.diagram-line-hit {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: transparent;
+  stroke-linecap: round;
+}
+
+.diagram-line-hit g {
+  pointer-events: stroke;
+  cursor: pointer;
+  outline: none;
+}
+
+.diagram-line-hit g:hover path,
+.diagram-line-hit g:focus-visible path {
+  stroke: rgb(11 18 21 / 12%);
+}
+
 .diagram-table {
   position: absolute;
+  z-index: 1;
   width: 220px;
   box-sizing: border-box;
   overflow: hidden;
@@ -621,6 +661,31 @@ button {
   --relation-soft: var(--relation-inferred-soft);
 }
 
+/* 選んだ関連の線の端の列（#29）。線が出入りする側に濃い縁を付け、列の名前を太くする */
+.diagram-row--chosen {
+  --relation: var(--ink);
+
+  background: rgb(11 18 21 / 6%);
+}
+
+.diagram-row--chosen .diagram-col-name {
+  font-weight: 700;
+}
+
+.diagram-row--chosen-left {
+  box-shadow: inset 3px 0 0 var(--relation);
+}
+
+.diagram-row--chosen-right {
+  box-shadow: inset -3px 0 0 var(--relation);
+}
+
+.diagram-row--chosen-both {
+  box-shadow:
+    inset 3px 0 0 var(--relation),
+    inset -3px 0 0 var(--relation);
+}
+
 .diagram-row--added {
   background: var(--success-soft);
 }
@@ -721,9 +786,14 @@ button {
 }
 
 /* 選んだテーブルの箱（#20）。デザインの差分のみの、選んだ orders の外枠から取った */
-.diagram-table--selected {
+.diagram-table--selected,
+.diagram-table--relation-end {
   outline: 2px solid var(--ink);
   outline-offset: 3px;
+}
+
+.diagram-table--faded {
+  opacity: 0.35;
 }
 
 .diagram-table--added .diagram-head,
@@ -1198,4 +1268,54 @@ label.change-card-body {
 
 .history-muted {
   color: var(--muted);
+}
+
+.panel-back {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  color: var(--link);
+  text-align: left;
+  cursor: pointer;
+}
+
+.relation-title {
+  margin: 4px 0 0;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.relation-facts {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 12px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.relation-facts dt {
+  color: var(--muted);
+}
+
+.relation-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.panel-badge--confirmed {
+  background: var(--relation-soft);
+  color: var(--relation);
+}
+
+.panel-badge--inferred {
+  background: var(--warning-soft);
+  color: var(--warning);
 }

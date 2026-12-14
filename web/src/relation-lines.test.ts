@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { column, table, v1022 } from "./diagram-fixture";
+import { column, newForeignKey, table, v1022 } from "./diagram-fixture";
 import { boxWidth, layoutDiff } from "./diff-layout";
 import type { DiagramTable, ForeignKey } from "./page-data";
 import type { Row } from "./diff-layout";
@@ -9,18 +9,13 @@ import { linkedRows, routeLines } from "./relation-lines";
 import { fullRelations, relations } from "./relations";
 
 function fk(columns: string[], target: string, extra: Partial<ForeignKey> = {}): ForeignKey {
-  return {
+  return newForeignKey({
     columns,
     columnLabels: columns,
     table: `public.${target}`,
-    referencedColumns: ["id"],
     referencedColumnLabels: extra.referencedColumns ?? ["id"],
-    referencing: "many",
-    referenced: "one",
-    dropped: false,
-    state: "confirmed",
     ...extra,
-  };
+  });
 }
 
 function lines(tables: DiagramTable[]): Line[] {

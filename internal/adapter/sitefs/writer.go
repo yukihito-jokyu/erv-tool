@@ -206,6 +206,14 @@ type foreignKey struct {
 	Referenced             string   `json:"referenced"`
 	Dropped                bool     `json:"dropped"`
 	State                  string   `json:"state"`
+	// Detail は、ER 図で線を選んだときに出す詳細（#29）。詳細を出さない線（版で消えた外部キーなど）では省く。
+	Detail *relationDetail `json:"detail,omitempty"`
+}
+
+type relationDetail struct {
+	Inference string   `json:"inference"`
+	Grounds   []string `json:"grounds"`
+	Since     string   `json:"since"`
 }
 
 type links struct {
@@ -444,6 +452,7 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 				Referenced:             fk.Referenced,
 				Dropped:                fk.Dropped,
 				State:                  fk.State,
+				Detail:                 newRelationDetail(fk.Detail),
 			})
 		}
 
@@ -525,4 +534,12 @@ func writeFile(name string, b []byte) error {
 	}
 
 	return nil
+}
+
+func newRelationDetail(d *usecase.RelationDetailOutput) *relationDetail {
+	if d == nil {
+		return nil
+	}
+
+	return &relationDetail{Inference: d.Inference, Grounds: nonNil(d.Grounds), Since: d.Since}
 }
