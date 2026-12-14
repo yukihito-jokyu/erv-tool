@@ -66,8 +66,7 @@ func TestProviderSkipsOrphanItCannotRemove(t *testing.T) {
 }
 
 // TestProviderFailsWhenContainerStops は、DB が接続を受けるのを待つ間にコンテナが止まったら、待つ時間の上限（2 分）まで
-// 待たずに返ることを確かめる。待たなかったことは、経過時間でなく、命令の記録で exec と inspect が 1 回ずつで終わることと
-// 誤りの文面で確かめる。経過時間には偽の docker を起こす時間が入り、CPU を取り合うと数秒から数十秒に延びるからである。
+// 待たずに返ることを確かめる。
 func TestProviderFailsWhenContainerStops(t *testing.T) {
 	t.Parallel()
 

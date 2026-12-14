@@ -138,7 +138,6 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 		}
 	}
 
-	// 上限で止めたことは、経過時間でなく誤りの文面で確かめる。経過時間は CPU を取り合うと延びる。
 	if tt.cancel && !strings.Contains(err.Error(), "gave up") {
 		t.Errorf("err = %v, want to give up %v after the signal", err, p.signalGrace)
 	}
