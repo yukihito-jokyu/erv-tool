@@ -184,6 +184,39 @@ export const sqlFlowScenes = {
     marks: (page) => [page.locator(".sql-card--result, .sql-main .sql-empty").first()],
     corner: "bottom-left",
   },
+  // 下の 3 つは、examples/postgres の設定に、2 つ目として UNION の SQL（取引先 11 の注文と、9000 以上の注文を UNION で合わせて
+  // 金額の大きい順に並べる）、3 つ目として CTE の SQL（未請求の注文を CTE open_orders で絞り、取引先を結合して $1 のテナントに
+  // 絞る）の動きを足して書き出したサイトで開く（#82）。
+  // UNION の ① は段階の一覧の腕の見出し、② は今の段階（合わせる段階）、③ は 1 つ目の腕の結果のカード、④ は合わせた行のカード。
+  // CTE の ① は段階の一覧の CTE の見出し、② は今の段階（本体の結合）、③ は本体が CTE を読んだ行のカード、④ は SQL の該当する行。
+  "sql-flow-union": {
+    page: "sql-flow.html#flow=2&stage=7",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [
+      page.locator(".sql-stage-group").first(),
+      page.locator('.sql-stage[aria-current="step"]'),
+      page.getByRole("region", { name: "1 つ目の SELECT の結果" }),
+      page.getByRole("region", { name: "合わせた行" }),
+    ],
+    corner: "bottom-left",
+  },
+  "sql-flow-cte": {
+    page: "sql-flow.html#flow=3&stage=5",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [
+      page.locator(".sql-stage-group").first(),
+      page.locator('.sql-stage[aria-current="step"]'),
+      page.getByRole("region", { name: "open_orders oo" }),
+      page.locator(".sql-line--active"),
+    ],
+    corner: "bottom-left",
+  },
+  "sql-flow-union-step": {
+    page: "sql-flow.html#flow=2",
+    video: true,
+    act: (page, pause) => stepToEnd(page, pause),
+    corner: "bottom-left",
+  },
   "sql-flow-update-step": {
     page: "sql-flow.html#flow=2&stage=1",
     video: true,
