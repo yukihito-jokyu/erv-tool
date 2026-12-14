@@ -1,14 +1,20 @@
 // SQL の動きの画面のデータ。Go の sitefs の sqlFlow と同じ形。段階・カード・行の状態は Go（domain.SQLStages.Cards）が決め、
 // 画面はそれを描くだけにする。
 
-// StageKind は段階の種類。whole は段階に分けずに 1 段階で流したもの。
-export type StageKind = "read" | "join" | "filter" | "group" | "having" | "select" | "order" | "whole";
+// StageKind は段階の種類。update・delete は UPDATE・DELETE の文そのものを流して書き換える・消す段階、whole は段階に分けずに
+// 1 段階で流したもの。
+export type StageKind =
+  "read" | "join" | "filter" | "group" | "having" | "select" | "order" | "update" | "delete" | "whole";
+
+// StatementKind は SQL の文の種類。other は INSERT などと、種類を見分けられないもの。
+export type StatementKind = "select" | "update" | "delete" | "other";
 
 // CardKind は、テーブルのカードの種類。read は FROM の項目を読んだ行、middle は途中の段階の行、result は結果。
 export type CardKind = "read" | "middle" | "result";
 
-// RowState は、カードの行の状態。matched は条件に合う行、made は途中でできた行、excluded は対象外、dropped は外れた行。
-export type RowState = "plain" | "matched" | "made" | "excluded" | "dropped";
+// RowState は、カードの行の状態。matched は条件に合う行、made は途中でできた行、excluded は対象外、dropped は外れた行、
+// updated は書き換えた行、deleted は消した行。
+export type RowState = "plain" | "matched" | "made" | "excluded" | "dropped" | "updated" | "deleted";
 
 // DropReason は外れた理由の種類。空は外れていない行。
 export type DropReason = "" | "no-partner" | "condition" | "having" | "outside-limit";
@@ -20,7 +26,15 @@ export type SqlSource = { relation: string; alias: string; columns: string[] };
 export type SqlColumn = { source: number; name: string };
 
 // CardRow の values は列の順の値で、null は NULL。clause は外れた理由の句（SQL に書いたとおり）。
-export type CardRow = { values: Array<string | null>; state: RowState; drop: DropReason; clause: string };
+// before と changed は、書き換えた行の、書き換える前の値（列の順）と、値が変わった列の番号。ほかの行では空。
+export type CardRow = {
+  values: Array<string | null>;
+  state: RowState;
+  drop: DropReason;
+  clause: string;
+  before: Array<string | null>;
+  changed: number[];
+};
 
 // Card の source は read のカードで読んだ FROM の項目の番号（ほかは -1）。total は、行の数の上限で切る前の行の数。
 export type Card = { kind: CardKind; source: number; columns: SqlColumn[]; rows: CardRow[]; total: number };
@@ -52,6 +66,7 @@ export type SqlFlow = {
   erHref: string | null;
   sql: string;
   params: Array<string | null>;
+  statement: StatementKind;
   unsplit: string | null;
   resultRowCount: number;
   sources: SqlSource[];
@@ -65,9 +80,21 @@ export class SqlFlowDataError extends Error {
   }
 }
 
-const stageKinds: readonly StageKind[] = ["read", "join", "filter", "group", "having", "select", "order", "whole"];
+const stageKinds: readonly StageKind[] = [
+  "read",
+  "join",
+  "filter",
+  "group",
+  "having",
+  "select",
+  "order",
+  "update",
+  "delete",
+  "whole",
+];
+const statementKinds: readonly StatementKind[] = ["select", "update", "delete", "other"];
 const cardKinds: readonly CardKind[] = ["read", "middle", "result"];
-const rowStates: readonly RowState[] = ["plain", "matched", "made", "excluded", "dropped"];
+const rowStates: readonly RowState[] = ["plain", "matched", "made", "excluded", "dropped", "updated", "deleted"];
 const dropReasons: readonly DropReason[] = ["", "no-partner", "condition", "having", "outside-limit"];
 
 type Json = Record<string, unknown>;
@@ -130,6 +157,19 @@ function nullableTexts(value: unknown, key: string): Array<string | null> {
   });
 }
 
+// integers は、整数の列を読む。Go は空の列を省くので、無ければ空にする。
+function integers(value: unknown, key: string): number[] {
+  if (value === undefined) {
+    return [];
+  }
+  return list(value, key).map((v) => {
+    if (typeof v !== "number" || !Number.isInteger(v)) {
+      throw new SqlFlowDataError(`${key} must hold integers`);
+    }
+    return v;
+  });
+}
+
 function parseColumns(value: unknown): SqlColumn[] {
   return objects(value, "columns").map((col) => ({ source: integer(col, "source"), name: text(col, "name") }));
 }
@@ -144,6 +184,8 @@ function parseCard(c: Json): Card {
       state: oneOf(rowStates, r, "state"),
       drop: oneOf(dropReasons, r, "drop"),
       clause: text(r, "clause"),
+      before: r.before === undefined ? [] : nullableTexts(r.before, "before"),
+      changed: integers(r.changed, "changed"),
     })),
     total: integer(c, "total"),
   };
@@ -187,6 +229,7 @@ export function parseSqlFlows(value: unknown): SqlFlow[] {
     erHref: optionalText(f, "erHref"),
     sql: text(f, "sql"),
     params: nullableTexts(f.params, "params"),
+    statement: oneOf(statementKinds, f, "statement"),
     unsplit: optionalText(f, "unsplit"),
     resultRowCount: integer(f, "resultRowCount"),
     sources: objects(f.sources, "sources").map((s) => ({
