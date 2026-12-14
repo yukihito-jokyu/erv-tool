@@ -3,6 +3,7 @@
 // 札が見せたい所と重なる場面は、corner で空いている隅（top-left・bottom-right・bottom-left）に移す。
 // 画面の幅を変えて撮る画像の場面は、viewport に { width, height } を書く。省くと capture.mjs の幅で撮る。
 
+import { relationScenes } from "./relation-scenes.mjs";
 import { tenantScenes } from "./tenant-scenes.mjs";
 import { zoomReviewScenes } from "./zoom-review-scenes.mjs";
 import { zoomScenes } from "./zoom-scenes.mjs";
@@ -165,6 +166,7 @@ export const scenes = {
     },
     corner: "bottom-right",
   },
+  ...relationScenes(diffVersionPage),
   "er-diff-step": {
     page: diffVersionPage,
     video: true,

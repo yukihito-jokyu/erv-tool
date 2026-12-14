@@ -81,7 +81,10 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 	}
 
 	ordersFK := []usecase.ForeignKeyOutput{
-		{Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"}},
+		{
+			Columns: []string{"customer_id"}, Table: `"public"."customers"`, ReferencedColumns: []string{"id"},
+			Referencing: "many", Referenced: "zeroOrOne",
+		},
 	}
 	want := []usecase.DiagramTableOutput{
 		{

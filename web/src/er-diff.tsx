@@ -3,8 +3,12 @@ import { useId } from "react";
 
 import type { Box, Row } from "./diff-layout";
 import { hasCard } from "./change-places";
-import { layoutDiff } from "./diff-layout";
+import { boxWidth, layoutDiff } from "./diff-layout";
 import type { DiagramColumn, DiagramTable, TableKind, TableStatus } from "./page-data";
+import type { LinkedRow } from "./relation-lines";
+import { linkedRows, routeLines } from "./relation-lines";
+import { RelationLines } from "./relation-svg";
+import { relations } from "./relations";
 import { label } from "./table-label";
 import { dataNames } from "./version-summary";
 import { ZoomView } from "./zoom-view";
@@ -106,7 +110,24 @@ function RowShell({
   );
 }
 
-function RowView({ table, row, selectFor }: { table: DiagramTable; row: Row; selectFor: string | null }) {
+function linkClass(link: LinkedRow | undefined): string {
+  if (link === undefined) {
+    return "";
+  }
+  return ` diagram-row--link-${link.side}${link.dropped ? " diagram-row--link-dropped" : ""}`;
+}
+
+function RowView({
+  table,
+  row,
+  selectFor,
+  links,
+}: {
+  table: DiagramTable;
+  row: Row;
+  selectFor: string | null;
+  links: ReadonlyMap<Row, LinkedRow> | undefined;
+}) {
   switch (row.kind) {
     case "more": {
       return (
@@ -126,8 +147,12 @@ function RowView({ table, row, selectFor }: { table: DiagramTable; row: Row; sel
     case "column": {
       const { column } = row;
       const mark = columnMark(table, column);
+      const link = links?.get(row);
       return (
-        <RowShell className={`diagram-row diagram-row--${column.change || "same"}`} selectFor={selectFor}>
+        <RowShell
+          className={`diagram-row diagram-row--${column.change || "same"}${linkClass(link)}`}
+          selectFor={selectFor}
+        >
           <span className={mark.length > 1 ? "diagram-mark diagram-mark--key" : "diagram-mark"}>{mark}</span>
           <span className="diagram-col-name" title={column.name}>
             {column.name}
@@ -156,7 +181,15 @@ function RowView({ table, row, selectFor }: { table: DiagramTable; row: Row; sel
 export type Selection = { selected: string | null; onSelect: (id: string) => void };
 
 // TableBox は、テーブルの箱 1 つ。差分のみと全体で使う。
-export function TableBox({ box, selection }: { box: Box; selection: Selection }) {
+export function TableBox({
+  box,
+  selection,
+  links,
+}: {
+  box: Box;
+  selection: Selection;
+  links?: ReadonlyMap<Row, LinkedRow> | undefined;
+}) {
   const { table } = box;
   const tag = badge(table);
   const kind = kindMarks[table.kind];
@@ -202,34 +235,53 @@ export function TableBox({ box, selection }: { box: Box; selection: Selection })
         {tag !== "" && <span className="diagram-badge">{tag}</span>}
       </div>
       {box.rows.map((row) => (
-        <RowView key={rowKey(row)} table={table} row={row} selectFor={selectable ? selectId : null} />
+        <RowView key={rowKey(row)} table={table} row={row} selectFor={selectable ? selectId : null} links={links} />
       ))}
     </article>
   );
 }
 
+const multiplicityGlyphs = [
+  { name: "0 以上(多)", d: "M0 7H28M18 7L28 1M18 7L28 13", circle: false },
+  { name: "0 か 1(任意)", d: "M0 7H28M23 1V13", circle: true },
+  { name: "必ず 1(必須)", d: "M0 7H28M18 1V13M23 1V13", circle: false },
+];
+
 export function Legend() {
   return (
-    <ul className="legend" aria-label="凡例">
-      <li>
-        <span className="legend-swatch legend-swatch--added" />+ 追加
-      </li>
-      <li>
-        <span className="legend-swatch legend-swatch--changed" />~ 変更
-      </li>
-      <li>
-        <span className="legend-swatch legend-swatch--data" />
-        データ投入
-      </li>
-      <li>
-        <span className="legend-swatch legend-swatch--dropped" />− 削除
-      </li>
-    </ul>
+    <div className="legends">
+      <ul className="legend" aria-label="凡例">
+        <li>
+          <span className="legend-swatch legend-swatch--added" />+ 追加
+        </li>
+        <li>
+          <span className="legend-swatch legend-swatch--changed" />~ 変更
+        </li>
+        <li>
+          <span className="legend-swatch legend-swatch--data" />
+          データ投入
+        </li>
+        <li>
+          <span className="legend-swatch legend-swatch--dropped" />− 削除
+        </li>
+      </ul>
+      <ul className="legend" aria-label="多重度">
+        {multiplicityGlyphs.map((g) => (
+          <li key={g.name}>
+            <svg className="legend-line" width="28" height="14" aria-hidden="true">
+              <path d={g.d} />
+              {g.circle && <circle cx="14" cy="7" r="3.5" />}
+            </svg>
+            {g.name}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
-// ErDiff は、ER 図「差分のみ」を描く。関連の線は #22 で描く。変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。
-// 拡大・縮小とドラッグは ZoomView に任せる（#23）。
+// ErDiff は、ER 図「差分のみ」を描く。関連の線は箱の下に描き、線の両端の列を強調する（#22）。
+// 変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。拡大・縮小とドラッグは ZoomView に任せる（#23）。
 // 関わるだけのテーブルはパネルにカードが無いので選べない。tenants は、テナントの列を箱に出すか。
 export function ErDiff({
   tables,
@@ -244,10 +296,13 @@ export function ErDiff({
     return <p className="diagram-empty">この版で変わったテーブルはありません。</p>;
   }
   const layout = layoutDiff(tables, tenants);
+  const lines = routeLines(relations(tables), layout.boxes, boxWidth);
+  const links = linkedRows(lines);
   return (
     <ZoomView width={layout.width} height={layout.height} label="ER 図">
+      <RelationLines lines={lines} width={layout.width} height={layout.height} />
       {layout.boxes.map((box) => (
-        <TableBox key={box.table.id} box={box} selection={selection} />
+        <TableBox key={box.table.id} box={box} selection={selection} links={links.get(box.table.id)} />
       ))}
     </ZoomView>
   );

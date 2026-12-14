@@ -37,7 +37,16 @@ const orders: DiagramTable = {
   ],
   addedIndexes: [{ name: "ix_orders_amount", keys: ["amount"] }],
   indexChanged: true,
-  foreignKeys: [{ columns: ["customer_id"], table: "public.customers", referencedColumns: ["id"] }],
+  foreignKeys: [
+    {
+      columns: ["customer_id"],
+      table: "public.customers",
+      referencedColumns: ["id"],
+      referencing: "many",
+      referenced: "one",
+      dropped: false,
+    },
+  ],
   constraints: 2,
   triggers: ["trg_orders_updated_at"],
   changes: [
@@ -202,6 +211,14 @@ describe("parsePageData", () => {
         screen: "er",
         links,
         diagram: [{ ...orders, foreignKeys: [{ columns: [1], table: "t", referencedColumns: [] }] }],
+      }),
+    },
+    {
+      name: "知らない多重度",
+      text: JSON.stringify({
+        screen: "er",
+        links,
+        diagram: [{ ...orders, foreignKeys: [{ ...orders.foreignKeys[0], referenced: "many-to-many" }] }],
       }),
     },
     {

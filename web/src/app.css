@@ -272,6 +272,16 @@ button {
   --success-soft: #dff5f1;
   --warning: #8f5b00;
   --warning-soft: #fff3d6;
+  /* 関連の線と、線の両端の列（#22）。デザインの差分のみの線の色から取った */
+  --relation: #2f6f8f;
+  --relation-soft: rgb(47 111 143 / 9%);
+  --relation-dropped-soft: rgb(194 30 90 / 6%);
+}
+
+.legends {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .main-head {
@@ -326,6 +336,17 @@ button {
 .legend-swatch--dropped {
   border: 1.5px dashed var(--danger);
   background: var(--danger-soft);
+}
+
+.legend-line {
+  flex: none;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+
+.legend-line circle {
+  fill: var(--surface);
 }
 
 .diagram-empty {
@@ -409,6 +430,28 @@ button {
 .zoom-reset:hover,
 .zoom-fit:hover {
   background: var(--tint);
+}
+
+/* 関連の線（#22）。箱の下に描き、押すのは箱に任せる */
+.diagram-line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--relation);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.diagram-line circle {
+  fill: var(--surface);
+}
+
+.diagram-line--dropped {
+  stroke: var(--danger);
+  opacity: 0.7;
 }
 
 .diagram-table {
@@ -534,6 +577,31 @@ button {
   color: var(--muted);
 }
 
+.diagram-row--link-left,
+.diagram-row--link-right,
+.diagram-row--link-both {
+  background: var(--relation-soft);
+}
+
+.diagram-row--link-left {
+  box-shadow: inset 3px 0 0 var(--relation);
+}
+
+.diagram-row--link-right {
+  box-shadow: inset -3px 0 0 var(--relation);
+}
+
+.diagram-row--link-both {
+  box-shadow:
+    inset 3px 0 0 var(--relation),
+    inset -3px 0 0 var(--relation);
+}
+
+.diagram-row--link-dropped {
+  --relation: var(--danger);
+  --relation-soft: var(--relation-dropped-soft);
+}
+
 .diagram-row--added {
   background: var(--success-soft);
 }
@@ -577,10 +645,6 @@ button {
 
 .diagram-table--added .diagram-mark {
   color: var(--success);
-}
-
-.diagram-table--added .diagram-row--same {
-  background: transparent;
 }
 
 .diagram-table--changed {

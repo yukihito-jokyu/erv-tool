@@ -144,6 +144,12 @@ type ForeignKeyOutput struct {
 	// Table は、指す先のテーブルの DiagramTableOutput.ID。
 	Table             string
 	ReferencedColumns []string
+	// Referencing は、指す側の端の多重度。"many"（0 以上）か "zeroOrOne"（0 か 1）。
+	Referencing string
+	// Referenced は、指される側の端の多重度。"one"（必ず 1）か "zeroOrOne"（0 か 1）。
+	Referenced string
+	// Dropped は、版で消えた外部キー（前の版にあって版に無い）か。
+	Dropped bool
 }
 
 // DataChangeOutput は、版の文が 1 つのテーブルの行を変えたこと。
@@ -601,12 +607,12 @@ func diagramTableOutput(dt domain.DiagramTable, tenants domain.TenantColumns) Di
 		o.AddedIndexes = append(o.AddedIndexes, DiagramIndexOutput{Name: ix.Name(), Keys: keys})
 	}
 
-	for _, c := range t.Constraints() {
-		if c.Kind() == domain.ConstraintKindForeignKey {
-			o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
-				Columns: c.Columns(), Table: c.ReferencedTable().Key(), ReferencedColumns: c.ReferencedColumns(),
-			})
-		}
+	for _, fk := range dt.ForeignKeys() {
+		c := fk.Constraint()
+		o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
+			Columns: c.Columns(), Table: c.ReferencedTable().Key(), ReferencedColumns: c.ReferencedColumns(),
+			Referencing: string(fk.Referencing()), Referenced: string(fk.Referenced()), Dropped: fk.Dropped(),
+		})
 	}
 
 	return o
