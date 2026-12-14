@@ -541,7 +541,7 @@ func qualifiesColumn(toks []sqlToken, i int) bool {
 
 func definedInside(s selectSQL, open, i int, name string) bool {
 	for p := open + 1; p < i; p++ {
-		if s.toks[p].kind != sqlTokenOpen || s.toks[p+1].word != wordSelect {
+		if !opensQuery(s.toks, p) {
 			continue
 		}
 
@@ -557,6 +557,13 @@ func definedInside(s selectSQL, open, i int, name string) bool {
 	}
 
 	return false
+}
+
+// opensQuery は、toks[i] が副問い合わせ（SELECT・VALUES・WITH・TABLE で始まる問い合わせ）を開く括弧かを返す。
+// 括弧を重ねたもの（((SELECT …))）は、内側の括弧で見分ける。
+func opensQuery(toks []sqlToken, i int) bool {
+	return toks[i].kind == sqlTokenOpen && i+1 < len(toks) &&
+		slices.Contains([]string{wordSelect, wordValues, wordWith, wordTable}, toks[i+1].word)
 }
 
 func fromSources(s selectSQL) []SQLSource {
@@ -645,7 +652,7 @@ func scanPrimary(toks []sqlToken, i, last int) (int, int, error) {
 			return 0, 0, ErrSQLStageUnsupported
 		}
 
-		if !slices.Contains([]string{wordSelect, "VALUES", "WITH", "TABLE"}, toks[i+1].word) {
+		if !opensQuery(toks, i) {
 			return 0, 0, fmt.Errorf("%w: parenthesized join", ErrSQLStageUnsupported)
 		}
 

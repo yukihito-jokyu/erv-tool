@@ -244,7 +244,7 @@ func qualifiedColumns(s selectSQL, sources []SQLSource, first, last int) []SQLCo
 // 見分けられないので空を返す。
 func clauseColumns(s selectSQL, sources []SQLSource, first, last int) []SQLColumn {
 	for i := first; i < last; i++ {
-		if s.toks[i].kind == sqlTokenOpen && s.toks[i+1].word == wordSelect {
+		if opensQuery(s.toks, i) {
 			return nil
 		}
 	}
