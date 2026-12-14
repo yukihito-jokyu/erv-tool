@@ -149,6 +149,6 @@ export const zoomScenes = {
     page: diffVersionPage,
     viewport: { width: 700, height: 800 },
     marks: (page) => [page.getByRole("navigation", { name: "版(古い順)" }), zoomControls(page)],
-    corner: "top-left",
+    corner: "bottom-left",
   },
 };
