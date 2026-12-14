@@ -88,6 +88,82 @@ async function zoomFullThenStep(page, pause) {
   await clickTimes(zoomControls(page).getByRole("button", { name: "全体を表示" }), pause, 1);
 }
 
+// 位置を # に書くまでの間（zoom-view.tsx の scrollSettle）より長く待つ
+const settleMs = 400;
+const scrolledTop = 100;
+
+// columnsAfterScroll は、全体の図を下へスクロールし、位置を # に書く前に「すべての列」を選ぶ。位置を書いた後に次の版へ移る
+async function columnsAfterScroll(page, pause) {
+  await pause();
+  await page.evaluate(async (top) => {
+    const view = document.querySelector(".diagram-scroll");
+    const scrolled = new Promise((resolve) => {
+      view.addEventListener("scroll", resolve, { once: true });
+    });
+    view.scrollTop = top;
+    await scrolled;
+    document.querySelector(".seg--columns button:last-child").click();
+  }, scrolledTop);
+  await page.waitForTimeout(settleMs);
+  await pause();
+  await clickTimes(page.getByRole("link", { name: "次の版" }), pause, 1);
+}
+
+// zoomOutAtHome は、全体の図を下へスクロールして位置を # に書かせ、左上に戻した直後に縮小する。位置を書いた後に次の版へ移る
+async function zoomOutAtHome(page, pause) {
+  await pause();
+  await page.evaluate((top) => {
+    document.querySelector(".diagram-scroll").scrollTop = top;
+  }, scrolledTop);
+  await page.waitForFunction((top) => location.hash.includes(`y=${top}`), scrolledTop);
+  await page.evaluate(async () => {
+    const view = document.querySelector(".diagram-scroll");
+    const scrolled = new Promise((resolve) => {
+      view.addEventListener("scroll", resolve, { once: true });
+    });
+    view.scrollTop = 0;
+    await scrolled;
+    document.querySelector('.zoom-controls button[aria-label="縮小"]').click();
+  });
+  await page.waitForTimeout(settleMs);
+  await pause();
+  await clickTimes(page.getByRole("link", { name: "次の版" }), pause, 1);
+}
+
+const hashZoom = "view=full&zoom=150&x=600&y=300";
+
+// rewriteHash は、全体の図を開いたまま、アドレス欄の # を倍率と位置を変えたものに書き換える
+async function rewriteHash(page, pause) {
+  await pause();
+  await page.evaluate(async (hash) => {
+    const changed = new Promise((resolve) => {
+      addEventListener("hashchange", resolve, { once: true });
+    });
+    location.hash = hash;
+    await changed;
+  }, hashZoom);
+  await pause();
+}
+
+const narrow = { width: 400, height: 800 };
+
+// narrowWindow は、広い幅で開いた画面を、版の一覧が横 1 列になる幅に狭める
+async function narrowWindow(page, pause) {
+  await pause();
+  await page.setViewportSize(narrow);
+  await pause();
+}
+
+// narrowPage は、動画の場面で、ページの幅を版の一覧が横 1 列になる幅に狭める。録っている間に setViewportSize で
+// 画面の大きさを変えると、録った動画のコマが変わらないため、ページの幅を変えて同じ並びの変化を起こす
+async function narrowPage(page, pause) {
+  await pause();
+  await page.evaluate((width) => {
+    document.documentElement.style.width = `${width}px`;
+  }, narrow.width);
+  await pause();
+}
+
 export const zoomScenes = {
   // ER 図の拡大・縮小（#23）。① は右下の操作。札は、凡例・パネル・右下の操作と重ならない左下に置く
   "er-zoom": {
@@ -147,6 +223,58 @@ export const zoomScenes = {
     page: diffVersionPage,
     viewport: { width: 700, height: 800 },
     marks: (page) => [page.getByRole("navigation", { name: "版(古い順)" }), zoomControls(page)],
+    corner: "bottom-left",
+  },
+  // 1 回目の見直しの 1。スクロールした直後に「すべての列」を選び、次の版へ移ったところ。① は列の切り替え
+  "er-full-columns-after-scroll": {
+    page: fullPage,
+    act: (page, pause) => columnsAfterScroll(page, pause),
+    marks: (page) => [page.getByRole("group", { name: "箱に出す列" })],
+    corner: "bottom-left",
+  },
+  "er-full-columns-after-scroll-step": {
+    page: fullPage,
+    video: true,
+    act: (page, pause) => columnsAfterScroll(page, pause),
+    corner: "bottom-left",
+  },
+  // 1 回目の見直しの 2。左上に戻した直後に縮小し、次の版へ移ったところ。① は倍率
+  "er-full-zoom-out-at-home": {
+    page: fullPage,
+    act: (page, pause) => zoomOutAtHome(page, pause),
+    marks: (page) => [zoomControls(page).getByRole("button", { name: /等倍に戻す/u })],
+    corner: "bottom-left",
+  },
+  "er-full-zoom-out-at-home-step": {
+    page: fullPage,
+    video: true,
+    act: (page, pause) => zoomOutAtHome(page, pause),
+    corner: "bottom-left",
+  },
+  // 1 回目の見直しの 3。アドレス欄の # を 150% と位置に書き換えたところ。① は倍率
+  "er-full-hash-zoom": {
+    page: fullPage,
+    act: (page, pause) => rewriteHash(page, pause),
+    marks: (page) => [zoomControls(page).getByRole("button", { name: /等倍に戻す/u })],
+    corner: "bottom-left",
+  },
+  "er-full-hash-zoom-step": {
+    page: fullPage,
+    video: true,
+    act: (page, pause) => rewriteHash(page, pause),
+    corner: "bottom-left",
+  },
+  // 1 回目の見直しの 5。広い幅で開き、版の一覧が横 1 列になる幅に狭めたところ。① は版の一覧
+  "er-list-narrowed": {
+    page: diffVersionPage,
+    act: (page, pause) => narrowWindow(page, pause),
+    marks: (page) => [page.getByRole("navigation", { name: "版(古い順)" })],
+    corner: "bottom-left",
+  },
+  "er-list-narrowed-step": {
+    page: diffVersionPage,
+    video: true,
+    act: (page, pause) => narrowPage(page, pause),
     corner: "bottom-left",
   },
 };
