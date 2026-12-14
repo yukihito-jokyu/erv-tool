@@ -10,6 +10,7 @@
   --link: #0a6ade;
   --radius-sm: 8px;
   --radius-md: 12px;
+  --shadow-card: 0 6px 16px -8px rgba(14, 150, 255, 0.28);
   --space-xs: 4px;
   --space-sm: 8px;
   --space-lg: 16px;
@@ -143,6 +144,9 @@ button {
 }
 
 .iconbtn:focus-visible,
+.zoom-reset:focus-visible,
+.zoom-fit:focus-visible,
+.diagram-scroll:focus-visible,
 .quietbtn:focus-visible,
 .back-link:focus-visible {
   outline: 2px solid var(--link);
@@ -317,12 +321,71 @@ button {
   color: var(--muted);
 }
 
+/* ER 図を拡大・縮小し、ドラッグで動かす場所（#23）。高さは画面に合わせて決め、図が大きければ中でスクロールする。
+   140px は、上の帯と、版の名前の行と、上下の余白の分 */
+.zoom-frame {
+  position: relative;
+  height: max(360px, calc(100dvh - 140px));
+}
+
 .diagram-scroll {
+  height: 100%;
   overflow: auto;
+  cursor: grab;
+}
+
+.diagram-scroll--panning,
+.diagram-scroll--panning * {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .diagram {
   position: relative;
+  transform-origin: 0 0;
+}
+
+/* 右下の拡大・縮小の操作。形はデザインの Main・Full の右下から取った */
+.zoom-controls {
+  position: absolute;
+  right: 20px;
+  bottom: 20px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  min-inline-size: 0;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+}
+
+.zoom-reset,
+.zoom-fit {
+  height: 40px;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.zoom-reset {
+  min-width: 56px;
+  font-weight: 700;
+  border-radius: var(--radius-sm);
+}
+
+.zoom-fit {
+  padding: 0 12px;
+  border-left: 1px solid var(--hairline);
+}
+
+.zoom-reset:hover,
+.zoom-fit:hover {
+  background: var(--tint);
 }
 
 .diagram-table {

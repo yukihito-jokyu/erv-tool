@@ -7,6 +7,7 @@ import { layoutDiff } from "./diff-layout";
 import type { DiagramColumn, DiagramTable, TableStatus } from "./page-data";
 import { label } from "./table-label";
 import { dataNames } from "./version-summary";
+import { ZoomView } from "./zoom-view";
 
 const marks: Record<TableStatus, string> = { added: "+ ", changed: "~ ", data: "", dropped: "− ", neighbor: "" };
 const statusNames: Record<TableStatus, string> = {
@@ -206,6 +207,7 @@ export function Legend() {
 }
 
 // ErDiff は、ER 図「差分のみ」を描く。関連の線は #22 で描く。変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。
+// 拡大・縮小とドラッグは ZoomView に任せる（#23）。
 // 関わるだけのテーブルはパネルにカードが無いので選べない。
 export function ErDiff({ tables, selection }: { tables: DiagramTable[]; selection: Selection }) {
   if (tables.length === 0) {
@@ -213,12 +215,10 @@ export function ErDiff({ tables, selection }: { tables: DiagramTable[]; selectio
   }
   const layout = layoutDiff(tables);
   return (
-    <div className="diagram-scroll">
-      <div className="diagram" style={{ width: layout.width, height: layout.height }}>
-        {layout.boxes.map((box) => (
-          <TableBox key={box.table.id} box={box} selection={selection} />
-        ))}
-      </div>
-    </div>
+    <ZoomView width={layout.width} height={layout.height} label="ER 図">
+      {layout.boxes.map((box) => (
+        <TableBox key={box.table.id} box={box} selection={selection} />
+      ))}
+    </ZoomView>
   );
 }
