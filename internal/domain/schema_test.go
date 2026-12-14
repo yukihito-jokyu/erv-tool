@@ -591,6 +591,16 @@ func TestNewSchemaRejects(t *testing.T) {
 			want:   domain.ErrSchemaReferenceNotForeignKey,
 		},
 		{
+			name:   "外部キーでない制約に PERIOD がある",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].Period = true },
+			want:   domain.ErrSchemaReferenceNotForeignKey,
+		},
+		{
+			name:   "外部キーでない制約に、確かめられていない印がある",
+			modify: func(p *domain.SchemaParams) { p.Tables[0].Constraints[0].Unverified = true },
+			want:   domain.ErrSchemaReferenceNotForeignKey,
+		},
+		{
 			name:   "索引に列が無い",
 			modify: func(p *domain.SchemaParams) { p.Tables[0].Indexes[0].Keys = nil },
 			want:   domain.ErrSchemaIndexColumnsRequired,

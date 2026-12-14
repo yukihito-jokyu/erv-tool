@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // DiagramTableStatus は、ER 図「差分のみ」に出すテーブルが、版でどう変わったか。
@@ -40,6 +42,18 @@ const (
 	DiagramColumnDropped DiagramColumnChange = "dropped"
 )
 
+// Multiplicity は、外部キーの関連の、一方の端の多重度。
+type Multiplicity string
+
+const (
+	// MultiplicityMany は、0 以上。
+	MultiplicityMany Multiplicity = "many"
+	// MultiplicityZeroOrOne は、0 か 1。
+	MultiplicityZeroOrOne Multiplicity = "zeroOrOne"
+	// MultiplicityOne は、必ず 1。
+	MultiplicityOne Multiplicity = "one"
+)
+
 // DiffDiagram は、ER 図「差分のみ」に出すテーブル。版で変わったテーブルと、それを外部キーで指すか、それに指されるテーブル。
 type DiffDiagram struct {
 	tables []DiagramTable
@@ -53,7 +67,18 @@ type DiagramTable struct {
 	columns      []DiagramColumn
 	addedIndexes []Index
 	indexChanged bool
+	foreignKeys  []DiagramForeignKey
 	changes      []Change
+	// ends は、関連の線が入る列の名前。外部キーに指される列と、版で消えた外部キーの列。
+	ends map[string]bool
+}
+
+// DiagramForeignKey は、図に出すテーブルの外部キー 1 つと、その両端の多重度。
+type DiagramForeignKey struct {
+	constraint  Constraint
+	referencing Multiplicity
+	referenced  Multiplicity
+	dropped     bool
 }
 
 // DiagramColumn は、図に出すテーブルの列 1 つ。
@@ -81,13 +106,28 @@ func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges) Dif
 		}
 	}
 
-	for _, name := range neighbors(shown, after.tables) {
+	for _, name := range neighbors(shown, after.tables, beforeTables) {
 		shown[name] = diagramEntry{table: afterTables[name], status: DiagramTableNeighbor}
 	}
 
+	ends := referencedColumns(before.tables, after.tables)
+	match := newColumnMatch(diff, afterTables)
+
 	tables := make([]DiagramTable, 0, len(shown))
 	for name, e := range shown {
-		tables = append(tables, newDiagramTable(e, changes[name], beforeTables[name]))
+		t := newDiagramTable(e, changes[name], beforeTables[name], ends[name])
+		if e.status == DiagramTableDropped {
+			t.foreignKeys = match.droppedTableForeignKeys(t.foreignKeys)
+		} else {
+			dropped := match.droppedForeignKeys(t, beforeTables[name])
+			t.foreignKeys = append(t.foreignKeys, dropped...)
+
+			for _, fk := range dropped {
+				t.ends = markEnds(t.ends, fk.constraint.columns)
+			}
+		}
+
+		tables = append(tables, t)
 	}
 
 	slices.SortFunc(tables, func(a, b DiagramTable) int {
@@ -133,6 +173,32 @@ func (t DiagramTable) AddedIndexes() []Index {
 // IndexChanged は、版で索引を足したか、消したか、変えたかを返す。
 func (t DiagramTable) IndexChanged() bool {
 	return t.indexChanged
+}
+
+// ForeignKeys は、外部キーを制約の順に返す。消したテーブルでは前の版のもの。ほかのテーブルでは、
+// 版で消えた外部キー（Dropped）を後ろに続ける。
+func (t DiagramTable) ForeignKeys() []DiagramForeignKey {
+	return slices.Clone(t.foreignKeys)
+}
+
+// Constraint は、外部キーの制約を返す。
+func (f DiagramForeignKey) Constraint() Constraint {
+	return f.constraint
+}
+
+// Referencing は、指す側の端の多重度を返す。外部キーの列が一意なら 0 か 1、そうでなければ 0 以上。
+func (f DiagramForeignKey) Referencing() Multiplicity {
+	return f.referencing
+}
+
+// Referenced は、指される側の端の多重度を返す。外部キーの列がすべて NOT NULL なら必ず 1、そうでなければ 0 か 1。
+func (f DiagramForeignKey) Referenced() Multiplicity {
+	return f.referenced
+}
+
+// Dropped は、版で消えた外部キー（前の版にあって版に無い）かを返す。
+func (f DiagramForeignKey) Dropped() bool {
+	return f.dropped
 }
 
 // Changes は、版でのテーブルのスキーマの変更を、違いの順に返す。行だけを変えたテーブルと関わるだけのテーブルでは空。
@@ -221,8 +287,9 @@ func dataByTable(data DataChanges) map[TableName]DataSummary {
 }
 
 // neighbors は、shown のテーブルが外部キーで指すテーブルと、shown のテーブルを外部キーで指すテーブルのうち、
-// shown に無く after にあるものを返す。消したテーブルが指していたものは、前の版の外部キーで見る。
-func neighbors(shown map[TableName]diagramEntry, after []Table) []TableName {
+// shown に無く after にあるものを返す。shown のテーブルが前の版の外部キーで指していたもの（消したテーブルの外部キーと、
+// 版で消えた外部キー）も含める。
+func neighbors(shown map[TableName]diagramEntry, after []Table, beforeTables map[TableName]Table) []TableName {
 	inAfter := indexBy(after, Table.Name)
 	found := map[TableName]bool{}
 
@@ -233,8 +300,8 @@ func neighbors(shown map[TableName]diagramEntry, after []Table) []TableName {
 		}
 	}
 
-	for _, e := range shown {
-		for _, target := range referencedTables(e.table) {
+	for name, e := range shown {
+		for _, target := range append(referencedTables(e.table), referencedTables(beforeTables[name])...) {
 			add(target)
 		}
 	}
@@ -262,9 +329,12 @@ func referencedTables(t Table) []TableName {
 
 // newDiagramTable は、e のテーブルの変更 changes から、列の変わり方と索引の変更を決める。
 // before は前の版のテーブル（無ければゼロ値）で、消した列を取り出すのに使う。
-func newDiagramTable(e diagramEntry, changes []Change, before Table) DiagramTable {
+// ends は、外部キーに指される列の名前。
+func newDiagramTable(e diagramEntry, changes []Change, before Table, ends map[string]bool) DiagramTable {
 	t := DiagramTable{table: e.table, status: e.status, data: e.data, changes: slices.Clone(changes)}
 	t.addedIndexes, t.indexChanged = indexChanges(e.table, changes)
+	t.foreignKeys = diagramForeignKeys(e.table)
+	t.ends = maps.Clone(ends)
 
 	if e.status == DiagramTableAdded {
 		t.addedIndexes = slices.Clone(e.table.indexes)
@@ -288,6 +358,250 @@ func newDiagramTable(e diagramEntry, changes []Change, before Table) DiagramTabl
 	})...)
 
 	return t
+}
+
+func diagramForeignKeys(table Table) []DiagramForeignKey {
+	var out []DiagramForeignKey
+
+	for _, c := range table.constraints {
+		if c.kind != ConstraintKindForeignKey {
+			continue
+		}
+
+		fk := DiagramForeignKey{constraint: c, referencing: MultiplicityMany, referenced: MultiplicityOne}
+
+		// 期間付きの外部キーは、範囲が重なる行を指す。指される行は指す行の複数に指され、指す行は指される行の複数に
+		// またがるので、どちらの端も 1 つと言い切らない（#12）。
+		if c.period {
+			fk.referenced = MultiplicityMany
+			out = append(out, fk)
+
+			continue
+		}
+
+		if slices.ContainsFunc(uniqueKeys(table), func(key []string) bool { return containsAll(c.columns, key) }) {
+			fk.referencing = MultiplicityZeroOrOne
+		}
+
+		// 確かめられていない外部キー（NOT VALID・NOT ENFORCED）は、指す先の行が無い行があり得るので、列が NOT NULL でも
+		// 指される側を 1 と言い切らない（#12）。
+		if c.unverified {
+			fk.referenced = MultiplicityZeroOrOne
+		}
+
+		for _, name := range c.columns {
+			if col, ok := table.column(name); !ok || !col.notNull {
+				fk.referenced = MultiplicityZeroOrOne
+			}
+		}
+
+		out = append(out, fk)
+	}
+
+	return out
+}
+
+// columnMatch は、版の違いが結んだ、前の版の列と版の列の対応。列の番号は、MySQL（ORDINAL_POSITION）と版ごとに新しい DB に
+// 流す形式では列の位置でしかなく、手前の列を消すとずれる。名前は、名前を変えた列で変わる。どちらでも見ず、違いが名前を変えた
+// （ChangeColumnRenamed）か消した（ChangeColumnDropped）とした列を、その変更のとおりに当てる。
+type columnMatch struct {
+	renamed map[TableName]map[string]string
+	dropped map[TableName]map[string]bool
+	after   map[TableName]Table
+}
+
+// columnEnd は、前の版の列が、版の図でつながる行。gone は、消した列か消したテーブルの列で、行が前の版の名前で出ること。
+type columnEnd struct {
+	name string
+	gone bool
+}
+
+func newColumnMatch(diff SchemaDiff, afterTables map[TableName]Table) columnMatch {
+	m := columnMatch{
+		renamed: map[TableName]map[string]string{}, dropped: map[TableName]map[string]bool{}, after: afterTables,
+	}
+
+	for _, c := range diff.changes {
+		switch c.kind {
+		case ChangeColumnRenamed:
+			if m.renamed[c.table] == nil {
+				m.renamed[c.table] = map[string]string{}
+			}
+
+			m.renamed[c.table][c.before] = c.after
+
+		case ChangeColumnDropped:
+			m.dropped[c.table] = markEnds(m.dropped[c.table], []string{c.name})
+		default:
+		}
+	}
+
+	return m
+}
+
+// ends は、前の版のテーブル table の列 names が、版の図でつながる行を返す。版の違いから対応が決まらない列
+// （親から伝わった名前の変更など）か、行が 1 つに決まらない列があれば ok は偽。
+func (m columnMatch) ends(table TableName, names []string) ([]columnEnd, bool) {
+	out := make([]columnEnd, 0, len(names))
+
+	for _, name := range names {
+		after, inAfter := m.after[table]
+		renamed, isRenamed := m.renamed[table][name]
+		_, kept := after.column(name)
+
+		switch {
+		case !inAfter || m.dropped[table][name]:
+			out = append(out, columnEnd{name: name, gone: true})
+		case isRenamed && m.dropped[table][renamed]:
+			// 消した列の名前に変えた列は、図で同じ名前の行が 2 つになり、線の端の行が決まらない
+			return nil, false
+		case isRenamed:
+			out = append(out, columnEnd{name: renamed})
+		case kept:
+			out = append(out, columnEnd{name: name})
+		default:
+			return nil, false
+		}
+	}
+
+	return out, true
+}
+
+// droppedForeignKeys は、前の版のテーブル before の外部キーのうち、図のテーブル t に無いものを、消えた外部キーとして返す。
+// 列は、版の図でつながる行の名前に変える。対応の決まらない外部キーは、誤った線を描かないよう返さない（#12）。
+// 制約の名前は見ないので、制約や列の名前を変えただけの外部キーは消えたものにしない。
+func (m columnMatch) droppedForeignKeys(t DiagramTable, before Table) []DiagramForeignKey {
+	live := map[string]bool{}
+
+	for _, fk := range t.foreignKeys {
+		c := fk.constraint
+		live[linkOf(c.referencedTable, liveEnds(c.columns), liveEnds(c.referencedColumns))] = true
+	}
+
+	var out []DiagramForeignKey
+
+	for _, fk := range diagramForeignKeys(before) {
+		c := fk.constraint
+		own, okOwn := m.ends(before.name, c.columns)
+		referenced, okReferenced := m.ends(c.referencedTable, c.referencedColumns)
+
+		if !okOwn || !okReferenced || live[linkOf(c.referencedTable, own, referenced)] {
+			continue
+		}
+
+		fk.constraint.columns, fk.constraint.referencedColumns = endNames(own), endNames(referenced)
+		fk.dropped = true
+		out = append(out, fk)
+	}
+
+	return out
+}
+
+// droppedTableForeignKeys は、消したテーブルの外部キー fks の指される列を、版の図でつながる行の名前に変えて返す。
+// 対応の決まらない外部キーは、前の版の名前のままにする。
+func (m columnMatch) droppedTableForeignKeys(fks []DiagramForeignKey) []DiagramForeignKey {
+	out := slices.Clone(fks)
+
+	for i, fk := range out {
+		if referenced, ok := m.ends(fk.constraint.referencedTable, fk.constraint.referencedColumns); ok {
+			out[i].constraint.referencedColumns = endNames(referenced)
+		}
+	}
+
+	return out
+}
+
+func liveEnds(names []string) []columnEnd {
+	out := make([]columnEnd, 0, len(names))
+	for _, name := range names {
+		out = append(out, columnEnd{name: name})
+	}
+
+	return out
+}
+
+func endNames(ends []columnEnd) []string {
+	out := make([]string, 0, len(ends))
+	for _, e := range ends {
+		out = append(out, e.name)
+	}
+
+	return out
+}
+
+// linkOf は、外部キーが何から何を指すかを、比べられる文字列にする。消した列は、同じ名前で足し直した列と分ける。
+func linkOf(target TableName, own, referenced []columnEnd) string {
+	key := func(ends []columnEnd) string {
+		parts := make([]string, 0, len(ends))
+		for _, e := range ends {
+			parts = append(parts, strconv.FormatBool(e.gone)+":"+strconv.Quote(e.name))
+		}
+
+		return strings.Join(parts, ",")
+	}
+
+	return target.Key() + " " + key(own) + " " + key(referenced)
+}
+
+// referencedColumns は、schemas のテーブルの外部キーが指す列の名前を、指されるテーブルごとに返す。
+func referencedColumns(schemas ...[]Table) map[TableName]map[string]bool {
+	out := map[TableName]map[string]bool{}
+
+	for _, tables := range schemas {
+		for _, t := range tables {
+			for _, c := range t.constraints {
+				if c.kind == ConstraintKindForeignKey {
+					out[c.referencedTable] = markEnds(out[c.referencedTable], c.referencedColumns)
+				}
+			}
+		}
+	}
+
+	return out
+}
+
+// markEnds は、ends に names を足して返す。ends が nil なら作る。
+func markEnds(ends map[string]bool, names []string) map[string]bool {
+	if ends == nil {
+		ends = map[string]bool{}
+	}
+
+	for _, name := range names {
+		ends[name] = true
+	}
+
+	return ends
+}
+
+func uniqueKeys(table Table) [][]string {
+	var out [][]string
+
+	for _, c := range table.constraints {
+		if c.kind == ConstraintKindPrimaryKey || c.kind == ConstraintKindUnique {
+			out = append(out, c.columns)
+		}
+	}
+
+	for _, ix := range table.indexes {
+		if !ix.unique || ix.partial {
+			continue
+		}
+
+		columns := make([]string, 0, len(ix.keys))
+		for _, k := range ix.keys {
+			columns = append(columns, k.column)
+		}
+
+		if !slices.Contains(columns, "") {
+			out = append(out, columns)
+		}
+	}
+
+	return out
+}
+
+func containsAll(names, key []string) bool {
+	return len(key) > 0 && !slices.ContainsFunc(key, func(name string) bool { return !slices.Contains(names, name) })
 }
 
 var indexChangeKinds = []ChangeKind{ChangeIndexAdded, ChangeIndexDropped, ChangeIndexChanged}

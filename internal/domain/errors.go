@@ -192,7 +192,7 @@ var (
 	ErrSchemaConstraintColumnsRequired = errors.New("schema: key constraint needs columns")
 	// ErrSchemaForeignKeyColumnsMismatch は、外部キーの列と、指す先の列の数が違うことを表す。
 	ErrSchemaForeignKeyColumnsMismatch = errors.New("schema: foreign key must reference as many columns as it has")
-	// ErrSchemaReferenceNotForeignKey は、外部キーでない制約に指す先があることを表す。
+	// ErrSchemaReferenceNotForeignKey は、外部キーでない制約に、指す先か PERIOD か、確かめられていない印があることを表す。
 	ErrSchemaReferenceNotForeignKey = errors.New("schema: only a foreign key references a table")
 	// ErrSchemaIndexColumnsRequired は、索引にキーの列も式も無いことを表す。
 	ErrSchemaIndexColumnsRequired = errors.New("schema: index needs columns")

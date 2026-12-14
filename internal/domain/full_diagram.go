@@ -2,6 +2,7 @@ package domain
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 )
 
@@ -27,6 +28,8 @@ func UnchangedTables(after Schema, shown DiffDiagram) []DiagramTable {
 		in[t.table.name] = true
 	}
 
+	ends := referencedColumns(after.tables)
+
 	var out []DiagramTable
 
 	for _, t := range after.tables {
@@ -40,6 +43,8 @@ func UnchangedTables(after Schema, shown DiffDiagram) []DiagramTable {
 			columns: diagramColumns(t, t.columns, func(Column) DiagramColumn {
 				return DiagramColumn{}
 			}),
+			foreignKeys: diagramForeignKeys(t),
+			ends:        maps.Clone(ends[t.name]),
 		})
 	}
 
@@ -47,10 +52,11 @@ func UnchangedTables(after Schema, shown DiffDiagram) []DiagramTable {
 }
 
 // InKeys は、列の表示が「主キーと変更」のとき、列 c を箱に出すかを返す。足したテーブルと消したテーブルはすべての列を、
-// ほかは主キー・外部キーと変わった列を出す。画面はこの答えで列を絞るので、出す列の決まりはここにだけ置く。
+// ほかは主キー・外部キーと変わった列と、関連の線が入る列（外部キーに指される列と、版で消えた外部キーの列）を出す。
+// 画面はこの答えで列を絞るので、出す列の決まりはここにだけ置く。
 func (t DiagramTable) InKeys(c DiagramColumn) bool {
 	return t.status == DiagramTableAdded || t.status == DiagramTableDropped ||
-		c.primaryKey || c.foreignKey || c.change != DiagramColumnUnchanged
+		c.primaryKey || c.foreignKey || c.change != DiagramColumnUnchanged || t.ends[c.column.name]
 }
 
 // Shows は、列の表示 rows で、列 c を箱に出すかを返す。「主キーと変更」では InKeys の列だけを出す。hidden は「テナントの列」を

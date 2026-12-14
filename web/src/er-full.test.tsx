@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App } from "./app";
 import { column, table, v1022 } from "./diagram-fixture";
 import { rowHeight } from "./diff-layout";
-import type { ErPageData, Links } from "./page-data";
+import type { ErPageData, ForeignKey, Links } from "./page-data";
 
 const customers = v1022.find((t) => t.name === "customers") ?? table("customers");
 
@@ -129,6 +129,38 @@ describe("ER 図「全体」", () => {
     expect([invoices.left, invoices.top]).toStrictEqual(["560px", orders.top]);
   });
 
+  it("版の外部キーをすべて線で描き、消したテーブルへの線と版で消えた外部キーと隠したテナントの列から出る線は描かない。線の両端は強調しない", () => {
+    const toTenants: ForeignKey = {
+      columns: ["tenant_id"],
+      table: "public.tenants",
+      referencedColumns: ["id"],
+      referencing: "many",
+      referenced: "zeroOrOne",
+      dropped: false,
+    };
+    const foreignKeys: Record<string, ForeignKey[]> = {
+      customers: [toTenants],
+      orders: [...(v1022.find((t) => t.name === "orders")?.foreignKeys ?? []), { ...toTenants, dropped: true }],
+    };
+    const diagram = v1022.map((t) =>
+      Object.assign(structuredClone(t), { foreignKeys: foreignKeys[t.name] ?? t.foreignKeys }),
+    );
+    render(<App data={{ ...data, diagram }} />);
+    fireEvent.click(screen.getByRole("button", { name: "全体" }));
+
+    const tenantLine = "customers.tenant_id から tenants.id へ、外部キー、N:1・任意";
+    expect(screen.getAllByRole("img").map((line) => line.getAttribute("aria-label"))).toStrictEqual([
+      "invoices.customer_id から customers.id へ、外部キー、N:1・必須",
+      "orders.customer_id から customers.id へ、外部キー、N:1・任意",
+    ]);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));
+    fireEvent.click(screen.getByRole("button", { name: "すべての列" }));
+
+    expect(screen.getAllByRole("img").map((line) => line.getAttribute("aria-label"))).toContain(tenantLine);
+    expect(document.querySelectorAll('[class*="diagram-row--link"]')).toHaveLength(0);
+  });
+
   it("帯の見出しは 1 行に収め、名前の全体を title で見せる", () => {
     const name = "受注管理".repeat(longBandRepeat);
     render(<App data={{ ...data, groups: data.groups.map((g, i) => (i === 0 ? { ...g, name } : g)) }} />);
@@ -147,42 +179,6 @@ describe("ER 図「全体」", () => {
     expect(rowsOf("customers 取引先")).toHaveLength(customers.columns.length);
     expect(rowsOf("customers 取引先")[1]).toBe("codetext");
     expect(rowsOf("customers 取引先").at(-1)).toBe("ほか 1 列");
-  });
-
-  it("「テナントの列」を入れると、テナントの列を出し、箱の場所は変えない", () => {
-    render(<App data={data} />);
-    fireEvent.click(screen.getByRole("button", { name: "全体" }));
-    fireEvent.click(screen.getByRole("button", { name: "すべての列" }));
-    const check = screen.getByRole("checkbox", { name: "テナントの列" });
-    expect((check as HTMLInputElement).checked).toBe(false);
-    const before = screen.getByRole("article", { name: /^orders/u }).style.top;
-
-    fireEvent.click(check);
-
-    expect((check as HTMLInputElement).checked).toBe(true);
-    expect(rowsOf("customers 取引先")[1]).toBe("tenant_idbigint");
-    expect(rowsOf("customers 取引先")).not.toContain("ほか 1 列");
-    expect(screen.getByRole("article", { name: /^orders/u }).style.top).toBe(before);
-    expect(globalThis.location.hash).toBe("#view=full&columns=all&tenants=shown");
-    expect(screen.getByRole("link", { name: "次の版" }).getAttribute("href")).toBe(
-      "er-1_0_23.html#view=full&columns=all&tenants=shown",
-    );
-  });
-
-  it("全体の枠の高さは、テナントの列を出すか隠すかで、Go が渡した方の最大を使う", () => {
-    render(<App data={{ ...data, groups: tallCustomers }} />);
-    fireEvent.click(screen.getByRole("button", { name: "全体" }));
-    const hidden = topOf(/^orders/u);
-
-    fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));
-
-    expect(topOf(/^orders/u)).toBe(hidden + grownRows * rowHeight);
-  });
-
-  it("設定にテナントの列の型が無ければ、「テナントの列」を出さない", () => {
-    render(<App data={{ ...data, tenantColumns: false }} />);
-
-    expect(screen.queryByRole("checkbox", { name: "テナントの列" })).toBeNull();
   });
 
   it("ビューに VIEW の印を付け、変わっていないテーブルは選べない", () => {
@@ -234,5 +230,43 @@ describe("ER 図「全体」", () => {
     expect(pressed("表示範囲")).toBe("全体");
     expect(pressed("箱に出す列")).toBe("すべての列");
     expect(rowsOf("tenants")).toStrictEqual(["PKidbigint", "nametext"]);
+  });
+});
+
+describe("ER 図「全体」のテナントの列", () => {
+  it("「テナントの列」を入れると、テナントの列を出し、箱の場所は変えない", () => {
+    render(<App data={data} />);
+    fireEvent.click(screen.getByRole("button", { name: "全体" }));
+    fireEvent.click(screen.getByRole("button", { name: "すべての列" }));
+    const check = screen.getByRole("checkbox", { name: "テナントの列" });
+    expect((check as HTMLInputElement).checked).toBe(false);
+    const before = screen.getByRole("article", { name: /^orders/u }).style.top;
+
+    fireEvent.click(check);
+
+    expect((check as HTMLInputElement).checked).toBe(true);
+    expect(rowsOf("customers 取引先")[1]).toBe("tenant_idbigint");
+    expect(rowsOf("customers 取引先")).not.toContain("ほか 1 列");
+    expect(screen.getByRole("article", { name: /^orders/u }).style.top).toBe(before);
+    expect(globalThis.location.hash).toBe("#view=full&columns=all&tenants=shown");
+    expect(screen.getByRole("link", { name: "次の版" }).getAttribute("href")).toBe(
+      "er-1_0_23.html#view=full&columns=all&tenants=shown",
+    );
+  });
+
+  it("全体の枠の高さは、テナントの列を出すか隠すかで、Go が渡した方の最大を使う", () => {
+    render(<App data={{ ...data, groups: tallCustomers }} />);
+    fireEvent.click(screen.getByRole("button", { name: "全体" }));
+    const hidden = topOf(/^orders/u);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "テナントの列" }));
+
+    expect(topOf(/^orders/u)).toBe(hidden + grownRows * rowHeight);
+  });
+
+  it("設定にテナントの列の型が無ければ、「テナントの列」を出さない", () => {
+    render(<App data={{ ...data, tenantColumns: false }} />);
+
+    expect(screen.queryByRole("checkbox", { name: "テナントの列" })).toBeNull();
   });
 });

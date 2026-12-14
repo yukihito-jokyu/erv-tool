@@ -15,5 +15,7 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // 関連の線の端の列の地が CSS の詳細度で消えないかを、テストで app.css を当てて確かめる（#22）
+    css: { include: [/app\.css/u] },
   },
 });

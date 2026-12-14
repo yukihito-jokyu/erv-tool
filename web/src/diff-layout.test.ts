@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { column, table, v1022 } from "./diagram-fixture";
 import type { Row } from "./diff-layout";
 import { layoutDiff, visibleRows } from "./diff-layout";
-import type { DiagramTable } from "./page-data";
+import type { DiagramTable, ForeignKey } from "./page-data";
 
 function describeRow(row: Row): string {
   switch (row.kind) {
@@ -17,6 +17,18 @@ function describeRow(row: Row): string {
       return `IX+ ${row.index.name}`;
     }
   }
+}
+
+// toId は、columns から target の id を指す、0 以上と必ず 1 の外部キー。
+function toId(columns: string, target: string): ForeignKey {
+  return {
+    columns: [columns],
+    table: `public.${target}`,
+    referencedColumns: ["id"],
+    referencing: "many",
+    referenced: "one",
+    dropped: false,
+  };
 }
 
 function find(tables: DiagramTable[], name: string): DiagramTable {
@@ -119,7 +131,7 @@ describe("layoutDiff", () => {
         column("id", "bigint", { primaryKey: true, inKeys: true }),
         column("order_id", "bigint", { foreignKey: true, inKeys: true }),
       ],
-      foreignKeys: [{ columns: ["order_id"], table: "public.orders", referencedColumns: ["id"] }],
+      foreignKeys: [toId("order_id", "orders")],
     });
     const orders = table("orders", {
       columns: [column("id", "bigint", { primaryKey: true, change: "changed", inKeys: true })],
@@ -141,10 +153,10 @@ describe("layoutDiff", () => {
         column("id", "bigint", { primaryKey: true, inKeys: true }),
         column("parent_id", "bigint", { foreignKey: true, inKeys: true }),
       ],
-      foreignKeys: [{ columns: ["parent_id"], table: "public.parent", referencedColumns: ["id"] }],
+      foreignKeys: [toId("parent_id", "parent")],
     });
     const self = table("tree", {
-      foreignKeys: [{ columns: ["id"], table: "public.tree", referencedColumns: ["id"] }],
+      foreignKeys: [toId("id", "tree")],
     });
 
     expect(positions([child, parent, self])).toStrictEqual([
@@ -162,7 +174,7 @@ describe("layoutDiff", () => {
         column("id", "bigint", { primaryKey: true, inKeys: true }),
         column("b_id", "bigint", { foreignKey: true, inKeys: true }),
       ],
-      foreignKeys: [{ columns: ["b_id"], table: "public.b", referencedColumns: ["id"] }],
+      foreignKeys: [toId("b_id", "b")],
     });
     const b = table("b", {
       status: "added",
@@ -170,7 +182,7 @@ describe("layoutDiff", () => {
         column("id", "bigint", { primaryKey: true, inKeys: true }),
         column("a_id", "bigint", { foreignKey: true, inKeys: true }),
       ],
-      foreignKeys: [{ columns: ["a_id"], table: "public.a", referencedColumns: ["id"] }],
+      foreignKeys: [toId("a_id", "a")],
     });
 
     expect(positions([a, b])).toStrictEqual(["a x=24 y=40 h=108", "b x=314 y=40 h=108", "size 558x188"]);
@@ -184,10 +196,7 @@ describe("layoutDiff", () => {
         column("a_id", "bigint", { foreignKey: true, inKeys: true }),
         column("b_id", "bigint", { foreignKey: true, inKeys: true }),
       ],
-      foreignKeys: [
-        { columns: ["a_id"], table: "public.a", referencedColumns: ["id"] },
-        { columns: ["b_id"], table: "public.b", referencedColumns: ["id"] },
-      ],
+      foreignKeys: [toId("a_id", "a"), toId("b_id", "b")],
     });
 
     expect(positions([c, a, b])).toStrictEqual([
