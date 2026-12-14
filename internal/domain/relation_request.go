@@ -79,9 +79,9 @@ func (q RecordRequest) Text(dialect Dialect) string {
 		current = RelationConfirmed
 	}
 
-	place := "erv の設定ファイル（erv build で読むもの。既定は erv.yaml）と同じフォルダの " + RelationRecordsFile
+	place := "erv build が読む設定ファイル（既定は erv.yaml）と同じフォルダにある " + RelationRecordsFile
 	write := "確かめられたら、" + place + " の relations: の下に、次の下書きを足してください。" +
-		"ファイルが無ければ、1 行目を relations: にして作ってください。"
+		"字下げは、ファイルにある項目に合わせてください。ファイルが無ければ、1 行目を relations: にして作ってください。"
 
 	if q.replaces {
 		write = "確かめられたら、" + place + " にあるこの関連の記録（今は state: " + string(current) +

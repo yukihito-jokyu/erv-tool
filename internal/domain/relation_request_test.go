@@ -138,7 +138,7 @@ func TestRelationDetailRequestsInherited(t *testing.T) {
 func TestRecordRequestText(t *testing.T) {
 	t.Parallel()
 
-	place := "確かめられたら、erv の設定ファイル（erv build で読むもの。既定は erv.yaml）と同じフォルダの erv-relations.yaml"
+	place := "確かめられたら、erv build が読む設定ファイル（既定は erv.yaml）と同じフォルダにある erv-relations.yaml"
 	tail := []string{
 		"reason が空のままでは、erv build が止まります。",
 		"確かめられなかったときと、頼みたいことと違うと分かったときは、記録を書かずに、分かったことを教えてください。",
@@ -165,7 +165,7 @@ func TestRecordRequestText(t *testing.T) {
 				"- 確かめた根拠: まだありません",
 				"- 頼みたいこと: child.parent_id の値が parent.id を指す（関連がある）ことを確かめ、確認済みとして記録する",
 				"",
-				place + " の relations: の下に、次の下書きを足してください。" +
+				place + " の relations: の下に、次の下書きを足してください。字下げは、ファイルにある項目に合わせてください。" +
 					"ファイルが無ければ、1 行目を relations: にして作ってください。",
 				"reason には、関連があると言える根拠を書いてください。" +
 					"そう言えるコードの場所（ファイルと関数など）と、そこから分かることです。" + tail[0],
