@@ -112,10 +112,12 @@ func TestSQLFlowShapes(t *testing.T) {
 		sql    string
 		params []string
 		// stages は「種類:集まりごとの行の数」を「/」でつないだもの。unsplit は 1 段階に落とした理由に含む文字。
-		// uses は、2 つ目の段階の条件が使う FROM の項目の番号。空なら確かめない。
+		// uses は、2 つ目の段階の条件が使う FROM の項目の番号。columns は、最初の FROM の項目で SQL が別名を付けて使う列。
+		// 空なら確かめない。
 		stages  string
 		unsplit string
 		uses    string
+		columns string
 	}{
 		{
 			name:   "? を条件ごとに当てる",
@@ -147,6 +149,18 @@ func TestSQLFlowShapes(t *testing.T) {
 			sql:    "SELECT O.id FROM a AS `O` WHERE O.k = 1",
 			stages: "read:3/filter:2/select:2",
 			uses:   "[0]",
+		},
+		{
+			name:    "副問い合わせの中で定めた同じ別名は、外の項目を隠す（a.n は外の a の列ではない）",
+			sql:     "SELECT a.id FROM a WHERE a.k IN (SELECT a.n FROM (SELECT id AS n FROM b) AS a)",
+			stages:  "read:3/filter:2/select:2",
+			columns: "[id k]",
+		},
+		{
+			name:    "` で囲んで定めた別名を、相関する副問い合わせの中で使う",
+			sql:     "SELECT O.id FROM a AS `O` WHERE EXISTS (SELECT 1 FROM b WHERE b.id = `O`.k)",
+			stages:  "read:3/filter:2/select:2",
+			columns: "[id k]",
 		},
 		{
 			name:    "` で囲んだ別名と引用符の無い別名で、大文字と小文字だけが違う",
@@ -182,9 +196,7 @@ func TestSQLFlowShapes(t *testing.T) {
 				t.Errorf("stages = %s, want %s", got, tt.stages)
 			}
 
-			if tt.uses != "" && fmt.Sprint(out.Stages[1].Uses) != tt.uses {
-				t.Errorf("uses = %v, want %s", out.Stages[1].Uses, tt.uses)
-			}
+			checkUsesAndColumns(t, out, tt.uses, tt.columns)
 		})
 	}
 }
@@ -570,5 +582,19 @@ func checkFlowChange(t *testing.T, out usecase.SQLFlowOutput, unsplit, stages st
 
 	if flowRowCount(out) != len(changed) {
 		t.Errorf("result rows = %d, want %d", flowRowCount(out), len(changed))
+	}
+}
+
+// checkUsesAndColumns は、2 つ目の段階の条件が使う FROM の項目の番号 uses と、最初の FROM の項目で使う列 columns を
+// 確かめる。空なら確かめない。
+func checkUsesAndColumns(t *testing.T, out usecase.SQLFlowOutput, uses, columns string) {
+	t.Helper()
+
+	if uses != "" && fmt.Sprint(out.Stages[1].Uses) != uses {
+		t.Errorf("uses = %v, want %s", out.Stages[1].Uses, uses)
+	}
+
+	if columns != "" && fmt.Sprint(out.Sources[0].Columns) != columns {
+		t.Errorf("columns = %v, want %s", out.Sources[0].Columns, columns)
 	}
 }

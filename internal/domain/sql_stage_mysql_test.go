@@ -141,6 +141,12 @@ func TestPlanSQLStagesMySQLUses(t *testing.T) {
 			want:    []string{"read 1-1 [] -", "filter 1-1 [0] -", "select 1-1 [] -"},
 		},
 		{
+			name:    "` で囲んで定めた大文字の別名を、` で囲んで使う",
+			dialect: domain.DialectMySQL,
+			sql:     "SELECT `O`.id FROM orders AS `O` WHERE `O`.amount > 0",
+			want:    []string{"read 1-1 [] -", "filter 1-1 [0] -", "select 1-1 [] -"},
+		},
+		{
 			name:    "PostgreSQL の \"O\" と O は別の名前",
 			dialect: domain.DialectPostgres,
 			sql:     "SELECT 1 FROM orders AS \"O\" WHERE O.amount > 0",
