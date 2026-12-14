@@ -242,6 +242,52 @@ func TestSnapshotsRelationsRules(t *testing.T) {
 				"OrderItem.customerId -> Customers.id inferred plural 列名 customerId から Customers を指すと推定",
 			},
 		},
+		{
+			name: "ピリオドを含む引用符つきの名前は、別のスキーマのテーブルを指さない",
+			schema: func() domain.SchemaParams {
+				orders := keyed("orders", "bigint")
+				orders.Namespace = "public.sales"
+
+				return tables(orders, keyed("items", "bigint", col(2, "sales.order_id", "bigint")))
+			}(),
+		},
+		{
+			name: "型の中の文字列が大文字と小文字で違えば推定しない（MySQL の enum、PostgreSQL の引用符つきの型）",
+			schema: func() domain.SchemaParams {
+				orders := keyed("orders", "enum('OPEN')")
+				orders.Namespace = ""
+				items := keyed("items", "bigint", col(2, "order_id", "enum('open')"))
+				items.Namespace = ""
+
+				return tables(orders, items,
+					keyed("tickets", `"Status"`), keyed("lines", "bigint", col(2, "ticket_id", `"STATUS"`)))
+			}(),
+		},
+		{
+			name: "_id か Id の後に「_」が続く列は推定しない（order_id_、orderId_）",
+			schema: tables(
+				keyed("orders", "bigint"),
+				keyed("items", "bigint", col(2, "order_id_", "bigint"), col(3, "orderId_", "bigint")),
+			),
+		},
+		{
+			name: "パーティションの子にだけ付けた外部キーは確認済みで出し、子からは推定しない",
+			schema: func() domain.SchemaParams {
+				items := keyed("items", "bigint", col(2, "order_id", "bigint"))
+				part := keyed("items_2026", "bigint", domain.ColumnParams{
+					Number: 2, Name: "order_id", Type: "bigint", Inherited: true,
+				})
+				part.Parents = []domain.TableNameParams{{Namespace: "public", Name: "items"}}
+				part.ParentKind = domain.ParentKindPartition
+				part.Constraints = append(part.Constraints, fkTo("fk_child_order", "order_id", "orders"))
+
+				return tables(keyed("orders", "bigint"), items, part)
+			}(),
+			want: []string{
+				"items.order_id -> orders.id inferred plural 列名 order_id から orders を指すと推定",
+				"items_2026.order_id -> orders.id confirmed missed fk_child_order",
+			},
+		},
 	}
 
 	for _, tt := range tests {
