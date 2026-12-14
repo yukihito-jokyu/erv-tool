@@ -197,6 +197,16 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 		" CONSTRAINT fk_own FOREIGN KEY (p) REFERENCES par (id));" +
 		"ALTER TABLE pt ATTACH PARTITION pt_3 FOR VALUES IN (3)"
 
+	// t の NOT VALID の外部キー fk_nv は、パーティションにした rpv を指す。rpv を指す複製のうち、rpv_2 を指すものだけが
+	// 検証済み。PostgreSQL 14 は外部キーの後に足したパーティションを指す複製を検証済みで作り、18 は名指しの VALIDATE で
+	// 検証済みになる。複製の検証は、t の行を、複製が指すパーティションだけと照らす。
+	const notValidCloneSetup = "CREATE TABLE rpv (id int PRIMARY KEY) PARTITION BY RANGE (id);" +
+		"CREATE TABLE rpv_1 PARTITION OF rpv FOR VALUES FROM (0) TO (100);" +
+		"CREATE TABLE t (id int PRIMARY KEY, p int);" +
+		"ALTER TABLE t ADD CONSTRAINT fk_nv FOREIGN KEY (p) REFERENCES rpv (id) NOT VALID;" +
+		"CREATE TABLE rpv_2 PARTITION OF rpv FOR VALUES FROM (100) TO (200);" + labelReferencedClones + ";" +
+		"ALTER TABLE t VALIDATE CONSTRAINT fk_to_rpv_2"
+
 	// 兄弟の pt_2 だけが、親の fk_pt と定義の違う（別の列で別の表を指す）自分の外部キー fk_o を持つ。
 	const siblingOwnForeignKeySetup = "CREATE TABLE par (id int PRIMARY KEY);" +
 		"CREATE TABLE other (id int PRIMARY KEY);" +
@@ -625,6 +635,33 @@ func TestSampleRowsWriterShapes(t *testing.T) {
 				"(pt_1,fk_nv,f,fk_nv,)",
 				"(pt_2,fk_nv,f,fk_nv,)",
 				"(pt_3,fk_own,t,fk_nv,)",
+			},
+		},
+		{
+			name:  "NOT VALID の外部キーの、参照される側のための複製のうち、検証済みだったものは検証済みに戻す",
+			setup: notValidCloneSetup,
+			tables: []domain.SampleTableParams{
+				{Name: "rpv", Rows: [][]domain.SampleCellParams{cells("id", "101")}},
+				{Name: "t", Rows: [][]domain.SampleCellParams{cells("id", "1", "p", "101")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(t,fk_nv,f,,)",
+				"(t,fk_to_rpv_1,f,fk_nv,rpv_1の複製)",
+				"(t,fk_to_rpv_2,t,fk_nv,rpv_2の複製)",
+			},
+		},
+		{
+			name:  "検証済みだった複製に相手の無い行を入れたときは、その複製を NOT VALID のままにする",
+			setup: notValidCloneSetup,
+			tables: []domain.SampleTableParams{
+				{Name: "t", Rows: [][]domain.SampleCellParams{cells("id", "1", "p", "150")}},
+			},
+			check: cloneCheck,
+			want: []string{
+				"(t,fk_nv,f,,)",
+				"(t,fk_to_rpv_1,f,fk_nv,rpv_1の複製)",
+				"(t,fk_to_rpv_2,f,fk_nv,rpv_2の複製)",
 			},
 		},
 	}
