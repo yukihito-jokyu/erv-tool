@@ -186,7 +186,7 @@ type SQLStage struct {
 	sets    []SQLRowSet
 	dropped []SQLDroppedRow
 	lines   SQLLines
-	uses    []int
+	columns []SQLColumn
 	order   SQLOrder
 	ordered bool
 }
@@ -199,7 +199,11 @@ func (s SQLStage) Lines() SQLLines {
 // Uses は、条件の段階で、条件が別名（無ければ表の名前）を付けて使う FROM の項目の番号を返す。
 // ほかの段階と、条件に副問い合わせがあって見分けられないときは空。別名を付けずに使う列は数えない。
 func (s SQLStage) Uses() []int {
-	return slices.Clone(s.uses)
+	if s.kind != SQLStageFilter {
+		return nil
+	}
+
+	return sourcesOf(s.columns)
 }
 
 // Order は、並べて絞る段階の並べ方と件数を返す。ほかの段階と、NULLS などがあって読めないときは false。
@@ -328,7 +332,7 @@ func (c *collector) add(i int, ps SQLPlannedStage, results []SQLQueryResult) err
 
 	stage := SQLStage{
 		kind: ps.kind, clause: ps.clause, joined: ps.joined,
-		lines: ps.lines, uses: ps.uses, order: ps.order, ordered: ps.ordered,
+		lines: ps.lines, columns: ps.columns, order: ps.order, ordered: ps.ordered,
 	}
 
 	for j, q := range ps.queries {

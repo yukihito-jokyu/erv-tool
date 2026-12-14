@@ -42,7 +42,7 @@ func TestWriterWriteSQLFlows(t *testing.T) {
 				`"params":["7",null],"resultRowCount":1,` +
 				`"sources":[{"relation":"customers","alias":"c","columns":["id"]}],` +
 				`"stages":[{"kind":"order","clause":"ORDER BY c.id LIMIT 1","joined":-1,"firstLine":2,` +
-				`"lastLine":2,"order":{"keys":[{"expr":"c.id","desc":false}],"limit":"1","offset":""},` +
+				`"lastLine":2,"columns":[],"order":{"keys":[{"expr":"c.id","desc":false}],"limit":"1","offset":""},` +
 				`"cards":[{"kind":"result","source":-1,"columns":[{"source":-1,"name":"id"}],` +
 				`"rows":[{"values":["11"],"state":"plain"},` +
 				`{"values":[null],"state":"dropped","drop":"outside-limit","clause":"LIMIT 1"}],"total":2}]}]},` +

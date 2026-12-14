@@ -85,7 +85,7 @@ type SQLPlannedStage struct {
 	// lines は、句が SQL の何行目にあるか。uses は、条件の段階で条件が使う FROM の項目の番号。
 	// order は並べて絞る段階の並べ方と件数で、ordered はそれを読めたか。
 	lines   SQLLines
-	uses    []int
+	columns []SQLColumn
 	order   SQLOrder
 	ordered bool
 }
@@ -808,6 +808,7 @@ func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPla
 
 		stages = append(stages, SQLPlannedStage{
 			kind: SQLStageJoin, clause: s.text(op, e.end), joined: k, lines: s.tokenLines(op, e.end),
+			columns: clauseColumns(s, sources, op, e.end),
 			queries: []SQLStageSQL{{
 				sql:     "SELECT " + cols + "\nFROM " + s.sql[fromStart:s.toks[e.end].end],
 				sources: idx,
@@ -828,11 +829,11 @@ func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPla
 		for i, c := range conds {
 			where := "(" + strings.Join(conds[:i+1], ")\n  AND (") + ")"
 			stages = append(stages, SQLPlannedStage{
-				kind:   SQLStageFilter,
-				clause: c,
-				joined: -1,
-				lines:  s.tokenLines(ranges[i][0], ranges[i][1]),
-				uses:   usedSources(s, sources, ranges[i][0], ranges[i][1]),
+				kind:    SQLStageFilter,
+				clause:  c,
+				joined:  -1,
+				lines:   s.tokenLines(ranges[i][0], ranges[i][1]),
+				columns: clauseColumns(s, sources, ranges[i][0], ranges[i][1]),
 				queries: []SQLStageSQL{
 					{sql: "SELECT " + cols + "\nFROM " + fromText + "\nWHERE " + where, sources: idx},
 				},

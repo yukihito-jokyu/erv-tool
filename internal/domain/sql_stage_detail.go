@@ -151,35 +151,6 @@ func splitTopLevel(toks []sqlToken, first, last int) [][2]int {
 	return append(items, [2]int{start, last})
 }
 
-// usedSources は、字句 first から last までの式が、別名（無ければ表の名前）を付けて使う FROM の項目の番号を、
-// 番号の順に返す。式の中に副問い合わせがあれば、その中の別名と見分けられないので、空を返す。
-func usedSources(s selectSQL, sources []SQLSource, first, last int) []int {
-	for i := first; i < last; i++ {
-		if s.toks[i].kind == sqlTokenOpen && s.toks[i+1].word == wordSelect {
-			return nil
-		}
-	}
-
-	var used []int
-
-	for i := first; i < last; i++ {
-		if !qualifiesColumn(s.toks, i) {
-			continue
-		}
-
-		name := sourceName(s.sql, s.toks[i])
-		for k, src := range sources {
-			if src.refName == name && !slices.Contains(used, k) {
-				used = append(used, k)
-			}
-		}
-	}
-
-	slices.Sort(used)
-
-	return used
-}
-
 // trimmedLines は、前後の空白を除いた sql が、何行目から何行目にあるかを返す。
 func trimmedLines(sql string) SQLLines {
 	start := len(sql) - len(strings.TrimLeftFunc(sql, unicode.IsSpace))
@@ -191,11 +162,6 @@ func trimmedLines(sql string) SQLLines {
 // Lines は、段階の句が SQL の何行目から何行目にあるかを返す（SQLStage.Lines と同じ）。
 func (s SQLPlannedStage) Lines() SQLLines {
 	return s.lines
-}
-
-// Uses は、条件の段階で条件が使う FROM の項目の番号を返す（SQLStage.Uses と同じ）。
-func (s SQLPlannedStage) Uses() []int {
-	return slices.Clone(s.uses)
 }
 
 // Order は、並べて絞る段階の並べ方と件数を返す（SQLStage.Order と同じ）。
@@ -211,7 +177,18 @@ func (s SQLSource) Columns() []string {
 
 // markUsedColumns は、SQL の中の「別名.列」から、項目ごとに使う列を集める。
 func markUsedColumns(s selectSQL, sources []SQLSource) {
-	for i := 1; i+2 < len(s.toks); i++ {
+	for _, c := range qualifiedColumns(s, sources, 1, len(s.toks)-1) {
+		if !slices.Contains(sources[c.source].columns, c.name) {
+			sources[c.source].columns = append(sources[c.source].columns, c.name)
+		}
+	}
+}
+
+// qualifiedColumns は、字句 first から last までの「別名.列」を、出てくる順に返す。同じ列は 1 つにする。
+func qualifiedColumns(s selectSQL, sources []SQLSource, first, last int) []SQLColumn {
+	var out []SQLColumn
+
+	for i := first; i+2 <= last; i++ {
 		if !qualifiesColumn(s.toks, i) || !isName(s.toks[i+2]) {
 			continue
 		}
@@ -219,10 +196,55 @@ func markUsedColumns(s selectSQL, sources []SQLSource) {
 		name := sourceName(s.sql, s.toks[i])
 		column := sourceName(s.sql, s.toks[i+2])
 
-		for k := range sources {
-			if sources[k].refName == name && !slices.Contains(sources[k].columns, column) {
-				sources[k].columns = append(sources[k].columns, column)
+		for k, src := range sources {
+			c := SQLColumn{source: k, name: column}
+			if src.refName == name && !slices.Contains(out, c) {
+				out = append(out, c)
 			}
 		}
 	}
+
+	return out
+}
+
+// clauseColumns は、結合と条件の段階の句が「別名.列」で使う列を返す。句に副問い合わせがあれば、その中の別名と
+// 見分けられないので空を返す。
+func clauseColumns(s selectSQL, sources []SQLSource, first, last int) []SQLColumn {
+	for i := first; i < last; i++ {
+		if s.toks[i].kind == sqlTokenOpen && s.toks[i+1].word == wordSelect {
+			return nil
+		}
+	}
+
+	return qualifiedColumns(s, sources, first, last)
+}
+
+// Columns は、結合と条件の段階で、句が別名を付けて使う列を、句に出てくる順に返す。ほかの段階と、句に副問い合わせが
+// あって見分けられないときは空。
+func (s SQLStage) Columns() []SQLColumn {
+	return slices.Clone(s.columns)
+}
+
+// sourcesOf は、列 columns を持つ FROM の項目の番号を、番号の順に 1 つずつ返す。
+func sourcesOf(columns []SQLColumn) []int {
+	var out []int
+
+	for _, c := range columns {
+		if !slices.Contains(out, c.source) {
+			out = append(out, c.source)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+// Uses は、条件の段階で条件が使う FROM の項目の番号を返す（SQLStage.Uses と同じ）。
+func (s SQLPlannedStage) Uses() []int {
+	if s.kind != SQLStageFilter {
+		return nil
+	}
+
+	return sourcesOf(s.columns)
 }

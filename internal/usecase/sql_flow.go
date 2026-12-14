@@ -63,6 +63,8 @@ type SQLStageOutput struct {
 	LastLine  int
 	// Uses は、条件の段階で、条件が別名を付けて使う FROM の項目の番号。分からなければ空。
 	Uses []int
+	// Columns は、結合と条件の段階で、句が別名を付けて使う列。分からなければ空。
+	Columns []SQLColumnOutput
 	// Order は、並べて絞る段階の並べ方と件数。ほかの段階と、読めなかったときは nil。
 	Order *SQLOrderOutput
 	// Cards は、画面でこの段階に出すテーブルのカード。行は SQLCardRowLimit までにする。
@@ -281,6 +283,7 @@ func toSQLFlowOutput(flow domain.SQLFlow, stages domain.SQLStages) SQLFlowOutput
 			Kind: string(s.Kind()), Clause: s.Clause(), Joined: s.Joined(),
 			FirstLine: s.Lines().First(), LastLine: s.Lines().Last(), Uses: s.Uses(),
 			Order: orderOutput(s), Cards: cardOutputs(stages.Cards(i, SQLCardRowLimit)),
+			Columns: columnOutputs(s.Columns()),
 		}
 
 		for _, set := range s.Sets() {
@@ -346,9 +349,7 @@ func cardOutputs(cards []domain.SQLCard) []SQLCardOutput {
 	for _, c := range cards {
 		card := SQLCardOutput{Kind: string(c.Kind()), Source: c.Source(), Total: c.Total()}
 
-		for _, col := range c.Columns() {
-			card.Columns = append(card.Columns, SQLColumnOutput{Source: col.Source(), Name: col.Name()})
-		}
+		card.Columns = columnOutputs(c.Columns())
 
 		for _, r := range c.Rows() {
 			row := SQLCardRowOutput{State: string(r.State()), Drop: string(r.Drop()), Clause: r.Clause()}
@@ -360,6 +361,15 @@ func cardOutputs(cards []domain.SQLCard) []SQLCardOutput {
 		}
 
 		out = append(out, card)
+	}
+
+	return out
+}
+
+func columnOutputs(columns []domain.SQLColumn) []SQLColumnOutput {
+	var out []SQLColumnOutput
+	for _, c := range columns {
+		out = append(out, SQLColumnOutput{Source: c.Source(), Name: c.Name()})
 	}
 
 	return out

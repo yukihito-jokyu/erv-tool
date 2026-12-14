@@ -25,13 +25,15 @@ type sqlSource struct {
 }
 
 type sqlFlowStage struct {
-	Kind      string    `json:"kind"`
-	Clause    string    `json:"clause"`
-	Joined    int       `json:"joined"`
-	FirstLine int       `json:"firstLine"`
-	LastLine  int       `json:"lastLine"`
-	Order     *sqlOrder `json:"order,omitempty"`
-	Cards     []sqlCard `json:"cards"`
+	Kind      string `json:"kind"`
+	Clause    string `json:"clause"`
+	Joined    int    `json:"joined"`
+	FirstLine int    `json:"firstLine"`
+	LastLine  int    `json:"lastLine"`
+	// Columns は、結合と条件の段階で、句が別名を付けて使う列。
+	Columns []sqlColumn `json:"columns"`
+	Order   *sqlOrder   `json:"order,omitempty"`
+	Cards   []sqlCard   `json:"cards"`
 }
 
 type sqlOrder struct {
@@ -83,7 +85,7 @@ func sqlFlows(flows []usecase.SQLFlowOutput, erFiles map[string]string) []sqlFlo
 		for _, s := range f.Stages {
 			d.Stages = append(d.Stages, sqlFlowStage{
 				Kind: s.Kind, Clause: s.Clause, Joined: s.Joined, FirstLine: s.FirstLine, LastLine: s.LastLine,
-				Order: order(s.Order), Cards: cards(s.Cards),
+				Columns: columns(s.Columns), Order: order(s.Order), Cards: cards(s.Cards),
 			})
 		}
 
@@ -112,11 +114,7 @@ func cards(cs []usecase.SQLCardOutput) []sqlCard {
 	for _, c := range cs {
 		card := sqlCard{
 			Kind: c.Kind, Source: c.Source, Total: c.Total,
-			Columns: make([]sqlColumn, 0, len(c.Columns)), Rows: make([]sqlCardRow, 0, len(c.Rows)),
-		}
-
-		for _, col := range c.Columns {
-			card.Columns = append(card.Columns, sqlColumn{Source: col.Source, Name: col.Name})
+			Columns: columns(c.Columns), Rows: make([]sqlCardRow, 0, len(c.Rows)),
 		}
 
 		for _, r := range c.Rows {
@@ -126,6 +124,15 @@ func cards(cs []usecase.SQLCardOutput) []sqlCard {
 		}
 
 		out = append(out, card)
+	}
+
+	return out
+}
+
+func columns(cs []usecase.SQLColumnOutput) []sqlColumn {
+	out := make([]sqlColumn, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, sqlColumn{Source: c.Source, Name: c.Name})
 	}
 
 	return out

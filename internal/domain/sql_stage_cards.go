@@ -139,7 +139,7 @@ func (s SQLStages) readCard(i, setIndex, limit int) SQLCard {
 	}
 
 	referenced, traced := s.referencedReadRows(i, set.source)
-	matches := s.stages[i].kind == SQLStageFilter && slices.Contains(s.stages[i].uses, set.source)
+	matches := s.stages[i].kind == SQLStageFilter && slices.Contains(s.stages[i].Uses(), set.source)
 
 	for r, row := range set.rows[:min(len(set.rows), limit)] {
 		out := SQLCardRow{values: row.Values(), state: SQLRowPlain}

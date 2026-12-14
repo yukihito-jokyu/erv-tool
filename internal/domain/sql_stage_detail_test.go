@@ -131,6 +131,22 @@ func TestSQLStagesCards(t *testing.T) {
 		t.Errorf("used columns = %v, want %v", used, want)
 	}
 
+	var clauseColumns []string
+
+	for _, st := range stages.Stages() {
+		var cols []string
+		for _, c := range st.Columns() {
+			cols = append(cols, fmt.Sprintf("%d.%s", c.Source(), c.Name()))
+		}
+
+		clauseColumns = append(clauseColumns, strings.Join(cols, ","))
+	}
+
+	if want := []string{"", "1.id,0.customer_id", "1.tenant_id", "0.invoiced_at", "", ""}; !slices.Equal(
+		clauseColumns, want) {
+		t.Errorf("clause columns = %q, want %q", clauseColumns, want)
+	}
+
 	card := stages.Cards(2, 10)[2]
 	dropped := card.Rows()[4]
 
