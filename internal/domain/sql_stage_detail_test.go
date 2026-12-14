@@ -199,8 +199,8 @@ func TestSQLStagesCardsAlignDroppedRows(t *testing.T) {
 	aCols, bCols, cCols := []string{"id", "erv:end"}, []string{"id", "erv:end"}, []string{"id", "erv:end"}
 	results := [][]domain.SQLQueryResult{
 		{result(t, aCols, "1|NULL", "2|NULL"), result(t, bCols, "1|NULL", "2|NULL"), result(t, cCols, "1|NULL")},
-		{result(t, slices.Concat(aCols, bCols), "1|NULL|1|NULL", "2|NULL|2|NULL")},
-		{result(t, slices.Concat(aCols, bCols, cCols), "1|NULL|1|NULL|1|NULL")},
+		{result(t, slices.Concat(aCols, bCols), "1|1|1|1", "2|1|2|1")},
+		{result(t, slices.Concat(aCols, bCols, cCols), "1|1|1|1|1|1")},
 		{result(t, []string{"id"}, "1")},
 	}
 
@@ -219,6 +219,82 @@ func TestSQLStagesCardsAlignDroppedRows(t *testing.T) {
 	last := stages.Cards(2, 10)[3].Rows()[1].Values()
 	if !last[2].IsNull() || last[1].Text() != "2" {
 		t.Errorf("dropped values = %v, want b.id 2 and NULL for c.id", last)
+	}
+}
+
+// 全部の列が NULL の行も、ほかの行と同じに、使われたか・外れたかを決める。外部結合で NULL で埋めた側と
+// 見分けられない行（関数の行）は、対象外にしない。
+func TestSQLStagesCardsAllNullRows(t *testing.T) {
+	t.Parallel()
+
+	aCols, bCols, gCols := []string{"v", "erv:end"}, []string{"id", "erv:end"}, []string{"g", "erv:end"}
+
+	tests := []struct {
+		name    string
+		sql     string
+		results func(t *testing.T) [][]domain.SQLQueryResult
+		// want は、結合の段階のカード（describeCards の形）。
+		want []string
+	}{
+		{
+			name: "INNER JOIN の ON で使われた、全部の列が NULL の行は対象外にしない",
+			sql:  "SELECT a.v, b.id FROM a JOIN b ON a.v IS NULL",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, aCols, "NULL|NULL"), result(t, bCols, "1|NULL")},
+					{result(t, slices.Concat(aCols, bCols), "NULL|1|1|1")},
+					{result(t, []string{"v", "id"}, "NULL|1")},
+				}
+			},
+			want: []string{"read NULL", "read 1", "middle NULL*"},
+		},
+		{
+			name: "LEFT JOIN で相手の無い、全部の列が NULL の右の行は外れた行にする",
+			sql:  "SELECT a.v FROM a LEFT JOIN b ON b.id = a.v",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, aCols, "1|NULL", "2|NULL"), result(t, bCols, "1|NULL", "NULL|NULL")},
+					{result(t, slices.Concat(aCols, bCols), "1|1|1|1", "2|1|NULL|NULL")},
+					{result(t, []string{"v"}, "1", "2")},
+				}
+			},
+			want: []string{"read 1 2", "read 1 NULL×no-partner", "middle 1* 2*"},
+		},
+		{
+			name: "関数の全部の列が NULL の行は、NULL で埋めた側と見分けられないので対象外にしない",
+			sql:  "SELECT a.v, g FROM a LEFT JOIN nullif(1, 1) g ON true",
+			results: func(t *testing.T) [][]domain.SQLQueryResult {
+				t.Helper()
+
+				return [][]domain.SQLQueryResult{
+					{result(t, aCols, "1|NULL"), result(t, gCols, "NULL|NULL")},
+					{result(t, slices.Concat(aCols, gCols), "1|1|NULL|NULL")},
+					{result(t, []string{"v", "g"}, "1|NULL")},
+				}
+			},
+			want: []string{"read 1", "read NULL", "middle 1*"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			results := tt.results(t)
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+
+			stages, err := domain.CollectSQLStages(plan, results[len(results)-1][0], results)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := describeCards(stages.Cards(1, 10)); !slices.Equal(got, tt.want) {
+				t.Errorf("cards =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
 	}
 }
 

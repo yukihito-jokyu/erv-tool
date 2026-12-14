@@ -224,7 +224,27 @@ func TestSQLFlowShapes(t *testing.T) {
 			sql:        "SELECT n.id FROM allnull n LEFT JOIN b ON b.id = n.id",
 			stages:     "read:2,2/join:2/select:2",
 			dropped:    "4 no-partner",
-			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[-1 -1] [0 0]/select:",
+			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[1 -1] [0 0]/select:",
+		},
+		{
+			name:       "INNER JOIN の ON で使われた、全部の列が NULL の行は、結合の段階でも自分の行を指す",
+			sql:        "SELECT n.id, b.id FROM allnull n JOIN b ON n.id IS NULL",
+			stages:     "read:2,2/join:2/select:2",
+			dropped:    "1 no-partner",
+			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[1 0] [1 1]/select:",
+		},
+		{
+			name:    "LEFT JOIN で相手の無い、全部の列が NULL の右の行は外れた理由に載せる",
+			sql:     "SELECT a.id FROM a LEFT JOIN allnull n ON n.id = a.id",
+			stages:  "read:3,2/join:3/select:3",
+			dropped: "NULL no-partner",
+		},
+		{
+			name:       "関数の値が NULL の行は、NULL で埋めた側と見分けられないので、どの行も指さず外しもしない",
+			sql:        "SELECT a.id, g FROM a LEFT JOIN nullif(1, 1) g ON g = a.id",
+			stages:     "read:3,1/join:3/select:3",
+			dropped:    "",
+			sourceRows: "read:[0 -1] [1 -1] [2 -1],[-1 0]/join:[0 -1] [1 -1] [2 -1]/select:",
 		},
 		{
 			name:       "全部の列が NULL の行も、INNER JOIN で相手が無ければ外れた理由に載せる",
