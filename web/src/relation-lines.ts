@@ -33,8 +33,11 @@ type PlacedBox = Pick<Box, "table" | "rows" | "x" | "y">;
 
 const stub = 12;
 const loop = 24;
-// 同じ行に戻る線は、出る端を上に、入る端を下にずらし、両端の記号を重ねない。
+// 同じ行に戻る線は、出る端を上に、入る端を下にずらし、両端の記号を重ねない。輪は箱から loopReach まで出し、
+// 上下に loopBulge ふくらませて、記号の外に見える大きさにする。
 const loopSpread = 7;
+const loopReach = 28;
+const loopBulge = 10;
 // 多重度の記号の寸法。鳥の足は箱から 10px で開き幅 ±7、縦棒は箱から 5px と 10px で高さ ±6、丸は箱から 14px で半径 4。
 const footLength = 10;
 const footSpread = 7;
@@ -73,9 +76,14 @@ function outward(side: Side): number {
   return side === "right" ? 1 : -1;
 }
 
-function curve(from: End, to: End): string {
+// curve は、from から to への線。sameRow は、同じ行の同じ縁に戻る線。
+function curve(from: End, to: End, sameRow: boolean): string {
   const a = from.x + stub * outward(from.side);
   const b = to.x + stub * outward(to.side);
+  if (sameRow) {
+    const reach = a + loopReach * outward(from.side);
+    return `M${from.x} ${from.y}H${a}C${reach} ${from.y - loopBulge} ${reach} ${to.y + loopBulge} ${b} ${to.y}H${to.x}`;
+  }
   let middle = (from.x + to.x) / halves;
   if (from.side === to.side) {
     middle = from.side === "right" ? Math.max(from.x, to.x) + loop : Math.min(from.x, to.x) - loop;
@@ -148,7 +156,8 @@ export function routeLines(list: Relation[], boxes: PlacedBox[], width: number):
       multiplicity: foreignKey.referenced,
       rows: toRows,
     };
-    if (from.x === to.x && from.y === to.y) {
+    const sameRow = from.x === to.x && from.y === to.y;
+    if (sameRow) {
       from.y -= loopSpread;
       to.y += loopSpread;
     }
@@ -159,7 +168,7 @@ export function routeLines(list: Relation[], boxes: PlacedBox[], width: number):
         dropped,
         from,
         to,
-        path: curve(from, to),
+        path: curve(from, to, sameRow),
         marks: ends.map((e) => e.path).join(" "),
         circles: ends.flatMap((e) => (e.circle === null ? [] : [e.circle])),
         label: lineLabel(relation, dropped),
