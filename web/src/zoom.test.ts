@@ -34,6 +34,18 @@ describe("fitZoom", () => {
       want: 0.72,
     },
     {
+      name: "ちょうど収まる倍率は、浮動小数の誤差で 1% 下げない",
+      view: { width: 464, height: 780 },
+      content: { width: 800, height: 1244 },
+      want: 0.58,
+    },
+    {
+      name: "わずかに足りない倍率は切り捨てる",
+      view: { width: 463, height: 780 },
+      content: { width: 800, height: 1244 },
+      want: 0.57,
+    },
+    {
       name: "小さい図は 100% より大きくしない",
       view: { width: 1000, height: 800 },
       content: { width: 300, height: 200 },

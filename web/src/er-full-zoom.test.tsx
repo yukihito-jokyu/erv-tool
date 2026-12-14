@@ -84,6 +84,42 @@ describe("ER 図「全体」の倍率とスクロールの位置を、# に載�
     expect(globalThis.location.hash).toBe("#view=full&x=80&y=40");
   });
 
+  it("スクロールが止まる前に列を切り替えても、位置を # に載せるときに列を戻さない", () => {
+    vi.useFakeTimers();
+    const view = renderAt("#view=full");
+    view.scrollTop = 100;
+    fireEvent.scroll(view);
+    fireEvent.click(screen.getByRole("button", { name: "すべての列" }));
+    act(() => {
+      vi.advanceTimersByTime(afterScroll);
+    });
+    expect(globalThis.location.hash).toBe("#view=full&columns=all&y=100");
+    expect(screen.getByRole("button", { name: "すべての列" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("左上に戻した直後に縮小しても、止まった位置を載せるときに縮小した倍率を残す", () => {
+    vi.useFakeTimers();
+    const view = renderAt("#view=full&y=100");
+    view.scrollTop = 0;
+    fireEvent.scroll(view);
+    fireEvent.click(screen.getByRole("button", { name: "縮小" }));
+    act(() => {
+      vi.advanceTimersByTime(afterScroll);
+    });
+    expect(globalThis.location.hash).toBe("#view=full&zoom=90");
+    expect(versionLink()).toBe("er-1_0_21.html#view=full&zoom=90");
+  });
+
+  it("開いたまま # の倍率と位置を書き換えると、図に効かせる", () => {
+    const view = renderAt("#view=full");
+    act(() => {
+      globalThis.history.replaceState(null, "", "/#view=full&zoom=150&x=30&y=40");
+      globalThis.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(percent()).toBe("150%");
+    expect({ left: view.scrollLeft, top: view.scrollTop }).toStrictEqual({ left: 30, top: 40 });
+  });
+
   it("差分のみに切り替えると、倍率を載せず、差分のみは 100% で開く", () => {
     renderAt("#view=full&zoom=50");
     fireEvent.click(screen.getByRole("button", { name: "差分のみ" }));
