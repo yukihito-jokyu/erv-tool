@@ -10,6 +10,7 @@
   --link: #0a6ade;
   --radius-sm: 8px;
   --radius-md: 12px;
+  --shadow-card: 0 6px 16px -8px rgba(14, 150, 255, 0.28);
   --space-xs: 4px;
   --space-sm: 8px;
   --space-lg: 16px;
@@ -92,7 +93,8 @@ button {
   background: var(--tint);
 }
 
-.iconbtn:disabled {
+.iconbtn:disabled,
+.iconbtn[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
   background: transparent;
@@ -143,6 +145,9 @@ button {
 }
 
 .iconbtn:focus-visible,
+.zoom-reset:focus-visible,
+.zoom-fit:focus-visible,
+.diagram-scroll:focus-visible,
 .quietbtn:focus-visible,
 .back-link:focus-visible {
   outline: 2px solid var(--link);
@@ -176,12 +181,24 @@ button {
   background: var(--surface);
 }
 
-/* 一覧の 232px と、図の 560px に左右の余白 48px を足した幅が 1 行に収まらず、図が一覧の下へ回る幅では、一覧を全幅にし、境目を下の線にする */
+/* 一覧の 232px と、図の 560px に左右の余白 48px を足した幅が 1 行に収まらず、図が一覧の下へ回る幅では、一覧を全幅にし、境目を下の線にする。
+   版を横 1 列に並べて横にスクロールさせ、図と右下の拡大・縮小の操作が最初の画面に入るようにする（#23） */
 @container er-body (width < 840px) {
   .version-list {
     flex-basis: 100%;
+    min-width: 0;
+    padding: var(--space-sm) 0 0;
     border-right: 0;
     border-bottom: 1px solid var(--hairline);
+  }
+
+  .version-list .version-list-items {
+    flex-direction: row;
+    overflow-x: auto;
+  }
+
+  .version-list-items > li {
+    flex: none;
   }
 }
 
@@ -338,12 +355,81 @@ button {
   color: var(--muted);
 }
 
+/* ER 図を拡大・縮小し、ドラッグで動かす場所（#23）。高さは画面に合わせて決め、図が大きければ中でスクロールする。
+   140px は、上の帯と、版の名前の行と、上下の余白の分 */
+.zoom-frame {
+  display: flex;
+  flex-direction: column;
+  height: max(360px, calc(100dvh - 140px));
+}
+
+@container er-body (width < 840px) {
+  .zoom-frame {
+    height: max(240px, calc(100dvh - 320px));
+  }
+}
+
 .diagram-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
+  overflow-anchor: none;
+  cursor: grab;
+}
+
+.diagram-scroll--panning,
+.diagram-scroll--panning * {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .diagram {
   position: relative;
+  transform-origin: 0 0;
+}
+
+/* 右下の拡大・縮小の操作。形はデザインの Main・Full の右下から取った。図の下の端が画面の外に出ているときは、
+   画面の下の端に付いて見えるままにする（sticky）。上の負の余白は、操作の高さ 50px と下の余白 20px の分で、図の上に重ねる */
+.zoom-controls {
+  position: sticky;
+  bottom: 20px;
+  align-self: flex-end;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: -70px 20px 20px 0;
+  min-inline-size: 0;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+}
+
+.zoom-reset,
+.zoom-fit {
+  height: 40px;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.zoom-reset {
+  min-width: 56px;
+  font-weight: 700;
+  border-radius: var(--radius-sm);
+}
+
+.zoom-fit {
+  padding: 0 12px;
+  border-left: 1px solid var(--hairline);
+}
+
+.zoom-reset:hover,
+.zoom-fit:hover {
+  background: var(--tint);
 }
 
 /* 関連の線（#22）。箱の下に描き、押すのは箱に任せる */

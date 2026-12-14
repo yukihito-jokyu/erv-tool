@@ -5,6 +5,8 @@
 
 import { relationScenes } from "./relation-scenes.mjs";
 import { tenantScenes } from "./tenant-scenes.mjs";
+import { zoomReviewScenes } from "./zoom-review-scenes.mjs";
+import { zoomScenes } from "./zoom-scenes.mjs";
 
 const maxBackSteps = 2;
 
@@ -104,7 +106,7 @@ async function selectFromCardBody(page, pause) {
 // fullStep は、全体に切り替えて前後の版へ移り、すべての列に切り替えてもう一度移る（#21）。箱は版を移っても動かない
 async function fullStep(page, pause) {
   await pause();
-  await page.getByRole("button", { name: "全体" }).click();
+  await page.getByRole("button", { name: "全体", exact: true }).click();
   await pause();
   await stepBackAndForth(page, pause);
   await page.getByRole("button", { name: "すべての列" }).click();
@@ -243,6 +245,8 @@ export const scenes = {
     marks: (page) => [page.getByRole("article", { name: /^reports/u }), panelCard(page, "reports").locator("..")],
     corner: "bottom-left",
   },
+  ...zoomScenes,
+  ...zoomReviewScenes,
   // デザインの全体と同じ 1440px の幅。① は表示範囲の切り替え、② は列の切り替え、③ は未分類の帯
   "er-full": {
     page: fullPage,
