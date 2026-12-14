@@ -228,36 +228,58 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 	return revalidate(ctx, tx, fks, before)
 }
 
-// NOT VALID で付け直すと、PostgreSQL は受け継いだ子孫の外部キーも NOT VALID にする。
-// 参照される側のための複製は、付け直した外部キーと同じ表が持ち、その外部キーと一緒に検証される。
+// NOT VALID で付け直すと、PostgreSQL は受け継いだ子孫の外部キーも、参照される側のための複製も NOT VALID にする。
+// 外す前に検証済みだったものは、名指しで検証し直す。相手の無い行があって断られたものは NOT VALID のまま残す。
+// 付け直した外部キーそのものが検証済みでなくなったときは、付け直すときの検証で断られているので、ここでも断られる。
+// 付け直した外部キーがパーティションにした表のものなら、同じ表が持つ複製は検証し直さない。行はその表ではなく子孫の
+// パーティションにあり、複製を名指しで VALIDATE すると、14.25・18.7 とも行を照らさずに通るので、相手の無い行があっても
+// 検証済みになってしまう。同じ条件で外部キーそのものも読み飛ばすが、上のとおり結果は変わらない。
 func revalidate(ctx context.Context, tx pgx.Tx, fks []foreignKey, before map[foreignKeyLabelKey]foreignKeyLabel) error {
 	after, err := foreignKeyLabels(ctx, tx, fks)
 	if err != nil {
 		return err
 	}
 
+	partitioned := map[uint32]bool{}
+	for _, fk := range fks {
+		partitioned[fk.tableOID] = fk.partitioned
+	}
+
 	for _, now := range after {
 		old, ok := before[now.key]
-		if !ok || !old.validated || now.validated || now.key.tableOID == now.key.rootTableOID {
+		if !ok || !old.validated || now.validated {
 			continue
 		}
 
-		validate := "ALTER TABLE " + now.table + " VALIDATE CONSTRAINT " + pgx.Identifier{now.name}.Sanitize()
-
-		validateErr := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
-			if _, execErr := sp.Exec(ctx, validate); execErr != nil {
-				return fmt.Errorf("validate: %w", execErr)
-			}
-
-			return nil
-		})
-		if validateErr == nil {
+		if now.key.tableOID == now.key.rootTableOID && partitioned[now.key.rootTableOID] {
 			continue
 		}
 
-		if pgErr, ok := errors.AsType[*pgconn.PgError](validateErr); !ok || pgErr.Code != foreignKeyViolation {
-			return fmt.Errorf("validate foreign key %s on %s: %w", now.name, now.table, validateErr)
+		if validateErr := now.validate(ctx, tx); validateErr != nil {
+			return validateErr
 		}
+	}
+
+	return nil
+}
+
+// validate は、l を名指しで検証する。相手の無い行があって断られたときは、NOT VALID のまま残し、誤りを返さない。
+func (l foreignKeyLabel) validate(ctx context.Context, tx pgx.Tx) error {
+	validate := "ALTER TABLE " + l.table + " VALIDATE CONSTRAINT " + pgx.Identifier{l.name}.Sanitize()
+
+	err := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
+		if _, execErr := sp.Exec(ctx, validate); execErr != nil {
+			return fmt.Errorf("validate: %w", execErr)
+		}
+
+		return nil
+	})
+	if err == nil {
+		return nil
+	}
+
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != foreignKeyViolation {
+		return fmt.Errorf("validate foreign key %s on %s: %w", l.name, l.table, err)
 	}
 
 	return nil
