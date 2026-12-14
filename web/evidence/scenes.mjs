@@ -3,6 +3,8 @@
 // 札が見せたい所と重なる場面は、corner で空いている隅（top-left・bottom-right・bottom-left）に移す。
 // 画面の幅を変えて撮る画像の場面は、viewport に { width, height } を書く。省くと capture.mjs の幅で撮る。
 
+import { relationScenes } from "./relation-scenes.mjs";
+
 const maxBackSteps = 2;
 
 // 押せる「前の版」があるうちだけ left 歩まで戻り、戻った歩数を返す。版が少ないサイトでも、押せないリンクを押して止まらない
@@ -161,37 +163,7 @@ export const scenes = {
     },
     corner: "bottom-right",
   },
-  // 関連の線と多重度（#22）。① は多重度の凡例、② ③ は線の両端の列、④ は削除したテーブルの線の端
-  "er-relation-lines": {
-    page: diffVersionPage,
-    viewport: { width: 1280, height: 900 },
-    marks: (page) => [
-      page.getByRole("list", { name: "多重度" }),
-      page.getByRole("article", { name: /^invoices/u }).locator(".diagram-row--link-right"),
-      page.getByRole("article", { name: "customers 取引先" }).locator(".diagram-row--link-left"),
-      page.getByRole("article", { name: /^legacy_bills/u }).locator(".diagram-row--link-right"),
-    ],
-    corner: "bottom-left",
-  },
-  // 一覧・図・パネルが 1 行に収まらない幅。① は図
-  "er-relation-lines-narrow": {
-    page: diffVersionPage,
-    viewport: { width: 1000, height: 900 },
-    marks: (page) => [page.locator(".diagram")],
-    corner: "bottom-left",
-  },
-  // er-relation-shapes は、examples/postgres の写しに、1:1・自分を指す・指し合う・主キーでない列を指す外部キーを足す版（1.0.26）を
-  // 足して書き出したサイトで開く。① は 1:1 の invoice_settings、② は自分を指す categories、③ は主キーでない列を指す先の coupons
-  "er-relation-shapes": {
-    page: "er-1.0.26.html",
-    viewport: { width: 1900, height: 900 },
-    marks: (page) => [
-      page.getByRole("article", { name: /^invoice_settings/u }),
-      page.getByRole("article", { name: /^categories/u }),
-      page.getByRole("article", { name: /^coupons/u }),
-    ],
-    corner: "bottom-left",
-  },
+  ...relationScenes(diffVersionPage),
   "er-diff-step": {
     page: diffVersionPage,
     video: true,
