@@ -917,6 +917,8 @@ func TestPlanSQLStagesUnsplit(t *testing.T) {
 		{name: "文が 2 つ", sql: "SELECT a FROM t; SELECT b FROM u", want: "more than one statement"},
 		{name: "句の順が違う", sql: "SELECT a FROM t LIMIT 1 WHERE a", want: "out of order"},
 		{name: "TABLESAMPLE", sql: "SELECT a FROM t TABLESAMPLE SYSTEM (10)", want: "FROM item"},
+		{name: "WITH の後ろが名前と「.」で続く数", sql: "WITH 00000000000 A.0.0", want: ": WITH"},
+		{name: "WITH の中の a.b.c の形の名前", sql: "WITH r AS (SELECT t.a.b FROM t) SELECT 1", want: "no FROM"},
 		{
 			name: "LATERAL の副問い合わせだけを読む（#104）",
 			sql:  "SELECT q.id FROM LATERAL (SELECT n.id FROM an n) q WHERE q.id IS NULL",
