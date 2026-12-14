@@ -135,6 +135,22 @@ func TestDiagramTableDroppedForeignKeys(t *testing.T) {
 			},
 		},
 		{
+			name:   "指す側のテーブルを消し、同じ版で指される列の名前を変えると、消したテーブルの外部キーは後の名前の列を指す",
+			before: relationSchema("ref_parent_fkey", "code", true),
+			after: func() domain.SchemaParams {
+				p := renamedRelationSchema()
+				p.Tables = p.Tables[:1]
+
+				return p
+			}(),
+			want: []string{
+				"changed parent:",
+				"  keys: id,slug",
+				"dropped ref: parent_id -> public.parent(slug) many/zeroOrOne",
+				"  keys: id,parent_id,note",
+			},
+		},
+		{
 			name:   "MySQL で外部キーを消し、同じ版で両側の列の名前を変えると、消えた外部キーは後の名前の列を結ぶ",
 			before: withoutNamespace(relationSchema("ref_parent_fkey", "code", true)),
 			after:  withoutNamespace(renamedRelationSchema()),
