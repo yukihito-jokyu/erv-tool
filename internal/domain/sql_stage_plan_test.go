@@ -673,6 +673,24 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 1,
 		},
 		{
+			name: "GROUP BY・窓の ORDER BY・出力列に無い名前の ORDER BY の裸の列は、前の項目の列なので読む段階に出さない（#107）",
+			sql: `SELECT s.y, g.n FROM (VALUES (1)) AS s (y),` +
+				` generate_series(1, (SELECT count(*) FROM (VALUES (1)) AS x (n) GROUP BY y)::int` +
+				` + (SELECT row_number() OVER (ORDER BY y) FROM (VALUES (1)) AS x (n))::int` +
+				` + (SELECT row_number() OVER w FROM (VALUES (1)) AS x (n) WINDOW w AS (ORDER BY y))::int` +
+				` + (SELECT x.n FROM (VALUES (1)) AS x (n) ORDER BY y LIMIT 1)) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, (SELECT count(*) FROM (VALUES (1)) AS x (n) GROUP BY y)::int` +
+					` + (SELECT row_number() OVER (ORDER BY y) FROM (VALUES (1)) AS x (n))::int` +
+					` + (SELECT row_number() OVER w FROM (VALUES (1)) AS x (n) WINDOW w AS (ORDER BY y))::int` +
+					` + (SELECT x.n FROM (VALUES (1)) AS x (n) ORDER BY y LIMIT 1)) AS g (n)`,
+				`s.y, g.n`,
+			},
+			reads: 1,
+		},
+		{
 			name:    "列の別名を付けた表の「別名.列」も、前の項目の列なので読む段階に出さない（#107）",
 			sql:     "SELECT t.a, g FROM lt AS t (a, b), generate_series(1, t.a) g",
 			kinds:   "read/join/select",
