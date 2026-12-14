@@ -91,9 +91,10 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 			ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
 			Referencing: "many", Referenced: "zeroOrOne", State: "confirmed",
 			Detail: &usecase.RelationDetailOutput{
-				Inference: "列名 customer_id から customers を指すと推定",
-				Grounds:   []string{"外部キーの制約 fk_orders_customer_id"},
-				Since:     "1",
+				Inference:   "列名 customer_id から customers を指すと推定",
+				Grounds:     []string{"外部キーの制約 fk_orders_customer_id"},
+				Since:       "1",
+				RecordNotes: []string{"最後の版に外部キーの制約があるので、除外にはできません"},
 			},
 		},
 	}
@@ -171,6 +172,17 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 
 	if len(got.Versions) != 2 {
 		t.Fatalf("versions = %d, want 2", len(got.Versions))
+	}
+
+	gotRequests := takeRequests(got.Versions[1].Diagram)
+	wantRequests := []string{
+		"confirm: orders.customer_id → customers.id",
+		"confirm: order_items.order_id → orders.id",
+		"exclude: order_items.order_id → orders.id",
+	}
+
+	if !slices.Equal(gotRequests, wantRequests) {
+		t.Errorf("requests =\n%s\nwant\n%s", strings.Join(gotRequests, "\n"), strings.Join(wantRequests, "\n"))
 	}
 
 	if !reflect.DeepEqual(got.Versions[1].Diagram, want) {
@@ -602,9 +614,18 @@ func TestBuildUsecaseBuildNameLabels(t *testing.T) {
 		Referencing: "many", Referenced: "zeroOrOne", State: "confirmed",
 		Detail: &usecase.RelationDetailOutput{
 			Inference: "列名からはこの関連を推定していません", Grounds: []string{"外部キーの制約 fk"}, Since: "2",
+			RecordNotes: []string{"最後の版に外部キーの制約があるので、除外にはできません"},
 		},
 	}}
-	if fk := labels[`"audit.parent"`].ForeignKeys; !reflect.DeepEqual(fk, wantFK) {
+
+	audit := []usecase.DiagramTableOutput{labels[`"audit.parent"`]}
+
+	wantAudit := []string{`confirm: "audit.parent"."p.id" → audit.parent.id`}
+	if got := takeRequests(audit); !slices.Equal(got, wantAudit) {
+		t.Errorf("requests = %q, want %q", got, wantAudit)
+	}
+
+	if fk := audit[0].ForeignKeys; !reflect.DeepEqual(fk, wantFK) {
 		t.Errorf("foreign keys = %+v, want %+v", fk, wantFK)
 	}
 
@@ -615,4 +636,36 @@ func TestBuildUsecaseBuildNameLabels(t *testing.T) {
 	if !reflect.DeepEqual(v.DataChanges, wantData) {
 		t.Errorf("data changes = %+v, want %+v", v.DataChanges, wantData)
 	}
+}
+
+// takeRequests は、tables の線の詳細にある依頼を「<操作>: <依頼文の関連>」の形で取り出し、詳細から除く。
+func takeRequests(tables []usecase.DiagramTableOutput) []string {
+	var out []string
+
+	for _, tbl := range tables {
+		for _, fk := range tbl.ForeignKeys {
+			if fk.Detail == nil {
+				continue
+			}
+
+			for _, q := range fk.Detail.Requests {
+				out = append(out, q.Action+": "+requestRelation(q.Text))
+			}
+
+			fk.Detail.Requests = nil
+		}
+	}
+
+	return out
+}
+
+// requestRelation は、依頼文 text の「- 関連: 」の行の関連を返す。
+func requestRelation(text string) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		if relation, ok := strings.CutPrefix(line, "- 関連: "); ok {
+			return relation
+		}
+	}
+
+	return ""
 }

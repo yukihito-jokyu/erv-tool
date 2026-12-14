@@ -83,8 +83,8 @@ type RelationRecords struct {
 // NewRelationRecords は、関連の記録を検証して作る。誤りは項目ごとの *FieldError を errors.Join でまとめて、全部返す。
 // スキーマと照らす検証（テーブルや列があるか）は Check で行う。
 func NewRelationRecords(ps []RelationRecordParams) (RelationRecords, error) {
-	if len(ps) > MaxRelationRecords {
-		return RelationRecords{}, errors.Join(&FieldError{Field: FieldRelationRecords, Err: ErrRelationRecordsTooMany})
+	if err := checkRelationRecordsCount(len(ps)); err != nil {
+		return RelationRecords{}, errors.Join(&FieldError{Field: FieldRelationRecords, Err: err})
 	}
 
 	var errs []error
@@ -392,4 +392,13 @@ func stateOrder(s RelationState) int {
 	}
 
 	return 1
+}
+
+// checkRelationRecordsCount は、記録ファイルの関連の記録の数 n が上限を超えていないかを確かめる。
+func checkRelationRecordsCount(n int) error {
+	if n > MaxRelationRecords {
+		return ErrRelationRecordsTooMany
+	}
+
+	return nil
 }

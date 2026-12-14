@@ -68,6 +68,8 @@ const toCustomers: ForeignKey = newForeignKey({
     inference: "列名 customer_id から customers を指すと推定",
     grounds: ["外部キーの制約 fk_orders_customer_id", "OrderService の取引先の取得"],
     since: "1.0.20",
+    requests: [],
+    recordNotes: [],
   },
 });
 
