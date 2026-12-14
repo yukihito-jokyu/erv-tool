@@ -13,8 +13,8 @@ func TestWriterWriteSQLFlows(t *testing.T) {
 	seven, eleven := "7", "11"
 	flow := usecase.SQLFlowOutput{
 		Name: "q", Version: "2", SQL: "SELECT c.id\nFROM customers c", Params: []*string{&seven, nil},
-		ResultRowCount: 1,
-		Sources:        []usecase.SQLSourceOutput{{Relation: "customers", Alias: "c", Columns: []string{"id"}}},
+		Statement: "select", ResultRowCount: 1,
+		Sources: []usecase.SQLSourceOutput{{Relation: "customers", Alias: "c", Columns: []string{"id"}}},
 		Stages: []usecase.SQLStageOutput{{
 			Kind: "order", Clause: "ORDER BY c.id LIMIT 1", Joined: -1, FirstLine: 2, LastLine: 2,
 			Order: &usecase.SQLOrderOutput{Keys: []usecase.SQLOrderKeyOutput{{Expr: "c.id"}}, Limit: "1"},
@@ -28,7 +28,22 @@ func TestWriterWriteSQLFlows(t *testing.T) {
 			}},
 		}},
 	}
-	unsplit := usecase.SQLFlowOutput{Name: "m", Version: "9", SQL: "SELECT 1", Unsplit: "dialect mysql"}
+	unsplit := usecase.SQLFlowOutput{
+		Name: "m", Version: "9", SQL: "SELECT 1", Statement: "select", Unsplit: "dialect mysql",
+	}
+	billed, placed := "billed", "placed"
+	update := usecase.SQLFlowOutput{
+		Name: "u", Version: "2", SQL: "UPDATE t SET s = 'billed'", Statement: "update", ResultRowCount: 1,
+		Stages: []usecase.SQLStageOutput{{
+			Kind: "update", Clause: "s = 'billed'", Joined: -1, FirstLine: 1, LastLine: 1,
+			Cards: []usecase.SQLCardOutput{{
+				Kind: "result", Source: -1, Total: 1, Columns: []usecase.SQLColumnOutput{{Source: 0, Name: "s"}},
+				Rows: []usecase.SQLCardRowOutput{
+					{Values: []*string{&billed}, State: "updated", Before: []*string{&placed}, Changed: []int{0}},
+				},
+			}},
+		}},
+	}
 
 	tests := []struct {
 		name  string
@@ -36,10 +51,19 @@ func TestWriterWriteSQLFlows(t *testing.T) {
 		want  string
 	}{
 		{
+			name:  "書き換えた行は、書き換える前の値と変わった列を持つ",
+			flows: []usecase.SQLFlowOutput{update},
+			want: `[{"name":"u","version":"2","erHref":"er-2.html","sql":"UPDATE t SET s = 'billed'","params":[],` +
+				`"statement":"update","resultRowCount":1,"sources":[],` +
+				`"stages":[{"kind":"update","clause":"s = 'billed'","joined":-1,"firstLine":1,"lastLine":1,` +
+				`"columns":[],"cards":[{"kind":"result","source":-1,"columns":[{"source":0,"name":"s"}],` +
+				`"rows":[{"values":["billed"],"state":"updated","before":["placed"],"changed":[0]}],"total":1}]}]}]`,
+		},
+		{
 			name:  "SQL の動きの画面だけが、段階とカードを持ち、版の ER 図へのリンクを付ける",
 			flows: []usecase.SQLFlowOutput{flow, unsplit},
 			want: `[{"name":"q","version":"2","erHref":"er-2.html","sql":"SELECT c.id\nFROM customers c",` +
-				`"params":["7",null],"resultRowCount":1,` +
+				`"params":["7",null],"statement":"select","resultRowCount":1,` +
 				`"sources":[{"relation":"customers","alias":"c","columns":["id"]}],` +
 				`"stages":[{"kind":"order","clause":"ORDER BY c.id LIMIT 1","joined":-1,"firstLine":2,` +
 				`"lastLine":2,"columns":[],"order":{"keys":[{"expr":"c.id","desc":false}],"limit":"1","offset":""},` +
@@ -47,7 +71,7 @@ func TestWriterWriteSQLFlows(t *testing.T) {
 				`"rows":[{"values":["11"],"state":"plain"},` +
 				`{"values":[null],"state":"dropped","drop":"outside-limit","clause":"LIMIT 1"}],"total":2}]}]},` +
 				`{"name":"m","version":"9","sql":"SELECT 1","params":[],"unsplit":"dialect mysql",` +
-				`"resultRowCount":0,"sources":[],"stages":[]}]`,
+				`"statement":"select","resultRowCount":0,"sources":[],"stages":[]}]`,
 		},
 		{name: "SQL の動きが無ければ省く"},
 	}

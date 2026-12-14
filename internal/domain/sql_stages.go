@@ -241,10 +241,9 @@ func (s SQLStage) Dropped() []SQLDroppedRow {
 
 // SQLStages は、SELECT の段階ごとの行。
 type SQLStages struct {
-	sources   []SQLSource
-	stages    []SQLStage
-	statement SQLStatementKind
-	unsplit   error
+	sources []SQLSource
+	stages  []SQLStage
+	unsplit error
 }
 
 // Sources は FROM の項目を返す。分けなかったら空。
@@ -260,11 +259,6 @@ func (s SQLStages) Stages() []SQLStage {
 // Unsplit は、段階に分けなかった理由を返す。分けたら nil。
 func (s SQLStages) Unsplit() error {
 	return s.unsplit
-}
-
-// Statement は文の種類を返す。
-func (s SQLStages) Statement() SQLStatementKind {
-	return s.statement
 }
 
 // ResultRowCount は、最後の段階の行の数（SQL の結果の行数）を返す。UPDATE・DELETE を段階に分けたものでは、
@@ -287,8 +281,7 @@ func WholeSQLStages(sql string, original SQLQueryResult, reason error) SQLStages
 			sets:   []SQLRowSet{shapedSet(original)},
 			lines:  trimmedLines(sql),
 		}},
-		statement: sqlStatementOf(sql),
-		unsplit:   reason,
+		unsplit: reason,
 	}
 }
 
@@ -331,7 +324,7 @@ func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQ
 		}
 	}
 
-	return SQLStages{sources: slices.Clone(plan.sources), stages: c.stages, statement: plan.statement}, nil
+	return SQLStages{sources: slices.Clone(plan.sources), stages: c.stages}, nil
 }
 
 // collector は、段階を 1 つずつ集める。

@@ -215,11 +215,6 @@ func TestPlanSQLStagesRowChangeUnsplit(t *testing.T) {
 			if plan.Statement() != tt.statement {
 				t.Errorf("statement = %s, want %s", plan.Statement(), tt.statement)
 			}
-
-			whole := domain.WholeSQLStages(tt.sql, result(t, nil), err)
-			if whole.Statement() != tt.statement {
-				t.Errorf("whole statement = %s, want %s", whole.Statement(), tt.statement)
-			}
 		})
 	}
 }

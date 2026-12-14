@@ -11,7 +11,9 @@ type sqlFlow struct {
 	SQL    string    `json:"sql"`
 	Params []*string `json:"params"`
 	// Unsplit は、段階に分けなかった理由。分けたら省く。
-	Unsplit        string         `json:"unsplit,omitempty"`
+	Unsplit string `json:"unsplit,omitempty"`
+	// Statement は文の種類（select・update・delete・other）。
+	Statement      string         `json:"statement"`
 	ResultRowCount int            `json:"resultRowCount"`
 	Sources        []sqlSource    `json:"sources"`
 	Stages         []sqlFlowStage `json:"stages"`
@@ -65,6 +67,9 @@ type sqlCardRow struct {
 	State  string    `json:"state"`
 	Drop   string    `json:"drop,omitempty"`
 	Clause string    `json:"clause,omitempty"`
+	// Before と Changed は、書き換えた行の、書き換える前の値と、値が変わった列の番号。ほかの行では省く。
+	Before  []*string `json:"before,omitempty"`
+	Changed []int     `json:"changed,omitempty"`
 }
 
 // sqlFlows は、SQL の動きを画面のデータにする。erFiles は、版から、その版の ER 図のファイルを引く。
@@ -74,7 +79,7 @@ func sqlFlows(flows []usecase.SQLFlowOutput, erFiles map[string]string) []sqlFlo
 	for _, f := range flows {
 		d := sqlFlow{
 			Name: f.Name, Version: f.Version, ERHref: erFiles[f.Version], SQL: f.SQL, Params: nonNil(f.Params),
-			Unsplit: f.Unsplit, ResultRowCount: f.ResultRowCount,
+			Unsplit: f.Unsplit, Statement: f.Statement, ResultRowCount: f.ResultRowCount,
 			Sources: make([]sqlSource, 0, len(f.Sources)), Stages: make([]sqlFlowStage, 0, len(f.Stages)),
 		}
 
@@ -120,6 +125,7 @@ func cards(cs []usecase.SQLCardOutput) []sqlCard {
 		for _, r := range c.Rows {
 			card.Rows = append(card.Rows, sqlCardRow{
 				Values: nonNil(r.Values), State: r.State, Drop: r.Drop, Clause: r.Clause,
+				Before: r.Before, Changed: r.Changed,
 			})
 		}
 

@@ -71,6 +71,11 @@ func (p SQLStagePlan) Statement() SQLStatementKind {
 	return p.statement
 }
 
+// Statement は、SQL の文の種類を返す。
+func (f SQLFlow) Statement() SQLStatementKind {
+	return sqlStatementOf(f.sql)
+}
+
 // planRowChange は、UPDATE と DELETE を段階に分ける。FROM（DELETE は USING）の項目は、対象の後ろに並べる。
 // 読む（対象と FROM の項目ごと）→ 結合（FROM の項目 1 つごと。対象と最初の項目はカンマ区切りの結合）→ 条件（WHERE の
 // トップレベルの AND 1 つごと）→ 書き換える・消す（文そのものに RETURNING を足したもの）の順にする。

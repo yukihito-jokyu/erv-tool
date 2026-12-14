@@ -229,6 +229,70 @@ func TestSQLFlowUsecaseCollectParams(t *testing.T) {
 	}
 }
 
+// updateSQL は、読む・条件・書き換えるの 3 段階に分かれる UPDATE。
+const updateSQL = "UPDATE orders o SET status = 'billed' WHERE o.id > $1"
+
+// TestSQLFlowUsecaseCollectRowChange は、UPDATE の文の種類・書き換えた行の数・書き換える前の値と変わった列を出すことと、
+// 書き換える段階の SQL を DB が断れば（PostgreSQL 17 以前の RETURNING WITH (OLD …)）1 段階に落とすことを確かめる。
+func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
+	t.Parallel()
+
+	cols := []string{"id", "status", "erv:end"}
+	read := func(t *testing.T) domain.SQLQueryResult {
+		t.Helper()
+
+		return queryResult(t, cols, "5|placed|NULL", "6|placed|NULL")
+	}
+	none := queryResult(t, nil)
+
+	tests := []struct {
+		name        string
+		last        answer
+		want        string
+		wantDropped string
+		wantUnsplit error
+		// wantResult は、結果のカードの行ごとの「状態 値 書き換える前の値 変わった列」。
+		wantResult []string
+	}{
+		{
+			name: "書き換えた行を出す",
+			last: answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
+			want: "read:2 filter:1 update:1", wantDropped: "0/0/0 condition o.id > $1",
+			wantResult: []string{"plain [5 placed] [] []", "updated [6 billed] [6 placed] [1]"},
+		},
+		{
+			name: "書き換える段階を DB が断れば 1 段階に落とす",
+			last: answer{err: errRejected},
+			want: "whole:0", wantUnsplit: domain.ErrSQLQueryRejected,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			runner := &fakeQueryRunner{answers: []answer{
+				{res: none}, {res: read(t)}, {res: queryResult(t, cols, "6|placed|NULL")}, tt.last,
+			}}
+
+			out, err := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner).
+				Collect(t.Context(), flowInput(t, updateSQL))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			checkCollected(t, out, tt.want, tt.wantDropped, tt.wantUnsplit)
+
+			if out.Statement != "update" {
+				t.Errorf("statement = %q, want update", out.Statement)
+			}
+
+			if got := describeResultCard(out); !slices.Equal(got, tt.wantResult) {
+				t.Errorf("result card = %q, want %q", got, tt.wantResult)
+			}
+		})
+	}
+}
+
 func TestSQLFlowUsecaseCollectFails(t *testing.T) {
 	t.Parallel()
 
@@ -409,4 +473,31 @@ func checkLastValues(t *testing.T, out usecase.SQLFlowOutput, want string) {
 	if got := strings.Join(vals, " "); got != want {
 		t.Errorf("last stage values = %q, want %q", got, want)
 	}
+}
+
+// describeResultCard は、段階に分けたときの最後の段階の結果のカードの行を「状態 値 書き換える前の値 変わった列」にする。
+func describeResultCard(out usecase.SQLFlowOutput) []string {
+	if out.Unsplit != "" {
+		return nil
+	}
+
+	cards := out.Stages[len(out.Stages)-1].Cards
+	texts := func(values []*string) []string {
+		out := []string{}
+		for _, v := range values {
+			out = append(out, *v)
+		}
+
+		return out
+	}
+
+	var rows []string
+	for _, r := range cards[len(cards)-1].Rows {
+		rows = append(
+			rows,
+			fmt.Sprintf("%s %v %v %v", r.State, texts(r.Values), texts(r.Before), append([]int{}, r.Changed...)),
+		)
+	}
+
+	return rows
 }

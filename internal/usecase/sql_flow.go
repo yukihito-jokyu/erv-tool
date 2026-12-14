@@ -31,7 +31,10 @@ type SQLFlowOutput struct {
 	Sources []SQLSourceOutput
 	// Stages は段階を、SQL が処理する順に並べたもの。
 	Stages []SQLStageOutput
-	// ResultRowCount は、最後の段階の行の数（SQL の結果の行数）。
+	// Statement は文の種類。select・update・delete・other（INSERT など、見分けられないもの）のどれか。
+	Statement string
+	// ResultRowCount は、最後の段階の行の数（SQL の結果の行数）。UPDATE・DELETE を段階に分けたものでは、
+	// 書き換えた・消した行の数。分けなかった UPDATE・DELETE では、行数として使えない。
 	ResultRowCount int
 	// Unsplit は、段階に分けず 1 段階で流した理由。分けたら空。
 	Unsplit string
@@ -48,7 +51,7 @@ type SQLSourceOutput struct {
 
 // SQLStageOutput は段階 1 つ。
 type SQLStageOutput struct {
-	// Kind は read・join・filter・group・having・select・order・whole のどれか。
+	// Kind は read・join・filter・group・having・select・order・update・delete・whole のどれか。
 	Kind string
 	// Clause は段階の句を、SQL に書いたとおりに持つ（条件の式・JOIN の句など）。読む段階では空。
 	Clause string
@@ -103,11 +106,16 @@ type SQLCardOutput struct {
 type SQLCardRowOutput struct {
 	// Values は列の順の値。nil は NULL。
 	Values []*string
-	// State は plain・matched（条件に合う）・made（途中でできた）・excluded（対象外）・dropped（外れた）のどれか。
+	// State は plain・matched（条件に合う）・made（途中でできた）・excluded（対象外）・dropped（外れた）・
+	// updated（書き換えた）・deleted（消した）のどれか。
 	State string
 	// Drop・Clause は、外れた行の理由の種類と句。外れていなければ空。
 	Drop   string
 	Clause string
+	// Before は、書き換えた行の、書き換える前の値（列の順。nil は NULL）。Changed は、値が変わった列の番号。
+	// 書き換えた行のほかでは空。
+	Before  []*string
+	Changed []int
 }
 
 // SQLRowSetOutput は行の集まり 1 つ。
@@ -246,7 +254,9 @@ func runStages(
 
 // flowOutput は、段階を集める前の SQL の動き（名前・版・SQL・パラメータ）を返す。
 func flowOutput(flow domain.SQLFlow) SQLFlowOutput {
-	out := SQLFlowOutput{Name: flow.Name(), Version: flow.Version().String(), SQL: flow.SQL()}
+	out := SQLFlowOutput{
+		Name: flow.Name(), Version: flow.Version().String(), SQL: flow.SQL(), Statement: string(flow.Statement()),
+	}
 
 	for _, p := range flow.Params() {
 		out.Params = append(out.Params, nullable(p.IsNull(), p.Text()))
@@ -352,9 +362,15 @@ func cardOutputs(cards []domain.SQLCard) []SQLCardOutput {
 		card.Columns = columnOutputs(c.Columns())
 
 		for _, r := range c.Rows() {
-			row := SQLCardRowOutput{State: string(r.State()), Drop: string(r.Drop()), Clause: r.Clause()}
+			row := SQLCardRowOutput{
+				State: string(r.State()), Drop: string(r.Drop()), Clause: r.Clause(), Changed: r.Changed(),
+			}
 			for _, v := range r.Values() {
 				row.Values = append(row.Values, nullable(v.IsNull(), v.Text()))
+			}
+
+			for _, v := range r.Before() {
+				row.Before = append(row.Before, nullable(v.IsNull(), v.Text()))
 			}
 
 			card.Rows = append(card.Rows, row)
