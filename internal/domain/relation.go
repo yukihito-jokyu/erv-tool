@@ -158,7 +158,7 @@ func (r Relation) Reason() string {
 //   - 記録だけの除外は、推定が同じ先なら誤りで、推定の関連は出さない。推定していなければ比べない（#12）。
 //     推定が別の先なら、推定の関連は残す
 //   - 外部キーと同じ関連の除外は使わない（最後の版では RelationRecords.Check が誤りにする）
-//   - 推定の対象でないテーブル（ビュー・パーティションの子）の記録は、推定と比べない（#12）
+//   - 推定の対象でない列（ビュー・パーティションの子・親から受け継いだ列）の記録と外部キーは、推定と比べない（#12）
 func (s Snapshots) Relations(diffs []SchemaDiff, records RelationRecords) [][]Relation {
 	out := make([][]Relation, 0, len(s.items))
 
@@ -311,8 +311,8 @@ func tableRelations(
 
 	for _, col := range t.columns {
 		inferred, ok := infer(t, col, byKey)
-		// 推定の関連を出さないテーブル（ビュー・パーティションの子）では、記録と外部キーを推定と比べない（#12）。
-		guess := inference{relation: inferred, ok: ok && relatable(t), compared: relatable(t)}
+		// 推定の対象でない列（ビュー・パーティションの子・親から受け継いだ列）では、記録と外部キーを推定と比べない（#12）。
+		guess := inference{relation: inferred, ok: ok, compared: inferable(t, col)}
 		colFKs := slices.DeleteFunc(slices.Clone(fks), func(c Constraint) bool { return c.columns[0] != col.name })
 		fkRelations, rest := foreignKeyRelations(t, colFKs, records[col.name], guess, since)
 		out = append(out, fkRelations...)
@@ -325,7 +325,7 @@ func tableRelations(
 			out = append(out, r)
 		}
 
-		if ok && !hidden && relatable(t) {
+		if ok && !hidden {
 			inferred.since = since[t.name][col.name]
 			out = append(out, inferred)
 		}
@@ -439,6 +439,12 @@ func relatable(t Table) bool {
 	return t.kind == TableKindTable && t.parentKind != ParentKindPartition
 }
 
+// inferable は、テーブル t の列 col が推定の対象か。親から受け継いだ列は、親の列で推定するので対象にしない。
+// 推定（infer）と、記録・外部キーを推定と比べるかの両方が、この判定を使う。
+func inferable(t Table, col Column) bool {
+	return relatable(t) && !col.inherited
+}
+
 func tableKey(name string) string {
 	return strings.ToLower(strings.ReplaceAll(name, "_", ""))
 }
@@ -446,7 +452,7 @@ func tableKey(name string) string {
 // infer は、テーブル t の列 col から、列名で関連を推定する。byKey は、スキーマと tableKey の組からテーブルへの対応。
 func infer(t Table, col Column, byKey map[[2]string][]Table) (Relation, bool) {
 	words := nameWords(col.name)
-	if col.inherited || len(words) < 2 || words[len(words)-1] != "id" ||
+	if !inferable(t, col) || len(words) < 2 || words[len(words)-1] != "id" ||
 		!strings.HasSuffix(strings.ToLower(col.name), "id") {
 		return Relation{}, false
 	}
