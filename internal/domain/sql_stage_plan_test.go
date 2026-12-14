@@ -546,7 +546,7 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 1,
 		},
 		{
-			name: "行全体を表す裸の別名（(t).列・関数の引数の t）は前の項目を使うので、読む段階に出さない（#107）",
+			name: "行全体を表す裸の別名（(t).列・関数の引数の t）は引かないので、関数を単独で読む段階に出す（#107）",
 			sql: "SELECT t.id, g FROM lt t, generate_series(1, (t).id) g," +
 				" generate_series(1, length(row_to_json(t)::text)) h",
 			kinds: "read/join/join/select",
@@ -556,7 +556,7 @@ func TestPlanSQLStages(t *testing.T) {
 				"generate_series(1, length(row_to_json(t)::text)) h",
 				"t.id, g",
 			},
-			reads: 1,
+			reads: 3,
 		},
 		{
 			name: "副問い合わせの中の列の別名と WITH の名前は、前の項目の別名と同じ綴りでも前の項目にしない（#107）",
@@ -662,7 +662,7 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 2,
 		},
 		{
-			name:  "値の式の中の、列の別名の並びにある裸の列は前の項目の列なので、読む段階に出さない（#107）",
+			name:  "列の別名の並びにある裸の列は引かないので、関数を単独で読む段階に出す（#107）",
 			sql:   `SELECT s.y, g.n FROM (VALUES (1)) AS s (y), generate_series(1, y + 1) AS g (n)`,
 			kinds: "read/join/select",
 			clauses: []string{
@@ -670,10 +670,10 @@ func TestPlanSQLStages(t *testing.T) {
 				`generate_series(1, y + 1) AS g (n)`,
 				`s.y, g.n`,
 			},
-			reads: 1,
+			reads: 2,
 		},
 		{
-			name: "GROUP BY・窓の ORDER BY・出力列に無い名前の ORDER BY の裸の列は、前の項目の列なので読む段階に出さない（#107）",
+			name: "GROUP BY・窓の ORDER BY・ORDER BY の裸の列は引かないので、関数を単独で読む段階に出す（#107）",
 			sql: `SELECT s.y, g.n FROM (VALUES (1)) AS s (y),` +
 				` generate_series(1, (SELECT count(*) FROM (VALUES (1)) AS x (n) GROUP BY y)::int` +
 				` + (SELECT row_number() OVER (ORDER BY y) FROM (VALUES (1)) AS x (n))::int` +
@@ -688,7 +688,83 @@ func TestPlanSQLStages(t *testing.T) {
 					` + (SELECT x.n FROM (VALUES (1)) AS x (n) ORDER BY y LIMIT 1)) AS g (n)`,
 				`s.y, g.n`,
 			},
-			reads: 1,
+			reads: 2,
+		},
+		{
+			name: "キーワードの LAST・ROWS・WITHOUT・END・NULL は、前の項目と同じ綴りでも引かないので、関数を単独で読む段階に出す（#107）",
+			sql: `SELECT s.last, g.n FROM (VALUES (1, 2, 3, 4)) AS s (last, rows, without, "end"),` +
+				` generate_series(1, (SELECT x.n FROM (VALUES (2)) AS x (n) ORDER BY x.n NULLS LAST LIMIT 1)` +
+				` + (SELECT count(*) OVER (ORDER BY x.n ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` +
+				` FROM (VALUES (1)) AS x (n))::int` +
+				` + extract(year FROM CAST('0002-01-01' AS timestamp without time zone))::int` +
+				` + CASE WHEN true THEN 2 ELSE 1 END + coalesce(null, 2) + coalesce(null::int, 2)) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, (SELECT x.n FROM (VALUES (2)) AS x (n) ORDER BY x.n NULLS LAST LIMIT 1)` +
+					` + (SELECT count(*) OVER (ORDER BY x.n ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` +
+					` FROM (VALUES (1)) AS x (n))::int` +
+					` + extract(year FROM CAST('0002-01-01' AS timestamp without time zone))::int` +
+					` + CASE WHEN true THEN 2 ELSE 1 END + coalesce(null, 2) + coalesce(null::int, 2)) AS g (n)`,
+				`s.last, g.n`,
+			},
+			reads: 2,
+		},
+		{
+			name: "GROUP BY の出力列の別名は、前の項目の列の別名と同じ綴りでも引かないので、関数を単独で読む段階に出す（#107）",
+			sql: `SELECT s.y, g.n FROM (VALUES (10)) AS s (y),` +
+				` generate_series(1, (SELECT x.n % 2 AS y FROM (VALUES (1), (2)) AS x (n)` +
+				` GROUP BY y ORDER BY 1 DESC LIMIT 1)::int) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, (SELECT x.n % 2 AS y FROM (VALUES (1), (2)) AS x (n)` +
+					` GROUP BY y ORDER BY 1 DESC LIMIT 1)::int) AS g (n)`,
+				`s.y, g.n`,
+			},
+			reads: 2,
+		},
+		{
+			name: "ORDER BY の関数の既定の出力列の名前は、前の項目の列の別名と同じ綴りでも引かないので、関数を単独で読む段階に出す（#107）",
+			sql: `SELECT s.length, g.n FROM (VALUES (99)) AS s (length),` +
+				` generate_series(1, (SELECT length('ab') FROM (VALUES (1)) AS x (n)` +
+				` ORDER BY length LIMIT 1)) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, (SELECT length('ab') FROM (VALUES (1)) AS x (n)` +
+					` ORDER BY length LIMIT 1)) AS g (n)`,
+				`s.length, g.n`,
+			},
+			reads: 2,
+		},
+		{
+			name: "読めない FROM の列の別名は、前の項目の名前と同じ綴りでも引かないので、関数を単独で読む段階に出す（#107）",
+			sql: `SELECT t.id, g.n FROM lt t,` +
+				` generate_series(1, (SELECT count(*) FROM ROWS FROM (generate_series(1, 2)) AS x (t))::int` +
+				` + (SELECT count(*) FROM lt AS x (t) TABLESAMPLE SYSTEM (100))::int) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, (SELECT count(*) FROM ROWS FROM (generate_series(1, 2)) AS x (t))::int` +
+					` + (SELECT count(*) FROM lt AS x (t) TABLESAMPLE SYSTEM (100))::int) AS g (n)`,
+				`t.id, g.n`,
+			},
+			reads: 2,
+		},
+		{
+			name: "内の副問い合わせと CTE の列は、前の項目の列の別名と同じ綴りでも引かないので、関数を単独で読む段階に出す（#107）",
+			sql: `SELECT s.n, g.n FROM (VALUES (1)) AS s (n),` +
+				` generate_series(1, (SELECT n FROM (SELECT 2 AS n) AS c)` +
+				` + (WITH c (n) AS (SELECT 2) SELECT n FROM c)) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, (SELECT n FROM (SELECT 2 AS n) AS c)` +
+					` + (WITH c (n) AS (SELECT 2) SELECT n FROM c)) AS g (n)`,
+				`s.n, g.n`,
+			},
+			reads: 2,
 		},
 		{
 			name:    "列の別名を付けた表の「別名.列」も、前の項目の列なので読む段階に出さない（#107）",
