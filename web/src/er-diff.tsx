@@ -12,7 +12,6 @@ import { diffTables, relations } from "./relations";
 import { dataNames } from "./version-summary";
 import { ZoomView } from "./zoom-view";
 
-// Legend は、差分のみの見出しに並べる凡例。画面の部品は er-diff から取り込む。
 export { Legend } from "./legend";
 
 const marks: Record<TableStatus, string> = {

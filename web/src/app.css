@@ -276,7 +276,6 @@ button {
   --relation: #2f6f8f;
   --relation-soft: rgb(47 111 143 / 9%);
   --relation-dropped-soft: rgb(194 30 90 / 6%);
-  /* 推定の関連の線（#28）。デザインの差分のみの推定の線の色から取った */
   --relation-inferred: #7a4e9b;
   --relation-inferred-soft: rgb(122 78 155 / 8%);
 }
