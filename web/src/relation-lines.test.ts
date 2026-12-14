@@ -6,7 +6,7 @@ import type { DiagramTable, ForeignKey } from "./page-data";
 import type { Row } from "./diff-layout";
 import type { Line, LinkedRow } from "./relation-lines";
 import { linkedRows, routeLines } from "./relation-lines";
-import { relations } from "./relations";
+import { fullRelations, relations } from "./relations";
 
 function fk(columns: string[], target: string, extra: Partial<ForeignKey> = {}): ForeignKey {
   return {
@@ -45,6 +45,14 @@ describe("relations", () => {
     const c = table("c", { status: "added", foreignKeys: [fk(["a_id"], "a"), fk(["gone_id"], "gone")] });
 
     expect(relations([c, a, b]).map((r) => `${r.from.name} -> ${r.to.name}`)).toStrictEqual(["c -> a"]);
+  });
+
+  it("全体では、関わるだけのテーブルどうしも含めて描き、版で消えた外部キーと図に無いテーブルを指すものは描かない", () => {
+    const a = table("a", { status: "neighbor", foreignKeys: [fk(["b_id"], "b"), fk(["x_id"], "x")] });
+    const b = table("b", { status: "unchanged" });
+    const c = table("c", { foreignKeys: [fk(["a_id"], "a"), fk(["old_b_id"], "b", { dropped: true })] });
+
+    expect(fullRelations([c, a, b]).map((r) => `${r.from.name} -> ${r.to.name}`)).toStrictEqual(["c -> a", "a -> b"]);
   });
 });
 
@@ -228,7 +236,9 @@ describe("routeLines：自分を指す線と、消したものにつながる線
     const p = table("p", { status: "neighbor" });
 
     const [line] = lines([c, p]);
-    expect(line?.from.y).toBe(134);
+    expect(line === undefined ? "" : describeLine(line)).toBe(
+      "削除した c.p_id から p.id へ、外部キー、N:1・必須 | right 244,134 -> left 314,134",
+    );
     expect(listLinks(lines([c, p]), "public.c")).toStrictEqual(["dropped p_id right dropped"]);
   });
 
@@ -251,9 +261,9 @@ describe("routeLines：自分を指す線と、消したものにつながる線
       foreignKeys: [fk(["p_code"], "p", { referencedColumns: ["code"] })],
     });
 
+    // p の code の行は、足した列が上から 2 行目（40 + 52 + 28 + 14）、消した列が 3 行目（+ 28）
     const got = lines([p, live, gone]);
-    const [toLive, toGone] = [got.find((l) => !l.dropped), got.find((l) => l.dropped)];
-    expect((toGone?.to.y ?? 0) - (toLive?.to.y ?? 0)).toBe(28);
+    expect(got.map((l) => `${l.relation.from.name} ${String(l.to.y)}`)).toStrictEqual(["live 134", "gone 162"]);
     expect(listLinks(got, "public.p")).toStrictEqual(["added code left", "dropped code left dropped"]);
   });
 });

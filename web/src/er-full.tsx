@@ -1,10 +1,13 @@
 import type { Selection } from "./er-diff";
-import { TableBox } from "./er-diff";
-import { layoutFull } from "./full-layout";
+import { RelationLines, TableBox } from "./er-diff";
+import { fullBoxWidth, layoutFull } from "./full-layout";
 import type { DiagramGroup, DiagramTable } from "./page-data";
+import { routeLines } from "./relation-lines";
+import { fullRelations } from "./relations";
 import type { ColumnMode } from "./view-state";
 
-// ErFull は、ER 図「全体」を描く。全部のテーブルを帯（グループ）ごとに出す。関連の線は #22 で描く。
+// ErFull は、ER 図「全体」を描く。全部のテーブルを帯（グループ）ごとに出し、版の外部キーをすべて線で箱の下に描く（#22）。
+// 線の両端の列の強調は、関連を選んだときだけにする（デザインの Full。#29）。
 // 変わったテーブルの箱は、差分のみと同じく押すと選ぶ。
 export function ErFull({
   groups,
@@ -21,9 +24,11 @@ export function ErFull({
     return <p className="diagram-empty">この版にテーブルはありません。</p>;
   }
   const layout = layoutFull(groups, tables, columns);
+  const lines = routeLines(fullRelations(tables), layout.boxes, fullBoxWidth);
   return (
     <div className="diagram-scroll">
       <div className="diagram diagram--full" style={{ width: layout.width, height: layout.height }}>
+        <RelationLines lines={lines} width={layout.width} height={layout.height} />
         {layout.bands.map((band) => (
           <h2 key={band.name} className="diagram-band" style={{ top: band.y }} title={band.name}>
             {band.name}

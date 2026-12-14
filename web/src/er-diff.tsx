@@ -279,7 +279,7 @@ export function Legend() {
 }
 
 // RelationLines は、関連の線を描く。箱より先に置き、箱の下に描く（#16）。線ごとに svg を分け、読み上げの名前を付ける。
-function RelationLines({ lines, width, height }: { lines: Line[]; width: number; height: number }) {
+export function RelationLines({ lines, width, height }: { lines: Line[]; width: number; height: number }) {
   return lines.map((line, i) => (
     <svg
       key={`${String(i)}:${line.relation.from.id}:${line.relation.foreignKey.columns.join(",")}`}

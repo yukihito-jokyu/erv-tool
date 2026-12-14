@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { App } from "./app";
 import { column, table, v1022 } from "./diagram-fixture";
-import type { ErPageData, Links } from "./page-data";
+import type { ErPageData, ForeignKey, Links } from "./page-data";
 
 const customers = v1022.find((t) => t.name === "customers") ?? table("customers");
 
@@ -112,6 +112,33 @@ describe("ER 図「全体」", () => {
     const orders = screen.getByRole("article", { name: /^orders/u }).style;
     const invoices = screen.getByRole("article", { name: /^invoices/u }).style;
     expect([invoices.left, invoices.top]).toStrictEqual(["560px", orders.top]);
+  });
+
+  it("版の外部キーをすべて線で描き、消したテーブルへの線と版で消えた外部キーは描かない。線の両端は強調しない", () => {
+    const toTenants: ForeignKey = {
+      columns: ["tenant_id"],
+      table: "public.tenants",
+      referencedColumns: ["id"],
+      referencing: "many",
+      referenced: "zeroOrOne",
+      dropped: false,
+    };
+    const foreignKeys: Record<string, ForeignKey[]> = {
+      customers: [toTenants],
+      orders: [...(v1022.find((t) => t.name === "orders")?.foreignKeys ?? []), { ...toTenants, dropped: true }],
+    };
+    const diagram = v1022.map((t) =>
+      Object.assign(structuredClone(t), { foreignKeys: foreignKeys[t.name] ?? t.foreignKeys }),
+    );
+    render(<App data={{ ...data, diagram }} />);
+    fireEvent.click(screen.getByRole("button", { name: "全体" }));
+
+    expect(screen.getAllByRole("img").map((line) => line.getAttribute("aria-label"))).toStrictEqual([
+      "invoices.customer_id から customers.id へ、外部キー、N:1・必須",
+      "orders.customer_id から customers.id へ、外部キー、N:1・任意",
+      "customers.tenant_id から tenants.id へ、外部キー、N:1・任意",
+    ]);
+    expect(document.querySelectorAll('[class*="diagram-row--link"]')).toHaveLength(0);
   });
 
   it("帯の見出しは 1 行に収め、名前の全体を title で見せる", () => {
