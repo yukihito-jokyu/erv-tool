@@ -183,7 +183,6 @@ const (
 	wordJoin  = "JOIN"
 	wordLeft  = "LEFT"
 	wordRight = "RIGHT"
-	wordAll   = "ALL"
 )
 
 // checkMySQLWords は、PostgreSQL の読み方では誤って分ける MySQL だけの書き方があれば誤りにする。

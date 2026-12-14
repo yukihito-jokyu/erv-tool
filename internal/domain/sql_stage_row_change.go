@@ -119,11 +119,12 @@ func planRowChange(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, 
 		return SQLStagePlan{}, err
 	}
 
-	if t := sources[0]; t.lateral || t.nameAt < 0 || isFunction(t) {
+	if t := sources[0]; t.lateral || t.body[0] >= 0 {
 		return SQLStagePlan{}, fmt.Errorf("%w: target %s", ErrSQLStageUnsupported, t.relation)
 	}
 
-	markUsedColumns(s, sources)
+	s.scopes = newRowChangeScopes(s, sources, entries)
+	markRowChangeColumns(s, sources)
 
 	stages := rowChangeStages(s, sources, entries, statement)
 
@@ -201,7 +202,7 @@ func rowChangeClauseAt(s selectSQL, i int, statement SQLStatementKind, prev stri
 	toks := s.toks
 
 	switch w := toks[i].word; {
-	case w == "RETURNING":
+	case w == wordReturning:
 		return "", fmt.Errorf("%w: RETURNING", ErrSQLStageUnsupported)
 	case w == clauseWhere && prev != clauseWhere:
 		if i+2 < len(toks) && toks[i+1].word == "CURRENT" && toks[i+2].word == "OF" {
@@ -276,7 +277,7 @@ func rowChangeStages(
 
 			stages = append(stages, SQLPlannedStage{
 				kind: SQLStageJoin, clause: s.text(op, e.end), joined: k, lines: s.tokenLines(op, e.end),
-				columns: joinColumns(s, sources, op, e),
+				columns: joinColumns(s, op, e),
 				queries: []SQLStageSQL{{
 					sql:     "SELECT " + cols + "\nFROM " + targetText + ", " + s.sql[fromStart:s.toks[e.end].end],
 					sources: idx,
@@ -346,31 +347,56 @@ func (s selectSQL) clauseStart() int {
 	return first
 }
 
-// setColumns は、SET の句で書き換える列の名前を返す。a = …, b = … は各項目の最初の名前、(a, b) = (…) は括弧の中の名前。
-func setColumns(s selectSQL, set sqlClause) []string {
-	var names []string
+// markRowChangeColumns は、markUsedColumns と同じく、文が「別名.列」で使う列を項目に足す。SET の書き換える列の名前
+// （s.x の s。フィールドは対象の列のもの）は常に対象の表の列なので、FROM の同じ名前の項目の列として引かない。添字
+// （arr[s.i] の s.i）は値の式なので引く。書き換える列は changeStage が対象に足す。
+func markRowChangeColumns(s selectSQL, sources []SQLSource) {
+	first := 0
 
-	add := func(i int) {
-		if !isName(s.toks[i]) {
-			return
-		}
+	if set, ok := s.clauses[clauseSet]; ok {
+		for _, head := range setTargetHeads(s, set) {
+			addUsedColumns(sources, qualifiedColumns(s, first, head-1))
 
-		if name := sourceName(s.sql, s.toks[i]); !slices.Contains(names, name) {
-			names = append(names, name)
+			first = head + 1
 		}
 	}
+
+	addUsedColumns(sources, qualifiedColumns(s, first, len(s.toks)-1))
+}
+
+// setTargetHeads は、SET の句で書き換える列の名前の字句の番号を、前から返す。a = …, b = … は各項目の最初の字句、
+// (a, b) = (…) は括弧の中の各項目の最初の字句。
+func setTargetHeads(s selectSQL, set sqlClause) []int {
+	var heads []int
 
 	for _, item := range splitTopLevel(s, set.first, set.last) {
 		first := item[0]
 		if s.toks[first].kind != sqlTokenOpen {
-			add(first)
+			heads = append(heads, first)
 
 			continue
 		}
 
 		closing := matchClose(s.toks, first)
 		for _, part := range splitTopLevel(s, first+1, closing-1) {
-			add(part[0])
+			heads = append(heads, part[0])
+		}
+	}
+
+	return heads
+}
+
+// setColumns は、SET の句で書き換える列の名前を返す。a = …, b = … は各項目の最初の名前、(a, b) = (…) は括弧の中の名前。
+func setColumns(s selectSQL, set sqlClause) []string {
+	var names []string
+
+	for _, i := range setTargetHeads(s, set) {
+		if !isName(s.toks[i]) {
+			continue
+		}
+
+		if name := sourceName(s.sql, s.toks[i]); !slices.Contains(names, name) {
+			names = append(names, name)
 		}
 	}
 

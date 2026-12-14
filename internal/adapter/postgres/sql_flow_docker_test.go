@@ -329,6 +329,168 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped: "",
 		},
 		{
+			name:    "3 つつないだ名前の先頭が前の項目の別名と同じ綴りでも、前の項目を使わないので読む段階に出す（#107）",
+			sql:     `SELECT s.id, g FROM a s, generate_series(1, (SELECT max(s."left".id) FROM s."left")) g`,
+			setup:   `CREATE SCHEMA s; CREATE TABLE s."left" (id int); INSERT INTO s."left" VALUES (1), (2)`,
+			stages:  "read:3,2/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name:    "別名の無い schema.table の列を 3 つつないだ名前で使う関数は、読む段階に出さずに分ける（#107）",
+			sql:     "SELECT dso.k, g FROM public.dso, generate_series(1, public.dso.id) g",
+			stages:  "read:3/join:8/select:8",
+			dropped: "",
+		},
+		{
+			name: "副問い合わせの FROM で同じ別名が定まる前の項目から前の項目の列を使えば、読む段階に出さない（#107）",
+			sql: "SELECT d.k, g FROM dso d," +
+				" generate_series(1, (SELECT max(x) FROM generate_series(1, d.id) x, a d)) g",
+			stages:  "read:3/join:8/select:8",
+			dropped: "",
+		},
+		{
+			name:    "U&\"…\" の別名も、前の項目の別名として照らす（#107）",
+			sql:     `SELECT U&"d".k, g FROM dso U&"d", generate_series(1, d.id) g`,
+			stages:  "read:3/join:8/select:8",
+			dropped: "",
+		},
+		{
+			name:    "副問い合わせの FROM の ONLY (表) の列は、前の項目の列にしないので読む段階に出す（#107）",
+			sql:     "SELECT lt.id, g FROM s.lt, generate_series(1, (SELECT max(s.lt.id) FROM ONLY (s.lt))) g",
+			setup:   "CREATE SCHEMA s; CREATE TABLE s.lt (id int); INSERT INTO s.lt VALUES (1), (2)",
+			stages:  "read:2,2/join:4/select:4",
+			dropped: "",
+		},
+		{
+			name: "集合演算の末尾の LIMIT の「別名.列」は前の項目の列なので、読む段階に出さない（#107）",
+			sql: "SELECT t.id, g FROM a t," +
+				" generate_series(1, (SELECT 1 UNION ALL SELECT 2 FROM a t LIMIT t.id - t.id + 1)) g",
+			stages:  "read:3/join:3/select:3",
+			dropped: "",
+		},
+		{
+			name: "WITH の後の TABLE の名前は表の名前なので、読む段階に出す（#107）",
+			sql: "SELECT s.id, g FROM a s," +
+				" generate_series(1, (SELECT count(*) FROM (WITH w AS (SELECT 1) TABLE s.lt) q)::int) g",
+			setup:   "CREATE SCHEMA s; CREATE TABLE s.lt (id int); INSERT INTO s.lt VALUES (1), (2)",
+			stages:  "read:3,2/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name: "TABLE の後ろの LIMIT の「別名.列」は前の項目の列なので、読む段階に出さない（#107）",
+			sql: "SELECT t.id, g FROM a t," +
+				" generate_series(1, (SELECT count(*) FROM (TABLE a LIMIT t.id) q)::int) g",
+			stages:  "read:3/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name: "WITH の後の TABLE の後ろの OFFSET の「別名.列」も前の項目の列なので、読む段階に出さない（#107）",
+			sql: "SELECT t.id, g FROM a t," +
+				" generate_series(1, (SELECT count(*) FROM (WITH w AS (SELECT 1) TABLE a OFFSET t.id) q)::int) g",
+			stages:  "read:3/join:3/select:3",
+			dropped: "3 no-partner",
+		},
+		{
+			name: "先頭の腕を括弧で囲んだ集合演算の後ろの腕で定めた別名は、前の項目の列にしないので読む段階に出す（#107）",
+			sql: "SELECT t.id, g FROM a t," +
+				" generate_series(1, ((SELECT 1 ORDER BY 1 LIMIT 1) UNION ALL SELECT max(t.k) FROM a t LIMIT 1)) g",
+			stages:  "read:3,1/join:3/select:3",
+			dropped: "",
+		},
+		{
+			name: "RETURNING の後ろの型の名前は前の項目の列にしないので、読む段階に出す（#107）",
+			sql: "SELECT pg_catalog.id, g FROM a pg_catalog," +
+				` generate_series(1, json_value('{"n":2}', '$.n' RETURNING pg_catalog.int4)) g`,
+			stages:  "read:3,2/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name: "JSON_TABLE の COLUMNS (…) の型の名前は前の項目の列にしないので、読む段階に出す（#107）",
+			sql: "SELECT pg_catalog.id, jt.n FROM a pg_catalog," +
+				` json_table('{"n":1}', '$' COLUMNS (n pg_catalog.int4 PATH '$.n')) jt`,
+			stages:  "read:3,1/join:3/select:3",
+			dropped: "",
+		},
+		{
+			name: "カンマの後ろの JOIN の ON は、カンマの前の項目を引かず前の項目の列を使うので、読む段階に出さない（#107）",
+			sql: "SELECT t.id, g FROM a t," +
+				" generate_series(1, (SELECT max(x.id) FROM a t, a x JOIN b y ON y.id = t.id)) g",
+			stages:  "read:3/join:3/select:3",
+			dropped: "2 no-partner, 3 no-partner",
+		},
+		{
+			name: "スキーマを書かない表の中から引く「schema.table.列」は、外の同じ表を指すので読む段階に出さない（#107）",
+			sql: "SELECT lt.id, g FROM s.lt," +
+				" generate_series(1, (SELECT count(*) FROM lt WHERE lt.id = s.lt.id)::int) g",
+			setup: "CREATE SCHEMA s; CREATE TABLE s.lt (id int); INSERT INTO s.lt VALUES (1), (2);" +
+				" CREATE TABLE lt (id int); INSERT INTO lt VALUES (1)",
+			stages:  "read:2/join:1/select:1",
+			dropped: "2 no-partner",
+		},
+		{
+			name:   "(t).列 の裸の t は引かないので、関数を単独で読む SQL を DB が断り、誤った行を出さずに 1 段階に落とす（#107）",
+			sql:    "SELECT t.id, g FROM a t, generate_series(1, (t).id) g",
+			stages: "whole:6",
+			whole:  true,
+			count:  "6",
+			reason: "stage 1 (read)",
+		},
+		{
+			name:   "関数の引数の裸の t も引かないので、DB が断り、誤った行を出さずに 1 段階に落とす（#107）",
+			sql:    "SELECT t.id, g FROM a t, generate_series(1, (row_to_json(t)->>'k')::int) g",
+			stages: "whole:4",
+			whole:  true,
+			count:  "4",
+			reason: "stage 1 (read)",
+		},
+		{
+			name: "EXTRACT の FROM の前のフィールドは行全体ではないので、関数を読む段階に出す（#107）",
+			sql: `SELECT "year".id, g FROM a "year",` +
+				` generate_series(1, extract(year FROM DATE '0003-01-01')::int) g`,
+			stages:  "read:3,3/join:9/select:9",
+			dropped: "",
+		},
+		{
+			name: "名前付き引数の名前は列ではないので、関数を読む段階に出す（#107）",
+			sql: `SELECT s.month, g FROM a AS s (month), generate_series(1, make_date(year => 2000,` +
+				` month => 1, day => 3) - DATE '2000-01-01') g`,
+			stages:  "read:3,2/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name: "2 語の型の名前の後ろの語は行全体ではないので、関数を読む段階に出す（#107）",
+			sql: `SELECT "precision".id, g FROM a "precision",` +
+				` generate_series(1, CAST(3 AS double precision)::int) g`,
+			stages:  "read:3,3/join:9/select:9",
+			dropped: "",
+		},
+		{
+			name: "副問い合わせの ORDER BY の出力列の別名は行全体ではないので、関数を読む段階に出す（#107）",
+			sql: `SELECT t.id, g FROM a t,` +
+				` generate_series(1, (SELECT x.id AS t FROM a x ORDER BY 1, t DESC LIMIT 1)) g`,
+			stages:  "read:3,1/join:3/select:3",
+			dropped: "",
+		},
+		{
+			name: "WINDOW と OVER の窓の名前は行全体ではないので、関数を読む段階に出す（#107）",
+			sql: `SELECT w.id, g FROM a w, generate_series(1, (SELECT row_number() OVER w +` +
+				` row_number() OVER (w) FROM a x WINDOW w AS () LIMIT 1)::int) g`,
+			stages:  "read:3,2/join:6/select:6",
+			dropped: "",
+		},
+		{
+			name:    "列の別名を付けた表の「別名.列」は前の項目の列なので、読む段階に出さない（#107）",
+			sql:     "SELECT t.x, g FROM a AS t (x, y), generate_series(1, t.y) g",
+			stages:  "read:3/join:4/select:4",
+			dropped: "",
+		},
+		{
+			name:    "先頭の腕を括弧で囲んだ集合演算の副問い合わせも、FROM の項目として分ける（#107）",
+			sql:     "SELECT q.n FROM ((SELECT 1 AS n) UNION ALL SELECT 2) q WHERE q.n > 1",
+			stages:  "read:2/filter:1/select:1",
+			dropped: "1 condition",
+		},
+		{
 			name:       "FROM の項目が 1 つなら、絞り込んだ後の全部 NULL の行も元の行を指す（#88）",
 			sql:        "SELECT n.id FROM allnull n WHERE n.id IS NULL",
 			stages:     "read:2/filter:1/select:1",

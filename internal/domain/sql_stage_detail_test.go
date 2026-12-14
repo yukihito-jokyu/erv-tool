@@ -109,6 +109,80 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			columns: []string{"", "", "", "1.id,0.id", ""},
 		},
 		{
+			name:    "3 つつないだ schema.table.列は、別名の無い項目の列にする（#107）",
+			sql:     "SELECT public.orders.id\nFROM public.orders\nWHERE public.orders.status = 'placed'",
+			want:    []string{"read 2-2 [] -", "filter 3-3 [0] -", "select 1-1 [] -"},
+			used:    []string{":id,status"},
+			columns: []string{"", "0.status", ""},
+		},
+		{
+			name: "型付きの文字列・CAST の型・列の定義の型の名前は、別名と同じ綴りでも列にしない（#107）",
+			sql: "SELECT pg_catalog.id, g.n\nFROM lt pg_catalog, json_to_record('{}') AS g(n pg_catalog.int4)\n" +
+				"WHERE pg_catalog.id = pg_catalog.int8 '101' AND pg_catalog.id = CAST('1' AS pg_catalog.int8)",
+			want: []string{
+				"read 2-2 [] -", "join 2-2 [] -", "filter 3-3 [0] -", "filter 3-3 [0] -", "select 1-1 [] -",
+			},
+			used:    []string{"pg_catalog:id", "g:n"},
+			columns: []string{"", "", "0.id", "0.id", ""},
+		},
+		{
+			name: "副問い合わせの FROM の名前と、副問い合わせの中で定めた同じ別名の列は、外の項目の列にしない（#107）",
+			sql: "SELECT o.id\nFROM orders o\nWHERE EXISTS (SELECT 1 FROM o.items i WHERE i.id = o.id)\n" +
+				"  AND EXISTS (SELECT 1 FROM items o WHERE o.order_id = 1)",
+			want:    []string{"read 2-2 [] -", "filter 3-3 [] -", "filter 4-4 [] -", "select 1-1 [] -"},
+			used:    []string{"o:id"},
+			columns: []string{"", "", "", ""},
+		},
+		{
+			name: "FROM を読めない副問い合わせの中の「別名.列」は、外の項目の列にしない（#107）",
+			sql: "SELECT o.id\nFROM orders o\n" +
+				"WHERE EXISTS (SELECT 1 FROM items o TABLESAMPLE BERNOULLI (100) WHERE o.order_id = 1)",
+			want:    []string{"read 2-2 [] -", "filter 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{"o:id"},
+			columns: []string{"", "", ""},
+		},
+		{
+			name: "WITH の後の TABLE の名前は、別名と同じ綴りでも列にしない（#107）",
+			sql: "SELECT s.id\nFROM lt s\n" +
+				"WHERE EXISTS (SELECT 1 FROM (WITH w AS (SELECT 1) TABLE s.lt) q WHERE q.id = 1)",
+			want:    []string{"read 2-2 [] -", "filter 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{"s:id"},
+			columns: []string{"", "", ""},
+		},
+		{
+			name: "先頭の腕を括弧で囲んだ集合演算の、後ろの腕で定めた別名の列は使う列にしない（#107）",
+			sql: "SELECT o.id\nFROM orders o\n" +
+				"WHERE EXISTS ((SELECT 1) UNION ALL SELECT 1 FROM items o WHERE o.order_id = 1)",
+			want:    []string{"read 2-2 [] -", "filter 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{"o:id"},
+			columns: []string{"", "", ""},
+		},
+		{
+			name: "RETURNING の後ろの型の名前は、別名と同じ綴りでも使う列・条件の列にしない（#107）",
+			sql: "SELECT o.id\nFROM orders o, dso pg_catalog\n" +
+				`WHERE o.id = json_value('{"n":101}', '$.n' RETURNING pg_catalog.int8)`,
+			want:    []string{"read 2-2 [] -", "join 2-2 [] -", "filter 3-3 [0] -", "select 1-1 [] -"},
+			used:    []string{"o:id", "pg_catalog:"},
+			columns: []string{"", "", "0.id", ""},
+		},
+		{
+			name: "外の同じ表を指しうる「schema.table.列」は、使う列にしない（#107）",
+			sql: "SELECT lt.id\nFROM s.lt\n" +
+				"WHERE EXISTS (SELECT 1 FROM lt WHERE lt.id = s.lt.id)",
+			want:    []string{"read 2-2 [] -", "filter 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{":id"},
+			columns: []string{"", "", ""},
+		},
+		{
+			name: "表の名前の columns の後ろのカンマの後の「別名.列」は、COLUMNS の並びの型にしない（#107）",
+			sql:  "SELECT c.a\nFROM information_schema.columns c\nORDER BY c.a, CASE c.b WHEN 1 THEN 0 END",
+			want: []string{
+				"read 2-2 [] -", "select 1-1 [] -", "order 3-3 [] c.a asc,CASE c.b WHEN 1 THEN 0 END asc//",
+			},
+			used:    []string{"c:a,b"},
+			columns: []string{"", "", ""},
+		},
+		{
 			name: "分けない SQL は前後の空白を除いた行",
 			sql:  "\nSELECT 1\nUNION SELECT 2\n",
 			want: []string{"whole 2-3 [] -"},

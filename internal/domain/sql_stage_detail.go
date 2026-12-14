@@ -115,7 +115,7 @@ func rowCount(s selectSQL, name string) (string, bool) {
 		return "", false
 	}
 
-	if w := s.toks[c.first].word; w == "NULL" || name == clauseLimit && w == "ALL" {
+	if w := s.toks[c.first].word; w == "NULL" || name == clauseLimit && w == wordAll {
 		return "", true
 	}
 
@@ -209,31 +209,33 @@ func (s SQLSource) Columns() []string {
 	return slices.Clone(s.columns)
 }
 
-// markUsedColumns は、SQL の中の「別名.列」から、項目ごとに使う列を集める。
+// markUsedColumns は、SQL の中の「別名.列」と「schema.table.列」から、項目ごとに使う列を集める。
 func markUsedColumns(s selectSQL, sources []SQLSource) {
-	for _, c := range qualifiedColumns(s, sources, 1, len(s.toks)-1) {
+	addUsedColumns(sources, qualifiedColumns(s, 0, len(s.toks)-1))
+}
+
+// addUsedColumns は、列 cols を、それぞれの項目の使う列に足す。同じ列は 1 つにする。
+func addUsedColumns(sources []SQLSource, cols []SQLColumn) {
+	for _, c := range cols {
 		if !slices.Contains(sources[c.source].columns, c.name) {
 			sources[c.source].columns = append(sources[c.source].columns, c.name)
 		}
 	}
 }
 
-// qualifiedColumns は、字句 first から last までの「別名.列」を、出てくる順に返す。同じ列は 1 つにする。
-// FROM の項目の名前（JOIN o.customers の o.customers）は、スキーマ名が別名と同じでも列ではないので入れない。
-func qualifiedColumns(s selectSQL, sources []SQLSource, first, last int) []SQLColumn {
+// qualifiedColumns は、字句 first から last までの「別名.列」と「schema.table.列」のうち、FROM の項目の列を、出てくる
+// 順に返す。同じ列は 1 つにする。副問い合わせの中で定めた別名の列と、名前の位置（FROM の項目の名前・型・関数）は入れない。
+func qualifiedColumns(s selectSQL, first, last int) []SQLColumn {
 	var out []SQLColumn
 
-	for i := first; i+2 <= last; i++ {
-		if !qualifiesColumn(s, i) || !isName(s.toks[i+2]) || namesSource(sources, i) {
+	for i := first; i <= last; i++ {
+		r := s.scopes.resolve(s, i)
+		if r.column == "" || r.unsure {
 			continue
 		}
 
-		name := s.refName(s.toks[i])
-		column := sourceName(s.sql, s.toks[i+2])
-
-		for k, src := range sources {
-			c := SQLColumn{source: k, name: column}
-			if src.refName == name && !slices.Contains(out, c) {
+		for _, k := range r.sources {
+			if c := (SQLColumn{source: k, name: r.column}); !slices.Contains(out, c) {
 				out = append(out, c)
 			}
 		}
@@ -242,29 +244,24 @@ func qualifiedColumns(s selectSQL, sources []SQLSource, first, last int) []SQLCo
 	return out
 }
 
-// namesSource は、字句 i が FROM の項目の名前の始まりかを返す。
-func namesSource(sources []SQLSource, i int) bool {
-	return slices.ContainsFunc(sources, func(src SQLSource) bool { return src.nameAt == i })
-}
-
-// clauseColumns は、結合と条件の段階の句が「別名.列」で使う列を返す。句に副問い合わせがあれば、その中の別名と
-// 見分けられないので空を返す。
-func clauseColumns(s selectSQL, sources []SQLSource, first, last int) []SQLColumn {
+// clauseColumns は、結合と条件の段階の句が「別名.列」で使う列を返す。句に副問い合わせがあれば空を返す。副問い合わせの
+// 中には、読めない FROM（TABLESAMPLE など）で定めた別名があり、外の項目の列と取り違えうるため。
+func clauseColumns(s selectSQL, first, last int) []SQLColumn {
 	for i := first; i < last; i++ {
 		if opensQuery(s.toks, i) {
 			return nil
 		}
 	}
 
-	return qualifiedColumns(s, sources, first, last)
+	return qualifiedColumns(s, first, last)
 }
 
 // joinColumns は、結合の段階の句（字句 op から e.end まで）が使う列を、項目と結合の条件（ON・USING）に分けて集める。
-// 項目が副問い合わせでも、見分けられないのはその中の別名だけなので、条件が使う列は拾う。
-func joinColumns(s selectSQL, sources []SQLSource, op int, e fromEntry) []SQLColumn {
-	out := clauseColumns(s, sources, op, e.last)
+// 項目が副問い合わせでも、空にするのはその中の列だけなので、条件が使う列は拾う。
+func joinColumns(s selectSQL, op int, e fromEntry) []SQLColumn {
+	out := clauseColumns(s, op, e.last)
 
-	for _, c := range clauseColumns(s, sources, e.last+1, e.end) {
+	for _, c := range clauseColumns(s, e.last+1, e.end) {
 		if !slices.Contains(out, c) {
 			out = append(out, c)
 		}
