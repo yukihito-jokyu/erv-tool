@@ -343,6 +343,7 @@ func TestCLIRunWritesRelationCounts(t *testing.T) {
 	want := "erv build: read 2 versions from db\n" +
 		"erv build: applied 1 (V1__a.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
 		"triggers 0, functions 0, extensions 0\n" +
+		"erv build:   relations: all 0, confirmed 0, inferred 0, excluded 0\n" +
 		"erv build: applied 2 (V2__b.sql) in 0s: tables 0, columns 0, constraints 0, indexes 0, " +
 		"triggers 0, functions 0, extensions 0\n" +
 		"erv build:   relations: all 9, confirmed 4, inferred 4, excluded 1\n" +

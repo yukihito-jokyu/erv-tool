@@ -204,6 +204,18 @@ func TestRelationRecordsCheck(t *testing.T) {
 			want:    []wantErr{{"relations[0].state", domain.ErrRelationRecordExcludedForeignKey}},
 		},
 		{
+			name:   "重なった記録でも、外部キーのある関連の除外を誤りにする（誤りは全部返す）",
+			schema: withFK(),
+			records: []domain.RelationRecordParams{
+				record("orders", "customer_id", "customers", "id", "confirmed"),
+				record("orders", "customer_id", "customers", "id", "excluded"),
+			},
+			want: []wantErr{
+				{"relations[1]", domain.ErrRelationRecordDuplicate},
+				{"relations[1].state", domain.ErrRelationRecordExcludedForeignKey},
+			},
+		},
+		{
 			name:    "外部キーのある関連を確認済みにして根拠を足せる",
 			schema:  withFK(),
 			records: []domain.RelationRecordParams{record("orders", "customer_id", "customers", "id", "confirmed")},
@@ -375,6 +387,32 @@ func TestSnapshotsRelationsRecords(t *testing.T) {
 			},
 		},
 		{
+			name: "ビューとパーティションの子の列の確認済みの記録も、erv が出さない推定と比べない（#12）",
+			schema: func() domain.SchemaParams {
+				p := example()
+				part := keyed("contacts_2026", "bigint", domain.ColumnParams{
+					Number: 2, Name: "customer_id", Type: "bigint", Inherited: true,
+				})
+				part.Parents = []domain.TableNameParams{{Namespace: "public", Name: "contacts"}}
+				part.ParentKind = domain.ParentKindPartition
+				p.Tables = append(p.Tables, part, view("contact_view", "SELECT customer_id FROM contacts",
+					col(1, "customer_id", "bigint")))
+
+				return p
+			}(),
+			records: []domain.RelationRecordParams{
+				record("contact_view", "customer_id", "customers", "id", "confirmed"),
+				record("contacts_2026", "customer_id", "customers", "id", "confirmed"),
+			},
+			want: []string{
+				"contact_view.customer_id -> customers.id confirmed 根拠:contact_view.customer_id の根拠",
+				"contacts.customer_id -> customers.id inferred plural 列名 customer_id から customers を指すと推定",
+				"contacts_2026.customer_id -> customers.id confirmed 根拠:contacts_2026.customer_id の根拠",
+				"orders.customer_id -> customers.id confirmed agreed fk_orders_customer_id plural " +
+					"列名 customer_id から customers を指すと推定",
+			},
+		},
+		{
 			name:    "MySQL の名前（スキーマが空、camelCase）",
 			dialect: domain.DialectMySQL,
 			schema: func() domain.SchemaParams {
@@ -424,41 +462,84 @@ func TestSnapshotsRelationsRecords(t *testing.T) {
 func TestSnapshotsRelationsRecordsByVersion(t *testing.T) {
 	t.Parallel()
 
-	keyed := func(name string, columns ...domain.ColumnParams) domain.TableParams {
+	keyedIn := func(namespace, name string, columns ...domain.ColumnParams) domain.TableParams {
 		p := diffTable(name, append([]domain.ColumnParams{col(1, "id", "bigint")}, columns...)...)
+		p.Namespace = namespace
 		p.Constraints = []domain.ConstraintParams{pk(name+"_pkey", "id")}
 
 		return p
 	}
-	orders := keyed("orders", col(2, "billing_ref", "text"))
+	keyed := func(name string, columns ...domain.ColumnParams) domain.TableParams {
+		return keyedIn("public", name, columns...)
+	}
+	billing := col(2, "billing_ref", "text")
 	invoices := keyed("invoices", col(2, "invoice_no", "text"))
 
-	snapshots := mustSnapshots(t, []domain.SchemaParams{
-		{Tables: []domain.TableParams{keyed("orders")}},
-		{Tables: []domain.TableParams{orders}},
-		{Tables: []domain.TableParams{invoices, orders}},
-	})
-	records := mustRelationRecords(t, record("orders", "billing_ref", "invoices", "invoice_no", "confirmed"))
-	relations := snapshots.Relations(snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres), records)
-
-	got := make([]string, 0, len(relations))
-	for i, rs := range relations {
-		parts := []string{snapshots.All()[i].Version().String() + ":"}
-		for _, r := range rs {
-			parts = append(parts, describeRelation(r)+" since "+r.Since().String())
-		}
-
-		got = append(got, strings.Join(parts, " "))
+	tests := []struct {
+		name     string
+		versions [][]domain.TableParams
+		want     []string
+	}{
+		{
+			name: "両端のテーブルと列がある版から出る",
+			versions: [][]domain.TableParams{
+				{keyed("orders")},
+				{keyed("orders", billing)},
+				{invoices, keyed("orders", billing)},
+			},
+			want: []string{
+				"1.0.1:",
+				"1.0.2:",
+				"1.0.3: public: orders.billing_ref -> invoices.invoice_no confirmed missed " +
+					"根拠:orders.billing_ref の根拠 since 1.0.2",
+			},
+		},
+		{
+			name: "スキーマを省いた記録は、前の版でも、最後の版で決まったスキーマのテーブルにだけ付く（#12）",
+			versions: [][]domain.TableParams{
+				{invoices, keyedIn("archive", "orders", billing)},
+				{invoices, keyedIn("archive", "orders", billing), keyed("orders", billing)},
+				{invoices, keyed("orders", billing)},
+			},
+			want: []string{
+				"1.0.1:",
+				"1.0.2: public: orders.billing_ref -> invoices.invoice_no confirmed missed " +
+					"根拠:orders.billing_ref の根拠 since 1.0.2",
+				"1.0.3: public: orders.billing_ref -> invoices.invoice_no confirmed missed " +
+					"根拠:orders.billing_ref の根拠 since 1.0.2",
+			},
+		},
 	}
 
-	want := []string{
-		"1.0.1:",
-		"1.0.2:",
-		"1.0.3: orders.billing_ref -> invoices.invoice_no confirmed missed 根拠:orders.billing_ref の根拠 since 1.0.2",
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("relations by version:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			params := make([]domain.SchemaParams, 0, len(tt.versions))
+			for _, tables := range tt.versions {
+				params = append(params, domain.SchemaParams{Tables: tables})
+			}
+
+			snapshots := mustSnapshots(t, params)
+			records := mustRelationRecords(t, record("orders", "billing_ref", "invoices", "invoice_no", "confirmed"))
+			relations := snapshots.Relations(
+				snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres), records,
+			)
+
+			got := make([]string, 0, len(relations))
+			for i, rs := range relations {
+				parts := []string{snapshots.All()[i].Version().String() + ":"}
+				for _, r := range rs {
+					parts = append(parts, r.Table().Namespace()+": "+describeRelation(r)+" since "+r.Since().String())
+				}
+
+				got = append(got, strings.Join(parts, " "))
+			}
+
+			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+				t.Errorf("relations by version:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
 	}
 }
 
