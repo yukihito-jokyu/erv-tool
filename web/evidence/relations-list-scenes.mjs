@@ -1,0 +1,67 @@
+// リレーション定義の画面（#31）の場面。scenes.mjs の行の数の上限を超えないよう分けた。examples/postgres で書き出したサイトで開く。
+
+const relationsPage = "relations.html";
+
+const states = (page) => page.getByRole("group", { name: "状態で絞る" });
+const search = (page) => page.getByRole("searchbox", { name: "テーブル名で絞る" });
+const row = (page, from) => page.getByRole("row").filter({ has: page.getByRole("link", { name: from, exact: true }) });
+const panel = (page) => page.getByRole("complementary", { name: "関連の詳細" });
+
+const halves = 2;
+// stateCell は、行の「状態」の欄の位置（0 から数える）
+const stateCell = 2;
+
+async function filter(page, pause) {
+  await states(page).getByRole("button", { name: /^推定/u }).click();
+  await search(page).fill("order");
+  await pause();
+}
+
+// openRow は、行 from の「状態」の欄（リンクの文字でない所）の真ん中をマウスで押して ER 図に移り、関連の詳細が出るのを待つ。
+// 行の全体をリンクが覆うので、欄の要素を押すと Playwright は押せないとみなす。マウスで場所を押す
+async function openRow(page, pause, from) {
+  const box = await row(page, from).getByRole("cell").nth(stateCell).boundingBox();
+  await page.mouse.click(box.x + box.width / halves, box.y + box.height / halves);
+  await panel(page).waitFor();
+  await pause();
+  await pause();
+}
+
+async function openTwoRows(page, pause) {
+  await pause();
+  await openRow(page, pause, "orders.billing_ref");
+  await page.goBack();
+  await states(page).waitFor();
+  await pause();
+  await openRow(page, pause, "order_items.order_id");
+}
+
+export const relationsListScenes = {
+  // デザインの Relations と同じ 1440px の幅。① は状態ごとの数、② はテーブル名で絞る欄、③ は関連の一覧
+  relations: {
+    page: relationsPage,
+    viewport: { width: 1440, height: 900 },
+    marks: (page) => [states(page), page.locator(".relations-search"), page.getByRole("table")],
+    corner: "bottom-right",
+  },
+  // 「推定」と「order」で絞った一覧。① は押した「推定」、② は入れた「order」、③ は残った行
+  "relations-filtered": {
+    page: relationsPage,
+    viewport: { width: 1440, height: 900 },
+    act: (page, pause) => filter(page, pause),
+    marks: (page) => [
+      states(page).getByRole("button", { name: /^推定/u }),
+      page.locator(".relations-search"),
+      page.getByRole("rowgroup").nth(1),
+    ],
+    corner: "bottom-right",
+  },
+  // 行を押して ER 図でその関連を選んだ画面に移る。記録だけの確認済み（orders.billing_ref）を押し、戻って推定（order_items.order_id）を押す
+  "relations-open-er": {
+    page: relationsPage,
+    viewport: { width: 1440, height: 900 },
+    video: true,
+    act: (page, pause) => openTwoRows(page, pause),
+    corner: "bottom-left",
+  },
+};
