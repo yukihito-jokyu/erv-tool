@@ -287,8 +287,6 @@ func (rs RelationRecords) Check(schema Schema) error {
 
 		if seen[resolved.key()] {
 			errs = append(errs, &FieldError{Field: FieldRelationRecordItem(i), Err: ErrRelationRecordDuplicate})
-
-			continue
 		}
 
 		seen[resolved.key()] = true
