@@ -43,6 +43,7 @@ describe("ER 図の画面で選んだテーブル", () => {
           panel,
           unchanged: [],
           groups: [],
+          tenantColumns: false,
         }}
       />,
     );

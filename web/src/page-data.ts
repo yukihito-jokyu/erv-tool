@@ -33,6 +33,8 @@ export type DiagramColumn = {
   typeBefore: string;
   // inKeys は、列の表示が「主キーと変更」のときも箱に出す列か。決まりは Go の domain.DiagramTable.InKeys にある。
   inKeys: boolean;
+  // tenant は、ヘッダの「テナントの列」を隠したとき、箱から外す列か。決まりは Go の domain.TenantColumns.Hides にある。
+  tenant: boolean;
 };
 
 export type DiagramIndex = { name: string; keys: string[] };
@@ -79,8 +81,15 @@ export type VersionSummary = { schema: SchemaSummary; tables: number; data: Data
 export type VersionItem = { version: string; href: string; summary: VersionSummary };
 
 // DiagramSlot は、ER 図「全体」のテーブル 1 つの枠。keyRows・allRows は、全部の版（テーブルを消した版を除く）を通した、箱の見出しの下の行の数の最大
-// （列の表示が「主キーと変更」と「すべての列」のとき）。id は DiagramTable.id。
-export type DiagramSlot = { id: string; keyRows: number; allRows: number };
+// （列の表示が「主キーと変更」と「すべての列」のとき）で、テナントの列を出したときの数。keyRowsNoTenant・allRowsNoTenant は隠したときの数。
+// id は DiagramTable.id。
+export type DiagramSlot = {
+  id: string;
+  keyRows: number;
+  allRows: number;
+  keyRowsNoTenant: number;
+  allRowsNoTenant: number;
+};
 
 // DiagramGroup は、ER 図「全体」の帯 1 つ。tables は置く順に並ぶ。どの版の画面も同じものを持つ。
 export type DiagramGroup = { name: string; tables: DiagramSlot[] };
@@ -101,6 +110,8 @@ export type ErPageData = {
   unchanged: DiagramTable[];
   // groups は、ER 図「全体」の帯と枠。Go は空なら省くので、無ければ空にする。
   groups: DiagramGroup[];
+  // tenantColumns は、設定にテナントの列の型があるか。無ければヘッダに「テナントの列」の切り替えを出さない。Go は偽なら省く。
+  tenantColumns: boolean;
 };
 
 export type OtherPageData = {
@@ -212,6 +223,7 @@ function parseColumn(c: Record<string, unknown>): DiagramColumn {
     change: oneOf(columnChanges, c.change, "column change"),
     typeBefore: stringField(c, "typeBefore"),
     inKeys: boolField(c, "inKeys"),
+    tenant: boolField(c, "tenant"),
   };
 }
 
@@ -288,6 +300,8 @@ function parseGroups(value: unknown): DiagramGroup[] {
       id: stringField(s, "id"),
       keyRows: count(s.keyRows, "keyRows"),
       allRows: count(s.allRows, "allRows"),
+      keyRowsNoTenant: count(s.keyRowsNoTenant, "keyRowsNoTenant"),
+      allRowsNoTenant: count(s.allRowsNoTenant, "allRowsNoTenant"),
     })),
   }));
 }
@@ -336,6 +350,7 @@ export function parsePageData(text: string): PageData {
       panel: parsePanel(value.panel),
       unchanged: parseTables(value.unchanged, "unchanged"),
       groups: parseGroups(value.groups),
+      tenantColumns: value.tenantColumns === undefined ? false : boolField(value, "tenantColumns"),
     };
   }
   return { screen, links };

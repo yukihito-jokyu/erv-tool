@@ -108,6 +108,11 @@ func TestNewBuildSetting(t *testing.T) {
 			},
 		},
 		{
+			name:   "出力先が見えない結合文字（U+034F）を含む",
+			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "site\u034f" },
+			want:   []domain.FieldError{{Field: domain.FieldOutputDir, Err: domain.ErrSettingPathHasControlChar}},
+		},
+		{
 			name:   "出力先が行の区切りだけ",
 			modify: func(p *domain.BuildSettingParams) { p.OutputDir = "\u2028" },
 			want:   []domain.FieldError{{Field: domain.FieldOutputDir, Err: domain.ErrSettingValueRequired}},

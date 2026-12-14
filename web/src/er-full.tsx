@@ -13,6 +13,7 @@ export function ErFull({
   groups,
   tables,
   columns,
+  tenants,
   selection,
   zoom,
   onZoom,
@@ -20,6 +21,7 @@ export function ErFull({
   groups: DiagramGroup[];
   tables: DiagramTable[];
   columns: ColumnMode;
+  tenants: boolean;
   selection: Selection;
   zoom: Zoom;
   onZoom: (zoom: Zoom) => void;
@@ -27,7 +29,7 @@ export function ErFull({
   if (tables.length === 0) {
     return <p className="diagram-empty">この版にテーブルはありません。</p>;
   }
-  const layout = layoutFull(groups, tables, columns);
+  const layout = layoutFull(groups, tables, columns, tenants);
   return (
     <ZoomView
       width={layout.width}

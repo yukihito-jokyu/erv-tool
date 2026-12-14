@@ -20,6 +20,8 @@ type Site struct {
 	Versions []VersionOutput
 	// Groups は、ER 図「全体」の帯。並べる順に並ぶ。
 	Groups []DiagramGroupOutput
+	// TenantColumns は、設定にテナントの列の型があるか。無ければ、画面に「テナントの列」の切り替えを出さない。
+	TenantColumns bool
 }
 
 // SiteWriter はサイトを書き出す。

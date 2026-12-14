@@ -163,6 +163,7 @@ describe("ZoomView のドラッグ", () => {
           diagram: v1022,
           panel,
           unchanged: [],
+          tenantColumns: false,
           groups: [],
         }}
       />,

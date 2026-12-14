@@ -107,11 +107,11 @@ func TestDiagramTableRowCount(t *testing.T) {
 				t.Errorf("InKeys = %v, want %v", inKeys, tt.inKeys)
 			}
 
-			if got := tbl.RowCount(domain.DiagramRowsKeys); got != tt.keys {
+			if got := tbl.RowCount(domain.DiagramRowsKeys, domain.TenantColumns{}); got != tt.keys {
 				t.Errorf("RowCount(keys) = %d, want %d", got, tt.keys)
 			}
 
-			if got := tbl.RowCount(domain.DiagramRowsAll); got != tt.all {
+			if got := tbl.RowCount(domain.DiagramRowsAll, domain.TenantColumns{}); got != tt.all {
 				t.Errorf("RowCount(all) = %d, want %d", got, tt.all)
 			}
 		})
@@ -184,7 +184,7 @@ func TestNewDiagramSlots(t *testing.T) {
 				t.Fatalf("NewBuildSetting: %v", err)
 			}
 
-			slots := domain.NewDiagramSlots(setting.TableGroups(), diagramVersions(t,
+			slots := domain.NewDiagramSlots(setting.TableGroups(), domain.TenantColumns{}, diagramVersions(t,
 				domain.SchemaParams{}, diagramV21(), diagramV22(), diagramV22()))
 
 			var got []string
@@ -192,7 +192,7 @@ func TestNewDiagramSlots(t *testing.T) {
 			for _, g := range slots.Groups() {
 				for _, s := range g.Slots() {
 					got = append(got, fmt.Sprintf("%s: %s %d/%d", g.Name(), s.Table().Name(),
-						s.Rows(domain.DiagramRowsKeys), s.Rows(domain.DiagramRowsAll)))
+						s.Rows(domain.DiagramRowsKeys, true), s.Rows(domain.DiagramRowsAll, true)))
 				}
 			}
 
@@ -207,7 +207,7 @@ func TestNewDiagramSlots(t *testing.T) {
 func TestNewDiagramSlotsKeepsDroppedTable(t *testing.T) {
 	t.Parallel()
 
-	slots := domain.NewDiagramSlots(nil, diagramVersions(t,
+	slots := domain.NewDiagramSlots(nil, domain.TenantColumns{}, diagramVersions(t,
 		domain.SchemaParams{}, diagramV21(), diagramV22(), diagramV21()))
 
 	var got []string
@@ -233,7 +233,7 @@ func TestNewDiagramSlotsIgnoresDroppedRows(t *testing.T) {
 	widened.Columns = append(slices.Clone(created.Columns), col(4, "c", "text"))
 
 	// 作った版は 3 列すべて、列を足した版は id・c と「ほか 2 列」の 3 行。消した版は 4 列すべてを出すが、全体には出さない。
-	slots := domain.NewDiagramSlots(nil, diagramVersions(t,
+	slots := domain.NewDiagramSlots(nil, domain.TenantColumns{}, diagramVersions(t,
 		domain.SchemaParams{},
 		domain.SchemaParams{Tables: []domain.TableParams{created}},
 		domain.SchemaParams{Tables: []domain.TableParams{widened}},
@@ -241,7 +241,9 @@ func TestNewDiagramSlotsIgnoresDroppedRows(t *testing.T) {
 	))
 
 	slot := slots.Groups()[0].Slots()[0]
-	if got := [2]int{slot.Rows(domain.DiagramRowsKeys), slot.Rows(domain.DiagramRowsAll)}; got != [2]int{3, 4} {
+
+	got := [2]int{slot.Rows(domain.DiagramRowsKeys, true), slot.Rows(domain.DiagramRowsAll, true)}
+	if got != [2]int{3, 4} {
 		t.Errorf("rows (keys, all) = %v, want [3 4]", got)
 	}
 }

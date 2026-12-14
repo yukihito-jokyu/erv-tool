@@ -1,5 +1,5 @@
 // ER 図の画面の表示の切り替え。版の画面は別々の HTML なので、URL の # に載せて、版のリンクで持ち越す。
-// 既定（差分のみ・主キーと変更・100%・左上）では # を付けない。
+// 既定（差分のみ・主キーと変更・テナントの列を隠す・100%・左上）では # を付けない。
 import type { Zoom } from "./zoom";
 import { homeZoom, maxZoom, minZoom } from "./zoom";
 
@@ -11,9 +11,10 @@ export type ColumnMode = "keys" | "all";
 
 // zoom は、全体の図の倍率とスクロールの位置（#23）。全体の図は箱の場所が版を通して変わらないので、版を移っても同じ所を見せる。
 // 差分のみの図は版ごとに大きさも並びも違うので、持ち越さない（読まず、書かない）。
-export type ViewState = { view: ViewMode; columns: ColumnMode; zoom: Zoom };
+// tenants は、ヘッダの「テナントの列」で、テナントの列を箱に出すか。既定は隠す。
+export type ViewState = { view: ViewMode; columns: ColumnMode; tenants: boolean; zoom: Zoom };
 
-export const defaultView: ViewState = { view: "diff", columns: "keys", zoom: homeZoom };
+export const defaultView: ViewState = { view: "diff", columns: "keys", tenants: false, zoom: homeZoom };
 
 const percent = 100;
 
@@ -41,6 +42,7 @@ export function readViewState(hash: string): ViewState {
   return {
     view,
     columns: params.get("columns") === "all" ? "all" : "keys",
+    tenants: params.get("tenants") === "shown",
     zoom: view === "full" ? readZoom(params) : homeZoom,
   };
 }
@@ -65,6 +67,9 @@ export function viewHash(state: ViewState): string {
   }
   if (state.columns !== defaultView.columns) {
     params.set("columns", state.columns);
+  }
+  if (state.tenants !== defaultView.tenants) {
+    params.set("tenants", "shown");
   }
   if (state.view === "full") {
     writeZoom(params, state.zoom);

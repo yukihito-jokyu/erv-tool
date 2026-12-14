@@ -71,7 +71,7 @@ function ErMain({
           <h1 className="title">{version}</h1>
           <Legend />
         </div>
-        <ErDiff tables={data.diagram} selection={selection} />
+        <ErDiff tables={data.diagram} tenants={view.tenants} selection={selection} />
       </main>
     );
   }
@@ -100,6 +100,7 @@ function ErMain({
         groups={data.groups}
         tables={tables}
         columns={view.columns}
+        tenants={view.tenants}
         selection={selection}
         zoom={view.zoom}
         onZoom={(zoom) => {
@@ -135,6 +136,9 @@ function ErPage({ data }: { data: ErPageData }) {
         view={view}
         onView={(next) => {
           setView((current) => ({ ...current, view: next }));
+        }}
+        onTenants={(shown) => {
+          setView((current) => ({ ...current, tenants: shown }));
         }}
       />
       <div className="er-body">

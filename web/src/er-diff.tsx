@@ -230,12 +230,20 @@ export function Legend() {
 
 // ErDiff は、ER 図「差分のみ」を描く。関連の線は #22 で描く。変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。
 // 拡大・縮小とドラッグは ZoomView に任せる（#23）。
-// 関わるだけのテーブルはパネルにカードが無いので選べない。
-export function ErDiff({ tables, selection }: { tables: DiagramTable[]; selection: Selection }) {
+// 関わるだけのテーブルはパネルにカードが無いので選べない。tenants は、テナントの列を箱に出すか。
+export function ErDiff({
+  tables,
+  tenants,
+  selection,
+}: {
+  tables: DiagramTable[];
+  tenants: boolean;
+  selection: Selection;
+}) {
   if (tables.length === 0) {
     return <p className="diagram-empty">この版で変わったテーブルはありません。</p>;
   }
-  const layout = layoutDiff(tables);
+  const layout = layoutDiff(tables, tenants);
   return (
     <ZoomView width={layout.width} height={layout.height} label="ER 図">
       {layout.boxes.map((box) => (

@@ -86,6 +86,7 @@ type BuildSettingParams struct {
 	OutputDir        string
 	SQLFlows         []SQLFlowParams
 	TableGroups      []TableGroupParams
+	TenantColumns    []string
 }
 
 // BuildSetting は erv build の設定。フォルダは BaseDir からの相対パスで持つ。
@@ -100,6 +101,7 @@ type BuildSetting struct {
 	outputDir        string
 	sqlFlows         []SQLFlow
 	tableGroups      []TableGroup
+	tenantColumns    TenantColumns
 }
 
 // NewBuildSetting は値を検証して BuildSetting を作る。
@@ -121,6 +123,8 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 	errs = append(errs, flowErrs...)
 	tableGroups, groupErrs := newTableGroups(p.TableGroups)
 	errs = append(errs, groupErrs...)
+	tenantColumns, tenantErrs := newTenantColumns(p.TenantColumns)
+	errs = append(errs, tenantErrs...)
 
 	if err := errors.Join(errs...); err != nil {
 		return BuildSetting{}, err
@@ -142,6 +146,7 @@ func NewBuildSetting(p BuildSettingParams) (BuildSetting, error) {
 		outputDir:        p.OutputDir,
 		sqlFlows:         sqlFlows,
 		tableGroups:      tableGroups,
+		tenantColumns:    tenantColumns,
 	}, nil
 }
 
@@ -197,6 +202,11 @@ func (s BuildSetting) TableGroups() []TableGroup {
 	return slices.Clone(s.tableGroups)
 }
 
+// TenantColumns は、ER 図で出す・隠すを切り替えるテナントの列の型を返す。
+func (s BuildSetting) TenantColumns() TenantColumns {
+	return s.tenantColumns
+}
+
 func validateRelativeDir(field, dir string) error {
 	switch {
 	case strings.TrimSpace(dir) == "":
@@ -210,10 +220,13 @@ func validateRelativeDir(field, dir string) error {
 	}
 }
 
-// isInvisible は、制御文字（Cc）・ゼロ幅空白などの書式文字（Cf）・行と段落の区切り（Zl・Zp）かを返す。
-// どれも画面では見えないか改行に見え、パスに入ると出力やフォルダの名前が読めなくなる。
+// isInvisible は、制御文字（Cc）・行と段落の区切り（Zl・Zp）と、Unicode の Default_Ignorable_Code_Point のうち
+// 異体字セレクタ（Variation_Selector）を除いたもの（Other_Default_Ignorable_Code_Point・Cf）かを返す。
+// U+034F（見えない結合文字）・ハングルの埋め字などは、画面では見えないか改行に見え、名前やパスに入ると、見た目が同じでも別の名前になる。
+// 異体字セレクタ（絵文字の U+FE0F・漢字の IVS・モンゴル文字の U+180B〜180D・180F）は、前の見える字の形を選ぶだけで値を見えなくしないので通す。
 func isInvisible(r rune) bool {
-	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp,
+		unicode.Other_Default_Ignorable_Code_Point)
 }
 
 func validateMigrationFormat(format string) error {

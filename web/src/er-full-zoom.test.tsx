@@ -26,14 +26,15 @@ const data: ErPageData = {
   diagram: v1022,
   panel: { file: "V1_0_22__add_invoices.sql", description: "", objectChanges: [] },
   unchanged: [],
+  tenantColumns: true,
   groups: [
-    { name: "取引先", tables: [{ id: "public.customers", keyRows: 2, allRows: 8 }] },
+    { name: "取引先", tables: [{ id: "public.customers", keyRows: 2, allRows: 8, keyRowsNoTenant: 2, allRowsNoTenant: 8 }] },
     {
       name: "注文と請求",
       tables: [
-        { id: "public.orders", keyRows: 6, allRows: 10 },
-        { id: "public.legacy_bills", keyRows: 3, allRows: 3 },
-        { id: "public.invoices", keyRows: 6, allRows: 6 },
+        { id: "public.orders", keyRows: 6, allRows: 10, keyRowsNoTenant: 6, allRowsNoTenant: 10 },
+        { id: "public.legacy_bills", keyRows: 3, allRows: 3, keyRowsNoTenant: 3, allRowsNoTenant: 3 },
+        { id: "public.invoices", keyRows: 6, allRows: 6, keyRowsNoTenant: 6, allRowsNoTenant: 6 },
       ],
     },
   ],
