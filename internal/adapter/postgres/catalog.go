@@ -74,6 +74,8 @@ WHERE a.attrelid IN (` + relationOids + `) AND a.attnum > 0 AND NOT a.attisdropp
 // 外部キーの PERIOD（期間付きの外部キー）は、PostgreSQL 18 で足された conperiod で見る。17 までは列が無いので、行を JSON にして
 // 読み、無ければ偽にする。主キー・UNIQUE の WITHOUT OVERLAPS も conperiod が真になるが、同じ値の行は範囲が重なって
 // 入らず、ふつうの一意のキーと同じに読めるので、印を付けない。
+// 確かめられていない外部キーは、NOT VALID（convalidated が偽）か、PostgreSQL 18 で足された NOT ENFORCED（conenforced が偽）の
+// もの。conenforced も 17 までは列が無いので、行を JSON にして読み、無ければ真（確かめる）にする。
 // 親から写した制約は、パーティションで親の制約から作られたもの（conparentid）か、子が自分で定義していない継承の
 // CHECK（NOT conislocal）で、親の制約の表を読むもの。ATTACH で親の制約に付け替わった子の制約も、写したものとする。
 const constraintsOf = `
@@ -85,6 +87,7 @@ SELECT con.conrelid, con.conname, con.contype::text,
        ARRAY(SELECT a.attname::text FROM unnest(con.confkey) WITH ORDINALITY AS k(num, ord)
              JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.num ORDER BY k.ord),
        con.contype = 'f' AND coalesce((to_jsonb(con) ->> 'conperiod')::boolean, false),
+       con.contype = 'f' AND (NOT con.convalidated OR NOT coalesce((to_jsonb(con) ->> 'conenforced')::boolean, true)),
        pg_get_constraintdef(con.oid, true),
        EXISTS (SELECT 1 FROM pg_constraint pc
                WHERE pc.oid = con.conparentid AND pc.conrelid IN (` + relationOids + `))
@@ -417,7 +420,7 @@ func readConstraints(ctx context.Context, tx pgx.Tx, tables map[uint32]*domain.T
 	err := forEach(ctx, tx, constraintsOf,
 		[]any{
 			&oid, &c.Name, &kind, &c.Columns, &c.ReferencedNamespace, &c.ReferencedTable,
-			&c.ReferencedColumns, &c.Period, &c.Definition, &c.Inherited,
+			&c.ReferencedColumns, &c.Period, &c.Unverified, &c.Definition, &c.Inherited,
 		},
 		func() error {
 			c.Kind = constraintKind(kind)

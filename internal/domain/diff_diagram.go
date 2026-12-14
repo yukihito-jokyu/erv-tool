@@ -383,6 +383,12 @@ func diagramForeignKeys(table Table) []DiagramForeignKey {
 			fk.referencing = MultiplicityZeroOrOne
 		}
 
+		// 確かめられていない外部キー（NOT VALID・NOT ENFORCED）は、指す先の行が無い行があり得るので、列が NOT NULL でも
+		// 指される側を 1 と言い切らない（#12）。
+		if c.unverified {
+			fk.referenced = MultiplicityZeroOrOne
+		}
+
 		for _, name := range c.columns {
 			if col, ok := table.column(name); !ok || !col.notNull {
 				fk.referenced = MultiplicityZeroOrOne
