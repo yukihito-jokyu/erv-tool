@@ -85,7 +85,6 @@ func TestBuildRemovesContainerLeftBySIGKILL(t *testing.T) {
 	killed, _ := startErv(t, bin, dir)
 	owner := ownerOf(t, killed)
 
-	// 途中のどこで落ちても、殺した erv のコンテナを持ち主のラベルで消す。
 	t.Cleanup(func() {
 		ids := dockerOut(t, "ps", "--all", "--quiet", "--filter", "label=erv.owner="+owner)
 		for id := range strings.FieldsSeq(ids) {
