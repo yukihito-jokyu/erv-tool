@@ -75,7 +75,7 @@ func (p SQLStagePlan) Statement() SQLStatementKind {
 // planRowChange は、UPDATE と DELETE を段階に分ける。FROM（DELETE は USING）の項目は、対象の後ろに並べる。
 // 読む（対象と FROM の項目ごと）→ 結合（FROM の項目 1 つごと。対象と最初の項目はカンマ区切りの結合）→ 条件（WHERE の
 // トップレベルの AND 1 つごと）→ 書き換える・消す（文そのものに RETURNING を足したもの）の順にする。
-func planRowChange(sql string, toks []sqlToken, params []SQLParam) (SQLStagePlan, error) {
+func planRowChange(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, error) {
 	if slices.ContainsFunc(toks, func(t sqlToken) bool { return t.kind == sqlTokenSemicolon }) {
 		return SQLStagePlan{}, fmt.Errorf("%w: more than one statement", ErrSQLStageUnsupported)
 	}
@@ -89,6 +89,14 @@ func planRowChange(sql string, toks []sqlToken, params []SQLParam) (SQLStagePlan
 	s, target, err := rowChangeClauses(sql, toks, statement)
 	if err != nil {
 		return SQLStagePlan{}, err
+	}
+
+	s.dialect = dialect
+
+	// MySQL の UPDATE には FROM が無く、DELETE の USING は、消す表の並びの後に結合を書く（DELETE FROM a USING a JOIN b）。
+	// どちらも、対象の後ろに FROM の項目を並べる PostgreSQL の読み方では読めない。
+	if _, ok := s.clauses[clauseFrom]; ok && dialect == DialectMySQL {
+		return SQLStagePlan{}, fmt.Errorf("%w: multi-table %s", ErrSQLStageUnsupported, statement)
 	}
 
 	entries := []fromEntry{target}
@@ -116,12 +124,15 @@ func planRowChange(sql string, toks []sqlToken, params []SQLParam) (SQLStagePlan
 	}
 
 	s.scopes = newRowChangeScopes(s, sources, entries)
+	if aliasErr := checkMySQLAliases(s); aliasErr != nil {
+		return SQLStagePlan{}, aliasErr
+	}
+
 	markRowChangeColumns(s, sources)
 
 	stages := rowChangeStages(s, sources, entries, statement)
-	renumberStageParams(stages, params)
 
-	return SQLStagePlan{sql: sql, sources: sources, stages: stages, statement: statement}, nil
+	return SQLStagePlan{sql: sql, sources: sources, stages: stages, statement: statement, dialect: dialect}, nil
 }
 
 // checkRowChangeJoins は、FROM（DELETE は USING）の項目に RIGHT JOIN・FULL JOIN があれば誤りにする。JOIN はカンマより先に
@@ -134,7 +145,7 @@ func checkRowChangeJoins(toks []sqlToken, items []fromEntry) error {
 		}
 
 		for _, t := range toks[e.op:e.first] {
-			if t.word == "RIGHT" || t.word == "FULL" {
+			if t.word == wordRight || t.word == wordFull {
 				return fmt.Errorf("%w: %s JOIN after the target", ErrSQLStageUnsupported, t.word)
 			}
 		}
@@ -261,7 +272,7 @@ func rowChangeStages(
 
 		for k := 1; k < len(entries); k++ {
 			e := entries[k]
-			cols, idx := sourceColumns(sources, k)
+			cols, idx := s.sourceColumns(sources, k)
 
 			op := e.op
 			if op < 0 || s.toks[op].kind == sqlTokenComma {
@@ -282,7 +293,7 @@ func rowChangeStages(
 	stages = append(stages, filterStages(s, sources, fromText)...)
 
 	change := changeStage(s, sources, statement)
-	change.queries[0].then = stages[0].queries[0].sql
+	change.queries[len(change.queries)-1].then = stages[0].queries[0].sql
 
 	return append(stages, change)
 }
@@ -291,14 +302,19 @@ func rowChangeStages(
 // rowChangeStages が、同じ savepoint の中で対象を読み直す SQL（読む段階の対象の SQL）を後ろに付ける。
 // UPDATE の RETURNING WITH (OLD …) は PostgreSQL 18 から。17 以前では DB が断るので、1 段階に落ちる。
 // 対象の別名が old・new でも重ならないよう、WITH で名前を付け替える。
+// MySQL には RETURNING が無いので、文をそのまま流す（mysqlChangeQueries）。
 func changeStage(s selectSQL, sources []SQLSource, statement SQLStatementKind) SQLPlannedStage {
 	stmt := s.sql[:s.toks[len(s.toks)-1].end]
 	end := `NULL AS "` + sqlPartEnd + `"`
 
 	if statement == SQLStatementDelete {
+		queries := []SQLStageSQL{{sql: stmt + "\nRETURNING " + sources[0].ref + ".*, " + end, sources: []int{0}}}
+		if s.dialect == DialectMySQL {
+			queries = mysqlChangeQueries(stmt, sources[0], statement)
+		}
+
 		return SQLPlannedStage{
-			kind: SQLStageDelete, joined: -1, lines: s.tokenLines(0, s.clauseStart()-1),
-			queries: []SQLStageSQL{{sql: stmt + "\nRETURNING " + sources[0].ref + ".*, " + end, sources: []int{0}}},
+			kind: SQLStageDelete, joined: -1, lines: s.tokenLines(0, s.clauseStart()-1), queries: queries,
 		}
 	}
 
@@ -314,10 +330,14 @@ func changeStage(s selectSQL, sources []SQLSource, statement SQLStatementKind) S
 		}
 	}
 
+	queries := []SQLStageSQL{{sql: stmt + "\n" + returning, sources: []int{0}}}
+	if s.dialect == DialectMySQL {
+		queries = mysqlChangeQueries(stmt, sources[0], statement)
+	}
+
 	return SQLPlannedStage{
 		kind: SQLStageUpdate, clause: s.text(set.first, set.last), joined: -1,
-		lines: s.tokenLines(set.kw, set.last), columns: columns,
-		queries: []SQLStageSQL{{sql: stmt + "\n" + returning, sources: []int{0}}},
+		lines: s.tokenLines(set.kw, set.last), columns: columns, queries: queries,
 	}
 }
 
@@ -332,54 +352,66 @@ func (s selectSQL) clauseStart() int {
 }
 
 // markRowChangeColumns は、markUsedColumns と同じく、文が「別名.列」で使う列を項目に足す。SET の書き換える列の名前
-// （s.x の s。フィールドは対象の列のもの）は常に対象の表の列なので、FROM の同じ名前の項目の列として引かない。添字
-// （arr[s.i] の s.i）は値の式なので引く。書き換える列は changeStage が対象に足す。
+// （PostgreSQL の s.x の s。フィールドは対象の列のもの。MySQL の o.x・t.x）は常に対象の表の列なので、FROM の同じ名前の
+// 項目の列として引かない。添字（arr[s.i] の s.i）は値の式なので引く。書き換える列は changeStage が対象に足す。
 func markRowChangeColumns(s selectSQL, sources []SQLSource) {
 	first := 0
 
 	if set, ok := s.clauses[clauseSet]; ok {
-		for _, head := range setTargetHeads(s, set) {
-			addUsedColumns(sources, qualifiedColumns(s, first, head-1))
+		for _, target := range setTargets(s, set) {
+			addUsedColumns(sources, qualifiedColumns(s, first, target[0]-1))
 
-			first = head + 1
+			first = target[1] + 1
 		}
 	}
 
 	addUsedColumns(sources, qualifiedColumns(s, first, len(s.toks)-1))
 }
 
-// setTargetHeads は、SET の句で書き換える列の名前の字句の番号を、前から返す。a = …, b = … は各項目の最初の字句、
-// (a, b) = (…) は括弧の中の各項目の最初の字句。
-func setTargetHeads(s selectSQL, set sqlClause) []int {
-	var heads []int
+// setTargets は、SET の句で書き換える列の名前の、最初と最後の字句の番号を、前から返す。a = …, b = … は各項目の
+// 最初の名前、(a, b) = (…) は括弧の中の各項目の最初の名前。
+// MySQL は、SET の左辺に「表.列」「DB.表.列」を書けるので、「.」でつないだ名前の全体を返し、最後の名前を列とする。
+// PostgreSQL の s.x は、s が列で x はそのフィールドなので、最初の名前だけを返す。
+func setTargets(s selectSQL, set sqlClause) [][2]int {
+	var targets [][2]int
+
+	add := func(first int) {
+		last := first
+		for s.dialect == DialectMySQL && isName(s.toks[last]) && last+2 <= set.last &&
+			s.toks[last+1].kind == sqlTokenDot && isName(s.toks[last+2]) {
+			last += 2
+		}
+
+		targets = append(targets, [2]int{first, last})
+	}
 
 	for _, item := range splitTopLevel(s, set.first, set.last) {
 		first := item[0]
 		if s.toks[first].kind != sqlTokenOpen {
-			heads = append(heads, first)
+			add(first)
 
 			continue
 		}
 
 		closing := matchClose(s.toks, first)
 		for _, part := range splitTopLevel(s, first+1, closing-1) {
-			heads = append(heads, part[0])
+			add(part[0])
 		}
 	}
 
-	return heads
+	return targets
 }
 
-// setColumns は、SET の句で書き換える列の名前を返す。a = …, b = … は各項目の最初の名前、(a, b) = (…) は括弧の中の名前。
+// setColumns は、SET の句で書き換える列の名前を返す（setTargets の最後の名前）。
 func setColumns(s selectSQL, set sqlClause) []string {
 	var names []string
 
-	for _, i := range setTargetHeads(s, set) {
-		if !isName(s.toks[i]) {
+	for _, target := range setTargets(s, set) {
+		if !isName(s.toks[target[1]]) {
 			continue
 		}
 
-		if name := sourceName(s.sql, s.toks[i]); !slices.Contains(names, name) {
+		if name := sourceName(s.sql, s.toks[target[1]]); !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}

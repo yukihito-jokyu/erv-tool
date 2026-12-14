@@ -132,4 +132,6 @@ type SQLQuerySession struct {
 	) (domain.SQLQueryResult, domain.SQLQueryResult, error)
 	// Close は流したものを取り消し、接続を閉じる。
 	Close func(ctx context.Context) error
+	// SQLMode は、MySQL の接続の sql_mode。SQL を、DB と同じ字句の読み方で段階に分けるのに使う。PostgreSQL ではゼロ値。
+	SQLMode domain.SQLMode
 }

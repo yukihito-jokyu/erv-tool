@@ -92,14 +92,15 @@ describe("SQL の動きの画面", () => {
     expect(screen.queryAllByText(/^ほか \d+ 列$/u)).toHaveLength(0);
   });
 
-  it("段階に分けずに流さなかった SQL（MySQL）は、結果に流さなかった理由だけを出す", () => {
+  it("段階に分けずに流さなかった SQL は、結果に流さなかった理由だけを出す", () => {
     const unsplit: SqlFlow = {
       name: "q",
       version: "1.0.25",
       erHref: "er-1.0.25.html",
       sql: "SELECT 1",
       params: [],
-      unsplit: "sql stage: unsupported: dialect mysql",
+      paramMarker: "$",
+      unsplit: "sql stage: unsupported: dialect oracle",
       resultRowCount: null,
       sources: [],
       stages: [],
@@ -107,8 +108,24 @@ describe("SQL の動きの画面", () => {
     render(<App data={{ screen: "sqlFlow", links, flows: [unsplit] }} />);
 
     expect(screen.getByRole("heading", { level: 2, name: "結果" }).parentElement?.textContent).toBe(
-      "結果SQL を流していません（sql stage: unsupported: dialect mysql）",
+      "結果SQL を流していません（sql stage: unsupported: dialect oracle）",
     );
+  });
+
+  it("パラメータの名前は、$ の SQL では $1、? の SQL（MySQL）では何番目の ? かにする", () => {
+    const { unmount } = render(<App data={{ screen: "sqlFlow", links, flows }} />);
+    expect(screen.getByText("$1").nextSibling?.textContent).toBe("7");
+    unmount();
+
+    const [flow] = flows;
+    if (flow === undefined) {
+      throw new Error("no flow");
+    }
+    const mysql: SqlFlow = { ...flow, sql: flow.sql.replace("$1", "?"), paramMarker: "?" };
+    render(<App data={{ screen: "sqlFlow", links, flows: [mysql] }} />);
+
+    expect(screen.getByText("1 番目の ?").nextSibling?.textContent).toBe("7");
+    expect(screen.queryByText("$1")).toBeNull();
   });
 
   it("SELECT の SQL の動きには、書き換えた行・消した行の凡例を出さない", () => {
@@ -226,6 +243,7 @@ function changeFlow(kind: "update" | "delete", result: CardRow[], read: CardRow[
         ? "UPDATE orders o SET status = 'billed' WHERE o.id = 102"
         : "DELETE FROM orders o WHERE o.id = 102",
     params: [],
+    paramMarker: "$",
     unsplit: null,
     resultRowCount: 1,
     sources: [{ relation: "orders", alias: "o", columns: kind === "update" ? ["id", "status"] : ["id"] }],

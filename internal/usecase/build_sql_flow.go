@@ -9,7 +9,7 @@ import (
 
 // collectSQLFlows は、設定の SQL の動きごとに、その版までマイグレーションを流した作業用の DB を server の上に作り、
 // 仮の行を入れて段階ごとの行を集める。仮の行を入れるので、SQL の動きごとに別の DB にする。
-// DB の種類に SQL の動きを流す実装が無ければ（MySQL。#39）、段階に分けなかった理由だけを付けて返す。
+// DB の種類に SQL の動きを流す実装が無ければ、段階に分けなかった理由だけを付けて返す。
 func (u *BuildUsecase) collectSQLFlows(
 	ctx context.Context, setting domain.BuildSetting, dbs DialectDatabases, server domain.DatabaseURL,
 	migrations domain.Migrations,
@@ -21,7 +21,7 @@ func (u *BuildUsecase) collectSQLFlows(
 		version := flowVersion(migrations, flow.Version())
 
 		if dbs.SampleRows == nil || dbs.Queries == nil {
-			o := flowOutput(flow)
+			o := flowOutput(flow, setting.Dialect())
 			o.Version = version
 			o.Unsplit = fmt.Errorf("%w: dialect %s", domain.ErrSQLStageUnsupported, setting.Dialect()).Error()
 			out = append(out, o)
