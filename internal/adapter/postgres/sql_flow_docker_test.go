@@ -370,6 +370,18 @@ func TestSQLFlowShapes(t *testing.T) {
 			whole:  true,
 		},
 		{
+			name:   "行を返してもコマンドタグに行の数の無い SHOW は、1 段階で行を出す（#38）",
+			sql:    "SHOW server_version",
+			stages: "whole:1",
+			whole:  true,
+		},
+		{
+			name:   "行を返してもコマンドタグに行の数の無い EXPLAIN は、1 段階で行を出す（#38）",
+			sql:    "EXPLAIN SELECT 1",
+			stages: "whole:1",
+			whole:  true,
+		},
+		{
 			name:    "全く同じ値の行を全部、同じ値に書き換えるなら分ける（#38）",
 			sql:     "UPDATE dup d SET k = 9 WHERE d.id = 1",
 			stages:  "read:3/filter:2/update:2",

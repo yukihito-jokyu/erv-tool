@@ -609,7 +609,8 @@ func TestNewSQLCommandResult(t *testing.T) {
 		{name: "返した行の数と同じ", rows: one, affected: 1},
 		{name: "行を返さない UPDATE", affected: 3},
 		{name: "上限", affected: 2147483647},
-		{name: "返した行の数より少ない", rows: one, affected: 0, want: domain.ErrSQLQueryResultAffected},
+		{name: "返した行の数より少ない（SHOW・EXPLAIN はコマンドタグに数が無く 0）", rows: one, affected: 0},
+		{name: "負", affected: -1, want: domain.ErrSQLQueryResultAffected},
 		{name: "上限を超える", affected: 2147483648, want: domain.ErrSQLQueryResultAffected},
 	}
 	for _, tt := range tests {
