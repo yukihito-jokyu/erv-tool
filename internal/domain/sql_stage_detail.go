@@ -252,8 +252,22 @@ func clauseColumns(s selectSQL, sources []SQLSource, first, last int) []SQLColum
 	return qualifiedColumns(s, sources, first, last)
 }
 
+// joinColumns は、結合の段階の句（字句 op から e.end まで）が使う列を、項目と結合の条件（ON・USING）に分けて集める。
+// 項目が副問い合わせでも、見分けられないのはその中の別名だけなので、条件が使う列は拾う。
+func joinColumns(s selectSQL, sources []SQLSource, op int, e fromEntry) []SQLColumn {
+	out := clauseColumns(s, sources, op, e.last)
+
+	for _, c := range clauseColumns(s, sources, e.last+1, e.end) {
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
 // Columns は、結合と条件の段階で、句が別名を付けて使う列を、句に出てくる順に返す。ほかの段階と、句に副問い合わせが
-// あって見分けられないときは空。
+// あって見分けられないときは空。結合の段階は、項目と結合の条件を分けて見分ける。
 func (s SQLStage) Columns() []SQLColumn {
 	return slices.Clone(s.columns)
 }

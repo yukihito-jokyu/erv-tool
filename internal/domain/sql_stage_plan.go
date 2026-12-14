@@ -835,7 +835,7 @@ func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPla
 
 		stages = append(stages, SQLPlannedStage{
 			kind: SQLStageJoin, clause: s.text(op, e.end), joined: k, lines: s.tokenLines(op, e.end),
-			columns: clauseColumns(s, sources, op, e.end),
+			columns: joinColumns(s, sources, op, e),
 			queries: []SQLStageSQL{{
 				sql:     "SELECT " + cols + "\nFROM " + s.sql[fromStart:s.toks[e.end].end],
 				sources: idx,
