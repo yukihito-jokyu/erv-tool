@@ -755,7 +755,7 @@ func (d renamedDefinition) columnAt(i int) bool {
 	t := d.toks[i]
 
 	switch prev := d.textAt(i - 1); {
-	case qualifiedAt(d.toks, i), prev == "COLLATE", prev == "AS", prev == "RETURNING", d.xmlNameAt(i),
+	case qualifiedAt(d.toks, i), prev == "COLLATE", prev == "AS", prev == wordReturning, d.xmlNameAt(i),
 		strings.HasSuffix(d.def[:t.start], "::"), strings.HasPrefix(strings.TrimLeft(d.def[t.end:], " "), "=>"):
 		return false
 	case t.kind == sqlTokenQuoted:

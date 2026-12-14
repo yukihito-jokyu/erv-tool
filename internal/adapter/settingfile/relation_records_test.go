@@ -197,6 +197,73 @@ func TestReaderLocateRelationRecords(t *testing.T) {
 	}
 }
 
+// TestReaderReadRelationRecordDraft は、関連の詳細でコピーする下書き（domain.RelationRecordParams.Draft）を、記録ファイルに
+// 貼って読めることを確かめる（#30）。名前は YAML の書き方の字や、引用符が無いと文字列でなくなる値にする。
+func TestReaderReadRelationRecordDraft(t *testing.T) {
+	t.Parallel()
+
+	names := []string{
+		`a"b`, `c\d`, "e: f", "# g", "null", "true", "123", "~", "- x", " space ", "注文", "it's",
+		"{x}", "[y]", "*a", "&b", "!t", "%p", "@q", "`r`", "a b", "|", ">", "yes",
+	}
+
+	for _, name := range names {
+		p := domain.RelationRecordParams{
+			Schema: name, Table: name + "_t", Column: name, ReferencedSchema: "public", ReferencedTable: name,
+			ReferencedColumn: "id", State: "confirmed", Reason: name + ` の根拠: "x" # y`,
+		}
+
+		table := func(ns, name, column string) domain.TableParams {
+			return domain.TableParams{
+				Namespace: ns, Name: name, Kind: domain.TableKindTable,
+				Columns: []domain.ColumnParams{{Number: 1, Name: column, Type: "bigint"}},
+			}
+		}
+		tables := append(recordsTables(), table(name, name+"_t", name), table("public", name, "id"))
+
+		schema, err := domain.NewSchema(domain.SchemaParams{Tables: tables})
+		if err != nil {
+			t.Fatalf("%q: NewSchema: %v", name, err)
+		}
+
+		for _, content := range []string{"relations:\n" + p.Draft(), recordsYAML + p.Draft()} {
+			records, err := NewReader().ReadRelationRecords(t.Context(), writeRecords(t, t.TempDir(), content))
+			if err != nil {
+				t.Errorf("%q: read:\n%s\nerr = %v", name, content, err)
+
+				continue
+			}
+
+			// 名前が 1 字でも変わって読まれると、テーブルか列が見つからない誤りになる。
+			if err := records.Check(schema); err != nil {
+				t.Errorf("%q: Check = %v", name, err)
+			}
+		}
+	}
+}
+
+// TestReaderReadRelationRecordDraftWithoutReason は、根拠を書かずに貼った下書きが、reason の場所を付けた誤りになることを
+// 確かめる。仮の根拠を入れないので、調べずに貼っても確認済みにはならない（#12）。
+func TestReaderReadRelationRecordDraftWithoutReason(t *testing.T) {
+	t.Parallel()
+
+	p := domain.RelationRecordParams{
+		Table: "orders", Column: "customer_id", ReferencedTable: "customers", ReferencedColumn: "id", State: "excluded",
+	}
+
+	_, err := NewReader().ReadRelationRecords(t.Context(), writeRecords(t, t.TempDir(), "relations:\n"+p.Draft()))
+
+	var invalid *InvalidSettingError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v, want *InvalidSettingError", err)
+	}
+
+	want := []string{":7:13: relations[0].reason: is required"}
+	if got := invalid.DiagnosticLines(); len(got) != 1 || !strings.HasSuffix(got[0], want[0]) {
+		t.Errorf("diagnostics = %q, want suffix %q", got, want)
+	}
+}
+
 func writeRecords(t *testing.T, dir, content string) string {
 	t.Helper()
 
@@ -212,6 +279,15 @@ func writeRecords(t *testing.T, dir, content string) string {
 func recordsSchema(t *testing.T) domain.Schema {
 	t.Helper()
 
+	schema, err := domain.NewSchema(domain.SchemaParams{Tables: recordsTables()})
+	if err != nil {
+		t.Fatalf("NewSchema: %v", err)
+	}
+
+	return schema
+}
+
+func recordsTables() []domain.TableParams {
 	table := func(ns, name string, columns ...string) domain.TableParams {
 		p := domain.TableParams{Namespace: ns, Name: name, Kind: domain.TableKindTable}
 		for i, c := range append([]string{"id"}, columns...) {
@@ -221,14 +297,9 @@ func recordsSchema(t *testing.T) domain.Schema {
 		return p
 	}
 
-	schema, err := domain.NewSchema(domain.SchemaParams{Tables: []domain.TableParams{
+	return []domain.TableParams{
 		table("", "Customers"), table("", "OrderItem", "customerId"),
 		table("public", "audit_logs", "target_id"), table("public", "customers"),
 		table("public", "invoices", "invoice_no"), table("public", "orders", "billing_ref"),
-	}})
-	if err != nil {
-		t.Fatalf("NewSchema: %v", err)
 	}
-
-	return schema
 }

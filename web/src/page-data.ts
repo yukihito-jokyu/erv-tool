@@ -3,6 +3,8 @@
 import type { ChangeKind } from "./change-kind";
 import { changeKinds } from "./change-kind";
 import type { HistoryVersion } from "./history-data";
+import type { RelationDetail } from "./relation-detail";
+import { parseDetail } from "./relation-detail";
 import { parseHistory } from "./history-data";
 import {
   boolField,
@@ -62,10 +64,6 @@ export type Multiplicity = "many" | "zeroOrOne" | "one";
 // RelationState は、関連の線の状態。confirmed は確認済み（外部キーと、関連の記録で確認済みとした関連）、inferred は列名からの推定。
 // 除外した関連は Go が出さない。
 export type RelationState = "confirmed" | "inferred";
-
-// RelationDetail は、ER 図で線を選んだとき右に出す詳細（#29）。文は Go の domain.RelationDetail が決める。inference は
-// 「erv の推定」、grounds は「確かめた根拠」（外部キーの制約、記録の根拠の順。無ければ空）、since は列を足した版（分からなければ空）。
-export type RelationDetail = { inference: string; grounds: string[]; since: string };
 
 // ForeignKey は、テーブルから出る関連の線 1 つ。外部キーと、外部キーの制約の無い確認済みか推定の関連（#28）。
 // table は指す先の DiagramTable.id。columnLabels・referencedColumnLabels は、columns・referencedColumns を画面に出す形にしたもの
@@ -235,20 +233,6 @@ function parseChanges(value: unknown, key: string): Change[] {
     before: stringField(c, "before"),
     after: stringField(c, "after"),
   }));
-}
-
-function parseDetail(value: unknown): RelationDetail | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
-  if (!isRecord(value)) {
-    throw new PageDataError("detail must be an object");
-  }
-  return {
-    inference: stringField(value, "inference"),
-    grounds: texts(value.grounds, "grounds"),
-    since: stringField(value, "since"),
-  };
 }
 
 function parseTable(t: Record<string, unknown>): DiagramTable {

@@ -5,15 +5,27 @@ function cellText(value: string | null): string {
   return value ?? "NULL";
 }
 
+// Cell は、カードのセル 1 つ。書き換えた行で値が変わったセルは、書き換える前の値を打ち消し線で小さく添える。
+function Cell({ row, i }: { row: CardRow; i: number }) {
+  const value = row.values[i] ?? null;
+  const changed = row.changed.includes(i);
+  const classes = ["sql-cell", value === null ? "sql-cell--null" : "", changed ? "sql-cell--changed" : ""];
+  return (
+    <td className={classes.filter((c) => c !== "").join(" ")}>
+      {changed && <s className="sql-cell-before">{cellText(row.before[i] ?? null)}</s>}
+      {changed && " "}
+      {cellText(value)}
+    </td>
+  );
+}
+
 // Row は、カードの行 1 つ。reasons なら、外れた理由の列を置く（外れていない行は空にし、行の色を端までそろえる）。
 function Row({ row, shown, reasons }: { row: CardRow; shown: number[]; reasons: boolean }) {
   const reason = dropLabel(row.drop, row.clause);
   return (
     <tr className={`sql-row sql-row--${row.state}`}>
       {shown.map((i) => (
-        <td key={i} className={row.values[i] === null ? "sql-cell sql-cell--null" : "sql-cell"}>
-          {cellText(row.values[i] ?? null)}
-        </td>
+        <Cell key={i} row={row} i={i} />
       ))}
       {reasons && (
         <td className={`sql-reason sql-reason--${row.drop}`} title={reason}>

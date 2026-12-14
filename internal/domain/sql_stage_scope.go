@@ -78,9 +78,29 @@ func newScopes(s selectSQL) sqlScopes {
 	return sc
 }
 
+// newRowChangeScopes は、UPDATE・DELETE の問い合わせの範囲を作る。文全体を 1 つの腕にし、対象と FROM（DELETE は USING）の
+// 項目を、その腕の FROM の項目にする。
+func newRowChangeScopes(s selectSQL, sources []SQLSource, entries []fromEntry) sqlScopes {
+	f := fromScope{entries: entries, nested: map[int]fromScope{}}
+	for k, src := range sources {
+		f.items = append(f.items, newScopeItem(src, k))
+	}
+
+	last := len(s.toks) - 1
+	sc := sqlScopes{of: make([]int, len(s.toks))}
+	sc.addArms(s, -1, 0, last, []scopeArm{{start: 0, first: 0, last: last, from: f}})
+
+	return sc
+}
+
 func (sc *sqlScopes) add(s selectSQL, parent, first, last int) {
+	sc.addArms(s, parent, first, last, readArms(s, first, last))
+}
+
+// addArms は、字句 first から last までの問い合わせを、腕 arms の範囲として足し、中の副問い合わせの範囲も足す。
+func (sc *sqlScopes) addArms(s selectSQL, parent, first, last int, arms []scopeArm) {
 	n := len(sc.scopes)
-	sc.scopes = append(sc.scopes, sqlScope{parent: parent, arms: readArms(s, first, last)})
+	sc.scopes = append(sc.scopes, sqlScope{parent: parent, arms: arms})
 
 	for i := first; i <= last; i++ {
 		sc.of[i] = n
@@ -794,7 +814,7 @@ func readChain(s selectSQL, i int) ([]int, bool, bool) {
 // JSON_VALUE(… RETURNING 型)・XMLTABLE と JSON_TABLE の COLUMNS の「列 型」）かを返す。
 func namesNonColumn(s selectSQL, i int) bool {
 	prev := s.toks[i-1]
-	if slices.Contains([]string{"AS", "COLLATE", "RETURNING"}, prev.word) {
+	if slices.Contains([]string{"AS", "COLLATE", wordReturning}, prev.word) {
 		return true
 	}
 

@@ -97,6 +97,16 @@
   background: var(--danger-soft);
 }
 
+.sql-swatch--updated {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+}
+
+.sql-swatch--deleted {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
 .sql-canvas {
   display: flex;
   align-items: center;
@@ -214,6 +224,31 @@
 .sql-row--excluded .sql-cell,
 .sql-row--dropped .sql-cell {
   text-decoration: line-through;
+}
+
+.sql-row--updated {
+  background: var(--warning-soft);
+}
+
+.sql-row--deleted {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.sql-row--deleted .sql-cell {
+  text-decoration: line-through;
+}
+
+.sql-cell--changed {
+  color: var(--warning);
+  font-weight: 700;
+}
+
+.sql-cell-before {
+  margin-right: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
 }
 
 .sql-reason {

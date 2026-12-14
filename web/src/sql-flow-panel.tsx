@@ -138,6 +138,20 @@ function StageList({ flow, move }: { flow: SqlFlow; move: Move }) {
   );
 }
 
+function resultCount(flow: SqlFlow): string | null {
+  if (flow.resultRowCount === null) {
+    return null;
+  }
+  const kind = flow.stages.at(-1)?.kind;
+  if (kind === "update") {
+    return `${flow.resultRowCount} 行を書き換えた`;
+  }
+  if (kind === "delete") {
+    return `${flow.resultRowCount} 行を消した`;
+  }
+  return `${flow.resultRowCount} 行`;
+}
+
 function ResultSummary({ flow, stage }: { flow: SqlFlow; stage: number }) {
   if (flow.stages.length === 0) {
     // 段階が無いのは、SQL の動きを流す実装の無い DB の種類（MySQL。#39）で、SQL を流していない。
@@ -149,14 +163,12 @@ function ResultSummary({ flow, stage }: { flow: SqlFlow; stage: number }) {
     );
   }
   const last = stage === flow.stages.length - 1;
+  const count = resultCount(flow);
   return (
     <section className="sql-section sql-result">
       <h2 className="sql-heading">結果</h2>
-      {last ? (
-        <p className="sql-result-count">{flow.resultRowCount} 行</p>
-      ) : (
-        <p className="sql-muted">最後の段階まで進むと、結果の行数が出ます。</p>
-      )}
+      {last && count !== null && <p className="sql-result-count">{count}</p>}
+      {!last && <p className="sql-muted">最後の段階まで進むと、結果の行数が出ます。</p>}
       {flow.unsplit !== null && <p className="sql-muted">段階に分けずに流しました（{flow.unsplit}）</p>}
     </section>
   );

@@ -44,7 +44,7 @@ func TestCollectSQLStagesDesign(t *testing.T) {
 		t.Errorf("stages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
-	if n := stages.ResultRowCount(); n != 2 {
+	if n, ok := stages.ResultRowCount(); !ok || n != 2 {
 		t.Errorf("result rows = %d, want 2", n)
 	}
 
@@ -581,7 +581,7 @@ func TestCollectSQLStagesUnsplit(t *testing.T) {
 		t.Errorf("stages = %q, clause %q", got, stages.Stages()[0].Clause())
 	}
 
-	if n := stages.ResultRowCount(); n != 2 {
+	if n, ok := stages.ResultRowCount(); !ok || n != 2 {
 		t.Errorf("result rows = %d, want 2", n)
 	}
 }
@@ -592,6 +592,35 @@ func TestNewSQLQueryResult(t *testing.T) {
 	_, err := domain.NewSQLQueryResult([]string{"a", "b"}, [][]domain.SQLValue{{domain.SQLValueText("1")}})
 	if !errors.Is(err, domain.ErrSQLQueryResultWidth) {
 		t.Errorf("err = %v, want %v", err, domain.ErrSQLQueryResultWidth)
+	}
+}
+
+func TestNewSQLCommandResult(t *testing.T) {
+	t.Parallel()
+
+	one := [][]domain.SQLValue{{domain.SQLValueText("1")}}
+
+	tests := []struct {
+		name     string
+		rows     [][]domain.SQLValue
+		affected int64
+		want     error
+	}{
+		{name: "返した行の数と同じ", rows: one, affected: 1},
+		{name: "行を返さない UPDATE", affected: 3},
+		{name: "上限", affected: 2147483647},
+		{name: "返した行の数より少ない（SHOW・EXPLAIN はコマンドタグに数が無く 0）", rows: one, affected: 0},
+		{name: "負", affected: -1, want: domain.ErrSQLQueryResultAffected},
+		{name: "上限を超える", affected: 2147483648, want: domain.ErrSQLQueryResultAffected},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := domain.NewSQLCommandResult([]string{"a"}, tt.rows, tt.affected); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
 	}
 }
 

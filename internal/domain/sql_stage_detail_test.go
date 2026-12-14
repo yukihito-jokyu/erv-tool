@@ -490,7 +490,7 @@ func TestSQLStagesCardsFilterWithoutJoin(t *testing.T) {
 func describeCards(cards []domain.SQLCard) []string {
 	marks := map[domain.SQLRowState]string{
 		domain.SQLRowPlain: "", domain.SQLRowMatched: "+", domain.SQLRowMade: "*", domain.SQLRowExcluded: "-",
-		domain.SQLRowDropped: "",
+		domain.SQLRowDropped: "", domain.SQLRowUpdated: "^", domain.SQLRowDeleted: "!",
 	}
 	out := make([]string, 0, len(cards))
 
@@ -540,6 +540,10 @@ func describeColumns(t *testing.T, plan domain.SQLStagePlan) ([]string, []string
 		var set []domain.SQLQueryResult
 		for _, q := range s.Queries() {
 			set = append(set, result(t, slices.Repeat([]string{"erv:end"}, strings.Count(q.SQL(), `"erv:end"`))))
+
+			if q.Then() != "" {
+				set = append(set, result(t, slices.Repeat([]string{"erv:end"}, strings.Count(q.Then(), `"erv:end"`))))
+			}
 		}
 
 		results = append(results, set)
