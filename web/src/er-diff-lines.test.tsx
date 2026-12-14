@@ -1,7 +1,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { v1022 } from "./diagram-fixture";
+import { column, table, v1022 } from "./diagram-fixture";
 import { ErDiff, Legend } from "./er-diff";
 
 afterEach(cleanup);
@@ -42,6 +42,32 @@ describe("ER 図「差分のみ」の関連の線", () => {
     );
     expect(linkOf("customers 取引先", "id")).toBe("diagram-row--link-left");
     expect(linkOf("orders 注文（変更）", "id")).toBe("");
+  });
+
+  it("同じ版で消した列に入る線は、その列の行を削除の色で強調する", () => {
+    const parent = table("live_parent", {
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("code", "bigint", { change: "dropped", inKeys: true }),
+      ],
+    });
+    const child = table("old_child", {
+      status: "dropped",
+      columns: [column("parent_code", "bigint", { foreignKey: true, inKeys: true })],
+      foreignKeys: [
+        {
+          columns: ["parent_code"],
+          table: "public.live_parent",
+          referencedColumns: ["code"],
+          referencing: "many",
+          referenced: "one",
+          dropped: false,
+        },
+      ],
+    });
+    render(<ErDiff tables={[parent, child]} selection={selection} />);
+
+    expect(linkOf("live_parent（変更）", "code")).toBe("diagram-row--link-left diagram-row--link-dropped");
   });
 
   it("凡例に多重度の記号を並べる", () => {

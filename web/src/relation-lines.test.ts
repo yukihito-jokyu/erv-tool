@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { column, table, v1022 } from "./diagram-fixture";
 import { boxWidth, layoutDiff } from "./diff-layout";
 import type { DiagramTable, ForeignKey } from "./page-data";
-import type { Line } from "./relation-lines";
+import type { Row } from "./diff-layout";
+import type { Line, LinkedRow } from "./relation-lines";
 import { linkedRows, routeLines } from "./relation-lines";
 import { relations } from "./relations";
 
@@ -22,6 +23,14 @@ function fk(columns: string[], target: string, extra: Partial<ForeignKey> = {}):
 function lines(tables: DiagramTable[]): Line[] {
   const layout = layoutDiff(tables);
   return routeLines(relations(tables), layout.boxes, boxWidth);
+}
+
+// listLinks は、id のテーブルの、線がつながる行を「<列の変わり方> <列> <側>[ dropped]」で並べる。
+function listLinks(got: Line[], id: string): string[] {
+  return [...(linkedRows(got).get(id) ?? new Map<Row, LinkedRow>())].map(
+    ([row, link]) =>
+      `${row.kind === "column" ? `${row.column.change || "same"} ${row.column.name}` : row.kind} ${link.side}${link.dropped ? " dropped" : ""}`,
+  );
 }
 
 function describeLine(line: Line): string {
@@ -150,15 +159,112 @@ describe("routeLines", () => {
   });
 });
 
+describe("routeLines：自分を指す線と、消したものにつながる線", () => {
+  it("同じ列を指す自分への外部キーは、右の縁から出て、同じ行の右の縁へ高さのある輪で戻る。両端の記号を重ねない", () => {
+    const loop = table("self_loop", {
+      status: "added",
+      columns: [column("id", "bigint", { primaryKey: true, foreignKey: true, inKeys: true })],
+      foreignKeys: [fk(["id"], "self_loop", { referencing: "zeroOrOne" })],
+    });
+
+    // id の行の真ん中は 40 + 52 + 14 = 106。出る端を 7px 上に、入る端を 7px 下にずらす
+    const [line] = lines([loop]);
+    expect(line === undefined ? "" : describeLine(line)).toBe(
+      "self_loop.id から self_loop.id へ、外部キー、1:1・必須 | right 244,99 -> right 244,113",
+    );
+    expect(line?.path).toBe("M244 99H256C268 99 268 113 256 113H244");
+    expect(line?.marks).toBe("M249 93V105 M254 107V119M249 107V119");
+  });
+
+  it("版で消えた外部キーは、両端のテーブルが残っていても削除の線にし、外部キーだった列から出す", () => {
+    const ref = table("ref", {
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("parent_id", "bigint", { inKeys: true }),
+        column("note", "text"),
+      ],
+      foreignKeys: [fk(["parent_id"], "parent", { dropped: true })],
+    });
+    const parent = table("parent", { status: "neighbor" });
+
+    const [line] = lines([ref, parent]);
+    expect(line === undefined ? "" : describeLine(line)).toBe(
+      "削除した ref.parent_id から parent.id へ、外部キー、N:1・必須 | right 244,134 -> left 314,134",
+    );
+    expect(line?.dropped).toBe(true);
+  });
+
+  it("消したテーブルの線は、同じ版で消した指される列の行に入り、その行を強調する", () => {
+    const parent = table("live_parent", {
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("code", "bigint", { change: "dropped", inKeys: true }),
+      ],
+    });
+    const child = table("old_child", {
+      status: "dropped",
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("parent_code", "bigint", { foreignKey: true, inKeys: true }),
+      ],
+      foreignKeys: [fk(["parent_code"], "live_parent", { referencedColumns: ["code"] })],
+    });
+
+    const got = lines([parent, child]);
+    expect(got.map((l) => describeLine(l))).toStrictEqual([
+      "削除した old_child.parent_code から live_parent.code へ、外部キー、N:1・必須 | right 244,134 -> left 314,134",
+    ]);
+    expect(listLinks(got, "public.live_parent")).toStrictEqual(["dropped code left dropped"]);
+  });
+
+  it("外部キーの列を消すと、削除の線は消した列の行から出る", () => {
+    const c = table("c", {
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("p_id", "bigint", { change: "dropped", inKeys: true }),
+      ],
+      foreignKeys: [fk(["p_id"], "p", { dropped: true })],
+    });
+    const p = table("p", { status: "neighbor" });
+
+    const [line] = lines([c, p]);
+    expect(line?.from.y).toBe(134);
+    expect(listLinks(lines([c, p]), "public.c")).toStrictEqual(["dropped p_id right dropped"]);
+  });
+
+  it("消して足し直した列では、削除の線は消した列の行に、ほかの線は足した列の行に入る", () => {
+    const p = table("p", {
+      columns: [
+        column("id", "bigint", { primaryKey: true, inKeys: true }),
+        column("code", "text", { change: "added", inKeys: true }),
+        column("code", "bigint", { change: "dropped", inKeys: true }),
+      ],
+    });
+    const live = table("live", {
+      status: "added",
+      columns: [column("p_code", "text", { foreignKey: true, inKeys: true })],
+      foreignKeys: [fk(["p_code"], "p", { referencedColumns: ["code"] })],
+    });
+    const gone = table("gone", {
+      status: "dropped",
+      columns: [column("p_code", "bigint", { foreignKey: true, inKeys: true })],
+      foreignKeys: [fk(["p_code"], "p", { referencedColumns: ["code"] })],
+    });
+
+    const got = lines([p, live, gone]);
+    const [toLive, toGone] = [got.find((l) => !l.dropped), got.find((l) => l.dropped)];
+    expect((toGone?.to.y ?? 0) - (toLive?.to.y ?? 0)).toBe(28);
+    expect(listLinks(got, "public.p")).toStrictEqual(["added code left", "dropped code left dropped"]);
+  });
+});
+
 describe("linkedRows", () => {
   it("線の両端の列に、線の出入りする側を付ける。削除の線だけがつながる列は削除にする", () => {
-    const rows = linkedRows(lines(v1022));
-    const listRows = (id: string) =>
-      [...(rows.get(id) ?? new Map())].map(([name, link]) => `${name} ${link.side}${link.dropped ? " dropped" : ""}`);
+    const got = lines(v1022);
 
-    expect(listRows("public.invoices")).toStrictEqual(["customer_id right"]);
-    expect(listRows("public.legacy_bills")).toStrictEqual(["customer_id right dropped"]);
-    expect(listRows("public.customers")).toStrictEqual(["id left"]);
+    expect(listLinks(got, "public.invoices")).toStrictEqual(["same customer_id right"]);
+    expect(listLinks(got, "public.legacy_bills")).toStrictEqual(["same customer_id right dropped"]);
+    expect(listLinks(got, "public.customers")).toStrictEqual(["same id left"]);
   });
 
   it("両側に線がつながる列は both にする", () => {
@@ -178,10 +284,6 @@ describe("linkedRows", () => {
       foreignKeys: [fk(["tree_id"], "tree")],
     });
 
-    expect(
-      linkedRows(lines([tree, child]))
-        .get("public.tree")
-        ?.get("id"),
-    ).toStrictEqual({ side: "both", dropped: false });
+    expect(listLinks(lines([tree, child]), "public.tree")).toStrictEqual(["same parent_id right", "same id both"]);
   });
 });
