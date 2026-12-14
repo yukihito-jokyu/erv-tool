@@ -17,7 +17,6 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-// statusText は、コピーした結果の知らせ。
 function statusText({ request, failed }: Copied): string {
   const name = actionNames[request.action];
   return failed

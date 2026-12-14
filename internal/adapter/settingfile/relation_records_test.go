@@ -226,7 +226,6 @@ func TestReaderReadRelationRecordDraft(t *testing.T) {
 			t.Fatalf("%q: NewSchema: %v", name, err)
 		}
 
-		// 新しく作ったファイルに貼る形と、既にある記録の後ろに足す形。
 		for _, content := range []string{"relations:\n" + p.Draft(), recordsYAML + p.Draft()} {
 			records, err := NewReader().ReadRelationRecords(t.Context(), writeRecords(t, t.TempDir(), content))
 			if err != nil {
@@ -288,7 +287,6 @@ func recordsSchema(t *testing.T) domain.Schema {
 	return schema
 }
 
-// recordsTables は、recordsSchema のテーブル。
 func recordsTables() []domain.TableParams {
 	table := func(ns, name string, columns ...string) domain.TableParams {
 		p := domain.TableParams{Namespace: ns, Name: name, Kind: domain.TableKindTable}
