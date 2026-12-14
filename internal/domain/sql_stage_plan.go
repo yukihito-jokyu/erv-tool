@@ -39,6 +39,7 @@ type SQLSource struct {
 	ref      string
 	refName  string
 	lateral  bool
+	columns  []string
 }
 
 // Relation は書いたもの（customers・(SELECT ...)・generate_series(1, 3) など）を返す。
@@ -251,6 +252,8 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 	if err != nil {
 		return SQLStagePlan{}, err
 	}
+
+	markUsedColumns(s, sources)
 
 	stages := buildStages(s, sources, entries)
 	for i := range stages {

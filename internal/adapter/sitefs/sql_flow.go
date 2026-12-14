@@ -20,6 +20,8 @@ type sqlFlow struct {
 type sqlSource struct {
 	Relation string `json:"relation"`
 	Alias    string `json:"alias"`
+	// Columns は、SQL が別名を付けて使う列の名前。
+	Columns []string `json:"columns"`
 }
 
 type sqlFlowStage struct {
@@ -75,7 +77,7 @@ func sqlFlows(flows []usecase.SQLFlowOutput, erFiles map[string]string) []sqlFlo
 		}
 
 		for _, s := range f.Sources {
-			d.Sources = append(d.Sources, sqlSource{Relation: s.Relation, Alias: s.Alias})
+			d.Sources = append(d.Sources, sqlSource{Relation: s.Relation, Alias: s.Alias, Columns: nonNil(s.Columns)})
 		}
 
 		for _, s := range f.Stages {

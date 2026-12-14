@@ -202,3 +202,27 @@ func (s SQLPlannedStage) Uses() []int {
 func (s SQLPlannedStage) Order() (SQLOrder, bool) {
 	return s.order, s.ordered
 }
+
+// Columns は、SQL がこの項目の別名（無ければ表の名前）を付けて使う列の名前を、SQL に出てくる順に返す。
+// 別名を付けずに使う列（ORDER BY total など）は、どの項目の列か分からないので入れない。
+func (s SQLSource) Columns() []string {
+	return slices.Clone(s.columns)
+}
+
+// markUsedColumns は、SQL の中の「別名.列」から、項目ごとに使う列を集める。
+func markUsedColumns(s selectSQL, sources []SQLSource) {
+	for i := 1; i+2 < len(s.toks); i++ {
+		if !qualifiesColumn(s.toks, i) || !isName(s.toks[i+2]) {
+			continue
+		}
+
+		name := sourceName(s.sql, s.toks[i])
+		column := sourceName(s.sql, s.toks[i+2])
+
+		for k := range sources {
+			if sources[k].refName == name && !slices.Contains(sources[k].columns, column) {
+				sources[k].columns = append(sources[k].columns, column)
+			}
+		}
+	}
+}

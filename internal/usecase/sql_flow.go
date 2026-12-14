@@ -42,6 +42,8 @@ type SQLSourceOutput struct {
 	Relation string
 	Alias    string
 	Lateral  bool
+	// Columns は、SQL が別名を付けて使う列の名前。SQL に出てくる順に並ぶ。
+	Columns []string
 }
 
 // SQLStageOutput は段階 1 つ。
@@ -270,7 +272,7 @@ func toSQLFlowOutput(flow domain.SQLFlow, stages domain.SQLStages) SQLFlowOutput
 	for _, s := range stages.Sources() {
 		out.Sources = append(
 			out.Sources,
-			SQLSourceOutput{Relation: s.Relation(), Alias: s.Alias(), Lateral: s.Lateral()},
+			SQLSourceOutput{Relation: s.Relation(), Alias: s.Alias(), Lateral: s.Lateral(), Columns: s.Columns()},
 		)
 	}
 

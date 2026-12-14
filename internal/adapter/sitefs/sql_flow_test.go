@@ -14,7 +14,7 @@ func TestWriterWriteSQLFlows(t *testing.T) {
 	flow := usecase.SQLFlowOutput{
 		Name: "q", Version: "2", SQL: "SELECT c.id\nFROM customers c", Params: []*string{&seven, nil},
 		ResultRowCount: 1,
-		Sources:        []usecase.SQLSourceOutput{{Relation: "customers", Alias: "c"}},
+		Sources:        []usecase.SQLSourceOutput{{Relation: "customers", Alias: "c", Columns: []string{"id"}}},
 		Stages: []usecase.SQLStageOutput{{
 			Kind: "order", Clause: "ORDER BY c.id LIMIT 1", Joined: -1, FirstLine: 2, LastLine: 2,
 			Order: &usecase.SQLOrderOutput{Keys: []usecase.SQLOrderKeyOutput{{Expr: "c.id"}}, Limit: "1"},
@@ -39,7 +39,8 @@ func TestWriterWriteSQLFlows(t *testing.T) {
 			name:  "SQL の動きの画面だけが、段階とカードを持ち、版の ER 図へのリンクを付ける",
 			flows: []usecase.SQLFlowOutput{flow, unsplit},
 			want: `[{"name":"q","version":"2","erHref":"er-2.html","sql":"SELECT c.id\nFROM customers c",` +
-				`"params":["7",null],"resultRowCount":1,"sources":[{"relation":"customers","alias":"c"}],` +
+				`"params":["7",null],"resultRowCount":1,` +
+				`"sources":[{"relation":"customers","alias":"c","columns":["id"]}],` +
 				`"stages":[{"kind":"order","clause":"ORDER BY c.id LIMIT 1","joined":-1,"firstLine":2,` +
 				`"lastLine":2,"order":{"keys":[{"expr":"c.id","desc":false}],"limit":"1","offset":""},` +
 				`"cards":[{"kind":"result","source":-1,"columns":[{"source":-1,"name":"id"}],` +
