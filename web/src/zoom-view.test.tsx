@@ -8,7 +8,6 @@ import { ZoomView } from "./zoom-view";
 
 afterEach(cleanup);
 
-// 図は 1000 x 600。100% から下限の 25% までは 6 段、25% から上限の 200% までは 11 段。1 段多く押して止まることを見る
 const content = { width: 1000, height: 600 };
 const stepsToMin = 7;
 const stepsToMax = 12;
@@ -34,7 +33,6 @@ function percent(): string {
   return screen.getByRole("button", { name: /等倍に戻す/u }).textContent ?? "";
 }
 
-// scaledSize は、スクロールする中身の、倍率を掛けた大きさ
 function scaledSize(view: HTMLElement): string {
   const sizer = view.firstElementChild as HTMLElement;
   return `${sizer.style.width} x ${sizer.style.height}`;
@@ -45,7 +43,6 @@ function setViewSize(view: HTMLElement, size: { width: number; height: number })
   Object.defineProperty(view, "clientHeight", { configurable: true, value: size.height });
 }
 
-// setScroll は、図のスクロールの位置を決める
 function setScroll(scroll: { left: number; top: number }) {
   const view = screen.getByRole("region", { name: "ER 図" });
   view.scrollLeft = scroll.left;
@@ -108,7 +105,6 @@ describe("ZoomView の右下の操作", () => {
     setScroll({ left: 100, top: 50 });
 
     fireEvent.click(screen.getByRole("button", { name: "拡大" }));
-    // 真ん中（200, 100）は図の（300, 150）。110% では（330, 165）なので、スクロールは（130, 65）
     expect(scrollOf(view)).toStrictEqual({ left: 130, top: 65 });
   });
 });
@@ -186,7 +182,6 @@ describe("ZoomView のドラッグ", () => {
     fireEvent.click(button);
     expect(selectedBoxes()).toStrictEqual([]);
 
-    // 次のクリックは選ぶ
     fireEvent.pointerDown(button, { pointerType: "mouse", button: 0, clientX: 100, clientY: 100 });
     fireEvent.pointerUp(button, { pointerType: "mouse", clientX: 100, clientY: 100 });
     fireEvent.click(button);

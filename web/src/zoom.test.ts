@@ -57,7 +57,6 @@ describe("fitZoom", () => {
 });
 
 describe("keepAnchor", () => {
-  // 100% でスクロール 100、表示の場所の 200 の点は図の 300。200% では図の 300 が 600 になるので、スクロールは 400
   it.each([
     { name: "拡大", scroll: 100, anchor: 200, from: 1, to: 2, want: 400 },
     { name: "縮小", scroll: 400, anchor: 200, from: 2, to: 1, want: 100 },

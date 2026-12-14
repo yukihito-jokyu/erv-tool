@@ -20,13 +20,11 @@ async function clickTimes(locator, pause, times) {
 
 const dragSteps = 12;
 const half = 2;
-// 動画で押す回数と、ドラッグで動かす量
 const zoomInTimes = 2;
 const zoomOutTimes = 3;
 const arrowTimes = 4;
 const drag = { dx: -240, dy: -160 };
 
-// dragDiagram は、図の真ん中から drag だけマウスでドラッグする
 async function dragDiagram(page) {
   const box = await page.getByRole("region", { name: "ER 図" }).boundingBox();
   const x = box.x + box.width / half;

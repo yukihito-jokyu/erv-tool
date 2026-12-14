@@ -184,8 +184,6 @@ function keyZoom(event: KeyboardEvent, scale: number): number | null {
   }
 }
 
-// useZoomReport は、開いたときに start のスクロールの位置へ移り、スクロールが止まるたびに、倍率と位置を onChange に知らせる。
-// 返す report は、倍率を変えた直後に呼んで知らせる。
 function useZoomReport(
   viewRef: RefObject<HTMLElement | null>,
   start: Zoom,
@@ -258,7 +256,6 @@ export function ZoomView({
   const { panning, ...panHandlers } = usePan(viewRef);
   const { report, onScroll } = useZoomReport(viewRef, start, onChange);
 
-  // moveTo は、倍率を next にして描き直してから、scroll が返す位置へスクロールする
   const moveTo = (next: number, scroll: (view: HTMLElement) => { left: number; top: number }) => {
     const view = viewRef.current;
     if (view === null) {
@@ -273,7 +270,6 @@ export function ZoomView({
     report(next);
   };
 
-  // zoomTo は、表示の場所の真ん中に同じ所が残るよう、倍率を next にする
   const zoomTo = (next: number) => {
     moveTo(next, (view) => ({
       left: keepAnchor(view.scrollLeft, view.clientWidth / half, scale, next),

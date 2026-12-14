@@ -24,7 +24,6 @@ function indexOf(link: HTMLElement): number {
   return versions.findIndex((v) => link.getAttribute("href") === v.href);
 }
 
-// rect は、横に並んだ i 番目の版の、一覧の左の端からの場所
 function rect(left: number, width: number): DOMRect {
   return { left, width, right: left + width, top: 0, bottom: 0, height: 0, x: left, y: 0, toJSON: () => ({}) };
 }
@@ -39,7 +38,6 @@ describe("版の一覧を横 1 列に並べる狭い幅（#23）", () => {
     });
     render(<VersionList versions={versions} current={`1_0_${at}`} />);
     const list = screen.getByRole("list");
-    // 6 番目の版は 840px から 980px。真ん中の 910px を、幅 400px の一覧の真ん中の 200px に合わせる
     expect(list.scrollLeft).toBe(at * itemWidth + itemWidth / half - listWidth / half);
   });
 });

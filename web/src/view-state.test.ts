@@ -16,11 +16,9 @@ describe("表示の切り替えを URL の # に載せる", () => {
       hash: "#view=full&zoom=67&x=120&y=300",
       want: { view: "full", columns: "keys", zoom: { scale: 0.67, left: 120, top: 300 } },
     },
-    // 段の間の倍率（全体を表示）も読む。範囲の外・数でない・負の値は既定にする
     { hash: "#view=full&zoom=73", want: { view: "full", columns: "keys", zoom: { scale: 0.73, left: 0, top: 0 } } },
     { hash: "#view=full&zoom=500&x=-3&y=1e9", want: { view: "full", columns: "keys", zoom: home } },
     { hash: "#view=full&zoom=abc&x=1.5", want: { view: "full", columns: "keys", zoom: home } },
-    // 差分のみでは倍率を読まない
     { hash: "#zoom=50&x=10", want: { view: "diff", columns: "keys", zoom: home } },
   ])("$hash を読む", ({ hash, want }) => {
     expect(readViewState(hash)).toStrictEqual(want);

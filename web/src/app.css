@@ -341,7 +341,6 @@ button {
   height: max(360px, calc(100dvh - 140px));
 }
 
-/* 版の一覧が上に横 1 列で並び、上の帯も折り返す幅では、その分も引く */
 @container er-body (width < 840px) {
   .zoom-frame {
     height: max(240px, calc(100dvh - 320px));

@@ -2,7 +2,6 @@
 
 export type Size = { width: number; height: number };
 
-// Zoom は、図の倍率と、スクロールの位置（左上からの px）
 export type Zoom = { scale: number; left: number; top: number };
 
 export const homeZoom: Zoom = { scale: 1, left: 0, top: 0 };
@@ -57,8 +56,6 @@ export function fitZoom(view: Size, content: Size): number {
   return Math.max(Math.floor(fit * hundred) / hundred, minZoom);
 }
 
-// keepAnchor は、倍率を from から to に変えたあと、表示の場所の anchor（左上からの距離）の点に、変える前と同じ図の点が
-// 来るスクロールの位置。scroll は変える前のスクロールの位置。
 export function keepAnchor(scroll: number, anchor: number, from: number, to: number): number {
   return Math.max(((scroll + anchor) * to) / from - anchor, 0);
 }

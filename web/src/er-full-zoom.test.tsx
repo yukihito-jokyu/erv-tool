@@ -11,7 +11,6 @@ afterEach(() => {
   globalThis.history.replaceState(null, "", "/");
 });
 
-// スクロールを # に書くまで待つ時間より長い時間
 const afterScroll = 1000;
 
 const data: ErPageData = {

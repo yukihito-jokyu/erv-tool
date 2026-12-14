@@ -17,7 +17,6 @@ export const defaultView: ViewState = { view: "diff", columns: "keys", zoom: hom
 
 const percent = 100;
 
-// readCount は、0 以上の整数の文字列を数にする。それ以外は null
 function readCount(text: string | null): number | null {
   if (text === null || !/^\d{1,7}$/u.test(text)) {
     return null;
@@ -25,7 +24,6 @@ function readCount(text: string | null): number | null {
   return Number(text);
 }
 
-// readZoom は、zoom（%）・x・y を読む。倍率が範囲の外か、どれかが読めなければ 100%・左上にする
 function readZoom(params: URLSearchParams): Zoom {
   const scale = readCount(params.get("zoom") ?? String(percent));
   const left = readCount(params.get("x") ?? "0");
