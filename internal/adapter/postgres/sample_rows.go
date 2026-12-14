@@ -228,8 +228,9 @@ func writeSampleRows(ctx context.Context, tx pgx.Tx, rows domain.SampleRows) err
 	return revalidate(ctx, tx, fks, before)
 }
 
-// NOT VALID で付け直すと、PostgreSQL は受け継いだ子孫の外部キーも NOT VALID にする。
-// 参照される側のための複製は、付け直した外部キーと同じ表が持ち、その外部キーと一緒に検証される。
+// NOT VALID で付け直すと、PostgreSQL は受け継いだ子孫の外部キーも、参照される側のための複製も NOT VALID にする。
+// 外す前に検証済みだったものは、名指しで検証し直す。相手の無い行があって断られたものは NOT VALID のまま残す。
+// 付け直した外部キーそのものが検証済みでなくなったときは、付け直すときの検証で断られているので、ここでも断られる。
 func revalidate(ctx context.Context, tx pgx.Tx, fks []foreignKey, before map[foreignKeyLabelKey]foreignKeyLabel) error {
 	after, err := foreignKeyLabels(ctx, tx, fks)
 	if err != nil {
@@ -238,7 +239,7 @@ func revalidate(ctx context.Context, tx pgx.Tx, fks []foreignKey, before map[for
 
 	for _, now := range after {
 		old, ok := before[now.key]
-		if !ok || !old.validated || now.validated || now.key.tableOID == now.key.rootTableOID {
+		if !ok || !old.validated || now.validated {
 			continue
 		}
 
