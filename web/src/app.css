@@ -483,7 +483,7 @@ button {
   opacity: 0.25;
 }
 
-/* 線を押す当たり。線に沿った太い透明の線にし、帯の見出しより上、箱より下に置く */
+/* 線を押す当たり。線に沿った太い透明の線にし、帯の見出しより上、箱より下に置く。太さは線ごとに relation-svg.tsx で決める */
 .diagram-line-hit {
   position: absolute;
   z-index: 1;
@@ -493,7 +493,6 @@ button {
   pointer-events: none;
   fill: none;
   stroke: transparent;
-  stroke-width: 12;
   stroke-linecap: round;
 }
 

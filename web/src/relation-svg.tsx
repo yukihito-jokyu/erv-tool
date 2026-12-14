@@ -27,7 +27,8 @@ function lineKey(line: Line, i: number): string {
 
 // RelationLines は、関連の線を描く。箱より先に置き、箱の下に描く（#16）。線ごとに svg を分け、読み上げの名前を付ける。
 // 推定の線は、線だけを破線にし、多重度の記号は実線のままにする（#28。デザインの差分のみ）。
-// 選べる線には、線に沿った太い透明の当たりを、線の上・箱の下に重ね、押すか Enter・Space で選ぶ（#29）。選んだ線を太くし、
+// 選べる線には、線に沿った太い透明の当たりを、線の上・箱の下に重ね、押すか Enter・Space で選ぶ（#29）。当たりの太さは、
+// 隣の線を覆わないよう routeLines が決める。選んだ線を太くし、
 // ほかの線を薄くする（デザインの Full）。
 export function RelationLines({
   lines,
@@ -85,7 +86,7 @@ export function RelationLines({
                   onKeyDown={onKey(line)}
                 >
                   <title>{line.label}</title>
-                  <path d={line.path} />
+                  <path d={line.path} strokeWidth={line.hitWidth} />
                 </g>
               </svg>
             ),
