@@ -127,6 +127,12 @@ func TestSQLFlowShapes(t *testing.T) {
 			params: []string{"2"},
 			stages: "read:3/select:3/order:2",
 		},
+		{
+			name:   "\" の文字列の中の ? はパラメータにしない（既定の sql_mode では \" は文字列）",
+			sql:    "SELECT a.id FROM a WHERE CONCAT(a.k, \"?\") = \"1?\" AND a.id > ?",
+			params: []string{"1"},
+			stages: "read:3/filter:2/filter:1/select:1",
+		},
 		{name: "LEFT JOIN", sql: "SELECT a.id FROM a LEFT JOIN b ON b.id = a.id", stages: "read:3,2/join:3/select:3"},
 		{
 			name:   "|| は OR",

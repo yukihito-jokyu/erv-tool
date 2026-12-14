@@ -116,7 +116,8 @@ func TestPlanSQLStagesMySQLSeparator(t *testing.T) {
 func TestPlanSQLStagesMySQLParams(t *testing.T) {
 	t.Parallel()
 
-	sql := "SELECT o.id, ? AS x FROM orders o WHERE o.a = ? AND o.b = '?' AND o.c = ? ORDER BY o.id LIMIT ?"
+	sql := "SELECT o.id, ? AS x FROM orders o WHERE o.a = ? AND o.b = '?' AND o.c = ? AND o.d = \"?\" " +
+		"ORDER BY o.id LIMIT ?"
 	plan := domain.PlanSQLStages(domain.DialectMySQL, sql, params(4))
 
 	if err := plan.Unsplit(); err != nil {
@@ -133,15 +134,17 @@ func TestPlanSQLStagesMySQLParams(t *testing.T) {
 		{stage: 1, suffix: "WHERE (o.a = ?)", params: []string{"p2"}},
 		{stage: 2, suffix: "WHERE (o.a = ?)\n  AND (o.b = '?')", params: []string{"p2"}},
 		{stage: 3, suffix: "WHERE (o.a = ?)\n  AND (o.b = '?')\n  AND (o.c = ?)", params: []string{"p2", "p3"}},
+		{stage: 4, suffix: "AND (o.c = ?)\n  AND (o.d = \"?\")", params: []string{"p2", "p3"}},
 		{
-			stage: 4, suffix: "SELECT o.id, ? AS x FROM orders o WHERE o.a = ? AND o.b = '?' AND o.c = ?",
+			stage:  5,
+			suffix: "SELECT o.id, ? AS x FROM orders o WHERE o.a = ? AND o.b = '?' AND o.c = ? AND o.d = \"?\"",
 			params: []string{"p1", "p2", "p3"},
 		},
 		{
-			stage: 5, suffix: "AND o.c = ? ORDER BY o.id",
+			stage: 6, suffix: "AND o.d = \"?\" ORDER BY o.id",
 			params: []string{"p1", "p2", "p3"},
 		},
-		{stage: 5, query: 1, suffix: sql, params: []string{"p1", "p2", "p3", "p4"}},
+		{stage: 6, query: 1, suffix: sql, params: []string{"p1", "p2", "p3", "p4"}},
 	}
 	for _, tt := range tests {
 		q := plan.Stages()[tt.stage].Queries()[tt.query]
@@ -157,11 +160,11 @@ func TestPlanSQLStagesMySQLParams(t *testing.T) {
 		}
 	}
 
-	if got := plan.Stages()[4].Clause(); got != "o.id, ? AS x" {
+	if got := plan.Stages()[5].Clause(); got != "o.id, ? AS x" {
 		t.Errorf("select clause = %q, want ? as written", got)
 	}
 
-	if got := plan.Stages()[5].Clause(); got != "ORDER BY o.id LIMIT ?" {
+	if got := plan.Stages()[6].Clause(); got != "ORDER BY o.id LIMIT ?" {
 		t.Errorf("order clause = %q, want ? as written", got)
 	}
 }
