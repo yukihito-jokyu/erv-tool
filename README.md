@@ -1,1 +1,222 @@
-# erv-tool
+# erv
+
+erv は、マイグレーションの SQL を版の順に流し、版ごとの ER 図・差分・関連・変更履歴・SQL の動きを、静的な HTML に書き出す命令です。
+
+初めて使うときは「入れ方」と「例を書き出す」を順に読みます。ほかの節は、要るときに引きます。
+
+## 入れ方
+
+リポジトリの `develop` の枝から作ります。
+
+要るもの
+
+- Go 1.27.0 以上（`go.mod` の `go` の行）
+- git
+- Docker（`erv.yaml` に `database.url` を書かないとき。使い捨ての DB を立てる）
+
+手順
+
+1. リポジトリを取ってくる
+
+   ```sh
+   git clone -b develop https://github.com/yukihito-jokyu/erv-tool.git
+   cd erv-tool
+   ```
+
+2. 作る
+
+   ```sh
+   go build -o erv ./cmd/erv
+   ```
+
+3. 版を出して、動くことを確かめる
+
+   ```sh
+   ./erv --version
+   ```
+
+   `erv v0.0.0-20261214195009-9a550257d44a` のように、版の後ろにコミットの時刻とハッシュが出ます。
+
+## 例を書き出す
+
+`examples/postgres` と `examples/mysql` に、マイグレーション 11 版と `erv.yaml` の例があります。どちらも `database.url` を書いていないので、Docker で使い捨ての DB を立てます。
+
+1. 例のフォルダに入る
+
+   ```sh
+   cd examples/postgres
+   ```
+
+2. 書き出す
+
+   ```sh
+   ../../erv build
+   ```
+
+   版ごとに、流した結果と変わったものを出し、最後に `erv build: wrote erv-site` と出ます。
+
+   ```text
+   erv build: read 11 versions from db/migration
+   erv build: applied 1.0.15 (V1_0_15__create_base_tables.sql) in 25.246ms: tables 9, columns 43, constraints 12, indexes 0, triggers 3, functions 1, extensions 0
+   ...
+   erv build: wrote erv-site
+   ```
+
+3. `erv-site/index.html` をブラウザで開く
+
+MySQL の例は、1 で `cd examples/mysql` にします。
+
+## 設定ファイル（erv.yaml）
+
+`erv build` は、今いるフォルダの `erv.yaml` を読みます。別のファイルを読むときは `erv build --config <パス>` にします。フォルダの項目は、設定ファイルのあるフォルダからの相対パスで書きます。
+
+```yaml
+migrations:
+  dir: db/migration
+  format: flyway
+database:
+  dialect: postgres
+output:
+  dir: erv-site
+```
+
+| 項目 | 要るか | 意味 |
+| --- | --- | --- |
+| `migrations.dir` | 要る | マイグレーションのフォルダ |
+| `migrations.format` | 要る | `flyway`・`golang-migrate`・`goose`・`liquibase`・`prisma`・`declarative` のどれか |
+| `migrations.paths` | `declarative` のときだけ要る | 宣言型のスキーマのファイルの列。`migrations.dir` からの相対パスで書く。erv は、このファイルを変えた git のコミットを版として読む |
+| `database.dialect` | 要る | `postgres` か `mysql` |
+| `database.url` | 省ける | 使い捨ての DB を作るサーバーの接続先。省くと Docker で DB を立てる（下の「使い捨ての DB」） |
+| `database.version` | 省ける | Docker で立てる DB の版。公式イメージ（`postgres`・`mysql`）の tag で書く。省くと PostgreSQL は `18.7-alpine3.24`、MySQL は `9.7.4.1-oraclelinux9`。`database.url` と一緒には書けない |
+| `output.dir` | 要る | 書き出す先のフォルダ |
+| `groups` | 省ける | ER 図「全体」で 1 つの帯にまとめるテーブル。`name`（帯の見出し）と `tables`（テーブルの名前の列）を並べる。名前の `*` は 0 文字以上の何にでも合う |
+| `tenantColumns` | 省ける | ER 図で出す・隠すを切り替える「テナントの列」の名前の列。`*` が使える |
+| `sqlFlows` | 省ける | 段階ごとの行を見たい SQL（下の「SQL の動き」） |
+
+版の数字（`database.version`・`sqlFlows[].version`）は、`"18.7-alpine3.24"` のように引用符で囲みます。囲まないと、YAML が数として読み、誤りになることがあります。
+
+設定に誤りがあると、`erv build` は誤りを全部、行と列を付けて出し、終了コード 1 で止まります。
+
+```text
+erv.yaml:5:12: database.dialect: must be postgres or mysql
+erv.yaml:6:12: database.version: must be a string; quote it like "18.7"
+```
+
+## 使い捨ての DB
+
+erv は、版ごとにマイグレーションを流して、そのスキーマを読みます。流す先は使い捨ての DB で、`database.url` を書くかどうかで作り方が変わります。
+
+| `database.url` | 使い捨ての DB | 要るもの |
+| --- | --- | --- |
+| 書かない | Docker で DB のコンテナを立て、終わったら消す | Docker |
+| 書く | そのサーバーに `erv_` で始まる作業用の DB を作り、終わったら消す | DB を作る権限 |
+
+`database.url` の形は次のとおりです。DB 名は、問い合わせ（`?dbname=`）でなくパスに書きます。
+
+- PostgreSQL：`postgres://<ユーザー>:<パスワード>@<ホスト>:<ポート>/<DB 名>?sslmode=disable`（`postgresql://` も使える）
+- MySQL：`mysql://<ユーザー>:<パスワード>@<ホスト>:<ポート>/`
+
+erv が強制終了で止まると、使い捨ての DB が残ることがあります。残ったものは次のように探します。
+
+- Docker：`docker ps -a --filter label=erv`
+- `database.url` のサーバー（PostgreSQL）：`SELECT datname FROM pg_database WHERE datname ~ '^erv_[a-z2-7]{26}$';`
+
+消す前に、そのサーバーや Docker を使う erv が動いていないことを確かめます。
+
+## 関連の記録ファイル（erv-relations.yaml）
+
+erv は、外部キーと、列の名前からの推定で、テーブルの関連を描きます。コードを調べて確かめた関連は、記録ファイルに書きます。記録ファイルは、設定ファイルと同じフォルダの `erv-relations.yaml` です。無ければ、記録は無いものとして書き出します。
+
+```yaml
+relations:
+  - table: orders
+    column: billing_ref
+    referencedTable: invoices
+    referencedColumn: invoice_no
+    state: confirmed
+    reason: 列名からは推定できず、コードで発見
+```
+
+| 項目 | 要るか | 意味 |
+| --- | --- | --- |
+| `schema` | 省ける | 指している列のテーブルのスキーマ |
+| `table` | 要る | 指している列のテーブル |
+| `column` | 要る | 指している列 |
+| `referencedSchema` | 省ける | 指されている先のテーブルのスキーマ |
+| `referencedTable` | 要る | 指されている先のテーブル |
+| `referencedColumn` | 要る | 指されている先の列 |
+| `state` | 要る | `confirmed`（確認済み）か `excluded`（除外） |
+| `reason` | 要る | 根拠。そう言えるコードの場所と、そこから分かること |
+
+- 名前は、大文字と小文字を区別して、最後の版のスキーマと照らす
+- スキーマを省いた名前が 2 つ以上のスキーマにあるときは、`schema`・`referencedSchema` を書く
+- 次の記録があると、`erv build` は誤りを出して止まる
+  - 最後の版に無いテーブルか列を書いた
+  - 同じ列から同じ先への記録が 2 つある
+  - 外部キーのある関連を `excluded` にした
+
+`erv build` は、版ごとに関連の数を `relations: all 9, confirmed 4, inferred 5, excluded 0` の形で出します。すべて・確認済み・推定・除外の数です。
+
+## AI で関連を確かめる
+
+推定した関連は、AI にコードを調べてもらって、記録ファイルに書きます。
+
+1. `erv-site/index.html`（ER 図の画面）を開き、関連の線を選ぶ
+2. 右に出る関連の詳細で、「確認済みにする」か「除外する」を押す。AI への依頼文と、記録ファイルに貼る下書きがコピーされる
+3. コードのあるところで動く AI に、コピーした依頼文を貼る
+4. AI が確かめられたら、`erv-relations.yaml` の `relations:` の下に下書きが足され、`reason` に根拠が書かれる
+5. もう一度 `erv build` を流す
+
+下書きは次の形で、`reason` は空です。空のまま貼ると、`erv build` は `relations[0].reason: is required` のように誤りを出して止まります。
+
+```yaml
+  - schema: "public"
+    table: "audit_logs"
+    column: "tenant_id"
+    referencedSchema: "public"
+    referencedTable: "tenants"
+    referencedColumn: "id"
+    state: "confirmed"
+    reason: ""
+```
+
+ブラウザがクリップボードへの書き込みを許さないとき（`file://` で開いたときなど）は、依頼文を選んだ欄が出ます。その欄の文をコピーします。
+
+関連によっては、ボタンが出ず、わけが出ます。外部キーのある関連は除外にできず、2 列以上の関連は記録ファイルに書けません。
+
+## SQL の動き
+
+`sqlFlows` に SQL を書くと、SQL を段階（読む・結合・条件・まとめる・並べて絞るなど）に分けて流し、段階ごとの行と、外れた行とわけを `erv-site/sql-flow.html` に書き出します。今は PostgreSQL の SELECT・UPDATE・DELETE だけを段階に分けます。MySQL では SQL を流さず、段階に分けられないことだけを出します。
+
+```yaml
+sqlFlows:
+  - name: 未請求の注文を取引先ごとに集計する
+    version: "1.0.25"
+    sql: |
+      SELECT c.name, SUM(o.amount) AS total
+      FROM orders o
+      JOIN customers c ON c.id = o.customer_id
+      WHERE c.tenant_id = $1
+        AND o.invoiced_at IS NULL
+      GROUP BY c.name
+      ORDER BY total DESC LIMIT 10;
+    params: [7]
+    rows:
+      orders:
+        - {id: 101, customer_id: 11, status: placed, amount: 12000, ordered_at: "2026-11-01"}
+      customers:
+        - {id: 11, tenant_id: 7, code: C11, name: 青葉商事}
+```
+
+| 項目 | 要るか | 意味 |
+| --- | --- | --- |
+| `name` | 要る | SQL の動きの名前。`sqlFlows` の中で重ならないようにする |
+| `version` | 要る | テーブルの形を取る版。`"1.0.25"` か `"1_0_25"` の形で、`migrations.dir` にある版を書く |
+| `sql` | 要る | 見たい SQL |
+| `params` | パラメータがあれば要る | `$1`、`$2`……に渡す値を順に並べる。`null` は SQL の NULL |
+| `rows` | 省ける | SQL を流す前に入れる仮の行。`テーブル: [{列: 値, ...}]` の形で、書いた順に入れる。テーブルは `スキーマ.名前` とも書ける |
+
+- erv は、`version` までマイグレーションを流した DB に `rows` を入れてから、SQL を流す
+- PostgreSQL でも、次の SQL は段階に分けず、SQL の結果を 1 段階で出す。UNION・INTERSECT・EXCEPT、WITH、文が 2 つ以上のもの
+- UPDATE・DELETE を段階に分けるのは PostgreSQL 18 から
+- DB がパラメータの型を決められないときは、`$1::int` のように型を書く
