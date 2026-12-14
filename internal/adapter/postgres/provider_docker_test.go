@@ -403,15 +403,16 @@ func startServerImage(t *testing.T, tag, setup string) domain.DatabaseURL {
 		args = append(args, "postgres:"+tag)
 	}
 
-	out, err := exec.Command("docker", args...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("docker run: %v: %s", err, out)
-	}
-
+	// docker run は、コンテナを作った後に起動で失敗しても、コンテナを Created のまま残す。誤りを見る前に、名前で消す後始末を登録する。
 	t.Cleanup(func() {
 		rmOut, rmErr := exec.Command("docker", "rm", "--force", "--volumes", name).CombinedOutput()
 		t.Logf("docker rm %s: %v %s", name, rmErr, strings.TrimSpace(string(rmOut)))
 	})
+
+	out, err := exec.Command("docker", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("docker run: %v: %s", err, out)
+	}
 
 	out, err = exec.Command("docker", "port", name, "5432/tcp").Output()
 	if err != nil {

@@ -162,9 +162,10 @@ func TestProviderRemovesOrphans(t *testing.T) {
 	names := make([]string, len(tests))
 	for i, tt := range tests {
 		names[i] = "erv-it-orphan-" + strings.ToLower(rand.Text())
+
+		t.Cleanup(func() { dockerOut(t, "rm", "--force", "--volumes", names[i]) })
 		dockerOut(t, "create", "--name", names[i], "--label", LabelErv,
 			"--label", LabelOwner+"="+tt.label, "postgres:"+domain.DefaultPostgresVersion)
-		t.Cleanup(func() { dockerOut(t, "rm", "--force", "--volumes", names[i]) })
 	}
 
 	p := NewProvider("docker", nil, owner, func(pid int) bool { return pid != deadPID })

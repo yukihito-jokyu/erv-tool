@@ -84,6 +84,14 @@ func TestBuildRemovesContainerLeftBySIGKILL(t *testing.T) {
 
 	killed, _ := startErv(t, bin, dir)
 	owner := ownerOf(t, killed)
+
+	t.Cleanup(func() {
+		ids := dockerOut(t, "ps", "--all", "--quiet", "--filter", "label=erv.owner="+owner)
+		for id := range strings.FieldsSeq(ids) {
+			dockerOut(t, "rm", "--force", "--volumes", id)
+		}
+	})
+
 	waitContainer(t, owner)
 
 	if err := killed.Process.Kill(); err != nil {
@@ -98,13 +106,6 @@ func TestBuildRemovesContainerLeftBySIGKILL(t *testing.T) {
 	if n := containers(t, owner); n != 1 {
 		t.Fatalf("containers of %s after SIGKILL = %d, want 1", owner, n)
 	}
-
-	t.Cleanup(func() {
-		ids := dockerOut(t, "ps", "--all", "--quiet", "--filter", "label=erv.owner="+owner)
-		for id := range strings.FieldsSeq(ids) {
-			dockerOut(t, "rm", "--force", "--volumes", id)
-		}
-	})
 
 	next, out := startErv(t, bin, dir)
 	if code := exitCode(t, next.Wait()); code != 0 {
