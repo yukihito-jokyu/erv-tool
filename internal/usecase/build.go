@@ -711,14 +711,26 @@ func withDatabase(ctx context.Context, provider DatabaseProvider, req DatabaseRe
 		return fmt.Errorf("provide database: %w", err)
 	}
 
-	useErr := use(db)
+	// use が panic しても DB を残さないよう、消すのは defer で行う。
+	var useErr, releaseErr error
 
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
-	defer cancel()
+	func() {
+		defer func() { releaseErr = release(ctx, db) }()
 
-	if err := db.Release(releaseCtx); err != nil {
-		return errors.Join(useErr, fmt.Errorf("release database: %w", err))
+		useErr = use(db)
+	}()
+
+	if releaseErr != nil {
+		return errors.Join(useErr, fmt.Errorf("release database: %w", releaseErr))
 	}
 
 	return useErr
+}
+
+// release は、db を消す。ctx が取り消されていても、releaseTimeout まで待つ。
+func release(ctx context.Context, db Database) error {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+
+	return db.Release(releaseCtx)
 }
