@@ -78,7 +78,7 @@ export type VersionSummary = { schema: SchemaSummary; tables: number; data: Data
 // VersionItem は、版の一覧の 1 行。href は、その版の ER 図のファイル。
 export type VersionItem = { version: string; href: string; summary: VersionSummary };
 
-// DiagramSlot は、ER 図「全体」のテーブル 1 つの枠。keyRows・allRows は、全部の版を通した、箱の見出しの下の行の数の最大
+// DiagramSlot は、ER 図「全体」のテーブル 1 つの枠。keyRows・allRows は、全部の版（テーブルを消した版を除く）を通した、箱の見出しの下の行の数の最大
 // （列の表示が「主キーと変更」と「すべての列」のとき）。id は DiagramTable.id。
 export type DiagramSlot = { id: string; keyRows: number; allRows: number };
 

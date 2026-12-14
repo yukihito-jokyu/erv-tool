@@ -75,7 +75,7 @@ type DiagramGroupOutput struct {
 type DiagramSlotOutput struct {
 	// ID は、DiagramTableOutput.ID。
 	ID string
-	// KeyRows・AllRows は、全部の版を通した、箱の見出しの下の行の数の最大。列の表示が「主キーと変更」と「すべての列」のとき。
+	// KeyRows・AllRows は、全部の版（テーブルを消した版を除く）を通した、箱の見出しの下の行の数の最大。列の表示が「主キーと変更」と「すべての列」のとき。
 	KeyRows int
 	AllRows int
 }

@@ -76,7 +76,7 @@ func (t DiagramTable) RowCount(rows DiagramRows) int {
 }
 
 // DiagramSlots は、ER 図「全体」の箱の枠。全部の版を通して、どのテーブルをどの帯の何番目に置くかと、
-// 箱の行の数の最大を決める。画面はこれで箱の場所を決めるので、版を切り替えても箱が動かない。
+// 箱の行の数の最大（消した版を除く）を決める。画面はこれで箱の場所を決めるので、版を切り替えても箱が動かない。
 type DiagramSlots struct {
 	groups []SlotGroup
 }
@@ -110,6 +110,11 @@ func NewDiagramSlots(groups []TableGroup, versions [][]DiagramTable) DiagramSlot
 				e = newSlotEntry(groups, t.table.name, v)
 				found[t.table.name] = e
 				order = append(order, e)
+			}
+
+			// 全体の図は消した版のテーブルを出さないので、その版の行の数は枠の高さに入れない。
+			if t.status == DiagramTableDropped {
+				continue
 			}
 
 			e.slot.keyRows = max(e.slot.keyRows, t.RowCount(DiagramRowsKeys))
