@@ -17,6 +17,9 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 		sql  string
 		// want は、段階ごとの「種類 行 使う項目 並べ方」。
 		want []string
+		// used は、項目ごとの「別名:使う列」。columns は、段階ごとの句が使う列（「項目.列」）。used が nil なら確かめない。
+		used    []string
+		columns []string
 	}{
 		{
 			name: "デザインの SQL",
@@ -75,6 +78,21 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			want: []string{"read 1-1 [] -", "select 1-1 [] -", "order 1-1 [] ?"},
 		},
 		{
+			name: "副問い合わせを JOIN しても、ON の句が使う列を拾う",
+			sql: "SELECT o.id, s.name\nFROM orders o\n" +
+				"JOIN (SELECT id, customer_id, name FROM customers) s ON s.customer_id = o.customer_id",
+			want:    []string{"read 2-3 [] -", "join 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{"o:id,customer_id", "s:name,customer_id"},
+			columns: []string{"", "1.customer_id,0.customer_id", ""},
+		},
+		{
+			name:    "FROM の関数の引数が使う列は、結合の段階の列にする",
+			sql:     "SELECT o.id, g\nFROM orders o\nJOIN LATERAL generate_series(1, o.n) g ON true",
+			want:    []string{"read 2-3 [] -", "join 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{"o:id,n", "g:"},
+			columns: []string{"", "0.n", ""},
+		},
+		{
 			name: "分けない SQL は前後の空白を除いた行",
 			sql:  "\nSELECT 1\nUNION SELECT 2\n",
 			want: []string{"whole 2-3 [] -"},
@@ -87,22 +105,17 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 
 			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, params(1))
 
-			var got []string
-
-			for _, s := range plan.Stages() {
-				order := "-"
-				if o, ok := s.Order(); !ok && s.Kind() == domain.SQLStageOrder {
-					order = "?"
-				} else if ok {
-					order = describeOrder(o)
-				}
-
-				got = append(got, fmt.Sprintf("%s %d-%d %v %s",
-					s.Kind(), s.Lines().First(), s.Lines().Last(), s.Uses(), order))
+			if got := describePlanned(plan); !slices.Equal(got, tt.want) {
+				t.Errorf("stages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 			}
 
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("stages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			if tt.used == nil {
+				return
+			}
+
+			if used, columns := describeColumns(t, plan); !slices.Equal(used, tt.used) ||
+				!slices.Equal(columns, tt.columns) {
+				t.Errorf("used columns = %q, clause columns = %q, want %q, %q", used, columns, tt.used, tt.columns)
 			}
 		})
 	}
@@ -425,4 +438,60 @@ func describeOrder(o domain.SQLOrder) string {
 	}
 
 	return strings.Join(keys, ",") + "/" + o.Limit() + "/" + o.Offset()
+}
+
+// describeColumns は、どの段階の SQL も 0 行を返したものとして段階を集め、項目ごとの「別名:使う列」と、段階ごとの
+// 句が使う列（「項目.列」）を返す。項目の列の区切りは、SQL の区切りの列の数だけ置く。
+func describeColumns(t *testing.T, plan domain.SQLStagePlan) ([]string, []string) {
+	t.Helper()
+
+	results := make([][]domain.SQLQueryResult, 0, len(plan.Stages()))
+	for _, s := range plan.Stages() {
+		var set []domain.SQLQueryResult
+		for _, q := range s.Queries() {
+			set = append(set, result(t, slices.Repeat([]string{"erv:end"}, strings.Count(q.SQL(), `"erv:end"`))))
+		}
+
+		results = append(results, set)
+	}
+
+	stages, err := domain.CollectSQLStages(plan, result(t, nil), results)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var used, columns []string
+	for _, src := range stages.Sources() {
+		used = append(used, src.Alias()+":"+strings.Join(src.Columns(), ","))
+	}
+
+	for _, st := range stages.Stages() {
+		var cols []string
+		for _, c := range st.Columns() {
+			cols = append(cols, fmt.Sprintf("%d.%s", c.Source(), c.Name()))
+		}
+
+		columns = append(columns, strings.Join(cols, ","))
+	}
+
+	return used, columns
+}
+
+// describePlanned は、段階ごとの「種類 行 使う項目 並べ方」を返す。
+func describePlanned(plan domain.SQLStagePlan) []string {
+	var got []string
+
+	for _, s := range plan.Stages() {
+		order := "-"
+		if o, ok := s.Order(); !ok && s.Kind() == domain.SQLStageOrder {
+			order = "?"
+		} else if ok {
+			order = describeOrder(o)
+		}
+
+		got = append(got, fmt.Sprintf("%s %d-%d %v %s",
+			s.Kind(), s.Lines().First(), s.Lines().Last(), s.Uses(), order))
+	}
+
+	return got
 }
