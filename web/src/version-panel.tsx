@@ -88,7 +88,8 @@ function badges(table: DiagramTable): Badge[] {
       return [{ text: dataNames[table.data], tone: "data" }];
     }
     case "changed":
-    case "neighbor": {
+    case "neighbor":
+    case "unchanged": {
       return [{ text: `~ ${changedGroups(table).join("・")}の変更`, tone: "changed" }];
     }
   }

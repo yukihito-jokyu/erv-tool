@@ -1,0 +1,120 @@
+// ER 図の拡大・縮小の場面（#23）。scenes.mjs が scenes に入れる。札は、凡例・パネル・右下の操作と重ならない左下に置く
+
+// examples/postgres の V1_0_22（scenes.mjs の diffVersionPage と同じ）
+const diffVersionPage = "er-1.0.22.html";
+
+// zoomControls は、図の右下の拡大・縮小の操作（#23）
+function zoomControls(page) {
+  return page.getByRole("group", { name: "表示の大きさ" });
+}
+
+async function clickTimes(locator, pause, times) {
+  for (let i = 0; i < times; i++) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 順に押す
+    await locator.click();
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 順に押す
+    await pause();
+  }
+}
+
+const dragSteps = 12;
+const half = 2;
+// 動画で押す回数と、ドラッグで動かす量
+const zoomInTimes = 2;
+const zoomOutTimes = 3;
+const arrowTimes = 4;
+const drag = { dx: -240, dy: -160 };
+
+// dragDiagram は、図の真ん中から drag だけマウスでドラッグする
+async function dragDiagram(page) {
+  const box = await page.getByRole("region", { name: "ER 図" }).boundingBox();
+  const x = box.x + box.width / half;
+  const y = box.y + box.height / half;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + drag.dx, y + drag.dy, { steps: dragSteps });
+  await page.mouse.up();
+}
+
+// zoomAndDrag は、右下の操作で 2 段拡大し、ドラッグで動かし、3 段縮小し、全体を表示し、100% に戻す
+async function zoomAndDrag(page, pause) {
+  const controls = zoomControls(page);
+  await pause();
+  await clickTimes(controls.getByRole("button", { name: "拡大" }), pause, zoomInTimes);
+  await dragDiagram(page);
+  await pause();
+  await clickTimes(controls.getByRole("button", { name: "縮小" }), pause, zoomOutTimes);
+  await clickTimes(controls.getByRole("button", { name: "全体を表示" }), pause, 1);
+  await clickTimes(controls.getByRole("button", { name: /等倍に戻す/u }), pause, 1);
+}
+
+async function pressTimes(page, pause, key, times) {
+  for (let i = 0; i < times; i++) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 順に押す
+    await page.keyboard.press(key);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 順に押す
+    await pause();
+  }
+}
+
+// zoomByKeys は、図にフォーカスを移し、+ で 2 段拡大し、矢印のキーで動かし、- で 3 段縮小し、0 で 100% に戻す
+async function zoomByKeys(page, pause) {
+  await pause();
+  await page.getByRole("region", { name: "ER 図" }).focus();
+  await pause();
+  await pressTimes(page, pause, "+", zoomInTimes);
+  await pressTimes(page, pause, "ArrowDown", arrowTimes);
+  await pressTimes(page, pause, "ArrowRight", arrowTimes);
+  await pressTimes(page, pause, "-", zoomOutTimes);
+  await pressTimes(page, pause, "0", 1);
+}
+
+// zoomThenStep は、2 段拡大してから次の版へ移り、前の版へ戻る。版を移ると 100% から始まる
+async function zoomThenStep(page, pause) {
+  await pause();
+  await clickTimes(zoomControls(page).getByRole("button", { name: "拡大" }), pause, zoomInTimes);
+  await clickTimes(page.getByRole("link", { name: "次の版" }), pause, 1);
+  await clickTimes(page.getByRole("link", { name: "前の版" }), pause, 1);
+}
+
+export const zoomScenes = {
+  // ER 図の拡大・縮小（#23）。① は右下の操作。札は、凡例・パネル・右下の操作と重ならない左下に置く
+  "er-zoom": {
+    page: diffVersionPage,
+    marks: (page) => [zoomControls(page)],
+    corner: "bottom-left",
+  },
+  // 全体を表示を押したところ。① は図の全体、② は倍率
+  "er-zoom-fit": {
+    page: diffVersionPage,
+    act: (page) => zoomControls(page).getByRole("button", { name: "全体を表示" }).click(),
+    marks: (page) => [page.locator(".diagram"), zoomControls(page).getByRole("button", { name: /等倍に戻す/u })],
+    corner: "bottom-left",
+  },
+  // パネルが図の下へ回る幅で、全体を表示を押したところ。① は図の全体、② は右下の操作
+  "er-zoom-fit-narrow": {
+    page: diffVersionPage,
+    viewport: { width: 1000, height: 900 },
+    act: (page) => zoomControls(page).getByRole("button", { name: "全体を表示" }).click(),
+    marks: (page) => [page.locator(".diagram"), zoomControls(page)],
+    corner: "bottom-left",
+  },
+  "er-zoom-step": {
+    page: diffVersionPage,
+    video: true,
+    act: (page, pause) => zoomAndDrag(page, pause),
+    corner: "bottom-left",
+  },
+  "er-zoom-keys-step": {
+    page: diffVersionPage,
+    video: true,
+    act: (page, pause) => zoomByKeys(page, pause),
+    corner: "bottom-left",
+  },
+  "er-zoom-version-step": {
+    page: diffVersionPage,
+    video: true,
+    act: (page, pause) => zoomThenStep(page, pause),
+    corner: "bottom-left",
+  },
+};

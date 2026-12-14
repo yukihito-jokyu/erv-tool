@@ -3,6 +3,8 @@
 // 札が見せたい所と重なる場面は、corner で空いている隅（top-left・bottom-right・bottom-left）に移す。
 // 画面の幅を変えて撮る画像の場面は、viewport に { width, height } を書く。省くと capture.mjs の幅で撮る。
 
+import { zoomScenes } from "./zoom-scenes.mjs";
+
 const maxBackSteps = 2;
 
 // 押せる「前の版」があるうちだけ left 歩まで戻り、戻った歩数を返す。版が少ないサイトでも、押せないリンクを押して止まらない
@@ -98,79 +100,20 @@ async function selectFromCardBody(page, pause) {
   }
 }
 
-// zoomControls は、図の右下の拡大・縮小の操作（#23）
-function zoomControls(page) {
-  return page.getByRole("group", { name: "表示の大きさ" });
-}
-
-async function clickTimes(locator, pause, times) {
-  for (let i = 0; i < times; i++) {
-    // oxlint-disable-next-line eslint/no-await-in-loop -- 順に押す
-    await locator.click();
-    // oxlint-disable-next-line eslint/no-await-in-loop -- 順に押す
-    await pause();
-  }
-}
-
-const dragSteps = 12;
-const half = 2;
-// 動画で押す回数と、ドラッグで動かす量
-const zoomInTimes = 2;
-const zoomOutTimes = 3;
-const arrowTimes = 4;
-const drag = { dx: -240, dy: -160 };
-
-// dragDiagram は、図の真ん中から drag だけマウスでドラッグする
-async function dragDiagram(page) {
-  const box = await page.getByRole("region", { name: "ER 図" }).boundingBox();
-  const x = box.x + box.width / half;
-  const y = box.y + box.height / half;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + drag.dx, y + drag.dy, { steps: dragSteps });
-  await page.mouse.up();
-}
-
-// zoomAndDrag は、右下の操作で 2 段拡大し、ドラッグで動かし、3 段縮小し、全体を表示し、100% に戻す
-async function zoomAndDrag(page, pause) {
-  const controls = zoomControls(page);
+// fullStep は、全体に切り替えて前後の版へ移り、すべての列に切り替えてもう一度移る（#21）。箱は版を移っても動かない
+async function fullStep(page, pause) {
   await pause();
-  await clickTimes(controls.getByRole("button", { name: "拡大" }), pause, zoomInTimes);
-  await dragDiagram(page);
+  await page.getByRole("button", { name: "全体" }).click();
   await pause();
-  await clickTimes(controls.getByRole("button", { name: "縮小" }), pause, zoomOutTimes);
-  await clickTimes(controls.getByRole("button", { name: "全体を表示" }), pause, 1);
-  await clickTimes(controls.getByRole("button", { name: /等倍に戻す/u }), pause, 1);
+  await stepBackAndForth(page, pause);
+  await page.getByRole("button", { name: "すべての列" }).click();
+  await pause();
+  await stepBackAndForth(page, pause);
 }
 
-async function pressTimes(page, pause, key, times) {
-  for (let i = 0; i < times; i++) {
-    // oxlint-disable-next-line eslint/no-await-in-loop -- 順に押す
-    await page.keyboard.press(key);
-    // oxlint-disable-next-line eslint/no-await-in-loop -- 順に押す
-    await pause();
-  }
-}
-
-// zoomByKeys は、図にフォーカスを移し、+ で 2 段拡大し、矢印のキーで動かし、- で 3 段縮小し、0 で 100% に戻す
-async function zoomByKeys(page, pause) {
-  await pause();
-  await page.getByRole("region", { name: "ER 図" }).focus();
-  await pause();
-  await pressTimes(page, pause, "+", zoomInTimes);
-  await pressTimes(page, pause, "ArrowDown", arrowTimes);
-  await pressTimes(page, pause, "ArrowRight", arrowTimes);
-  await pressTimes(page, pause, "-", zoomOutTimes);
-  await pressTimes(page, pause, "0", 1);
-}
-
-// zoomThenStep は、2 段拡大してから次の版へ移り、前の版へ戻る。版を移ると 100% から始まる
-async function zoomThenStep(page, pause) {
-  await pause();
-  await clickTimes(zoomControls(page).getByRole("button", { name: "拡大" }), pause, zoomInTimes);
-  await clickTimes(page.getByRole("link", { name: "次の版" }), pause, 1);
-  await clickTimes(page.getByRole("link", { name: "前の版" }), pause, 1);
-}
+// ER 図「全体」の場面（#21）は、examples/postgres の写しに、ビューとマテリアライズドビューを足す版（1.0.26）を足し、
+// ビューを「注文と請求」のグループに書いて書き出したサイトで開く
+const fullPage = `${diffVersionPage}#view=full`;
 
 export const scenes = {
   er: {
@@ -298,43 +241,83 @@ export const scenes = {
     marks: (page) => [page.getByRole("article", { name: /^reports/u }), panelCard(page, "reports").locator("..")],
     corner: "bottom-left",
   },
-  // ER 図の拡大・縮小（#23）。① は右下の操作。札は、凡例・パネル・右下の操作と重ならない左下に置く
-  "er-zoom": {
-    page: diffVersionPage,
-    marks: (page) => [zoomControls(page)],
+  ...zoomScenes,
+  // デザインの全体と同じ 1440px の幅。① は表示範囲の切り替え、② は列の切り替え、③ は未分類の帯
+  "er-full": {
+    page: fullPage,
+    viewport: { width: 1440, height: 1600 },
+    marks: (page) => [
+      page.getByRole("group", { name: "表示範囲" }),
+      page.getByRole("group", { name: "箱に出す列" }),
+      page.getByRole("heading", { name: "未分類" }),
+    ],
     corner: "bottom-left",
   },
-  // 全体を表示を押したところ。① は図の全体、② は倍率
-  "er-zoom-fit": {
-    page: diffVersionPage,
-    act: (page) => zoomControls(page).getByRole("button", { name: "全体を表示" }).click(),
-    marks: (page) => [page.locator(".diagram"), zoomControls(page).getByRole("button", { name: /等倍に戻す/u })],
+  // すべての列。① は列の切り替え、② は customers の箱
+  "er-full-all-columns": {
+    page: `${fullPage}&columns=all`,
+    viewport: { width: 1440, height: 2000 },
+    marks: (page) => [
+      page.getByRole("group", { name: "箱に出す列" }),
+      page.getByRole("article", { name: /^customers/u }),
+    ],
     corner: "bottom-left",
   },
-  // パネルが図の下へ回る幅で、全体を表示を押したところ。① は図の全体、② は右下の操作
-  "er-zoom-fit-narrow": {
-    page: diffVersionPage,
-    viewport: { width: 1000, height: 900 },
-    act: (page) => zoomControls(page).getByRole("button", { name: "全体を表示" }).click(),
-    marks: (page) => [page.locator(".diagram"), zoomControls(page)],
+  // ビューを足した版。① はビュー、② はマテリアライズドビューの箱
+  "er-full-view": {
+    page: "er-1.0.26.html#view=full",
+    viewport: { width: 1440, height: 1600 },
+    marks: (page) => [
+      page.getByRole("article", { name: /^customer_order_totals/u }),
+      page.getByRole("article", { name: /^product_counts/u }),
+    ],
     corner: "bottom-left",
   },
-  "er-zoom-step": {
+  // 図が一覧の右に収まらず、一覧の下へ回る狭い幅。① は図
+  "er-full-narrow": {
+    page: fullPage,
+    viewport: { width: 700, height: 1600 },
+    marks: (page) => [page.locator(".diagram--full")],
+    corner: "bottom-right",
+  },
+  // er-full-dropped-slot・er-full-long-band は、PR #135 の見直し 1 回目で撮った。examples/postgres の写しの「取引先」のグループの名前を、
+  // 設定で書ける最も長い 100 文字にして書き出したサイトで開く。
+  // er-full-dropped-slot は、tmp_imports を消した 1.0.23 の全体。① は tmp_imports の枠（前の版 1.0.22 で箱があった所。版を移っても箱は動かない）
+  "er-full-dropped-slot": {
+    page: fullPage,
+    viewport: { width: 1440, height: 1600 },
+    act: async (page) => {
+      const slot = await page.getByRole("article", { name: /^tmp_imports/u }).boundingBox();
+      await page.getByRole("link", { name: "次の版" }).click();
+      await page.locator(".diagram--full").waitFor();
+      await page.evaluate((r) => {
+        const mark = document.createElement("div");
+        mark.className = "evidence-slot";
+        Object.assign(mark.style, {
+          position: "absolute",
+          left: `${r.x + scrollX}px`,
+          top: `${r.y + scrollY}px`,
+          width: `${r.width}px`,
+          height: `${r.height}px`,
+          pointerEvents: "none",
+        });
+        document.body.append(mark);
+      }, slot);
+    },
+    marks: (page) => [page.locator(".evidence-slot")],
+    corner: "bottom-left",
+  },
+  // 長い帯の名前。① は最初の帯の見出し、② はその帯の最初の箱
+  "er-full-long-band": {
+    page: fullPage,
+    viewport: { width: 1440, height: 1600 },
+    marks: (page) => [page.locator(".diagram-band").first(), page.getByRole("article", { name: /^customers/u })],
+    corner: "bottom-left",
+  },
+  "er-full-step": {
     page: diffVersionPage,
     video: true,
-    act: (page, pause) => zoomAndDrag(page, pause),
-    corner: "bottom-left",
-  },
-  "er-zoom-keys-step": {
-    page: diffVersionPage,
-    video: true,
-    act: (page, pause) => zoomByKeys(page, pause),
-    corner: "bottom-left",
-  },
-  "er-zoom-version-step": {
-    page: diffVersionPage,
-    video: true,
-    act: (page, pause) => zoomThenStep(page, pause),
+    act: (page, pause) => fullStep(page, pause),
     corner: "bottom-left",
   },
   relations: {

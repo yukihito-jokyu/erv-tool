@@ -58,6 +58,26 @@ type VersionOutput struct {
 	// Diagram は、ER 図「差分のみ」に出すテーブル。版で足した・変えた・行だけを変えた・消したテーブル、
 	// その後にそれらと外部キーで関わるテーブルの順に並ぶ。変わったテーブルが無ければ nil。
 	Diagram []DiagramTableOutput
+	// Unchanged は、版のスキーマのテーブルのうち Diagram に無いもの（Status は "unchanged"）。名前の順に並ぶ。
+	// ER 図「全体」は Diagram と合わせて出す。無ければ nil。
+	Unchanged []DiagramTableOutput
+}
+
+// DiagramGroupOutput は、ER 図「全体」の帯 1 つ。
+type DiagramGroupOutput struct {
+	// Name は、帯の見出し。設定のグループの名前か、どのグループにも入らないテーブルの「未分類」。
+	Name string
+	// Tables は、帯に置くテーブルの枠を、置く順に並べたもの。全部の版を通して同じ。
+	Tables []DiagramSlotOutput
+}
+
+// DiagramSlotOutput は、ER 図「全体」のテーブル 1 つの枠。
+type DiagramSlotOutput struct {
+	// ID は、DiagramTableOutput.ID。
+	ID string
+	// KeyRows・AllRows は、全部の版（テーブルを消した版を除く）を通した、箱の見出しの下の行の数の最大。列の表示が「主キーと変更」と「すべての列」のとき。
+	KeyRows int
+	AllRows int
 }
 
 // DiagramTableOutput は、ER 図「差分のみ」に出すテーブル 1 つ。
@@ -68,7 +88,10 @@ type DiagramTableOutput struct {
 	Schema  string
 	Name    string
 	Comment string
-	// Status は "added"・"changed"・"data"（行だけを変えた）・"dropped"・"neighbor"（変わったテーブルと外部キーで関わる）のどれか。
+	// Kind は "table"・"view"・"materialized_view" のどれか。
+	Kind string
+	// Status は "added"・"changed"・"data"（行だけを変えた）・"dropped"・"neighbor"（変わったテーブルと外部キーで関わる）・
+	// "unchanged"（ER 図「全体」だけに出す、変わっていないテーブル）のどれか。
 	Status string
 	// Data は、Status が "data" のときの行の変わり方。"insert"・"update"・"unknown" のどれかで、ほかの状態では空。
 	Data string
@@ -99,6 +122,8 @@ type DiagramColumnOutput struct {
 	Change string
 	// TypeBefore は、型を変えた列の前の型。型を変えていなければ空。
 	TypeBefore string
+	// InKeys は、列の表示が「主キーと変更」のときも箱に出す列か。
+	InKeys bool
 }
 
 // DiagramIndexOutput は、索引 1 つ。
@@ -210,7 +235,10 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 		return BuildOutput{}, fmt.Errorf("build: %w: %s", domain.ErrUnsupportedDialect, setting.Dialect())
 	}
 
-	var versions []VersionOutput
+	var (
+		versions []VersionOutput
+		groups   []DiagramGroupOutput
+	)
 
 	err = u.withServer(ctx, setting, func(server domain.DatabaseURL) error {
 		snapshots, runs, snapErr := u.snapshot(ctx, setting, dbs, server, migrations)
@@ -218,9 +246,9 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 			return snapErr
 		}
 
-		versions = summarize(setting, migrations, snapshots, runs)
+		versions, groups = summarize(setting, migrations, snapshots, runs)
 
-		site := Site{OutputPath: setting.OutputPath(), Versions: versions}
+		site := Site{OutputPath: setting.OutputPath(), Versions: versions, Groups: groups}
 		if writeErr := u.writer.Write(ctx, site); writeErr != nil {
 			return fmt.Errorf("write site: %w", writeErr)
 		}
@@ -433,19 +461,22 @@ func execAll(ctx context.Context, session MigrationSession, statements []string,
 	return nil
 }
 
-// summarize は、版ごとの結果を、版の順に並べる。migrations・snapshots・runs は同じ順に並んでいる。
+// summarize は、版ごとの結果を版の順に並べ、ER 図「全体」の帯を決める。migrations・snapshots・runs は同じ順に並んでいる。
 // ファイルは、マイグレーションのフォルダからの相対パスにする。
 func summarize(
 	setting domain.BuildSetting, migrations domain.Migrations, snapshots domain.Snapshots, runs []versionRun,
-) []VersionOutput {
+) ([]VersionOutput, []DiagramGroupOutput) {
 	all := migrations.All()
 	diffs := snapshots.Diffs(setting.MigrationsFormat(), setting.Dialect())
 	out := make([]VersionOutput, 0, snapshots.Len())
+	full := make([][]domain.DiagramTable, 0, snapshots.Len())
 
 	var before domain.Schema
 
 	for i, s := range snapshots.All() {
 		diagram := domain.NewDiffDiagram(before, s.Schema(), diffs[i], runs[i].data)
+		unchanged := domain.UnchangedTables(s.Schema(), diagram)
+		full = append(full, append(diagram.Tables(), unchanged...))
 		summary := domain.NewVersionSummary(diffs[i], runs[i].data)
 		before = s.Schema()
 
@@ -464,7 +495,8 @@ func summarize(
 			DataChanges:   dataChangeOutputs(runs[i].data),
 			SchemaSummary: string(summary.Schema()),
 			SummaryTables: summary.Tables(),
-			Diagram:       diagramOutputs(diagram),
+			Diagram:       diagramOutputs(diagram.Tables()),
+			Unchanged:     diagramOutputs(unchanged),
 		}
 
 		for _, t := range s.Schema().Tables() {
@@ -477,14 +509,34 @@ func summarize(
 		out = append(out, v)
 	}
 
+	return out, groupOutputs(domain.NewDiagramSlots(setting.TableGroups(), full))
+}
+
+// groupOutputs は、ER 図「全体」の帯を結果の形にする。帯が無ければ nil を返す。
+func groupOutputs(slots domain.DiagramSlots) []DiagramGroupOutput {
+	var out []DiagramGroupOutput
+
+	for _, g := range slots.Groups() {
+		o := DiagramGroupOutput{Name: g.Name()}
+		for _, s := range g.Slots() {
+			o.Tables = append(o.Tables, DiagramSlotOutput{
+				ID:      s.Table().Key(),
+				KeyRows: s.Rows(domain.DiagramRowsKeys),
+				AllRows: s.Rows(domain.DiagramRowsAll),
+			})
+		}
+
+		out = append(out, o)
+	}
+
 	return out
 }
 
 // diagramOutputs は、図に出すテーブルを版の結果の形にする。無ければ nil を返す。
-func diagramOutputs(d domain.DiffDiagram) []DiagramTableOutput {
+func diagramOutputs(tables []domain.DiagramTable) []DiagramTableOutput {
 	var out []DiagramTableOutput
 
-	for _, dt := range d.Tables() {
+	for _, dt := range tables {
 		out = append(out, diagramTableOutput(dt))
 	}
 
@@ -499,6 +551,7 @@ func diagramTableOutput(dt domain.DiagramTable) DiagramTableOutput {
 		Schema:       t.Name().Namespace(),
 		Name:         t.Name().Name(),
 		Comment:      t.Comment(),
+		Kind:         string(t.Kind()),
 		Status:       string(dt.Status()),
 		Data:         string(dt.Data()),
 		IndexChanged: dt.IndexChanged(),
@@ -523,6 +576,7 @@ func diagramTableOutput(dt domain.DiagramTable) DiagramTableOutput {
 			ForeignKey: c.ForeignKey(),
 			Change:     string(c.Change()),
 			TypeBefore: typeBefore,
+			InKeys:     dt.InKeys(c),
 		})
 	}
 

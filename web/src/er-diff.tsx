@@ -4,18 +4,32 @@ import { useId } from "react";
 import type { Box, Row } from "./diff-layout";
 import { hasCard } from "./change-places";
 import { layoutDiff } from "./diff-layout";
-import type { DiagramColumn, DiagramTable, TableStatus } from "./page-data";
+import type { DiagramColumn, DiagramTable, TableKind, TableStatus } from "./page-data";
 import { label } from "./table-label";
 import { dataNames } from "./version-summary";
 import { ZoomView } from "./zoom-view";
 
-const marks: Record<TableStatus, string> = { added: "+ ", changed: "~ ", data: "", dropped: "− ", neighbor: "" };
+const marks: Record<TableStatus, string> = {
+  added: "+ ",
+  changed: "~ ",
+  data: "",
+  dropped: "− ",
+  neighbor: "",
+  unchanged: "",
+};
 const statusNames: Record<TableStatus, string> = {
   added: "追加",
   changed: "変更",
   data: "",
   dropped: "削除",
   neighbor: "",
+  unchanged: "",
+};
+// kindMarks は、ビューの箱の見出しの印。ふつうのテーブルには付けない。
+const kindMarks: Record<TableKind, { text: string; title: string } | null> = {
+  table: null,
+  view: { text: "VIEW", title: "ビュー" },
+  materialized_view: { text: "MVIEW", title: "マテリアライズドビュー" },
 };
 const changeMarks = { "": "", added: "+", changed: "~", dropped: "−" } as const;
 
@@ -31,7 +45,8 @@ function badge(table: DiagramTable): string {
       return table.indexChanged ? "索引" : "";
     }
     case "added":
-    case "neighbor": {
+    case "neighbor":
+    case "unchanged": {
       return "";
     }
   }
@@ -140,9 +155,11 @@ function RowView({ table, row, selectFor }: { table: DiagramTable; row: Row; sel
 // 選んでいるものなら外す。
 export type Selection = { selected: string | null; onSelect: (id: string) => void };
 
-function TableBox({ box, selection }: { box: Box; selection: Selection }) {
+// TableBox は、テーブルの箱 1 つ。差分のみと全体で使う。
+export function TableBox({ box, selection }: { box: Box; selection: Selection }) {
   const { table } = box;
   const tag = badge(table);
+  const kind = kindMarks[table.kind];
   const selectable = hasCard(table);
   const selected = selectable && selection.selected === table.id;
   const selectId = useId();
@@ -177,6 +194,11 @@ function TableBox({ box, selection }: { box: Box; selection: Selection }) {
             </div>
           )}
         </div>
+        {kind !== null && (
+          <span className="diagram-badge diagram-badge--kind" title={kind.title}>
+            {kind.text}
+          </span>
+        )}
         {tag !== "" && <span className="diagram-badge">{tag}</span>}
       </div>
       {box.rows.map((row) => (
