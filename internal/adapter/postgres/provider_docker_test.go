@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,7 +54,7 @@ func TestWorkDatabaseProviderBoundsCreateOnlyAfterSignal(t *testing.T) {
 
 	tests := []boundsCase{
 		{name: "合図が無ければ、上限を過ぎても作り終えるまで待つ", block: 2 * time.Second},
-		{name: "合図を受けたら、上限で止めて何も残さない", block: 5 * time.Second, cancel: true, wantErr: context.Canceled},
+		{name: "合図を受けたら、上限で止めて何も残さない", cancel: true, wantErr: context.Canceled},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -101,6 +103,7 @@ func TestWorkDatabaseProviderCanceledDuringCreate(t *testing.T) {
 }
 
 // boundsCase は、TestWorkDatabaseProviderBoundsCreateOnlyAfterSignal の 1 行。block は CREATE DATABASE を待たせる時間。
+// 合図を受ける行は、Provide が返るまで待たせる。
 type boundsCase struct {
 	name    string
 	block   time.Duration
@@ -112,7 +115,20 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 	t.Helper()
 
 	server := startServer(t)
-	released := blockCreate(t, server, tt.block)
+	release, released := blockCreate(t, server)
+
+	// 合図を受ける行では、Provide が返るまでロックを放さない。CREATE DATABASE が終わるのを待つ実装は返らなくなる。
+	// そのときもコンテナを後片付けで消せるよう、テストの時間の上限の手前でロックを放し、失敗にする。
+	var releasedEarly atomic.Bool
+
+	if !tt.cancel {
+		time.AfterFunc(tt.block, release)
+	} else if deadline, ok := t.Deadline(); ok {
+		time.AfterFunc(time.Until(deadline)-time.Minute, func() {
+			releasedEarly.Store(true)
+			release()
+		})
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -127,6 +143,10 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 	start := time.Now()
 	db, err := p.Provide(ctx, usecase.DatabaseRequest{Dialect: domain.DialectPostgres, URL: server})
 	t.Logf("Provide returned after %v: %v", time.Since(start), err)
+
+	if releasedEarly.Load() {
+		t.Errorf("Provide returned only after the lock on pg_database was released, want to give up without waiting")
+	}
 
 	if !errors.Is(err, tt.wantErr) {
 		t.Fatalf("err = %v, want %v", err, tt.wantErr)
@@ -148,6 +168,8 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 	if tt.cancel && (!errors.As(err, &pgErr) || pgErr.Code != "57014") {
 		t.Errorf("err = %v, want query_canceled (57014) from the server", err)
 	}
+
+	release()
 
 	if err := <-released; err != nil {
 		t.Errorf("release the lock on pg_database: %v", err)
@@ -209,9 +231,9 @@ func waitNoCreate(t *testing.T, server domain.DatabaseURL) {
 	t.Fatal("CREATE DATABASE is still running")
 }
 
-// blockCreate は、別のセッションで pg_database をロックし、d の間 CREATE DATABASE を待たせる。
-// ロックを放したら、放した結果を送る chan を返す。
-func blockCreate(t *testing.T, server domain.DatabaseURL, d time.Duration) <-chan error {
+// blockCreate は、別のセッションで pg_database をロックし、CREATE DATABASE を待たせる。
+// ロックを放す関数（2 回目からは何もしない）と、放した結果を送る chan を返す。
+func blockCreate(t *testing.T, server domain.DatabaseURL) (func(), <-chan error) {
 	t.Helper()
 
 	ctx := context.WithoutCancel(t.Context())
@@ -227,9 +249,7 @@ func blockCreate(t *testing.T, server domain.DatabaseURL, d time.Duration) <-cha
 
 	released := make(chan error, 1)
 
-	time.AfterFunc(d, func() { released <- tx.Commit(ctx) })
-
-	return released
+	return sync.OnceFunc(func() { released <- tx.Commit(ctx) }), released
 }
 
 func testCreatesAndDrops(t *testing.T, server domain.DatabaseURL) {
