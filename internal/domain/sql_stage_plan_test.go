@@ -182,6 +182,13 @@ func TestPlanSQLStages(t *testing.T) {
 			reads:   2,
 		},
 		{
+			name:    "先頭が LATERAL でも、読める項目が 1 つあれば分ける（#104）",
+			sql:     "SELECT q.id FROM LATERAL (SELECT 1 AS id) q CROSS JOIN orders o",
+			kinds:   "read/join/select",
+			clauses: []string{"", "CROSS JOIN orders o", "q.id"},
+			reads:   1,
+		},
+		{
 			name:    "GROUP BY の無い HAVING と WINDOW と OFFSET",
 			sql:     "SELECT count(*) OVER w FROM orders WINDOW w AS (ORDER BY id) OFFSET 1 LIMIT 2;",
 			kinds:   "read/select/order",
@@ -314,6 +321,26 @@ func TestPlanSQLStagesUnsplit(t *testing.T) {
 		{name: "文が 2 つ", sql: "SELECT a FROM t; SELECT b FROM u", want: "more than one statement"},
 		{name: "句の順が違う", sql: "SELECT a FROM t LIMIT 1 WHERE a", want: "out of order"},
 		{name: "TABLESAMPLE", sql: "SELECT a FROM t TABLESAMPLE SYSTEM (10)", want: "FROM item"},
+		{
+			name: "LATERAL の副問い合わせだけを読む（#104）",
+			sql:  "SELECT q.id FROM LATERAL (SELECT n.id FROM an n) q WHERE q.id IS NULL",
+			want: "no FROM item can be read alone",
+		},
+		{
+			name: "LATERAL の関数だけを読む（#104）",
+			sql:  "SELECT g FROM LATERAL generate_series(1, 3) g WHERE g > 1",
+			want: "no FROM item can be read alone",
+		},
+		{
+			name: "LATERAL の関数だけを読み、WHERE が無い（#104）",
+			sql:  "SELECT g FROM LATERAL generate_series(1, 3) g ORDER BY g",
+			want: "no FROM item can be read alone",
+		},
+		{
+			name: "LATERAL の項目が 2 つで、読める項目が無い（#104）",
+			sql:  "SELECT h FROM LATERAL generate_series(1, 3) g, LATERAL generate_series(1, g) h",
+			want: "no FROM item can be read alone",
+		},
 		{name: "MySQL", dialect: domain.DialectMySQL, sql: "SELECT a FROM t", want: "dialect mysql"},
 	}
 	for _, tt := range tests {
