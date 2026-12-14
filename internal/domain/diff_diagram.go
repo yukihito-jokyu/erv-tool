@@ -425,7 +425,7 @@ func newColumnMatch(diff SchemaDiff, afterTables map[TableName]Table) columnMatc
 }
 
 // ends は、前の版のテーブル table の列 names が、版の図でつながる行を返す。版の違いから対応が決まらない列
-// （親から伝わった名前の変更など）があれば ok は偽。
+// （親から伝わった名前の変更など）か、行が 1 つに決まらない列があれば ok は偽。
 func (m columnMatch) ends(table TableName, names []string) ([]columnEnd, bool) {
 	out := make([]columnEnd, 0, len(names))
 
@@ -437,6 +437,9 @@ func (m columnMatch) ends(table TableName, names []string) ([]columnEnd, bool) {
 		switch {
 		case !inAfter || m.dropped[table][name]:
 			out = append(out, columnEnd{name: name, gone: true})
+		case isRenamed && m.dropped[table][renamed]:
+			// 消した列の名前に変えた列は、図で同じ名前の行が 2 つになり、線の端の行が決まらない
+			return nil, false
 		case isRenamed:
 			out = append(out, columnEnd{name: renamed})
 		case kept:
