@@ -273,6 +273,18 @@ func TestPlanSQLStagesPartsUnsplit(t *testing.T) {
 			want: "shadows",
 		},
 		{
+			name: "前の CTE があるときに、CTE の本体が括弧で包んだ WITH",
+			sql: "WITH r AS (SELECT a.id FROM a), s AS ((WITH q AS (SELECT r.id FROM r) SELECT q.id FROM q)) " +
+				"SELECT s.id FROM s",
+			want: "WITH in parentheses",
+		},
+		{
+			name: "CTE があるときに、腕が括弧で包んだ WITH",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT r.id FROM r " +
+				"UNION (WITH q AS (SELECT b.id FROM b) SELECT q.id FROM q)",
+			want: "WITH in parentheses",
+		},
+		{
 			name: "括弧の中の集合演算に ORDER BY・LIMIT があり、括弧の外にもある",
 			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 LIMIT 1) ORDER BY 1",
 			want: "parenthesized",

@@ -49,6 +49,8 @@ type SQLSource struct {
 	body [2]int
 	// table は、スキーマを付けない名前 1 つの表の、PostgreSQL が引く名前。CTE の名前と照らす。ほかの項目では空。
 	table string
+	// unknownTable は、スキーマを付けない名前 1 つの表だが、PostgreSQL が引く名前が分からない（sourceName が空）か。
+	unknownTable bool
 }
 
 // Relation は書いたもの（customers・(SELECT ...)・generate_series(1, 3) など）を返す。
@@ -718,6 +720,7 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 
 	if i == end {
 		src.table = sourceName(s.sql, toks[i])
+		src.unknownTable = src.table == ""
 	}
 
 	switch {

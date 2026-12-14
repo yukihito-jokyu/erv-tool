@@ -247,7 +247,7 @@ func (s SQLStages) checkCTEs(scope map[string]SQLRowSet) error {
 			return err
 		}
 
-		if p.kind == SQLPartCTE && p.key != "" {
+		if p.kind == SQLPartCTE {
 			inner[p.key] = p.stages.lastSet()
 		}
 	}
@@ -320,11 +320,19 @@ func planQuery(sql string, start, end int, ctes []string) (SQLStagePlan, error) 
 		return planSetOperation(sql, masked, toks, ctes)
 	case toks[0].kind == sqlTokenOpen && matchClose(toks, 0) == len(toks)-1:
 		return planParenthesized(sql, toks, ctes)
+	case toks[0].kind == sqlTokenOpen && matchClose(toks, 0) < len(toks)-1:
+		return planParenthesizedSet(sql, masked, toks, ctes)
 	}
 
 	plan, err := planSelect(masked, toks, DialectPostgres)
 	if err != nil {
 		return SQLStagePlan{}, err
+	}
+
+	// 名前の分からない表は、前の CTE を読むのかを決められず、読んだ行を CTE の行と照らせない。
+	if i := slices.IndexFunc(plan.sources, func(s SQLSource) bool { return s.unknownTable }); i >= 0 && len(ctes) > 0 {
+		return SQLStagePlan{}, fmt.Errorf("%w: FROM %s: the name may differ on the server",
+			ErrSQLStageUnsupported, plan.sources[i].relation)
 	}
 
 	prefix := withPrefix(ctes)
@@ -346,6 +354,10 @@ func planParenthesized(sql string, toks []sqlToken, ctes []string) (SQLStagePlan
 		return SQLStagePlan{}, fmt.Errorf("%w: empty parentheses", ErrSQLStageUnsupported)
 	}
 
+	if err := checkParenthesizedWith(toks, ctes); err != nil {
+		return SQLStagePlan{}, err
+	}
+
 	limits := []string{clauseLimit, clauseOffset, wordFetch}
 
 	if i := wordAtDepth0(toks, 1, last, func(w string) bool { return slices.Contains(limits, w) }, -1); i >= 0 {
@@ -353,6 +365,52 @@ func planParenthesized(sql string, toks []sqlToken, ctes []string) (SQLStagePlan
 	}
 
 	return planQuery(sql, toks[1].start, toks[last].end, ctes)
+}
+
+// planParenthesizedSet は、括弧で包んだ集合演算の後ろに ORDER BY・LIMIT・OFFSET を付けた問い合わせを、括弧を外した
+// 集合演算と同じく、腕の部分と、合わせる段階と、全体を並べて絞る段階に分ける。括弧の中に末尾の句があるものは分けない。
+func planParenthesizedSet(sql, masked string, toks []sqlToken, ctes []string) (SQLStagePlan, error) {
+	closing := matchClose(toks, 0)
+	tail := closing + 1
+
+	if !slices.Contains([]string{clauseOrder, clauseLimit, clauseOffset}, toks[tail].word) {
+		return SQLStagePlan{}, fmt.Errorf("%w: %s after parentheses", ErrSQLStageUnsupported, toks[tail].word)
+	}
+
+	if err := checkParenthesizedWith(toks, ctes); err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	plan, err := planQuery(sql, toks[1].start, toks[closing-1].end, ctes)
+	if err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	if len(plan.setOps) == 0 || len(plan.stages) != 1 {
+		return SQLStagePlan{}, fmt.Errorf("%w: parenthesized query with %s", ErrSQLStageUnsupported, toks[tail].word)
+	}
+
+	order, names, err := trailingOrder(sql, masked, toks, tail, ctes)
+	if err != nil {
+		return SQLStagePlan{}, err
+	}
+
+	plan.sql = masked
+	plan.stages = append(plan.stages, order)
+	plan.ordered = slices.Contains(names, clauseOrder)
+	plan.limited = slices.Contains(names, clauseLimit) || slices.Contains(names, clauseOffset)
+
+	return plan, nil
+}
+
+// checkParenthesizedWith は、前の CTE があるときに、括弧の中が WITH で始まるものを断る。前の CTE の WITH を付けると、
+// PostgreSQL は「(WITH …)」の前の WITH を断る（multiple WITH clauses not allowed）。
+func checkParenthesizedWith(toks []sqlToken, ctes []string) error {
+	if len(ctes) > 0 && len(toks) > 1 && toks[1].word == wordWith {
+		return fmt.Errorf("%w: WITH in parentheses after WITH", ErrSQLStageUnsupported)
+	}
+
+	return nil
 }
 
 // setOperations は、括弧の外の UNION・INTERSECT・EXCEPT の字句の番号を返す。
@@ -546,6 +604,11 @@ func planWith(sql, masked string, toks []sqlToken, ctes []string) (SQLStagePlan,
 
 	own := slices.Clone(ctes)
 
+	keys := map[string]bool{}
+	for _, c := range ctes {
+		keys[sourceName(c, lexSelect(c)[0])] = true
+	}
+
 	var parts []SQLPlanPart
 
 	i := 1
@@ -556,6 +619,12 @@ func planWith(sql, masked string, toks []sqlToken, ctes []string) (SQLStagePlan,
 			return SQLStagePlan{}, err
 		}
 
+		// 外の CTE と同じ名前を中の WITH で定めると、段階の SQL で 1 つの WITH にまとめられない。
+		if keys[part.key] {
+			return SQLStagePlan{}, fmt.Errorf("%w: WITH %s shadows a cte", ErrSQLStageUnsupported, part.name)
+		}
+
+		keys[part.key] = true
 		parts = append(parts, part)
 		own = append(own, masked[toks[i].start:toks[next-1].end])
 
@@ -612,11 +681,33 @@ func planCTE(sql, masked string, toks []sqlToken, i int, ctes []string) (SQLPlan
 
 	name := toks[i]
 
+	// 名前が分からなければ、本体が読んだ行をこの CTE の行と照らせない。
+	key := sourceName(masked, name)
+	if key == "" {
+		return SQLPlanPart{}, 0, fmt.Errorf("%w: WITH %s: the name may differ on the server",
+			ErrSQLStageUnsupported, masked[name.start:name.end])
+	}
+
 	return SQLPlanPart{
-		kind: SQLPartCTE, name: masked[name.start:name.end], key: sourceName(masked, name),
+		kind: SQLPartCTE, name: masked[name.start:name.end], key: key,
 		lines: linesOf(sql, from, to), plan: plan,
-		query: SQLStageSQL{sql: withPrefix(ctes) + maskSQL(sql, from, to)},
+		query: SQLStageSQL{sql: partQuery(sql, from, to, ctes)},
 	}, closing + 1, nil
+}
+
+// partQuery は、sql の from から to までの部分を単独で流す SQL にする。ctes は前に定めた CTE。部分が WITH で始まれば、
+// その WITH を「,」に替え、ctes と 1 つの WITH にまとめる。名前の重なりは planWith が先に断る。
+func partQuery(sql string, from, to int, ctes []string) string {
+	masked := maskSQL(sql, from, to)
+	toks := lexSelect(masked)
+
+	if len(ctes) == 0 || len(toks) == 0 || toks[0].word != wordWith {
+		return withPrefix(ctes) + masked
+	}
+
+	w := toks[0]
+
+	return withPrefix(ctes) + masked[:w.start] + "," + strings.Repeat(" ", w.end-w.start-1) + masked[w.end:]
 }
 
 // cteBody は、字句 i から始まる CTE の、問い合わせを囲む「(」の字句の番号を返す。
