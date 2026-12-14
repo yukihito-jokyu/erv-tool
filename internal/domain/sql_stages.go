@@ -535,9 +535,10 @@ func (c *collector) sourceRows(set SQLRowSet, sources []int, present []bool, r, 
 			unknown[src] = isFunction(c.plan.sources[src])
 			loose = true
 
-		// MySQL は区切りの列で行があるかを示せないので（selectSQL.sourceColumns）、値が全部 NULL の項目は、外部結合で
-		// NULL で埋めた側か、全部の列が NULL の行か見分けられない。
-		case len(rows) == 0, c.plan.dialect == DialectMySQL && allNull(set.part(r, src)):
+		// MySQL は区切りの列で行があるかを示せないので（selectSQL.sourceColumns）、外部結合で NULL で埋めうる項目の値が
+		// 全部 NULL なら、NULL で埋めた側か、全部の列が NULL の行か見分けられない。
+		case len(rows) == 0,
+			c.plan.dialect == DialectMySQL && c.plan.sources[src].nullable && allNull(set.part(r, src)):
 			out[src] = -1
 			unknown[src] = true
 			loose = true

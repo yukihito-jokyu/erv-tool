@@ -140,7 +140,7 @@ func checkRowChangeJoins(toks []sqlToken, items []fromEntry) error {
 		}
 
 		for _, t := range toks[e.op:e.first] {
-			if t.word == "RIGHT" || t.word == "FULL" {
+			if t.word == wordRight || t.word == wordFull {
 				return fmt.Errorf("%w: %s JOIN after the target", ErrSQLStageUnsupported, t.word)
 			}
 		}

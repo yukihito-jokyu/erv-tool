@@ -13,7 +13,8 @@ import (
 //   - パラメータは ? で、出てくる順に値を当てる。段階の SQL は元の SQL の一部を並べ直すので、? を出てくる順の番号の $k に
 //     置き換えた SQL を段階に分け、段階の SQL ごとに $k を ? に戻し、その SQL に入った順に値を並べる（bindMySQLParams）。
 //     句など画面に出す文字も ? に戻す。
-//   - 区切りの列は NULL にする（selectSQL.sourceColumns）。値が全部 NULL の項目は、行があるか見分けられないものとする。
+//   - 区切りの列は NULL にする（selectSQL.sourceColumns）。外部結合で NULL で埋めうる項目の値が全部 NULL なら、行があるか
+//     見分けられないものとする。
 //   - UPDATE・DELETE には RETURNING が無いので、文を流した後に読み直した対象の表を、読む行と照らす（addMySQLChange）。
 //
 // PostgreSQL の読み方のままでは誤って分ける形（FULL は別名で FULL JOIN は無い、DELETE の USING は消す表の並び など）は、
@@ -178,9 +179,11 @@ var mysqlSelectModifiers = []string{
 }
 
 const (
-	wordFull = "FULL"
-	wordJoin = "JOIN"
-	wordAll  = "ALL"
+	wordFull  = "FULL"
+	wordJoin  = "JOIN"
+	wordLeft  = "LEFT"
+	wordRight = "RIGHT"
+	wordAll   = "ALL"
 )
 
 // checkMySQLWords は、PostgreSQL の読み方では誤って分ける MySQL だけの書き方があれば誤りにする。

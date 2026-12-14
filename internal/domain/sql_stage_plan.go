@@ -39,6 +39,8 @@ type SQLSource struct {
 	ref      string
 	refName  string
 	lateral  bool
+	// nullable は、外部結合で NULL で埋めうる項目か。LEFT JOIN の右と、RIGHT JOIN より前の項目。
+	nullable bool
 	columns  []string
 	// nameAt は、項目の名前（schema.table・関数の名前）の最初の字句の番号。副問い合わせなら -1。
 	nameAt int
@@ -449,7 +451,7 @@ type fromEntry struct {
 	end   int
 }
 
-var joinWords = []string{"NATURAL", "INNER", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS"}
+var joinWords = []string{"NATURAL", "INNER", wordLeft, wordRight, wordFull, "OUTER", "CROSS"}
 
 // splitFrom は、FROM の中身を、カンマと JOIN で項目に分ける。
 func splitFrom(toks []sqlToken, first, last int) ([]fromEntry, error) {
@@ -539,7 +541,42 @@ func parseSources(s selectSQL, entries []fromEntry) ([]SQLSource, error) {
 		sources = append(sources, src)
 	}
 
+	markNullable(s.toks, entries, sources)
+
 	return sources, nil
+}
+
+// markNullable は、結合の語（LEFT・RIGHT・FULL）から、外部結合で NULL で埋めうる項目に印を付ける。
+func markNullable(toks []sqlToken, entries []fromEntry, sources []SQLSource) {
+	for k, e := range entries {
+		before, joined := outerSides(toks, e)
+		sources[k].nullable = sources[k].nullable || joined
+
+		if !before {
+			continue
+		}
+
+		for i := range k {
+			sources[i].nullable = true
+		}
+	}
+}
+
+// outerSides は、結合 e が、前の項目（RIGHT・FULL）と、付ける項目（LEFT・FULL）を、NULL で埋めうるかを返す。
+func outerSides(toks []sqlToken, e fromEntry) (bool, bool) {
+	before, joined := false, false
+
+	if e.op < 0 || toks[e.op].kind == sqlTokenComma {
+		return before, joined
+	}
+
+	for j := e.op; toks[j].word != wordJoin; j++ {
+		w := toks[j].word
+		before = before || w == wordRight || w == wordFull
+		joined = joined || w == wordLeft || w == wordFull
+	}
+
+	return before, joined
 }
 
 func isFunction(src SQLSource) bool {
