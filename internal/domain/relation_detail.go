@@ -9,7 +9,6 @@ import (
 // ない列（ビュー・パーティションの子・親から受け継いだ列）のどれでも言える文にする（#12）。
 const notInferred = "列名からはこの関連を推定していません"
 
-// groundsConstraint は、外部キーの関連の「確かめた根拠」に出す、制約の前に付ける語。
 const groundsConstraint = "外部キーの制約 "
 
 // RelationDetail は、ER 図で選んだ関連の線の右に出す詳細（#29）。状態と関連の数は線の state と多重度で出す。

@@ -1271,7 +1271,6 @@ label.change-card-body {
   color: var(--muted);
 }
 
-/* 関連の詳細のパネル（#29。デザインの Full） */
 .panel-back {
   display: flex;
   align-items: center;

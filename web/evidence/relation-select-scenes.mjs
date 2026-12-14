@@ -56,7 +56,6 @@ async function selectStep(page, pause) {
 }
 
 export const relationSelectScenes = {
-  // 全体で推定の線を選ぶ（デザインの Full）。① と ② は太くした線の両端の列、③ は関連の詳細
   "relation-select-full": {
     page: `${page1022}#view=full`,
     viewport: { width: 1440, height: 1000 },
@@ -64,7 +63,6 @@ export const relationSelectScenes = {
     marks: (page) => [chosenRow(page, "order_items", "order_id"), chosenRow(page, "orders", "id"), panel(page)],
     corner: "bottom-left",
   },
-  // 差分のみで外部キーの線を選ぶ。図の全体が入る幅で撮る。① と ② は両端の列、③ は関連の詳細（根拠に制約と記録の根拠が並ぶ）
   "relation-select-foreign-key": {
     page: page1022,
     viewport: { width: 1920, height: 1000 },
@@ -72,7 +70,6 @@ export const relationSelectScenes = {
     marks: (page) => [chosenRow(page, "orders", "customer_id"), chosenRow(page, "customers", "id"), panel(page)],
     corner: "bottom-left",
   },
-  // 差分のみで記録だけの確認済みの線を選ぶ。図の全体が入る幅で撮る。① と ② は両端の列、③ は関連の詳細（推定していないことと記録の根拠）
   "relation-select-recorded": {
     page: page1022,
     viewport: { width: 1920, height: 1000 },
