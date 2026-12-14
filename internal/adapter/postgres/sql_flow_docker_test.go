@@ -103,6 +103,11 @@ const shapeFlowSetup = "CREATE TABLE a (id int, k int); CREATE TABLE b (id int);
 // orderedAggSetup は、ORDER BY を付けると計画が変わり、string_agg と sum(float8) の値が変わる表。
 // enable_sort を切ると、ORDER BY の無い GROUP BY は表を順に読む HashAggregate、ORDER BY のあるものは
 // (k, s DESC) の索引を読む GroupAggregate になり、まとまりの中の行の順が逆になる。
+// rightJoinSetup は、UPDATE・DELETE の対象 rt と、0 行の ra、1 行の rb。
+const rightJoinSetup = "CREATE TABLE rt (id int PRIMARY KEY, v text); CREATE TABLE ra (id int PRIMARY KEY);" +
+	"CREATE TABLE rb (id int PRIMARY KEY, label text);" +
+	"INSERT INTO rt VALUES (1, 'old'), (2, 'stay'); INSERT INTO rb VALUES (1, 'new')"
+
 const orderedAggSetup = "CREATE TABLE ag (id int, k int, s text, v float8);" +
 	"INSERT INTO ag VALUES (1, 1, 'a', 1e16), (2, 1, 'b', -1e16), (3, 1, 'c', 1), (4, 2, 'd', 0.5);" +
 	"CREATE INDEX ag_k_s ON ag (k, s DESC);" +
@@ -133,8 +138,9 @@ func TestSQLFlowShapes(t *testing.T) {
 		sourceRows string
 		setup      string
 		values     string
-		// count は、結果の行数。-1 なら行数もカードも出さない。空なら比べない。
-		count string
+		// count は、結果の行数。-1 なら行数もカードも出さない。空なら比べない。reason は、1 段階に落とした理由に含む言葉。
+		count  string
+		reason string
 	}{
 		{
 			name:    "LEFT JOIN は相手の無い右の行だけを外す",
@@ -406,6 +412,75 @@ func TestSQLFlowShapes(t *testing.T) {
 			whole:  true,
 		},
 		{
+			name:   "UPDATE … FROM の RIGHT JOIN は、対象と JOIN の木の手前の項目を先に結合できないので 1 段階に落とす（#38）",
+			setup:  rightJoinSetup,
+			sql:    "UPDATE rt SET v = rb.label FROM ra RIGHT JOIN rb ON ra.id = rb.id WHERE rt.id = rb.id",
+			stages: "whole:0",
+			whole:  true,
+			count:  "-1",
+			reason: "RIGHT JOIN",
+		},
+		{
+			name:   "DELETE … USING の RIGHT JOIN も 1 段階に落とす（#38）",
+			setup:  rightJoinSetup,
+			sql:    "DELETE FROM rt USING ra RIGHT JOIN rb ON ra.id = rb.id WHERE rt.id = rb.id",
+			stages: "whole:0",
+			whole:  true,
+			count:  "-1",
+			reason: "RIGHT JOIN",
+		},
+		{
+			name:    "UPDATE … FROM の LEFT JOIN は、手前の項目が 0 行なら対象の行を結合の相手が無いとして外す（#38）",
+			setup:   rightJoinSetup,
+			sql:     "UPDATE rt SET v = 'x' FROM ra LEFT JOIN rb ON rb.id = ra.id WHERE rt.id = ra.id",
+			stages:  "read:2,0,1/join:0/join:0/filter:0/update:0",
+			dropped: "1 no-partner, 1 no-partner, 2 no-partner",
+			count:   "0",
+		},
+		{
+			name: "自己参照の外部キーの ON DELETE CASCADE が対象にしなかった行も消すなら 1 段階に落とす（#38）",
+			setup: "CREATE TABLE nodes (id int PRIMARY KEY, parent_id int REFERENCES nodes (id) ON DELETE CASCADE);" +
+				"INSERT INTO nodes VALUES (1, NULL), (2, 1), (3, NULL)",
+			sql:    "DELETE FROM nodes n WHERE n.id = 1",
+			stages: "whole:0",
+			whole:  true,
+			count:  "-1",
+			reason: "after the change",
+		},
+		{
+			name: "自己参照の外部キーの ON UPDATE CASCADE が対象にしなかった行も書き換えるなら 1 段階に落とす（#38）",
+			setup: "CREATE TABLE nodes (id int PRIMARY KEY, parent_id int REFERENCES nodes (id) ON UPDATE CASCADE);" +
+				"INSERT INTO nodes VALUES (1, NULL), (2, 1)",
+			sql:    "UPDATE nodes n SET id = 10 WHERE n.id = 1",
+			stages: "whole:0",
+			whole:  true,
+			count:  "-1",
+			reason: "after the change",
+		},
+		{
+			name: "AFTER のトリガーが対象にしなかった行も書き換えるなら 1 段階に落とす（#38）",
+			setup: "CREATE TABLE items (id int PRIMARY KEY, v text);" +
+				"CREATE FUNCTION propagate_v() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+				"IF NEW.id = 1 THEN UPDATE items SET v = NEW.v WHERE id = 2; END IF; RETURN NULL; END $$;" +
+				"CREATE TRIGGER propagate AFTER UPDATE ON items FOR EACH ROW EXECUTE FUNCTION propagate_v();" +
+				"INSERT INTO items VALUES (1, 'a'), (2, 'a')",
+			sql:    "UPDATE items i SET v = 'b' WHERE i.id = 1",
+			stages: "whole:0",
+			whole:  true,
+			count:  "-1",
+			reason: "after the change",
+		},
+		{
+			name: "別の表への ON DELETE CASCADE は対象の表を変えないので分ける（#38）",
+			setup: "CREATE TABLE par (id int PRIMARY KEY);" +
+				"CREATE TABLE chi (pid int REFERENCES par (id) ON DELETE CASCADE);" +
+				"INSERT INTO par VALUES (1), (2); INSERT INTO chi VALUES (1)",
+			sql:     "DELETE FROM par p WHERE p.id = 1",
+			stages:  "read:2/filter:1/delete:1",
+			dropped: "2 condition",
+			count:   "1",
+		},
+		{
 			name:    "全く同じ値の行を全部、同じ値に書き換えるなら分ける（#38）",
 			sql:     "UPDATE dup d SET k = 9 WHERE d.id = 1",
 			stages:  "read:3/filter:2/update:2",
@@ -440,6 +515,10 @@ func TestSQLFlowShapes(t *testing.T) {
 			}
 
 			checkShapeCount(t, out, tt.count)
+
+			if !strings.Contains(out.Unsplit, tt.reason) {
+				t.Errorf("unsplit = %q, want it to contain %q", out.Unsplit, tt.reason)
+			}
 		})
 	}
 }

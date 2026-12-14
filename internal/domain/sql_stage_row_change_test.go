@@ -235,6 +235,20 @@ func TestPlanSQLStagesRowChangeUnsplit(t *testing.T) {
 			name: "CTE の後に本体が無い", sql: "WITH update AS (SELECT 1)",
 			want: "not a plain SELECT", statement: domain.SQLStatementOther,
 		},
+		{
+			name: "UPDATE … FROM の RIGHT JOIN は、JOIN がカンマより先に結び付くので、対象との結合の段階を作れない",
+			sql:  "UPDATE t SET v = b.label FROM a RIGHT JOIN b ON a.id = b.id WHERE t.id = b.id",
+			want: "RIGHT JOIN", statement: domain.SQLStatementUpdate,
+		},
+		{
+			name: "DELETE … USING の、先頭でない木の FULL OUTER JOIN",
+			sql:  "DELETE FROM t USING x, a FULL OUTER JOIN b ON a.id = b.id WHERE t.id = b.id",
+			want: "FULL JOIN", statement: domain.SQLStatementDelete,
+		},
+		{
+			name: "NATURAL RIGHT JOIN", sql: "UPDATE t SET v = 1 FROM a NATURAL RIGHT JOIN b WHERE t.id = b.id",
+			want: "RIGHT JOIN", statement: domain.SQLStatementUpdate,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -294,7 +308,10 @@ func TestCollectSQLStagesRowChange(t *testing.T) {
 					{result(t, joined, slices.Concat(
 						pairs([]int{0, 1}, []int{0}), pairs([]int{2}, []int{1}), pairs([]int{3}, []int{2}))...)},
 					{result(t, joined, slices.Concat(pairs([]int{0, 1}, []int{0}), pairs([]int{2}, []int{1}))...)},
-					{result(t, both, bill("101", "102", "103")...)},
+					{
+						result(t, both, bill("101", "102", "103")...),
+						result(t, targetCols, read(append(billedRows("101", "102", "103"), targetRows[3])...)...),
+					},
 				}
 			},
 			stages: []string{
@@ -321,7 +338,10 @@ func TestCollectSQLStagesRowChange(t *testing.T) {
 					readBoth(t),
 					{result(t, joined, pairs([]int{0, 1, 2, 3}, []int{0, 1, 2})...)},
 					{result(t, joined, pairs([]int{0, 1, 2, 3}, []int{0, 1})...)},
-					{result(t, both, bill("101", "102", "103", "105")...)},
+					{
+						result(t, both, bill("101", "102", "103", "105")...),
+						result(t, targetCols, read(billedRows("101", "102", "103", "105")...)...),
+					},
 				}
 			},
 			cards:   []string{"read 101^ 102^ 103^ 105^", "read 11 12 13-", "result 101^ 102^ 103^ 105^"},
@@ -336,7 +356,10 @@ func TestCollectSQLStagesRowChange(t *testing.T) {
 				return [][]domain.SQLQueryResult{
 					{result(t, targetCols, read(targetRows...)...)},
 					{result(t, targetCols, read(targetRows[:2]...)...)},
-					{result(t, targetCols, returned(targetRows[:2]...)...)},
+					{
+						result(t, targetCols, returned(targetRows[:2]...)...),
+						result(t, targetCols, read(targetRows[2:]...)...),
+					},
 				}
 			},
 			stages: []string{
@@ -378,7 +401,10 @@ func TestSQLStagesCardsUpdatedValues(t *testing.T) {
 	results := [][]domain.SQLQueryResult{
 		{result(t, targetCols, read(targetRows...)...)},
 		{result(t, targetCols, read(targetRows[0])...)},
-		{result(t, slices.Concat(targetCols, targetCols), returned("101|11|placed>101|12|placed")...)},
+		{
+			result(t, slices.Concat(targetCols, targetCols), returned("101|11|placed>101|12|placed")...),
+			result(t, targetCols, read(slices.Concat([]string{"101|12|placed"}, targetRows[1:])...)...),
+		},
 	}
 
 	stages, err := domain.CollectSQLStages(plan, command(t, 1), results)
@@ -443,7 +469,7 @@ func TestCollectSQLStagesRowChangeMismatch(t *testing.T) {
 			results := [][]domain.SQLQueryResult{
 				{result(t, targetCols, read(targetRows...)...)},
 				{result(t, targetCols, read(targetRows[:2]...)...)},
-				{result(t, tt.columns, tt.returned...)},
+				{result(t, tt.columns, tt.returned...), result(t, targetCols, read(targetRows...)...)},
 			}
 
 			if _, err := domain.CollectSQLStages(plan, command(t, len(tt.returned)), results); !errors.Is(
@@ -462,7 +488,10 @@ func TestCollectSQLStagesRowChangeCount(t *testing.T) {
 	results := [][]domain.SQLQueryResult{
 		{result(t, targetCols, read(targetRows[0])...)},
 		{result(t, targetCols, read(targetRows[0])...)},
-		{result(t, slices.Concat(targetCols, targetCols), bill("101")...)},
+		{
+			result(t, slices.Concat(targetCols, targetCols), bill("101")...),
+			result(t, targetCols, read(billedRows("101")...)...),
+		},
 	}
 
 	tests := []struct {
@@ -499,24 +528,25 @@ func TestCollectSQLStagesRowChangeIdentical(t *testing.T) {
 		filtered []string
 		columns  []string
 		returned []string
-		// cards は、最後の段階のカード。nil なら ErrSQLStageMismatch。
+		// after は、書き換えた・消した後に読み直した表。cards は、最後の段階のカード。nil なら ErrSQLStageMismatch。
+		after []string
 		cards []string
 	}{
 		{
 			name: "一部だけを書き換えた", sql: "UPDATE t SET v = 9 WHERE t.ctid = '(0,2)'::tid",
-			filtered: read("0"), columns: both, returned: returned("0>9"),
+			filtered: read("0"), columns: both, returned: returned("0>9"), after: read("0", "9"),
 		},
 		{
 			name: "一部だけを消した", sql: "DELETE FROM t WHERE t.ctid = '(0,1)'::tid",
-			filtered: read("0"), columns: cols, returned: returned("0"),
+			filtered: read("0"), columns: cols, returned: returned("0"), after: read("0"),
 		},
 		{
 			name: "全部を別々の値に書き換えた", sql: "UPDATE t SET v = nextval('s') WHERE t.v = 0",
-			filtered: read("0", "0"), columns: both, returned: returned("0>8", "0>9"),
+			filtered: read("0", "0"), columns: both, returned: returned("0>8", "0>9"), after: read("8", "9"),
 		},
 		{
 			name: "全部を同じ値に書き換えた", sql: "UPDATE t SET v = 9 WHERE t.v = 0",
-			filtered: read("0", "0"), columns: both, returned: returned("0>9", "0>9"),
+			filtered: read("0", "0"), columns: both, returned: returned("0>9", "0>9"), after: read("9", "9"),
 			cards: []string{"read 0^ 0^", "result 9^ 9^"},
 		},
 	}
@@ -528,7 +558,7 @@ func TestCollectSQLStagesRowChangeIdentical(t *testing.T) {
 			results := [][]domain.SQLQueryResult{
 				{result(t, cols, read("0", "0")...)},
 				{result(t, cols, tt.filtered...)},
-				{result(t, tt.columns, tt.returned...)},
+				{result(t, tt.columns, tt.returned...), result(t, cols, tt.after...)},
 			}
 
 			stages, err := domain.CollectSQLStages(plan, command(t, len(tt.returned)), results)
@@ -546,6 +576,75 @@ func TestCollectSQLStagesRowChangeIdentical(t *testing.T) {
 
 			if got := describeCards(stages.Cards(2, 10)); !slices.Equal(got, tt.cards) {
 				t.Errorf("cards = %q, want %q", got, tt.cards)
+			}
+		})
+	}
+}
+
+// 書き換えた・消した後に読み直した対象の表が、読む行から消した行を除き、書き換えた行を後の値にした表と違えば、
+// 文が直に対象にしなかった行（自己参照の外部キーの CASCADE・AFTER のトリガー）も変わったので、誤りにする（#12）。
+// 行の順は比べない。
+func TestCollectSQLStagesRowChangeAfterTable(t *testing.T) {
+	t.Parallel()
+
+	both := slices.Concat(targetCols, targetCols)
+
+	tests := []struct {
+		name     string
+		sql      string
+		filtered []string
+		columns  []string
+		returned []string
+		// after は、読み直した表の結果。nil なら読み直しの結果が無い。
+		after []domain.SQLQueryResult
+		want  error
+	}{
+		{
+			name: "書き換えた後の表が合う（行の順は違う）", sql: "UPDATE orders o SET status = 'billed' WHERE o.id = 101",
+			filtered: read(targetRows[0]), columns: both, returned: bill("101"),
+			after: []domain.SQLQueryResult{
+				result(t, targetCols, read(slices.Concat(targetRows[1:], billedRows("101"))...)...),
+			},
+		},
+		{
+			name: "自己参照の CASCADE で、対象にしなかった行も消えた", sql: "DELETE FROM orders o WHERE o.id = 101",
+			filtered: read(targetRows[0]), columns: targetCols, returned: returned(targetRows[0]),
+			after: []domain.SQLQueryResult{result(t, targetCols, read(targetRows[2:]...)...)},
+			want:  domain.ErrSQLStageMismatch,
+		},
+		{
+			name: "AFTER のトリガーが、対象にしなかった行も書き換えた", sql: "UPDATE orders o SET status = 'billed' WHERE o.id = 101",
+			filtered: read(targetRows[0]), columns: both, returned: bill("101"),
+			after: []domain.SQLQueryResult{
+				result(t, targetCols, read(slices.Concat(billedRows("101", "102"), targetRows[2:])...)...),
+			},
+			want: domain.ErrSQLStageMismatch,
+		},
+		{
+			name: "読み直した表の列が対象と違う", sql: "DELETE FROM orders o WHERE o.id = 101",
+			filtered: read(targetRows[0]), columns: targetCols, returned: returned(targetRows[0]),
+			after: []domain.SQLQueryResult{result(t, customerCols, read(customerRows...)...)},
+			want:  domain.ErrSQLStageMismatch,
+		},
+		{
+			name: "読み直した表が無い", sql: "DELETE FROM orders o WHERE o.id = 101",
+			filtered: read(targetRows[0]), columns: targetCols, returned: returned(targetRows[0]),
+			want: domain.ErrSQLStageMismatch,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+			results := [][]domain.SQLQueryResult{
+				{result(t, targetCols, read(targetRows...)...)},
+				{result(t, targetCols, tt.filtered...)},
+				slices.Concat([]domain.SQLQueryResult{result(t, tt.columns, tt.returned...)}, tt.after),
+			}
+
+			if _, err := domain.CollectSQLStages(plan, command(t, 1), results); !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
 			}
 		})
 	}
@@ -702,6 +801,19 @@ func bill(ids ...string) []string {
 	}
 
 	return returned(rows...)
+}
+
+// billedRows は、targetRows を読む順に並べ、id の注文の状態を billed に書き換えた行を返す。ほかの id の行は除く。
+func billedRows(ids ...string) []string {
+	var rows []string
+
+	for _, r := range targetRows {
+		if slices.Contains(ids, r[:3]) {
+			rows = append(rows, strings.Replace(r, "placed", "billed", 1))
+		}
+	}
+
+	return rows
 }
 
 // checkChangedCards は、最後の段階の行の数が結果の行数になることと、最後の段階のカードを確かめる。

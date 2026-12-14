@@ -248,8 +248,10 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 	tests := []struct {
 		name string
 		// affected は、元の UPDATE が書き換えた行の数。
-		affected    int64
-		last        answer
+		affected int64
+		last     answer
+		// after は、書き換えた後に読み直した表。
+		after       []answer
 		want        string
 		wantDropped string
 		wantUnsplit error
@@ -260,8 +262,9 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 	}{
 		{
 			name: "書き換えた行を出す", affected: 1,
-			last: answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
-			want: "read:2 filter:1 update:1", wantDropped: "0/0/0 condition o.id > $1",
+			last:  answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
+			after: []answer{{res: queryResult(t, cols, "6|billed|NULL", "5|placed|NULL")}},
+			want:  "read:2 filter:1 update:1", wantDropped: "0/0/0 condition o.id > $1",
 			wantResult: []string{"plain [5 placed] [] []", "updated [6 billed] [6 placed] [1]"},
 			wantCount:  1,
 		},
@@ -269,6 +272,19 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 			name: "元の UPDATE と、書き換える段階の書き換えた行の数が違えば 1 段階に落とす（流すたびに変わる条件）",
 			last: answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
 			want: "whole:0", wantUnsplit: domain.ErrSQLStageMismatch, wantCount: -1,
+		},
+		{
+			name:     "書き換えた後の表で、書き換えなかった行も変わっていれば 1 段階に落とす（AFTER のトリガー・自己参照の CASCADE）",
+			affected: 1,
+			last:     answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
+			after:    []answer{{res: queryResult(t, cols, "5|billed|NULL", "6|billed|NULL")}},
+			want:     "whole:0", wantUnsplit: domain.ErrSQLStageMismatch, wantCount: -1,
+		},
+		{
+			name: "書き換えた後の表を読み直す SQL を DB が断れば 1 段階に落とす", affected: 1,
+			last:  answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
+			after: []answer{{err: errRejected}},
+			want:  "whole:0", wantUnsplit: domain.ErrSQLQueryRejected, wantCount: -1,
 		},
 		{
 			name: "書き換える段階を DB が断れば 1 段階に落とす", affected: 1,
@@ -280,14 +296,14 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			runner := &fakeQueryRunner{answers: []answer{
+			runner := &fakeQueryRunner{answers: slices.Concat([]answer{
 				{
 					res: commandResult(t, tt.affected),
 				},
 				{res: read(t)},
 				{res: queryResult(t, cols, "6|placed|NULL")},
 				tt.last,
-			}}
+			}, tt.after)}
 
 			out, err := usecase.NewSQLFlowUsecase(&fakeRowsWriter{}, runner).
 				Collect(t.Context(), flowInput(t, updateSQL))
