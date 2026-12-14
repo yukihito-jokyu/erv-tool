@@ -356,6 +356,25 @@ func TestSnapshotsRelationsRecords(t *testing.T) {
 			},
 		},
 		{
+			name: "ビューの列の記録は、erv が出さない推定と比べない（#12）",
+			schema: func() domain.SchemaParams {
+				p := example()
+				p.Tables = append(p.Tables, view("contact_view", "SELECT customer_id FROM contacts",
+					col(1, "customer_id", "bigint")))
+
+				return p
+			}(),
+			records: []domain.RelationRecordParams{
+				record("contact_view", "customer_id", "customers", "id", "excluded"),
+			},
+			want: []string{
+				"contact_view.customer_id -> customers.id excluded 根拠:contact_view.customer_id の根拠",
+				"contacts.customer_id -> customers.id inferred plural 列名 customer_id から customers を指すと推定",
+				"orders.customer_id -> customers.id confirmed agreed fk_orders_customer_id plural " +
+					"列名 customer_id から customers を指すと推定",
+			},
+		},
+		{
 			name:    "MySQL の名前（スキーマが空、camelCase）",
 			dialect: domain.DialectMySQL,
 			schema: func() domain.SchemaParams {
