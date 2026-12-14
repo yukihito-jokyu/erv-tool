@@ -331,62 +331,56 @@ func (s selectSQL) clauseStart() int {
 	return first
 }
 
-// markRowChangeColumns は、markUsedColumns と同じく、文が「別名.列」で使う列を項目に足す。SET の左辺（書き換える列と、
-// そのフィールド・添字）は常に対象の表の列なので飛ばす。SET s.x の s を、FROM の同じ名前の項目と読まないため。
-// 書き換える列は changeStage が対象に足す。
+// markRowChangeColumns は、markUsedColumns と同じく、文が「別名.列」で使う列を項目に足す。SET の書き換える列の名前
+// （s.x の s。フィールドは対象の列のもの）は常に対象の表の列なので、FROM の同じ名前の項目の列として引かない。添字
+// （arr[s.i] の s.i）は値の式なので引く。書き換える列は changeStage が対象に足す。
 func markRowChangeColumns(s selectSQL, sources []SQLSource) {
 	first := 0
 
 	if set, ok := s.clauses[clauseSet]; ok {
-		for _, item := range splitTopLevel(s, set.first, set.last) {
-			addUsedColumns(sources, qualifiedColumns(s, first, item[0]-1))
+		for _, head := range setTargetHeads(s, set) {
+			addUsedColumns(sources, qualifiedColumns(s, first, head-1))
 
-			first = setValueStart(s, item)
+			first = head + 1
 		}
 	}
 
 	addUsedColumns(sources, qualifiedColumns(s, first, len(s.toks)-1))
 }
 
-// setValueStart は、SET の項目 item の、左辺の後ろの「=」の次の字句の番号を返す。「=」が無ければ項目の次の字句。
-func setValueStart(s selectSQL, item [2]int) int {
-	depth := 0
-
-	for i := item[0]; i <= item[1]; i++ {
-		depth += s.nestDelta(i)
-		if depth == 0 && s.toks[i].kind == sqlTokenOther && s.sql[s.toks[i].start:s.toks[i].end] == "=" {
-			return i + 1
-		}
-	}
-
-	return item[1] + 1
-}
-
-// setColumns は、SET の句で書き換える列の名前を返す。a = …, b = … は各項目の最初の名前、(a, b) = (…) は括弧の中の名前。
-func setColumns(s selectSQL, set sqlClause) []string {
-	var names []string
-
-	add := func(i int) {
-		if !isName(s.toks[i]) {
-			return
-		}
-
-		if name := sourceName(s.sql, s.toks[i]); !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-	}
+// setTargetHeads は、SET の句で書き換える列の名前の字句の番号を、前から返す。a = …, b = … は各項目の最初の字句、
+// (a, b) = (…) は括弧の中の各項目の最初の字句。
+func setTargetHeads(s selectSQL, set sqlClause) []int {
+	var heads []int
 
 	for _, item := range splitTopLevel(s, set.first, set.last) {
 		first := item[0]
 		if s.toks[first].kind != sqlTokenOpen {
-			add(first)
+			heads = append(heads, first)
 
 			continue
 		}
 
 		closing := matchClose(s.toks, first)
 		for _, part := range splitTopLevel(s, first+1, closing-1) {
-			add(part[0])
+			heads = append(heads, part[0])
+		}
+	}
+
+	return heads
+}
+
+// setColumns は、SET の句で書き換える列の名前を返す。a = …, b = … は各項目の最初の名前、(a, b) = (…) は括弧の中の名前。
+func setColumns(s selectSQL, set sqlClause) []string {
+	var names []string
+
+	for _, i := range setTargetHeads(s, set) {
+		if !isName(s.toks[i]) {
+			continue
+		}
+
+		if name := sourceName(s.sql, s.toks[i]); !slices.Contains(names, name) {
+			names = append(names, name)
 		}
 	}
 
