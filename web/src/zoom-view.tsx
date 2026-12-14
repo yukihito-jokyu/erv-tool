@@ -238,7 +238,7 @@ function useZoomReport(
 // 図はスクロールする場所に入れ、倍率を掛けた大きさの入れ物の中で transform で縮める。動かすのはスクロールなので、
 // ホイール・スクロールバー・矢印のキー（図にフォーカスがあるとき）でも動く。
 // 右下の操作とキー（+ と = で拡大、- で縮小、0 で 100%）は、図か操作にフォーカスがあるときに効く。
-// start は開いたときの倍率とスクロールの位置で、省くと 100%・左上。onChange には、倍率を変えたときと、スクロールが止まったときに知らせる。
+// start は倍率とスクロールの位置で、省くと 100%・左上。開いた後に変わったら、図もそれに合わせる。onChange には、倍率を変えたときと、スクロールが止まったときに知らせる。
 // 版はそれぞれ別の HTML なので、持ち越すなら呼ぶ側が start に渡す。diagramClassName は、図の入れ物に足す class。
 export function ZoomView({
   width,
@@ -258,6 +258,11 @@ export function ZoomView({
   children: ReactNode;
 }) {
   const [scale, setScale] = useState(start.scale);
+  const [startScale, setStartScale] = useState(start.scale);
+  if (start.scale !== startScale) {
+    setStartScale(start.scale);
+    setScale(start.scale);
+  }
   const frameRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLElement>(null);
   const { panning, ...panHandlers } = usePan(viewRef);
