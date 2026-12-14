@@ -153,6 +153,9 @@ type ConstraintParams struct {
 	ReferencedNamespace string
 	ReferencedTable     string
 	ReferencedColumns   []string
+	// Period は、外部キーの最後の列を PERIOD で結ぶか（PostgreSQL 18 の期間付きの外部キー）。範囲が重なる行を指すので、
+	// 指す行と指される行が 1 つに決まらない。外部キーでなければ偽。
+	Period bool
 	// Definition は、制約の定義（PRIMARY KEY (id) など）。
 	Definition string
 	// Inherited は、親（パーティション・継承）から写したものか。親の表を読まないときは偽にする。
@@ -298,6 +301,7 @@ type Constraint struct {
 	columns           []string
 	referencedTable   TableName
 	referencedColumns []string
+	period            bool
 	definition        string
 	inherited         bool
 }
@@ -612,6 +616,11 @@ func (c Constraint) ReferencedTable() TableName {
 // ReferencedColumns は外部キーが指す列の名前を、Columns と対になる順に返す。外部キーでなければ空。
 func (c Constraint) ReferencedColumns() []string {
 	return slices.Clone(c.referencedColumns)
+}
+
+// Period は、外部キーの最後の列を PERIOD で結ぶか（期間付きの外部キー）を返す。外部キーでなければ偽。
+func (c Constraint) Period() bool {
+	return c.period
 }
 
 // Definition は定義を返す。
@@ -1084,7 +1093,8 @@ func (t Table) newConstraint(p ConstraintParams) (Constraint, error) {
 
 	c := Constraint{
 		name: p.Name, kind: p.Kind, columns: slices.Clone(p.Columns),
-		referencedColumns: slices.Clone(p.ReferencedColumns), definition: p.Definition, inherited: p.Inherited,
+		referencedColumns: slices.Clone(p.ReferencedColumns), period: p.Period, definition: p.Definition,
+		inherited: p.Inherited,
 	}
 
 	if p.Kind == ConstraintKindForeignKey {
@@ -1121,7 +1131,7 @@ func validateConstraintKeys(p ConstraintParams) error {
 		}
 	}
 
-	hasReference := p.ReferencedNamespace != "" || p.ReferencedTable != "" || len(p.ReferencedColumns) > 0
+	hasReference := p.ReferencedNamespace != "" || p.ReferencedTable != "" || len(p.ReferencedColumns) > 0 || p.Period
 
 	if isForeignKey && len(p.ReferencedColumns) != len(p.Columns) {
 		return ErrSchemaForeignKeyColumnsMismatch
