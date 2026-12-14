@@ -11,6 +11,7 @@ const (
 	wordExcept    = "EXCEPT"
 	wordAll       = "ALL"
 	wordFor       = "FOR"
+	wordColumns   = "COLUMNS"
 )
 
 // sqlScopes は、SELECT の中の問い合わせ（SQL 全体と、括弧の中の副問い合わせ）と、字句ごとの一番内側の問い合わせ。
@@ -27,12 +28,12 @@ type sqlScope struct {
 }
 
 // scopeArm は、問い合わせを UNION・INTERSECT・EXCEPT で分けた腕 1 つ。start から last までが腕の字句で、first は
-// WITH の後ろの SELECT か TABLE。table は「TABLE 名前」の腕か。unread は、FROM を読めない（TABLESAMPLE など）か。
+// WITH の後ろの SELECT か TABLE。unread は、FROM を読めない（TABLESAMPLE など）か。「TABLE 名前」の腕は、
+// 「SELECT * FROM 名前」と同じく、名前を FROM の項目にする。
 type scopeArm struct {
 	start  int
 	first  int
 	last   int
-	table  bool
 	unread bool
 	from   fromScope
 }
@@ -123,11 +124,7 @@ func (sc *sqlScopes) resolve(s selectSQL, i int) sqlResolved {
 			return sqlResolved{}
 		}
 
-		found, maybe, ok := matchRef(ref, visible)
-		if !ok {
-			return sqlResolved{}
-		}
-
+		found, maybe := matchRef(ref, visible)
 		unsure = unsure || maybe
 
 		switch {
@@ -143,10 +140,10 @@ func (sc *sqlScopes) resolve(s selectSQL, i int) sqlResolved {
 	return sqlResolved{}
 }
 
-// matchRef は、引ける項目 items のうち ref が指すものの番号を返す。名前を解けない項目があれば maybe は真。指すものが
-// 分からなければ ok は偽。「schema.table.列」は、別名の無い表だけを指す（別名を付けた表は、別名でしか引けない）。
-// スキーマを書かない表は、どのスキーマの表か分からないので、同じ表の名前なら分からないとする。
-func matchRef(ref sqlRef, items []indexedItem) ([]int, bool, bool) {
+// matchRef は、引ける項目 items のうち ref が指すものの番号を返す。名前を解けない項目があれば maybe は真。
+// 「schema.table.列」は、別名の無い表だけを指す（別名を付けた表は、別名でしか引けない）。スキーマを書かない表は、
+// どのスキーマの表か分からないので、同じ表の名前なら maybe を真にする（外の項目を指すかもしれない）。
+func matchRef(ref sqlRef, items []indexedItem) ([]int, bool) {
 	var found []int
 
 	maybe := false
@@ -160,9 +157,7 @@ func matchRef(ref sqlRef, items []indexedItem) ([]int, bool, bool) {
 		case len(ref.qualifier) == 1 && src.refName == ref.qualifier[0]:
 			found = append(found, it.index)
 		case len(ref.qualifier) == 2 && src.alias == "" && src.body[0] < 0 && src.refName == ref.qualifier[1]:
-			if src.schema == "" {
-				return nil, false, false
-			}
+			maybe = maybe || src.schema == ""
 
 			if src.schema == ref.qualifier[0] {
 				found = append(found, it.index)
@@ -170,7 +165,7 @@ func matchRef(ref sqlRef, items []indexedItem) ([]int, bool, bool) {
 		}
 	}
 
-	return found, maybe, true
+	return found, maybe
 }
 
 // indexedItem は、引ける項目と、腕の items の中の番号。括弧の結合の中だけで引ける項目は -1。
@@ -189,13 +184,8 @@ func (sc sqlScope) armAt(i int) *scopeArm {
 	return nil
 }
 
-// visible は、腕の中の字句 i から引ける項目を返す。WITH の副問い合わせの中からは、腕の項目を引けない。i が TABLE の
-// 後ろの名前なら、列ではないので ok は偽。
+// visible は、腕の中の字句 i から引ける項目を返す。WITH の副問い合わせの中からは、腕の項目を引けない。
 func (a *scopeArm) visible(i int) ([]indexedItem, bool) {
-	if a.table && i > a.first {
-		return nil, false
-	}
-
 	if i < a.first {
 		return nil, true
 	}
@@ -206,8 +196,8 @@ func (a *scopeArm) visible(i int) ([]indexedItem, bool) {
 }
 
 // reach は、字句 i から引ける項目を返す。PostgreSQL と同じく、FROM の外（列・WHERE など）からは全部を、
-// FROM の関数と LATERAL の副問い合わせの中からは前の項目を（lateral は真）、JOIN の ON・USING からはその JOIN までの
-// 項目を引ける。LATERAL でない副問い合わせの中からは引けない。i が FROM の項目の名前や別名、列の定義の位置なら、
+// FROM の関数と LATERAL の副問い合わせの中からは前の項目を（lateral は真）、JOIN の ON・USING からはその JOIN の木の
+// 項目（前のカンマの後ろから、その JOIN まで）を引ける。LATERAL でない副問い合わせの中からは引けない。i が FROM の項目の名前や別名、列の定義の位置なら、
 // 列ではないので ok は偽。
 func (f *fromScope) reach(i int) ([]indexedItem, bool, bool) {
 	k := slices.IndexFunc(f.entries, func(e fromEntry) bool { return e.first <= i && i <= e.end })
@@ -216,7 +206,7 @@ func (f *fromScope) reach(i int) ([]indexedItem, bool, bool) {
 	case k < 0:
 		return f.itemsUpTo(len(f.entries) - 1), false, true
 	case i > f.entries[k].last:
-		return f.itemsUpTo(k), false, true
+		return f.joinTreeItems(k), false, true
 	}
 
 	if inner, ok := f.nested[k]; ok {
@@ -242,6 +232,17 @@ func (f *fromScope) reach(i int) ([]indexedItem, bool, bool) {
 	}
 
 	return nil, false, true
+}
+
+// joinTreeItems は、entries の k 番目の項目までの JOIN の木の項目を返す。JOIN はカンマより強く結び付くので、
+// 前のカンマより前の項目は入れない。
+func (f *fromScope) joinTreeItems(k int) []indexedItem {
+	tree := k
+	for tree > 0 && !f.entries[tree].comma {
+		tree--
+	}
+
+	return slices.DeleteFunc(f.itemsUpTo(k), func(it indexedItem) bool { return it.item.entry < tree })
 }
 
 func (f *fromScope) itemsUpTo(k int) []indexedItem {
@@ -318,14 +319,16 @@ func readArm(s selectSQL, start, last int) scopeArm {
 		return arm
 	}
 
-	arm.table = s.toks[arm.first].word == wordTable
-	if s.toks[arm.first].word != wordSelect {
-		return arm
-	}
+	from := -1
 
-	from := wordAtDepth0(s.toks, arm.first, last, func(w string) bool { return w == clauseFrom }, -1)
-	for from >= 0 && isDistinctFrom(s.toks, from) {
-		from = wordAtDepth0(s.toks, from+1, last, func(w string) bool { return w == clauseFrom }, -1)
+	switch s.toks[arm.first].word {
+	case wordTable:
+		from = arm.first
+	case wordSelect:
+		from = wordAtDepth0(s.toks, arm.first, last, func(w string) bool { return w == clauseFrom }, -1)
+		for from >= 0 && isDistinctFrom(s.toks, from) {
+			from = wordAtDepth0(s.toks, from+1, last, func(w string) bool { return w == clauseFrom }, -1)
+		}
 	}
 
 	if from < 0 {
@@ -529,11 +532,11 @@ func readChain(s selectSQL, i int) ([]int, bool, bool) {
 	return names, star, true
 }
 
-// namesNonColumn は、字句 i の前が、名前が列でない位置（CAST(x AS 型)・x::型・COLLATE 照合順序・OPERATOR(演算子)）
-// かを返す。
+// namesNonColumn は、字句 i の前が、名前が列でない位置（CAST(x AS 型)・x::型・COLLATE 照合順序・OPERATOR(演算子)・
+// JSON_VALUE(… RETURNING 型)・XMLTABLE と JSON_TABLE の COLUMNS の「列 型」）かを返す。
 func namesNonColumn(s selectSQL, i int) bool {
 	prev := s.toks[i-1]
-	if prev.word == "AS" || prev.word == "COLLATE" {
+	if slices.Contains([]string{"AS", "COLLATE", "RETURNING"}, prev.word) {
 		return true
 	}
 
@@ -541,5 +544,37 @@ func namesNonColumn(s selectSQL, i int) bool {
 		return i >= 2 && s.toks[i-2].word == "OPERATOR"
 	}
 
-	return prev.start > 0 && s.sql[prev.start-1:prev.end] == "::"
+	return prev.start > 0 && s.sql[prev.start-1:prev.end] == "::" || columnsType(s.toks, i)
+}
+
+// columnsType は、字句 i が、COLUMNS の並び（XMLTABLE(… COLUMNS 列 型, …)、JSON_TABLE の COLUMNS (列 型, …)）の
+// 「列 型」の型かを返す。i の前が列の名前で、その前が COLUMNS・COLUMNS の後の「(」・並びのカンマなら型。
+func columnsType(toks []sqlToken, i int) bool {
+	name := i - 1
+	if name < 1 || !isName(toks[name]) {
+		return false
+	}
+
+	j := name - 1
+	switch {
+	case toks[j].kind == sqlTokenOpen:
+		return j > 0 && toks[j-1].word == wordColumns
+	case toks[j].kind != sqlTokenComma:
+		return toks[j].word == wordColumns && (j == 0 || toks[j-1].kind != sqlTokenDot)
+	}
+
+	columns := false
+
+	for depth := 0; j >= 0; j-- {
+		depth -= depthDelta(toks[j])
+
+		switch {
+		case depth < 0:
+			return j > 0 && (toks[j-1].word == wordColumns || columns && toks[j-1].word == "XMLTABLE")
+		case depth == 0 && toks[j].word == wordColumns:
+			columns = true
+		}
+	}
+
+	return false
 }

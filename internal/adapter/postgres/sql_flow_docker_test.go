@@ -420,6 +420,12 @@ func TestSQLFlowShapes(t *testing.T) {
 			dropped: "2 no-partner",
 		},
 		{
+			name:    "先頭の腕を括弧で囲んだ集合演算の副問い合わせも、FROM の項目として分ける（#107）",
+			sql:     "SELECT q.n FROM ((SELECT 1 AS n) UNION ALL SELECT 2) q WHERE q.n > 1",
+			stages:  "read:2/filter:1/select:1",
+			dropped: "1 condition",
+		},
+		{
 			name:       "FROM の項目が 1 つなら、絞り込んだ後の全部 NULL の行も元の行を指す（#88）",
 			sql:        "SELECT n.id FROM allnull n WHERE n.id IS NULL",
 			stages:     "read:2/filter:1/select:1",

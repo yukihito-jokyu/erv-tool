@@ -174,6 +174,15 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			columns: []string{"", "", ""},
 		},
 		{
+			name: "表の名前の columns の後ろのカンマの後の「別名.列」は、COLUMNS の並びの型にしない（#107）",
+			sql:  "SELECT c.a\nFROM information_schema.columns c\nORDER BY c.a, CASE c.b WHEN 1 THEN 0 END",
+			want: []string{
+				"read 2-2 [] -", "select 1-1 [] -", "order 3-3 [] c.a asc,CASE c.b WHEN 1 THEN 0 END asc//",
+			},
+			used:    []string{"c:a,b"},
+			columns: []string{"", "", ""},
+		},
+		{
 			name: "分けない SQL は前後の空白を除いた行",
 			sql:  "\nSELECT 1\nUNION SELECT 2\n",
 			want: []string{"whole 2-3 [] -"},

@@ -412,10 +412,11 @@ func isDistinctFrom(toks []sqlToken, i int) bool {
 	return i >= 2 && toks[i-1].word == "DISTINCT" && (toks[i-2].word == "IS" || toks[i-2].word == "NOT")
 }
 
-// fromEntry は、FROM の項目 1 つ。op は結合の語（JOIN・LEFT・カンマ）の字句で、最初の項目では -1。
+// fromEntry は、FROM の項目 1 つ。op は結合の語（JOIN・LEFT・カンマ）の字句で、最初の項目では -1。comma は op がカンマか。
 // first と last は項目（ON・USING の前まで）の字句、end は結合の条件まで含めた最後の字句。
 type fromEntry struct {
 	op    int
+	comma bool
 	first int
 	last  int
 	end   int
@@ -441,7 +442,7 @@ func splitFrom(toks []sqlToken, first, last int) ([]fromEntry, error) {
 		switch {
 		case t.kind == sqlTokenComma:
 			cur.end = i - 1
-			entries = append(entries, fromEntry{op: i, first: i + 1, last: -1})
+			entries = append(entries, fromEntry{op: i, comma: true, first: i + 1, last: -1})
 		case t.word == "JOIN" || isJoinWord(toks, i, last):
 			j, err := joinKeyword(toks, i, last)
 			if err != nil {
@@ -540,10 +541,36 @@ func usesEarlierSource(s selectSQL, e fromEntry) bool {
 }
 
 // opensQuery は、toks[i] が副問い合わせ（SELECT・VALUES・WITH・TABLE で始まる問い合わせ）を開く括弧かを返す。
-// 括弧を重ねたもの（((SELECT …))）は、内側の括弧で見分ける。
+// 括弧を重ねたもの（((SELECT …))）は、内側の括弧で見分ける。先頭の腕を括弧で囲んだ問い合わせ
+// （((SELECT …) UNION …)・((SELECT …) LIMIT 1)）は、外側の括弧も問い合わせを開く。
 func opensQuery(toks []sqlToken, i int) bool {
-	return toks[i].kind == sqlTokenOpen && i+1 < len(toks) &&
-		slices.Contains([]string{wordSelect, wordValues, wordWith, wordTable}, toks[i+1].word)
+	if toks[i].kind != sqlTokenOpen || i+1 >= len(toks) {
+		return false
+	}
+
+	if slices.Contains([]string{wordSelect, wordValues, wordWith, wordTable}, toks[i+1].word) {
+		return true
+	}
+
+	if !startsQuery(toks, i+1) {
+		return false
+	}
+
+	after := matchClose(toks, i+1) + 1
+
+	return after < len(toks) && slices.Contains(
+		[]string{wordUnion, wordIntersect, wordExcept, clauseOrder, clauseLimit, clauseOffset, wordFetch, wordFor},
+		toks[after].word,
+	)
+}
+
+// startsQuery は、toks[i] から括弧を重ねた後が、SELECT・VALUES・WITH・TABLE かを返す。
+func startsQuery(toks []sqlToken, i int) bool {
+	for i < len(toks) && toks[i].kind == sqlTokenOpen {
+		i++
+	}
+
+	return i < len(toks) && slices.Contains([]string{wordSelect, wordValues, wordWith, wordTable}, toks[i].word)
 }
 
 // parseSource は、FROM の項目 1 つ（toks[first] から toks[last]）を読む。
