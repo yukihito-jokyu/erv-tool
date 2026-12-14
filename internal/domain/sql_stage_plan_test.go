@@ -634,6 +634,45 @@ func TestPlanSQLStages(t *testing.T) {
 			reads: 2,
 		},
 		{
+			name: "値の式でない位置の名前は、前の項目の列の別名と同じ綴りでも列にしないので、読む段階に出す（#107）",
+			sql: `SELECT s.year, g.n FROM (VALUES (1, 2, 3, 4)) AS s (year, precision, w, t),` +
+				` generate_series(1, extract(year FROM DATE '0003-01-01')::int + CAST(3 AS double precision)::int` +
+				` + (SELECT row_number() OVER w FROM (VALUES (1)) AS x (n) WINDOW w AS ())::int` +
+				` + (SELECT x.n AS t FROM (VALUES (3)) AS x (n) ORDER BY t LIMIT 1)) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, extract(year FROM DATE '0003-01-01')::int + CAST(3 AS double precision)::int` +
+					` + (SELECT row_number() OVER w FROM (VALUES (1)) AS x (n) WINDOW w AS ())::int` +
+					` + (SELECT x.n AS t FROM (VALUES (3)) AS x (n) ORDER BY t LIMIT 1)) AS g (n)`,
+				`s.year, g.n`,
+			},
+			reads: 2,
+		},
+		{
+			name: "名前付き引数の名前は、前の項目の名前と同じ綴りでも行全体にしないので、読む段階に出す（#107）",
+			sql: `SELECT month.n, g.n FROM (VALUES (1)) AS month (n),` +
+				` generate_series(1, make_date(year => 2000, month => 1, day => 3) - DATE '2000-01-01') AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, make_date(year => 2000, month => 1, day => 3) - DATE '2000-01-01') AS g (n)`,
+				`month.n, g.n`,
+			},
+			reads: 2,
+		},
+		{
+			name:  "値の式の中の、列の別名の並びにある裸の列は前の項目の列なので、読む段階に出さない（#107）",
+			sql:   `SELECT s.y, g.n FROM (VALUES (1)) AS s (y), generate_series(1, y + 1) AS g (n)`,
+			kinds: "read/join/select",
+			clauses: []string{
+				"",
+				`generate_series(1, y + 1) AS g (n)`,
+				`s.y, g.n`,
+			},
+			reads: 1,
+		},
+		{
 			name:    "列の別名を付けた表の「別名.列」も、前の項目の列なので読む段階に出さない（#107）",
 			sql:     "SELECT t.a, g FROM lt AS t (a, b), generate_series(1, t.a) g",
 			kinds:   "read/join/select",
