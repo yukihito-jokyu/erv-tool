@@ -217,6 +217,19 @@ func TestPlanSQLStagesPartQueriesNested(t *testing.T) {
 				"(SELECT a.id FROM a UNION ALL SELECT b.id FROM b) ORDER BY id LIMIT 2",
 			},
 		},
+		{
+			name: "CTE の本体の、括弧で包んだ集合演算にも、前の CTE を付ける",
+			sql: "WITH r AS (SELECT a.id FROM a)\n" +
+				"(SELECT r.id FROM r UNION ALL SELECT b.id FROM b) ORDER BY id LIMIT 2",
+			want: []string{
+				"SELECT a.id FROM a",
+				"WITH r AS (SELECT a.id FROM a) SELECT r.id FROM r",
+				"WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b",
+				"WITH r AS (SELECT a.id FROM a) SELECT r.id FROM r UNION ALL SELECT b.id FROM b",
+				"WITH r AS (SELECT a.id FROM a) (SELECT r.id FROM r UNION ALL SELECT b.id FROM b) ORDER BY id",
+				"WITH r AS (SELECT a.id FROM a) (SELECT r.id FROM r UNION ALL SELECT b.id FROM b) ORDER BY id LIMIT 2",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
