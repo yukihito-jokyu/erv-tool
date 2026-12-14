@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -158,8 +159,8 @@ func (s Snapshots) Relations(diffs []SchemaDiff) [][]Relation {
 type columnSince map[TableName]map[string]MigrationVersion
 
 // next は、版 snap の列を足した版を返す。diff は前の版との違い。
-// 足したテーブルの列と足した列は snap の版にし、名前を変えた列は前の名前の版を引き継ぐ。前の版に同じ名前の列があれば
-// 引き継ぎ、無ければ snap の版にする。パーティションと継承の子の列は、親から伝わった変更（差分の表示では親にだけ出すもの）
+// 足したテーブル（同じ版で消して作り直したものを含む）の列と足した列は snap の版にし、名前を変えた列は前の名前の版を
+// 引き継ぐ。前の版に同じ名前の列があれば引き継ぎ、無ければ snap の版にする。パーティションと継承の子の列は、親から伝わった変更（差分の表示では親にだけ出すもの）
 // でも追う。
 func (c columnSince) next(snap Snapshot, diff SchemaDiff) columnSince {
 	events := newColumnEvents(diff)
@@ -188,6 +189,7 @@ func (c columnSince) next(snap Snapshot, diff SchemaDiff) columnSince {
 
 // columnEvents は、版の違いのうち、列を足した版に関わるもの。
 type columnEvents struct {
+	// tables は、足したテーブルと、消して作り直したテーブル。
 	tables map[TableName]bool
 	// columns は、足した列。テーブルと列の名前の組。
 	columns map[[2]string]bool
@@ -203,6 +205,8 @@ func newColumnEvents(diff SchemaDiff) columnEvents {
 			e.tables[ch.table] = true
 		}
 	}
+
+	maps.Copy(e.tables, diff.recreated)
 
 	for _, changes := range diff.columns {
 		for _, ch := range changes {
