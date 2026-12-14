@@ -65,6 +65,13 @@ type SQLStageSQL struct {
 	params []SQLParam
 	// sources は、行が持つ FROM の項目の番号を、列の順に並べたもの。空なら、行は SELECT の列そのもの。
 	sources []int
+	// then は、sql の後に同じ savepoint の中で流す SQL（パラメータは無い）。無ければ空。
+	then string
+}
+
+// Then は、SQL の後に、その変更を戻す前に流す SQL を返す。無ければ空。
+func (q SQLStageSQL) Then() string {
+	return q.then
 }
 
 // SQL は流す SQL を返す。$n は、この SQL で使うものだけを $1 から振り直してある。

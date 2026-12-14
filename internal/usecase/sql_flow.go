@@ -237,6 +237,17 @@ func runStages(
 		got := make([]domain.SQLQueryResult, 0, len(queries))
 
 		for _, q := range queries {
+			if q.Then() != "" {
+				res, then, err := session.QueryThen(ctx, q.SQL(), q.Params(), q.Then())
+				if err != nil {
+					return nil, fmt.Errorf("stage %d (%s): %w", i+1, stage.Kind(), err)
+				}
+
+				got = append(got, res, then)
+
+				continue
+			}
+
 			res, err := session.Query(ctx, q.SQL(), q.Params())
 			if err != nil {
 				return nil, fmt.Errorf("stage %d (%s): %w", i+1, stage.Kind(), err)

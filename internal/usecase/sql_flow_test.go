@@ -52,23 +52,38 @@ func (f *fakeQueryRunner) Connect(_ context.Context, _ domain.DatabaseURL) (usec
 		return usecase.SQLQuerySession{}, f.connectErr
 	}
 
+	query := func(_ context.Context, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error) {
+		var ps []string
+		for _, p := range params {
+			ps = append(ps, p.Text())
+		}
+
+		f.queries = append(f.queries, sql+" "+fmt.Sprint(ps))
+
+		if len(f.answers) == 0 {
+			return domain.SQLQueryResult{}, errLost
+		}
+
+		a := f.answers[0]
+		f.answers = f.answers[1:]
+
+		return a.res, a.err
+	}
+
 	return usecase.SQLQuerySession{
-		Query: func(_ context.Context, sql string, params []domain.SQLParam) (domain.SQLQueryResult, error) {
-			var ps []string
-			for _, p := range params {
-				ps = append(ps, p.Text())
+		Query: query,
+		// QueryThen は、sql と then に、answers を 1 つずつ返す。sql が誤りなら then は流さない。
+		QueryThen: func(
+			ctx context.Context, sql string, params []domain.SQLParam, then string,
+		) (domain.SQLQueryResult, domain.SQLQueryResult, error) {
+			res, err := query(ctx, sql, params)
+			if err != nil {
+				return domain.SQLQueryResult{}, domain.SQLQueryResult{}, err
 			}
 
-			f.queries = append(f.queries, sql+" "+fmt.Sprint(ps))
+			after, err := query(ctx, then, nil)
 
-			if len(f.answers) == 0 {
-				return domain.SQLQueryResult{}, errLost
-			}
-
-			a := f.answers[0]
-			f.answers = f.answers[1:]
-
-			return a.res, a.err
+			return res, after, err
 		},
 		Close: func(_ context.Context) error {
 			f.closed = true
@@ -269,9 +284,10 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 			wantCount:  1,
 		},
 		{
-			name: "元の UPDATE と、書き換える段階の書き換えた行の数が違えば 1 段階に落とす（流すたびに変わる条件）",
-			last: answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
-			want: "whole:0", wantUnsplit: domain.ErrSQLStageMismatch, wantCount: -1,
+			name:  "元の UPDATE と、書き換える段階の書き換えた行の数が違えば 1 段階に落とす（流すたびに変わる条件）",
+			last:  answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
+			after: []answer{{res: queryResult(t, cols, "5|placed|NULL", "6|billed|NULL")}},
+			want:  "whole:0", wantUnsplit: domain.ErrSQLStageMismatch, wantCount: -1,
 		},
 		{
 			name:     "書き換えた後の表で、書き換えなかった行も変わっていれば 1 段階に落とす（AFTER のトリガー・自己参照の CASCADE）",

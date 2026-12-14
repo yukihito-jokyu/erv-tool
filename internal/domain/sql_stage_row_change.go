@@ -280,10 +280,14 @@ func rowChangeStages(
 
 	stages = append(stages, filterStages(s, sources, fromText)...)
 
-	return append(stages, changeStage(s, sources, statement))
+	change := changeStage(s, sources, statement)
+	change.queries[0].then = stages[0].queries[0].sql
+
+	return append(stages, change)
 }
 
 // changeStage は、文そのものに、書き換える前（と後）の対象の行を返す RETURNING を足して流す段階を作る。
+// rowChangeStages が、同じ savepoint の中で対象を読み直す SQL（読む段階の対象の SQL）を後ろに付ける。
 // UPDATE の RETURNING WITH (OLD …) は PostgreSQL 18 から。17 以前では DB が断るので、1 段階に落ちる。
 // 対象の別名が old・new でも重ならないよう、WITH で名前を付け替える。
 func changeStage(s selectSQL, sources []SQLSource, statement SQLStatementKind) SQLPlannedStage {
@@ -365,13 +369,19 @@ const (
 )
 
 // addChange は、書き換える・消す段階 i を足す。行は collector.rowSet を通さず、changedRows で集める。
+// results は、RETURNING の結果と、書き換えた・消した後に読み直した対象の表の 2 つ。
 func (c *collector) addChange(i int, ps SQLPlannedStage, results []SQLQueryResult) error {
-	if len(results) != 1 {
-		return fmt.Errorf("%w: stage %d has %d results for 1 query", ErrSQLStageMismatch, i+1, len(results))
+	if len(results) != len(ps.queries)+1 {
+		return fmt.Errorf("%w: stage %d has %d results for 1 query and the table after it", ErrSQLStageMismatch, i+1,
+			len(results))
 	}
 
 	set, err := c.changedRows(i, ps.kind, results[0])
 	if err != nil {
+		return fmt.Errorf("stage %d: %w", i+1, err)
+	}
+
+	if err := c.sameTableAfter(ps.kind, set, results[1]); err != nil {
 		return fmt.Errorf("stage %d: %w", i+1, err)
 	}
 
@@ -463,6 +473,50 @@ func (c *collector) changedRows(i int, kind SQLStageKind, res SQLQueryResult) (S
 	}
 
 	return set, nil
+}
+
+// sameTableAfter は、書き換えた・消した後に読み直した対象の表 res が、対象の読む行から消した行を除き、書き換えた行を
+// 後の値にした表と、重なりを数えて同じかを確かめる。行の順は比べない。違えば、自己参照の外部キーの CASCADE や AFTER の
+// トリガーが、文が直に対象にしなかった行も変えたので、ErrSQLStageMismatch を返す（RETURNING には出ない）。
+func (c *collector) sameTableAfter(kind SQLStageKind, changed SQLRowSet, res SQLQueryResult) error {
+	read := c.stages[0]
+	target := read.sets[readSetOf(read, 0)]
+
+	parts, err := returnedParts(res.columns, target.columns, SQLStageDelete)
+	if err != nil {
+		return fmt.Errorf("the table after the change: %w", err)
+	}
+
+	after := map[int][]SQLValue{}
+	for _, row := range changed.rows {
+		after[row.sourceRows[0]] = row.values
+	}
+
+	left := map[string]int{}
+
+	for r, row := range target.rows {
+		values, ok := after[r]
+
+		switch {
+		case !ok:
+			left[valuesKey(row.values)]++
+		case kind == SQLStageUpdate:
+			left[valuesKey(values)]++
+		}
+	}
+
+	for _, values := range res.rows {
+		left[valuesKey(values[parts[0][0]:parts[0][1]])]--
+	}
+
+	for _, n := range left {
+		if n != 0 {
+			return fmt.Errorf("%w: the target table after the change differs from the changed rows",
+				ErrSQLStageMismatch)
+		}
+	}
+
+	return nil
 }
 
 // returnedParts は、RETURNING の結果の列 columns を "erv:end" で区切った、項目ごとの列の範囲 [始め, 終わり) を返す。
