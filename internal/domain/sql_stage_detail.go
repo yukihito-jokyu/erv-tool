@@ -78,7 +78,7 @@ func parseOrder(s selectSQL) (SQLOrder, bool) {
 	var order SQLOrder
 
 	if c, ok := s.clauses[clauseOrder]; ok {
-		for _, item := range splitTopLevel(s.toks, c.first, c.last) {
+		for _, item := range splitTopLevel(s, c.first, c.last) {
 			key, ok := orderKey(s, item[0], item[1])
 			if !ok {
 				return SQLOrder{}, false
@@ -109,7 +109,7 @@ func orderKey(s selectSQL, first, last int) (SQLOrderKey, bool) {
 	depth := 0
 
 	for i := first; i <= last; i++ {
-		depth += depthDelta(s.toks[i])
+		depth += s.nestDelta(i)
 		if depth == 0 && (s.toks[i].word == "NULLS" || s.toks[i].word == wordUsing) {
 			return SQLOrderKey{}, false
 		}
@@ -134,21 +134,35 @@ func orderKey(s selectSQL, first, last int) (SQLOrderKey, bool) {
 	return key, true
 }
 
-// splitTopLevel は、字句 first から last までを、括弧の外のカンマで分け、項目ごとの最初と最後の字句を返す。
-func splitTopLevel(toks []sqlToken, first, last int) [][2]int {
+// splitTopLevel は、字句 first から last までを、括弧と角括弧の外のカンマで分け、項目ごとの最初と最後の字句を返す。
+func splitTopLevel(s selectSQL, first, last int) [][2]int {
 	var items [][2]int
 
 	start, depth := first, 0
 
 	for i := first; i <= last; i++ {
-		depth += depthDelta(toks[i])
-		if depth == 0 && toks[i].kind == sqlTokenComma {
+		depth += s.nestDelta(i)
+		if depth == 0 && s.toks[i].kind == sqlTokenComma {
 			items = append(items, [2]int{start, i - 1})
 			start = i + 1
 		}
 	}
 
 	return append(items, [2]int{start, last})
+}
+
+// nestDelta は、字句 i が括弧か角括弧（ARRAY[a, b]）を開けば 1、閉じれば -1、ほかは 0 を返す。
+func (s selectSQL) nestDelta(i int) int {
+	if s.toks[i].kind == sqlTokenOther {
+		switch s.sql[s.toks[i].start:s.toks[i].end] {
+		case "[":
+			return 1
+		case "]":
+			return -1
+		}
+	}
+
+	return depthDelta(s.toks[i])
 }
 
 // trimmedLines は、前後の空白を除いた sql が、何行目から何行目にあるかを返す。
