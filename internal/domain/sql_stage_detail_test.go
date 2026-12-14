@@ -36,6 +36,12 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			},
 		},
 		{
+			name: "WITH で始まる副問い合わせと、括弧を重ねた副問い合わせの中の別名を、外の項目と取り違えない",
+			sql: "SELECT a.id FROM a\nWHERE EXISTS (WITH x(id) AS (VALUES (20)) SELECT 1 FROM x a WHERE a.id = 20)\n" +
+				"  AND EXISTS (((WITH x(id) AS (VALUES (1)) TABLE x)) EXCEPT SELECT a.id FROM b a)",
+			want: []string{"read 1-1 [] -", "filter 2-2 [] -", "filter 3-3 [] -", "select 1-1 [] -"},
+		},
+		{
 			name: "角括弧・文字列・引用符の名前の中のカンマで並べ方を分けない",
 			sql:  `SELECT t.id FROM t ORDER BY ARRAY[[t.id, -t.id]] DESC, t."a,b" || ',', t.k`,
 			want: []string{
