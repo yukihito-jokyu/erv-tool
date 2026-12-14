@@ -154,7 +154,13 @@ func TestBuildUsecaseBuildRelationRecords(t *testing.T) {
 
 			reader := &fakeReader{setting: recordSetting(t, tt.dialect), records: records}
 
-			got, err := recordUsecase(t, reader, &fakeProvider{}, db, &fakeWriter{}).
+			got, err := recordUsecase(
+				reader,
+				&fakeProvider{},
+				db,
+				&fakeWriter{},
+				newMigrationsOf(t, oneVersion(), nil),
+			).
 				Build(t.Context(), usecase.BuildInput{ConfigPath: "/repo/erv.yaml"})
 			if err != nil {
 				t.Fatalf("Build: %v", err)
@@ -219,6 +225,7 @@ func TestBuildUsecaseBuildRelationRecordsErrors(t *testing.T) {
 
 	tests := []struct {
 		name        string
+		versions    map[string][]string
 		records     domain.RelationRecords
 		recordsErr  error
 		wantErr     []error
@@ -239,6 +246,18 @@ func TestBuildUsecaseBuildRelationRecordsErrors(t *testing.T) {
 				"/repo/erv-relations.yaml relations[0].column: " + domain.ErrRelationRecordColumnNotFound.Error(),
 			},
 		},
+		{
+			name:     "マイグレーションが無くても、記録を空のスキーマと照らして誤りにする",
+			versions: map[string][]string{},
+			records:  missing,
+			wantErr:  []error{errLocated, domain.ErrRelationRecordTableNotFound},
+			wantDB:   true,
+			wantLocates: []string{
+				"/repo/erv-relations.yaml relations[0].table: " + domain.ErrRelationRecordTableNotFound.Error() + "\n" +
+					"/repo/erv-relations.yaml relations[0].referencedTable: " +
+					domain.ErrRelationRecordTableNotFound.Error(),
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -252,7 +271,12 @@ func TestBuildUsecaseBuildRelationRecordsErrors(t *testing.T) {
 			}
 			server, writer := &fakeProvider{}, &fakeWriter{}
 
-			_, err := recordUsecase(t, reader, server, db, writer).
+			versions := tt.versions
+			if versions == nil {
+				versions = oneVersion()
+			}
+
+			_, err := recordUsecase(reader, server, db, writer, newMigrationsOf(t, versions, nil)).
 				Build(t.Context(), usecase.BuildInput{ConfigPath: "/repo/erv.yaml"})
 
 			if !isAll(err, tt.wantErr) {
@@ -276,6 +300,11 @@ func isAll(err error, wants []error) bool {
 	}
 
 	return true
+}
+
+// oneVersion は、版が 1 つのマイグレーションの文を返す。
+func oneVersion() map[string][]string {
+	return map[string][]string{"1": {"CREATE TABLE customers (id bigint)"}}
 }
 
 // recordSchema は、customers・invoices（invoice_no）・contacts（customer_id）・orders（customer_id に外部キー、billing_ref）を
@@ -322,14 +351,10 @@ func recordSetting(t *testing.T, dialect string) domain.BuildSetting {
 	return setting
 }
 
-// recordUsecase は、版 1 つ（db.schemas の 1 つ目のスキーマになる）を流す BuildUsecase を返す。server は作業用の DB を作る。
+// recordUsecase は、migrations の版（db.schemas のスキーマに順になる）を流す BuildUsecase を返す。server は作業用の DB を作る。
 func recordUsecase(
-	t *testing.T, reader *fakeReader, server *fakeProvider, db *fakeDB, writer *fakeWriter,
+	reader *fakeReader, server *fakeProvider, db *fakeDB, writer *fakeWriter, migrations domain.Migrations,
 ) *usecase.BuildUsecase {
-	t.Helper()
-
-	migrations := newMigrationsOf(t, map[string][]string{"1": {"CREATE TABLE customers (id bigint)"}}, nil)
-
 	return usecase.NewBuildUsecase(
 		reader,
 		usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: migrations}},

@@ -413,6 +413,55 @@ func TestSnapshotsRelationsRecords(t *testing.T) {
 			},
 		},
 		{
+			name:   "継承の子の、親から受け継いだ列の外部キーと記録も、erv が出さない推定と比べない（#12）",
+			schema: inheritedChild(example(), true),
+			records: []domain.RelationRecordParams{
+				record("special_contacts", "customer_id", "customers", "id", "confirmed"),
+			},
+			want: []string{
+				"contacts.customer_id -> customers.id inferred plural 列名 customer_id から customers を指すと推定",
+				"orders.customer_id -> customers.id confirmed agreed fk_orders_customer_id plural " +
+					"列名 customer_id から customers を指すと推定",
+				"special_contacts.customer_id -> customers.id confirmed fk_special_contacts_customer_id " +
+					"根拠:special_contacts.customer_id の根拠",
+			},
+		},
+		{
+			name:   "継承の子の、親から受け継いだ列の記録だけの確認済みも、推定と比べない（#12）",
+			schema: inheritedChild(example(), false),
+			records: []domain.RelationRecordParams{
+				record("special_contacts", "customer_id", "customers", "id", "confirmed"),
+			},
+			want: []string{
+				"contacts.customer_id -> customers.id inferred plural 列名 customer_id から customers を指すと推定",
+				"orders.customer_id -> customers.id confirmed agreed fk_orders_customer_id plural " +
+					"列名 customer_id から customers を指すと推定",
+				"special_contacts.customer_id -> customers.id confirmed 根拠:special_contacts.customer_id の根拠",
+			},
+		},
+		{
+			name: "同じ列から同じ先への外部キーが 2 つあれば、どちらにも記録の根拠を付ける",
+			schema: func() domain.SchemaParams {
+				p := example()
+				for i := range p.Tables {
+					if p.Tables[i].Name == "orders" {
+						p.Tables[i].Constraints = append(p.Tables[i].Constraints,
+							fkTo("fk_orders_customer_id_2", "customer_id", "customers"))
+					}
+				}
+
+				return p
+			}(),
+			records: []domain.RelationRecordParams{record("orders", "customer_id", "customers", "id", "confirmed")},
+			want: []string{
+				"contacts.customer_id -> customers.id inferred plural 列名 customer_id から customers を指すと推定",
+				"orders.customer_id -> customers.id confirmed agreed fk_orders_customer_id plural " +
+					"列名 customer_id から customers を指すと推定 根拠:orders.customer_id の根拠",
+				"orders.customer_id -> customers.id confirmed agreed fk_orders_customer_id_2 plural " +
+					"列名 customer_id から customers を指すと推定 根拠:orders.customer_id の根拠",
+			},
+		},
+		{
 			name:    "MySQL の名前（スキーマが空、camelCase）",
 			dialect: domain.DialectMySQL,
 			schema: func() domain.SchemaParams {
@@ -475,9 +524,11 @@ func TestSnapshotsRelationsRecordsByVersion(t *testing.T) {
 	billing := col(2, "billing_ref", "text")
 	invoices := keyed("invoices", col(2, "invoice_no", "text"))
 
+	billingRecord := record("orders", "billing_ref", "invoices", "invoice_no", "confirmed")
 	tests := []struct {
 		name     string
 		versions [][]domain.TableParams
+		records  []domain.RelationRecordParams
 		want     []string
 	}{
 		{
@@ -487,6 +538,7 @@ func TestSnapshotsRelationsRecordsByVersion(t *testing.T) {
 				{keyed("orders", billing)},
 				{invoices, keyed("orders", billing)},
 			},
+			records: []domain.RelationRecordParams{billingRecord},
 			want: []string{
 				"1.0.1:",
 				"1.0.2:",
@@ -501,12 +553,26 @@ func TestSnapshotsRelationsRecordsByVersion(t *testing.T) {
 				{invoices, keyedIn("archive", "orders", billing), keyed("orders", billing)},
 				{invoices, keyed("orders", billing)},
 			},
+			records: []domain.RelationRecordParams{billingRecord},
 			want: []string{
 				"1.0.1:",
 				"1.0.2: public: orders.billing_ref -> invoices.invoice_no confirmed missed " +
 					"根拠:orders.billing_ref の根拠 since 1.0.2",
 				"1.0.3: public: orders.billing_ref -> invoices.invoice_no confirmed missed " +
 					"根拠:orders.billing_ref の根拠 since 1.0.2",
+			},
+		},
+		{
+			name: "パーティションの子が親から写した外部キーのある版では、除外の記録を使わない（#12）",
+			versions: [][]domain.TableParams{
+				partitioned(true),
+				partitioned(false),
+			},
+			records: []domain.RelationRecordParams{record("orders_2025", "client_ref", "customers", "id", "excluded")},
+			want: []string{
+				"1.0.1: public: orders.client_ref -> customers.id confirmed missed fk_orders_client_ref since 1.0.1",
+				"1.0.2: public: orders_2025.client_ref -> customers.id excluded " +
+					"根拠:orders_2025.client_ref の根拠 since 1.0.1",
 			},
 		},
 	}
@@ -521,9 +587,9 @@ func TestSnapshotsRelationsRecordsByVersion(t *testing.T) {
 			}
 
 			snapshots := mustSnapshots(t, params)
-			records := mustRelationRecords(t, record("orders", "billing_ref", "invoices", "invoice_no", "confirmed"))
 			relations := snapshots.Relations(
-				snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres), records,
+				snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres),
+				mustRelationRecords(t, tt.records...),
 			)
 
 			got := make([]string, 0, len(relations))
@@ -597,4 +663,48 @@ func mustRelationRecords(t *testing.T, ps ...domain.RelationRecordParams) domain
 	}
 
 	return records
+}
+
+// inheritedChild は、schema に、contacts を継承する special_contacts（親から受け継いだ customer_id）を足す。
+// withForeignKey なら、子が自分で customer_id に customers を指す外部キーを持つ（継承では外部キーは受け継がない）。
+func inheritedChild(schema domain.SchemaParams, withForeignKey bool) domain.SchemaParams {
+	child := diffTable("special_contacts", domain.ColumnParams{Number: 1, Name: "id", Type: "bigint", Inherited: true},
+		domain.ColumnParams{Number: 2, Name: "customer_id", Type: "bigint", Inherited: true})
+	child.Parents = []domain.TableNameParams{{Namespace: "public", Name: "contacts"}}
+	child.ParentKind = domain.ParentKindInheritance
+
+	if withForeignKey {
+		child.Constraints = []domain.ConstraintParams{
+			fkTo("fk_special_contacts_customer_id", "customer_id", "customers"),
+		}
+	}
+
+	schema.Tables = append(schema.Tables, child)
+
+	return schema
+}
+
+// partitioned は、customers と、パーティションの親 orders（client_ref）と子 orders_2025 を返す。
+// withForeignKey なら、orders の client_ref に customers を指す外部キーを付け、子には親から写した外部キーを付ける。
+func partitioned(withForeignKey bool) []domain.TableParams {
+	keyed := func(name string, columns ...domain.ColumnParams) domain.TableParams {
+		p := diffTable(name, append([]domain.ColumnParams{col(1, "id", "bigint")}, columns...)...)
+		p.Constraints = []domain.ConstraintParams{pk(name+"_pkey", "id")}
+
+		return p
+	}
+	orders := keyed("orders", col(2, "client_ref", "bigint"))
+	part := diffTable("orders_2025", domain.ColumnParams{Number: 1, Name: "id", Type: "bigint", Inherited: true},
+		domain.ColumnParams{Number: 2, Name: "client_ref", Type: "bigint", Inherited: true})
+	part.Parents = []domain.TableNameParams{{Namespace: "public", Name: "orders"}}
+	part.ParentKind = domain.ParentKindPartition
+
+	if withForeignKey {
+		fk := fkTo("fk_orders_client_ref", "client_ref", "customers")
+		orders.Constraints = append(orders.Constraints, fk)
+		fk.Inherited = true
+		part.Constraints = []domain.ConstraintParams{fk}
+	}
+
+	return []domain.TableParams{keyed("customers"), orders, part}
 }
