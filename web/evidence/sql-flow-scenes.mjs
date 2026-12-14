@@ -160,6 +160,14 @@ export const sqlFlowScenes = {
     marks: canvasAndResult,
     corner: "bottom-left",
   },
+  // 上の 7 つの動きの設定に、8 つ目として RETURNING の無い INSERT（INSERT INTO dup_rows (v) VALUES (1), (2)）を足して書き出した
+  // サイトで開く（PR #148 の見直し 1 回目の直し）。① は右の結果
+  "sql-flow-insert": {
+    page: "sql-flow.html#flow=8",
+    viewport: { width: 1440, height: 1000 },
+    marks: (page) => [page.locator(".sql-result")],
+    corner: "bottom-left",
+  },
   "sql-flow-update-step": {
     page: "sql-flow.html#flow=2&stage=1",
     video: true,
