@@ -1,6 +1,7 @@
 // SQL の動きの画面に出す言葉。段階の名前とカードの見出しは、Go が出した段階の種類・句・FROM の項目・並べ方から作る。
 // SQL を読み直す決まりはここに持たない（どの列を使うか・並べ方は Go の domain が読む）。
-import type { Card, DropReason, Order, SqlColumn, SqlSource, Stage } from "./sql-flow-data";
+import type { Card, DropReason, Order, SqlColumn, SqlPart, SqlSource, Stage } from "./sql-flow-data";
+import { partLabel } from "./sql-flow-steps";
 
 // sourceLabel は、FROM の項目の呼び名。表などはその名前、副問い合わせ（括弧で始まるもの）は別名にする。
 export function sourceLabel(source: SqlSource): string {
@@ -52,6 +53,7 @@ const stageNames: Record<Stage["kind"], (stage: Stage, sources: SqlSource[]) => 
   having: (stage) => `まとめた後の条件 ${stage.clause}`,
   select: () => "列を選ぶ",
   order: (stage) => (stage.order === null ? `並べて絞る ${stage.clause}` : orderName(stage.order, stage.clause)),
+  combine: (stage) => `${stage.clause} で合わせる`,
   update: (_stage, sources) => `${targetLabel(sources)} を書き換える`,
   delete: (_stage, sources) => `${targetLabel(sources)} から消す`,
   whole: () => "SQL を流す",
@@ -75,30 +77,50 @@ function resultTitle(stage: Stage, sources: SqlSource[]): string {
   return stage.kind === "delete" ? `消した後の ${targetLabel(sources)}` : "結果";
 }
 
-// cardTitle は、カードの見出し。
-export function cardTitle(card: Card, stage: Stage, sources: SqlSource[]): string {
-  if (card.kind === "result") {
-    return resultTitle(stage, sources);
+// readTitle は、読む行のカードの見出し。表などの名前に、違えば別名を添える。
+function readTitle(card: Card, sources: SqlSource[]): string {
+  const source = sources[card.source];
+  if (source === undefined) {
+    return "?";
   }
-  if (card.kind === "read") {
-    const source = sources[card.source];
-    if (source === undefined) {
-      return "?";
-    }
-    const label = sourceLabel(source);
-    return source.alias === "" || label === source.alias ? label : `${label} ${source.alias}`;
+  const label = sourceLabel(source);
+  return source.alias === "" || label === source.alias ? label : `${label} ${source.alias}`;
+}
+
+// middleTitle は、途中の段階の行のカードの見出し。
+function middleTitle(card: Card, stage: Stage, sources: SqlSource[]): string {
+  if (stage.kind === "combine") {
+    return "合わせた行";
   }
-  const refs = cardSources(card).map((s) => (sources[s] === undefined ? "?" : sourceRef(sources[s])));
   if (stage.kind === "group" || stage.kind === "having") {
     return "まとめた行";
   }
+  const refs = cardSources(card).map((s) => (sources[s] === undefined ? "?" : sourceRef(sources[s])));
   if (refs.length === 0) {
     return "列を選んだ行";
   }
   return refs.length === 1 ? `${refs[0]} の行` : `${refs.join(" と ")} を結合した行`;
 }
 
-export const cardBadges: Record<Card["kind"], string> = { read: "読む", middle: "途中", result: "結果" };
+// cardTitle は、カードの見出し。parts は、段階を持つ SELECT の部分で、腕の結果のカードの見出しに使う。
+export function cardTitle(card: Card, stage: Stage, sources: SqlSource[], parts: SqlPart[] = []): string {
+  switch (card.kind) {
+    case "result": {
+      return resultTitle(stage, sources);
+    }
+    case "part": {
+      return `${partLabel(parts, card.source)} の結果`;
+    }
+    case "read": {
+      return readTitle(card, sources);
+    }
+    case "middle": {
+      return middleTitle(card, stage, sources);
+    }
+  }
+}
+
+export const cardBadges: Record<Card["kind"], string> = { read: "読む", part: "腕", middle: "途中", result: "結果" };
 
 // dropTexts は、外れた理由の種類ごとの言葉。null は、理由の句（条件・HAVING）をそのまま出すもの。
 const dropTexts: Record<DropReason, string | null> = {

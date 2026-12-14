@@ -103,6 +103,7 @@ describe("SQL の動きの画面", () => {
       resultRowCount: null,
       sources: [],
       stages: [],
+      parts: [],
     };
     render(<App data={{ screen: "sqlFlow", links, flows: [unsplit] }} />);
 
@@ -230,6 +231,7 @@ function changeFlow(kind: "update" | "delete", result: CardRow[], read: CardRow[
     resultRowCount: 1,
     sources: [{ relation: "orders", alias: "o", columns: kind === "update" ? ["id", "status"] : ["id"] }],
     stages,
+    parts: [],
   };
 }
 

@@ -1,4 +1,4 @@
-import type { Card, CardRow, SqlSource, Stage } from "./sql-flow-data";
+import type { Card, CardRow, SqlPart, SqlSource, Stage } from "./sql-flow-data";
 import { cardBadges, cardTitle, columnLabel, dropLabel, visibleColumns } from "./sql-flow-text";
 
 function cellText(value: string | null): string {
@@ -42,14 +42,16 @@ export function SqlCard({
   card,
   stage,
   sources,
+  parts,
   allColumns,
 }: {
   card: Card;
   stage: Stage;
   sources: SqlSource[];
+  parts: SqlPart[];
   allColumns: boolean;
 }) {
-  const title = cardTitle(card, stage, sources);
+  const title = cardTitle(card, stage, sources, parts);
   const shown = visibleColumns(card, stage, sources, allColumns);
   const hiddenColumns = card.columns.length - shown.length;
   const hiddenRows = card.total - card.rows.length;

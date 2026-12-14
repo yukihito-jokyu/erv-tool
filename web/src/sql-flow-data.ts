@@ -1,13 +1,14 @@
 // SQL の動きの画面のデータ。Go の sitefs の sqlFlow と同じ形。段階・カード・行の状態は Go（domain.SQLStages.Cards）が決め、
 // 画面はそれを描くだけにする。
 
-// StageKind は段階の種類。update・delete は UPDATE・DELETE の文そのものを流して書き換える・消す段階、whole は段階に分けずに
+// StageKind は段階の種類。combine は UNION・INTERSECT・EXCEPT で腕の行を合わせる段階、update・delete は UPDATE・DELETE の文そのものを流して書き換える・消す段階、whole は段階に分けずに
 // 1 段階で流したもの。
 export type StageKind =
-  "read" | "join" | "filter" | "group" | "having" | "select" | "order" | "update" | "delete" | "whole";
+  "read" | "join" | "filter" | "group" | "having" | "select" | "order" | "combine" | "update" | "delete" | "whole";
 
-// CardKind は、テーブルのカードの種類。read は FROM の項目を読んだ行、middle は途中の段階の行、result は結果。
-export type CardKind = "read" | "middle" | "result";
+// CardKind は、テーブルのカードの種類。read は FROM の項目を読んだ行、part は合わせる段階で腕 1 つの結果、
+// middle は途中の段階の行、result は結果。
+export type CardKind = "read" | "part" | "middle" | "result";
 
 // RowState は、カードの行の状態。matched は条件に合う行、made は途中でできた行、excluded は対象外、dropped は外れた行、
 // updated は書き換えた行、deleted は消した行。
@@ -33,7 +34,7 @@ export type CardRow = {
   changed: number[];
 };
 
-// Card の source は read のカードで読んだ FROM の項目の番号（ほかは -1）。total は、行の数の上限で切る前の行の数。
+// Card の source は read のカードで読んだ FROM の項目の番号、part のカードで腕の部分の番号（parts の順。ほかは -1）。total は、行の数の上限で切る前の行の数。
 export type Card = { kind: CardKind; source: number; columns: SqlColumn[]; rows: CardRow[]; total: number };
 
 export type OrderKey = { expr: string; desc: boolean };
@@ -55,6 +56,18 @@ export type Stage = {
   cards: Card[];
 };
 
+// SqlPart は、本体の前に段階に分けた部分 1 つ。kind は cte（WITH の問い合わせ）か arm（UNION・INTERSECT・EXCEPT の腕）、
+// name は CTE の名前（腕では空）。sources・stages は部分を 1 つの SELECT として分けたもの、parts は部分の中の部分。
+export type SqlPart = {
+  kind: "cte" | "arm";
+  name: string;
+  firstLine: number;
+  lastLine: number;
+  sources: SqlSource[];
+  stages: Stage[];
+  parts: SqlPart[];
+};
+
 // SqlFlow の erHref は version の ER 図のファイル（無ければ null）。params は $1 から順の値で、null は NULL。
 // unsplit は段階に分けなかった理由（分けたら null）。resultRowCount は結果の行数で、Go が言い切れなければ null。
 export type SqlFlow = {
@@ -67,6 +80,8 @@ export type SqlFlow = {
   resultRowCount: number | null;
   sources: SqlSource[];
   stages: Stage[];
+  // parts は、stages の前に段階に分けた CTE と腕。Go は無ければ省くので、無ければ空にする。
+  parts: SqlPart[];
 };
 
 export class SqlFlowDataError extends Error {
@@ -84,11 +99,13 @@ const stageKinds: readonly StageKind[] = [
   "having",
   "select",
   "order",
+  "combine",
   "update",
   "delete",
   "whole",
 ];
-const cardKinds: readonly CardKind[] = ["read", "middle", "result"];
+const cardKinds: readonly CardKind[] = ["read", "part", "middle", "result"];
+const partKinds: ReadonlyArray<SqlPart["kind"]> = ["cte", "arm"];
 const rowStates: readonly RowState[] = ["plain", "matched", "made", "excluded", "dropped", "updated", "deleted"];
 const dropReasons: readonly DropReason[] = ["", "no-partner", "condition", "having", "outside-limit"];
 
@@ -217,6 +234,35 @@ function parseStage(s: Json): Stage {
   };
 }
 
+function parseSources(value: unknown): SqlSource[] {
+  return objects(value, "sources").map((s) => ({
+    relation: text(s, "relation"),
+    alias: text(s, "alias"),
+    columns: list(s.columns, "columns").map((c) => {
+      if (typeof c !== "string") {
+        throw new SqlFlowDataError("columns must hold strings");
+      }
+      return c;
+    }),
+  }));
+}
+
+// parseParts は、部分を読む。Go は部分が無ければ省くので、無ければ空にする。
+function parseParts(value: unknown): SqlPart[] {
+  if (value === undefined) {
+    return [];
+  }
+  return objects(value, "parts").map((p) => ({
+    kind: oneOf(partKinds, p, "kind"),
+    name: text(p, "name"),
+    firstLine: integer(p, "firstLine"),
+    lastLine: integer(p, "lastLine"),
+    sources: parseSources(p.sources),
+    stages: objects(p.stages, "stages").map((s) => parseStage(s)),
+    parts: parseParts(p.parts),
+  }));
+}
+
 // parseSqlFlows は、画面のデータの sqlFlows を読む。Go は SQL の動きが無ければ省くので、無ければ空にする。
 export function parseSqlFlows(value: unknown): SqlFlow[] {
   if (value === undefined) {
@@ -230,16 +276,8 @@ export function parseSqlFlows(value: unknown): SqlFlow[] {
     params: nullableTexts(f.params, "params"),
     unsplit: optionalText(f, "unsplit"),
     resultRowCount: nullableInteger(f, "resultRowCount"),
-    sources: objects(f.sources, "sources").map((s) => ({
-      relation: text(s, "relation"),
-      alias: text(s, "alias"),
-      columns: list(s.columns, "columns").map((c) => {
-        if (typeof c !== "string") {
-          throw new SqlFlowDataError("columns must hold strings");
-        }
-        return c;
-      }),
-    })),
+    sources: parseSources(f.sources),
     stages: objects(f.stages, "stages").map((s) => parseStage(s)),
+    parts: parseParts(f.parts),
   }));
 }

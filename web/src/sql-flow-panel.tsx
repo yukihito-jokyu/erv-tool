@@ -1,4 +1,6 @@
 import type { SqlFlow } from "./sql-flow-data";
+import type { Step } from "./sql-flow-steps";
+import { flowSteps } from "./sql-flow-steps";
 import { stageName } from "./sql-flow-text";
 
 const chevronLeft = "M15 6l-6 6 6 6";
@@ -26,7 +28,7 @@ export function Icon({ path }: { path: string }) {
 
 // SqlCode は、SQL を行番号付きで出し、今の段階の句のある行を目立たせる。
 function SqlCode({ flow, stage }: { flow: SqlFlow; stage: number }) {
-  const current = flow.stages[stage];
+  const current = flowSteps(flow)[stage]?.stage;
   const lines = flow.sql.replace(/\s+$/u, "").split("\n");
   return (
     <ol className="sql-code" aria-label="SQL">
@@ -52,7 +54,7 @@ export type Move = {
 };
 
 function Controls({ flow, move }: { flow: SqlFlow; move: Move }) {
-  const last = flow.stages.length - 1;
+  const last = flowSteps(flow).length - 1;
   return (
     <div className="sql-controls">
       <dl className="sql-params">
@@ -106,20 +108,28 @@ function Controls({ flow, move }: { flow: SqlFlow; move: Move }) {
   );
 }
 
+// groupStart は、steps の i 番目が、呼び名のある SELECT（部分か、部分のある SQL の本体）の最初の段階か。
+function groupStart(steps: Step[], i: number): boolean {
+  const group = steps[i]?.group ?? "";
+  return group !== "" && (i === 0 || steps[i - 1]?.group !== group);
+}
+
 function StageList({ flow, move }: { flow: SqlFlow; move: Move }) {
+  const steps = flowSteps(flow);
   return (
     <section className="sql-section">
       <h2 className="sql-heading">
         処理の段階{" "}
         <span className="sql-heading-note">
-          {move.stage + 1} / {flow.stages.length}
+          {move.stage + 1} / {steps.length}
         </span>
       </h2>
       <ol className="sql-stages">
-        {flow.stages.map((s, i) => (
+        {steps.map((s, i) => (
           // 段階は SQL が処理する順に並び、並びは変わらない。
           // oxlint-disable-next-line react/no-array-index-key
           <li key={i}>
+            {groupStart(steps, i) && <span className="sql-stage-group">{s.group}</span>}
             <button
               type="button"
               className={i < move.stage ? "sql-stage sql-stage--done" : "sql-stage"}
@@ -129,7 +139,7 @@ function StageList({ flow, move }: { flow: SqlFlow; move: Move }) {
               }}
             >
               <span className="sql-stage-number">{i + 1}</span>
-              {stageName(s, flow.sources)}
+              {stageName(s.stage, s.sources)}
             </button>
           </li>
         ))}
@@ -153,7 +163,8 @@ function resultCount(flow: SqlFlow): string | null {
 }
 
 function ResultSummary({ flow, stage }: { flow: SqlFlow; stage: number }) {
-  if (flow.stages.length === 0) {
+  const count = flowSteps(flow).length;
+  if (count === 0) {
     // 段階が無いのは、SQL の動きを流す実装の無い DB の種類（MySQL。#39）で、SQL を流していない。
     return (
       <section className="sql-section sql-result">
@@ -162,12 +173,12 @@ function ResultSummary({ flow, stage }: { flow: SqlFlow; stage: number }) {
       </section>
     );
   }
-  const last = stage === flow.stages.length - 1;
-  const count = resultCount(flow);
+  const last = stage === count - 1;
+  const rows = resultCount(flow);
   return (
     <section className="sql-section sql-result">
       <h2 className="sql-heading">結果</h2>
-      {last && count !== null && <p className="sql-result-count">{count}</p>}
+      {last && rows !== null && <p className="sql-result-count">{rows}</p>}
       {!last && <p className="sql-muted">最後の段階まで進むと、結果の行数が出ます。</p>}
       {flow.unsplit !== null && <p className="sql-muted">段階に分けずに流しました（{flow.unsplit}）</p>}
     </section>
