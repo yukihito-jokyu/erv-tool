@@ -177,8 +177,8 @@ const readCases = [
   },
   {
     name: "ほかの画面は版を持たない",
-    text: JSON.stringify({ screen: "history", version: "1_0_22", links }),
-    want: { screen: "history", links },
+    text: JSON.stringify({ screen: "relations", version: "1_0_22", links }),
+    want: { screen: "relations", links },
   },
 ];
 

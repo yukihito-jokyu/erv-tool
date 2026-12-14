@@ -2,8 +2,23 @@
 
 import type { ChangeKind } from "./change-kind";
 import { changeKinds } from "./change-kind";
+import type { HistoryVersion } from "./history-data";
+import { parseHistory } from "./history-data";
+import {
+  boolField,
+  count,
+  isRecord,
+  oneOf,
+  optionalString,
+  PageDataError,
+  records,
+  stringField,
+  texts,
+} from "./read-json";
 
 export type { ChangeKind } from "./change-kind";
+export type { HistoryChange, HistoryData, HistoryDataKind, HistoryVersion } from "./history-data";
+export { PageDataError } from "./read-json";
 
 export type ScreenId = "er" | "relations" | "history" | "sqlFlow";
 
@@ -121,12 +136,19 @@ export type ErPageData = {
   tenantColumns: boolean;
 };
 
+export type HistoryPageData = {
+  screen: "history";
+  links: Links;
+  // versions は、全部の版を古い順に並べたもの。Go は版が無ければ省くので、無ければ空にする。
+  versions: HistoryVersion[];
+};
+
 export type OtherPageData = {
-  screen: Exclude<ScreenId, "er">;
+  screen: Exclude<ScreenId, "er" | "history">;
   links: Links;
 };
 
-export type PageData = ErPageData | OtherPageData;
+export type PageData = ErPageData | HistoryPageData | OtherPageData;
 
 const screenIds: readonly ScreenId[] = ["er", "relations", "history", "sqlFlow"];
 const tableStatuses: readonly TableStatus[] = ["added", "changed", "data", "dropped", "neighbor", "unchanged"];
@@ -144,30 +166,8 @@ const schemaSummaries: readonly SchemaSummary[] = [
   "tablesChanged",
 ];
 
-export class PageDataError extends Error {
-  constructor(message: string) {
-    super(`erv-data: ${message}`);
-    this.name = "PageDataError";
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isScreenId(value: unknown): value is ScreenId {
   return screenIds.some((id) => id === value);
-}
-
-function optionalString(record: Record<string, unknown>, key: string): string | null {
-  const value = record[key];
-  if (value === undefined || value === null) {
-    return null;
-  }
-  if (typeof value !== "string") {
-    throw new PageDataError(`${key} must be a string`);
-  }
-  return value;
 }
 
 function parseLinks(value: unknown): Links {
@@ -182,44 +182,6 @@ function parseLinks(value: unknown): Links {
     return link;
   };
   return { er: href("er"), relations: href("relations"), history: href("history"), sqlFlow: href("sqlFlow") };
-}
-
-function oneOf<T extends string>(values: readonly T[], value: unknown, key: string): T {
-  const found = values.find((v) => v === value);
-  if (found === undefined) {
-    throw new PageDataError(`unknown ${key}: ${String(value)}`);
-  }
-  return found;
-}
-
-function stringField(record: Record<string, unknown>, key: string): string {
-  const value = record[key];
-  if (typeof value !== "string") {
-    throw new PageDataError(`${key} must be a string`);
-  }
-  return value;
-}
-
-function boolField(record: Record<string, unknown>, key: string): boolean {
-  const value = record[key];
-  if (typeof value !== "boolean") {
-    throw new PageDataError(`${key} must be a boolean`);
-  }
-  return value;
-}
-
-function records(value: unknown, key: string): Array<Record<string, unknown>> {
-  if (!Array.isArray(value) || !value.every((v) => isRecord(v))) {
-    throw new PageDataError(`${key} must be an array of objects`);
-  }
-  return value;
-}
-
-function texts(value: unknown, key: string): string[] {
-  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
-    throw new PageDataError(`${key} must be an array of strings`);
-  }
-  return value;
 }
 
 function parseColumn(c: Record<string, unknown>): DiagramColumn {
@@ -242,13 +204,6 @@ function parseChanges(value: unknown, key: string): Change[] {
     before: stringField(c, "before"),
     after: stringField(c, "after"),
   }));
-}
-
-function count(value: unknown, key: string): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    throw new PageDataError(`${key} must be a non-negative integer`);
-  }
-  return value;
 }
 
 function parseTable(t: Record<string, unknown>): DiagramTable {
@@ -363,6 +318,9 @@ export function parsePageData(text: string): PageData {
       groups: parseGroups(value.groups),
       tenantColumns: value.tenantColumns === undefined ? false : boolField(value, "tenantColumns"),
     };
+  }
+  if (screen === "history") {
+    return { screen, links, versions: parseHistory(value.history) };
   }
   return { screen, links };
 }
