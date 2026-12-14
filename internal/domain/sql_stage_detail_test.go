@@ -93,6 +93,22 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			columns: []string{"", "0.n", ""},
 		},
 		{
+			name:    "スキーマ名が別の項目の別名と同じでも、表の名前を列と読まない",
+			sql:     "SELECT o.id, c.id\nFROM orders o\nJOIN o.customers c ON c.id = 1",
+			want:    []string{"read 2-3 [] -", "join 3-3 [] -", "select 1-1 [] -"},
+			used:    []string{"o:id", "c:id"},
+			columns: []string{"", "1.id", ""},
+		},
+		{
+			name: "カンマで並べた項目と ONLY の後のスキーマ名も、別名の列と読まない",
+			sql:  "SELECT o.id\nFROM orders o, ONLY o.items i, o.notes\nWHERE i.id = o.id",
+			want: []string{
+				"read 2-2 [] -", "join 2-2 [] -", "join 2-2 [] -", "filter 3-3 [0 1] -", "select 1-1 [] -",
+			},
+			used:    []string{"o:id", "i:id", ":"},
+			columns: []string{"", "", "", "1.id,0.id", ""},
+		},
+		{
 			name: "分けない SQL は前後の空白を除いた行",
 			sql:  "\nSELECT 1\nUNION SELECT 2\n",
 			want: []string{"whole 2-3 [] -"},
