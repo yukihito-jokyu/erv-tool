@@ -315,9 +315,12 @@ func tableRelations(
 		// 推定の対象でない列（ビュー・パーティションの子・親から受け継いだ列）では、記録と外部キーを推定と比べない（#12）。
 		guess := inference{relation: inferred, ok: ok, compared: inferable(t, col)}
 		colFKs := slices.DeleteFunc(slices.Clone(fks), func(c Constraint) bool { return c.columns[0] != col.name })
-		// 外部キーのある関連の除外は、どの版でも使わない。外部キーは DB が保証するので、除外と言えない（#12）。
+		// 外部キーのある関連の除外は、どの版でも使わない。外部キーは DB が保証するので、除外と言えない。
+		// パーティションの子が親から写した外部キーと同じ確認済みの記録も使わない。関連は親の外部キーの行に出ており、
+		// 子に記録だけの行を足すと同じ関連を二重に数える（#12）。
 		recs := slices.DeleteFunc(slices.Clone(records[col.name]), func(rec resolvedRecord) bool {
-			return rec.state == RelationExcluded && t.hasForeignKey(rec)
+			own := slices.ContainsFunc(colFKs, func(c Constraint) bool { return sameAsForeignKey(c, rec) })
+			return t.hasForeignKey(rec) && (rec.state == RelationExcluded || !own)
 		})
 		fkRelations, rest := foreignKeyRelations(t, colFKs, recs, guess, since)
 		out = append(out, fkRelations...)

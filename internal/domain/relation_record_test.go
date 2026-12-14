@@ -575,6 +575,19 @@ func TestSnapshotsRelationsRecordsByVersion(t *testing.T) {
 					"根拠:orders_2025.client_ref の根拠 since 1.0.1",
 			},
 		},
+		{
+			name: "パーティションの子が親から写した外部キーと同じ確認済みの記録は、子に記録だけの行を作らない（#12）",
+			versions: [][]domain.TableParams{
+				partitioned(true),
+				partitioned(false),
+			},
+			records: []domain.RelationRecordParams{record("orders_2025", "client_ref", "customers", "id", "confirmed")},
+			want: []string{
+				"1.0.1: public: orders.client_ref -> customers.id confirmed missed fk_orders_client_ref since 1.0.1",
+				"1.0.2: public: orders_2025.client_ref -> customers.id confirmed " +
+					"根拠:orders_2025.client_ref の根拠 since 1.0.1",
+			},
+		},
 	}
 
 	for _, tt := range tests {
