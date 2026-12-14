@@ -40,6 +40,7 @@ describe("stageName", () => {
     { order: { keys: [], limit: "5", offset: "10" }, clause: "", want: "10 件を飛ばして 5 件に絞る" },
     { order: { keys: [], limit: "", offset: "2" }, clause: "", want: "2 件を飛ばす" },
     { order: null, clause: "ORDER BY a NULLS FIRST", want: "並べて絞る ORDER BY a NULLS FIRST" },
+    { order: { keys: [], limit: "", offset: "" }, clause: "LIMIT ALL", want: "絞らない LIMIT ALL" },
   ];
 
   it.each(orders)("並べて絞る段階は $want", ({ order, clause, want }) => {

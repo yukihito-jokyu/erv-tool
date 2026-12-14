@@ -44,6 +44,26 @@ func TestPlanSQLStagesDetail(t *testing.T) {
 			},
 		},
 		{
+			name: "LIMIT ALL・LIMIT NULL・OFFSET NULL は、上限なし・読み飛ばしなしにする",
+			sql:  "SELECT t.id FROM t ORDER BY t.id LIMIT ALL OFFSET NULL",
+			want: []string{"read 1-1 [] -", "select 1-1 [] -", "order 1-1 [] t.id asc//"},
+		},
+		{
+			name: "LIMIT NULL の後の OFFSET は件数にする",
+			sql:  "SELECT t.id FROM t ORDER BY t.id LIMIT null OFFSET 2",
+			want: []string{"read 1-1 [] -", "select 1-1 [] -", "order 1-1 [] t.id asc//2"},
+		},
+		{
+			name: "数でない LIMIT は読まない",
+			sql:  "SELECT t.id FROM t ORDER BY t.id LIMIT $1",
+			want: []string{"read 1-1 [] -", "select 1-1 [] -", "order 1-1 [] ?"},
+		},
+		{
+			name: "数でない OFFSET は読まない",
+			sql:  "SELECT t.id FROM t ORDER BY t.id OFFSET (SELECT 1)",
+			want: []string{"read 1-1 [] -", "select 1-1 [] -", "order 1-1 [] ?"},
+		},
+		{
 			name: "NULLS のある並べ方は読まない",
 			sql:  "SELECT a.id FROM a ORDER BY a.id NULLS FIRST LIMIT 2",
 			want: []string{"read 1-1 [] -", "select 1-1 [] -", "order 1-1 [] ?"},
