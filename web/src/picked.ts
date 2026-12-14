@@ -6,6 +6,7 @@ import type { ErPageData, ForeignKey } from "./page-data";
 import { chosenLine } from "./relation-focus";
 import type { Line } from "./relation-lines";
 import type { RelationSelection } from "./relation-svg";
+import { tenantEnd } from "./relations";
 import type { ViewState } from "./view-state";
 import { readRelationKey, readViewState, viewHash } from "./view-state";
 
@@ -13,22 +14,21 @@ import { readRelationKey, readViewState, viewHash } from "./view-state";
 // 関連は線の外部キーで見分ける。# には載せない（テーブルの選択と同じ）。
 type Picked = { kind: "table"; id: string } | { kind: "relation"; foreignKey: ForeignKey } | null;
 
-// linkedRelation は、リレーション定義の画面の行から開いたとき（URL の # の relation）に選ぶ関連の線と、その線を描く表示。
-// # の表示のままで鍵の線を描けばその表示、描かずにテナントの列を出せば描くなら、テナントの列を出した表示にする（隠した
-// テナントの列では線を描かないため）。どちらでも描かなければ、何も選ばず表示も変えないので null（#12）。
+// linkedRelation は、リレーション定義の画面の行から開いたとき（URL の # の relation）に選ぶ関連の線と、その線を出す表示。
+// テナントの列を出せば描く、選べる線から鍵の線を探す。端の列にテナントの列があれば、テナントの列を出した表示にする（隠したままでは、
+// 線を描けても端の列が見えないため）。無ければ # の表示のまま。選べる線に無ければ、何も選ばず表示も変えないので null（#12）。
 function linkedRelation(data: ErPageData, hash: string): { foreignKey: ForeignKey; view: ViewState } | null {
   const key = readRelationKey(hash);
   if (key === null) {
     return null;
   }
   const view = readViewState(hash);
-  for (const shown of [view, { ...view, tenants: true }]) {
-    const found = drawnLines(data, shown).find((line) => line.relation.foreignKey.key === key);
-    if (found !== undefined) {
-      return { foreignKey: found.relation.foreignKey, view: shown };
-    }
+  const shown = { ...view, tenants: true };
+  const found = drawnLines(data, shown).find((line) => line.selectable && line.relation.foreignKey.key === key);
+  if (found === undefined) {
+    return null;
   }
-  return null;
+  return { foreignKey: found.relation.foreignKey, view: tenantEnd(found.relation) ? shown : view };
 }
 
 // linkedView は、URL の # の表示。行から開いた関連の線を描くのにテナントの列が要れば、テナントの列を出す。

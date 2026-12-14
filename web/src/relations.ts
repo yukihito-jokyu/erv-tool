@@ -49,6 +49,14 @@ function tenantOnly(fk: ForeignKey, from: DiagramTable, to: DiagramTable | undef
   return fk.columns.every((name, i) => isTenant(from, name) || isTenant(to, fk.referencedColumns[i]));
 }
 
+// tenantEnd は、関連 r の端の列（複合なら全部）にテナントの列があるか。隠したテナントの列では、その端が箱に見えない。
+export function tenantEnd({ from, foreignKey, to }: Relation): boolean {
+  return (
+    foreignKey.columns.some((name) => isTenant(from, name)) ||
+    foreignKey.referencedColumns.some((name) => isTenant(to, name))
+  );
+}
+
 // diffTables は、ER 図「差分のみ」に出すテーブル。描かない線（inferred が偽なら推定の線、tenants が偽なら隠したテナントの列
 // だけを結ぶ線）を除き、描かない線だけで変わったテーブルと関わっていたテーブルも出さない。線の無い関わるテーブル（Go が線の端を
 // 決められなかったもの）は、そのまま出す。
