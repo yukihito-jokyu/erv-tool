@@ -37,7 +37,37 @@ async function recordStep(page, pause) {
   await pause();
 }
 
+// 同じ列の組に外部キーの制約が 2 つある版（fk_edges_a・fk_edges_b）。examples ではなく、その 2 つを持つマイグレーションで
+// 書き出したサイトの 1 で開く（#150 の見直し）
+const pageDuplicate = "er-1.html";
+const duplicateLine = /^edges\.node_id から nodes\.id へ/u;
+
+// duplicateStep は、1 本目の線で「確認済みにする」を押し、クリップボードを拒まれて依頼文の欄が出た後、2 本目の線を選ぶ
+async function duplicateStep(page, pause) {
+  await pause();
+  await clickLine(page, duplicateLine, 0);
+  await pause();
+  await button(page, "確認済みにする").click();
+  await panel(page).locator("output").filter({ hasText: /./u }).waitFor();
+  await pause();
+  await clickLine(page, duplicateLine, 1);
+  await pause();
+}
+
 export const relationRecordScenes = {
+  "relation-record-duplicate-fk": {
+    page: pageDuplicate,
+    viewport: { width: 1920, height: 1000 },
+    act: (page) => duplicateStep(page, () => Promise.resolve()),
+    marks: (page) => [record(page)],
+    corner: "bottom-left",
+  },
+  "relation-record-duplicate-fk-step": {
+    page: pageDuplicate,
+    video: true,
+    act: (page, pause) => duplicateStep(page, pause),
+    corner: "bottom-left",
+  },
   "relation-record-copied": {
     page: page1022,
     viewport: { width: 1920, height: 1000 },

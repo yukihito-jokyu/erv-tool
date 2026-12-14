@@ -17,9 +17,10 @@ const chosenRow = (page, name, column) => box(page, name).locator(".diagram-row-
 const samples = 40;
 
 // clickLine は、名前が pattern に合う線を、線の上で箱に隠れていない所をマウスで押して選ぶ。当たりは線に沿った path なので、
-// g の真ん中を押すと線から外れることがある
-export async function clickLine(page, pattern) {
-  const button = page.getByRole("button", { name: pattern });
+// g の真ん中を押すと線から外れることがある。同じ名前の線が並ぶときは、nth で何本目（0 から）かを決める
+export async function clickLine(page, pattern, nth) {
+  const lines = page.getByRole("button", { name: pattern });
+  const button = nth === undefined ? lines : lines.nth(nth);
   const point = await button.evaluate((g, steps) => {
     const path = g.querySelector("path");
     const length = path.getTotalLength();
