@@ -227,11 +227,11 @@ func (e columnEvents) carried(table TableName, name string) (string, bool) {
 }
 
 func relationsOf(schema Schema, since columnSince) []Relation {
-	byKey := map[string][]Table{}
+	byKey := map[[2]string][]Table{}
 
 	for _, t := range schema.tables {
 		if relatable(t) {
-			k := t.name.namespace + "." + tableKey(t.name.name)
+			k := [2]string{t.name.namespace, tableKey(t.name.name)}
 			byKey[k] = append(byKey[k], t)
 		}
 	}
@@ -248,7 +248,7 @@ func relationsOf(schema Schema, since columnSince) []Relation {
 }
 
 // tableRelations は、テーブル t の列が指す関連を、列の順に返す。外部キーのある列には、推定の関連を出さない。
-func tableRelations(t Table, byKey map[string][]Table, since columnSince) []Relation {
+func tableRelations(t Table, byKey map[[2]string][]Table, since columnSince) []Relation {
 	var (
 		out     []Relation
 		covered = map[string]bool{}
@@ -316,7 +316,7 @@ func tableKey(name string) string {
 }
 
 // infer は、テーブル t の列 col から、列名で関連を推定する。byKey は、スキーマと tableKey の組からテーブルへの対応。
-func infer(t Table, col Column, byKey map[string][]Table) (Relation, bool) {
+func infer(t Table, col Column, byKey map[[2]string][]Table) (Relation, bool) {
 	words := nameWords(col.name)
 	if col.inherited || len(words) < 2 || words[len(words)-1] != "id" {
 		return Relation{}, false
@@ -357,7 +357,7 @@ func infer(t Table, col Column, byKey map[string][]Table) (Relation, bool) {
 }
 
 // matchTable は、語 words に合うテーブルを探す。合うものが無ければ found が偽。2 つ以上あれば target が nil。
-func matchTable(namespace string, words []string, byKey map[string][]Table) (*Table, InferenceRule, bool) {
+func matchTable(namespace string, words []string, byKey map[[2]string][]Table) (*Table, InferenceRule, bool) {
 	base := strings.Join(words, "")
 	forms := []struct {
 		key  string
@@ -377,7 +377,7 @@ func matchTable(namespace string, words []string, byKey map[string][]Table) (*Ta
 	)
 
 	for _, f := range forms {
-		for _, t := range byKey[namespace+"."+f.key] {
+		for _, t := range byKey[[2]string{namespace, f.key}] {
 			hits = append(hits, t)
 			rule = f.rule
 		}
