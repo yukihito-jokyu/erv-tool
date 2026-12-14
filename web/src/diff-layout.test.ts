@@ -82,7 +82,15 @@ describe("layoutDiff", () => {
     const items = table("order_items", {
       status: "neighbor",
       columns: [column("id", "bigint", { primaryKey: true }), column("order_id", "bigint", { foreignKey: true })],
-      foreignKeys: [{ columns: ["order_id"], table: "public.orders", referencedColumns: ["id"] }],
+      foreignKeys: [
+        {
+          columns: ["order_id"],
+          table: "public.orders",
+          referencedColumns: ["id"],
+          referencing: "many",
+          referenced: "one",
+        },
+      ],
     });
     const orders = table("orders", { columns: [column("id", "bigint", { primaryKey: true, change: "changed" })] });
 
@@ -99,10 +107,20 @@ describe("layoutDiff", () => {
     const child = table("child", {
       status: "added",
       columns: [column("id", "bigint", { primaryKey: true }), column("parent_id", "bigint", { foreignKey: true })],
-      foreignKeys: [{ columns: ["parent_id"], table: "public.parent", referencedColumns: ["id"] }],
+      foreignKeys: [
+        {
+          columns: ["parent_id"],
+          table: "public.parent",
+          referencedColumns: ["id"],
+          referencing: "many",
+          referenced: "one",
+        },
+      ],
     });
     const self = table("tree", {
-      foreignKeys: [{ columns: ["id"], table: "public.tree", referencedColumns: ["id"] }],
+      foreignKeys: [
+        { columns: ["id"], table: "public.tree", referencedColumns: ["id"], referencing: "many", referenced: "one" },
+      ],
     });
 
     expect(positions([child, parent, self])).toStrictEqual([
@@ -117,12 +135,16 @@ describe("layoutDiff", () => {
     const a = table("a", {
       status: "added",
       columns: [column("id", "bigint", { primaryKey: true }), column("b_id", "bigint", { foreignKey: true })],
-      foreignKeys: [{ columns: ["b_id"], table: "public.b", referencedColumns: ["id"] }],
+      foreignKeys: [
+        { columns: ["b_id"], table: "public.b", referencedColumns: ["id"], referencing: "many", referenced: "one" },
+      ],
     });
     const b = table("b", {
       status: "added",
       columns: [column("id", "bigint", { primaryKey: true }), column("a_id", "bigint", { foreignKey: true })],
-      foreignKeys: [{ columns: ["a_id"], table: "public.a", referencedColumns: ["id"] }],
+      foreignKeys: [
+        { columns: ["a_id"], table: "public.a", referencedColumns: ["id"], referencing: "many", referenced: "one" },
+      ],
     });
 
     expect(positions([a, b])).toStrictEqual(["a x=24 y=40 h=108", "b x=314 y=40 h=108", "size 558x188"]);
@@ -134,8 +156,8 @@ describe("layoutDiff", () => {
     const c = table("c", {
       columns: [column("a_id", "bigint", { foreignKey: true }), column("b_id", "bigint", { foreignKey: true })],
       foreignKeys: [
-        { columns: ["a_id"], table: "public.a", referencedColumns: ["id"] },
-        { columns: ["b_id"], table: "public.b", referencedColumns: ["id"] },
+        { columns: ["a_id"], table: "public.a", referencedColumns: ["id"], referencing: "many", referenced: "one" },
+        { columns: ["b_id"], table: "public.b", referencedColumns: ["id"], referencing: "many", referenced: "one" },
       ],
     });
 

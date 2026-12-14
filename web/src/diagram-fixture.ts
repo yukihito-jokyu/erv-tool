@@ -1,4 +1,4 @@
-import type { Change, ChangeKind, DiagramColumn, DiagramTable } from "./page-data";
+import type { Change, ChangeKind, DiagramColumn, DiagramTable, ForeignKey } from "./page-data";
 
 // テストで使う、examples/postgres の V1_0_22 の差分（erv build の出力を縮めたもの）。
 
@@ -29,7 +29,14 @@ export function table(name: string, extra: Partial<DiagramTable> = {}): DiagramT
   };
 }
 
-const toCustomers = { columns: ["customer_id"], table: "public.customers", referencedColumns: ["id"] };
+// toCustomers は、customer_id から customers を指す外部キー。invoices と legacy_bills の customer_id は NOT NULL で、orders は NULL を許す。
+const toCustomers: ForeignKey = {
+  columns: ["customer_id"],
+  table: "public.customers",
+  referencedColumns: ["id"],
+  referencing: "many",
+  referenced: "one",
+};
 
 export const v1022: DiagramTable[] = [
   table("invoices", {
@@ -62,7 +69,7 @@ export const v1022: DiagramTable[] = [
     ],
     addedIndexes: [{ name: "ix_orders_invoiced_at", keys: ["invoiced_at"] }],
     indexChanged: true,
-    foreignKeys: [toCustomers],
+    foreignKeys: [{ ...toCustomers, referenced: "zeroOrOne" }],
     constraints: 2,
     changes: [
       change("column_type_changed", "amount", "integer", "bigint"),
