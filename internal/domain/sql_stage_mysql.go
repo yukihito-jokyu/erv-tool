@@ -46,22 +46,53 @@ func planMySQL(sql string, params []SQLParam) (SQLStagePlan, error) {
 	return restoreMySQLPlan(plan, sql, params), nil
 }
 
-// checkMySQLText は、字句の外に実行コメント（/*! … */）があるか、$ で始まる名前があれば誤りにする。
-// 実行コメントの中は SQL として読むが、段階の SQL は句を切り出すので、開きと閉じの片方だけが段階の SQL に入りうる。
-// $ で始まる名前は、? を置き換えた $k と見分けられない。
+// checkMySQLText は、実行コメント（/*! … */）か最適化のヒント（/*+ … */）か、$ で始まる名前があれば誤りにする。
+// 字句の間の文字はコメントの種類ごとに読み、#・-- ・/* */ のコメントの中の /*! と /*+ は、ただの文字とする。
+//
+//   - 実行コメントの中は SQL として読むが、段階の SQL は句を切り出すので、開きと閉じの片方だけが段階の SQL に入りうる。
+//   - 最適化のヒントは、SELECT・UPDATE・DELETE の語の直後（間は空白だけ）にあれば効き、SET_VAR などで値を変えうる。
+//     段階の SQL は句を切り出すので、ヒントの効く段階と効かない段階ができる。ほかの所の /*+ は、ただのコメント。
+//   - $ で始まる名前は、? を置き換えた $k と見分けられない。
 func checkMySQLText(sql string, toks []sqlToken) error {
 	prev := 0
+	hinted := false
 
 	for _, t := range append(slices.Clone(toks), sqlToken{start: len(sql), end: len(sql)}) {
-		if strings.Contains(sql[prev:t.start], "/*!") {
-			return fmt.Errorf("%w: executable comment", ErrSQLStageUnsupported)
+		if err := checkMySQLGap(sql, prev, t.start, hinted); err != nil {
+			return err
 		}
 
 		if t.kind == sqlTokenWord && strings.HasPrefix(t.word, "$") {
 			return fmt.Errorf("%w: name starting with $ %s", ErrSQLStageUnsupported, sql[t.start:t.end])
 		}
 
+		hinted = t.kind == sqlTokenWord && (t.word == wordSelect || t.word == wordUpdate || t.word == wordDelete)
 		prev = t.end
+	}
+
+	return nil
+}
+
+// checkMySQLGap は、字句の間の文字 sql[from:to]（空白とコメント）に、実行コメントの開きか、hinted（直前の字句が
+// SELECT・UPDATE・DELETE）なら空白だけを挟んだ最適化のヒントがあれば誤りにする。
+func checkMySQLGap(sql string, from, to int, hinted bool) error {
+	for i := from; i < to; {
+		switch {
+		case strings.HasPrefix(sql[i:], "/*!"):
+			return fmt.Errorf("%w: executable comment", ErrSQLStageUnsupported)
+		case hinted && strings.HasPrefix(sql[i:], "/*+"):
+			return fmt.Errorf("%w: optimizer hint", ErrSQLStageUnsupported)
+		}
+
+		next, _ := skipMySQLComment(sql, i, false, MySQLVersion{})
+		if next == i {
+			i++
+
+			continue
+		}
+
+		hinted = false
+		i = next
 	}
 
 	return nil
