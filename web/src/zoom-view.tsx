@@ -219,13 +219,6 @@ function useZoomReport(
     }
   }, [viewRef, left, top]);
 
-  useEffect(
-    () => () => {
-      clearTimeout(timer.current);
-    },
-    [],
-  );
-
   const report = (next: number) => {
     const view = viewRef.current;
     if (view !== null && onChange !== undefined) {
@@ -233,12 +226,38 @@ function useZoomReport(
     }
   };
 
+  // リンクを押したら、止まるのを待っている位置を待たずに知らせ、リンクが href を読む前に、その href に載るよう描き直す。
+  // リンクのほかは待つ。描き直すと、押したチェックボックスの checked が、onChange が読む前に元へ戻る
+  const flush = useEffectEvent((event: Event) => {
+    if (timer.current === undefined || !(event.target instanceof Element) || event.target.closest("a[href]") === null) {
+      return;
+    }
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    flushSync(() => {
+      report(scaleRef.current);
+    });
+  });
+
+  // リンクを辿るのは、click（マウスと Enter）か、ボタンを押し下げた後（中ボタンと右クリックのメニュー）。どちらもリンクより先に
+  // document で受ける。外したとき（# を読み直して開き直すとき）は、待っている古い位置を捨てる
+  useEffect(() => {
+    document.addEventListener("pointerdown", flush, true);
+    document.addEventListener("click", flush, true);
+    return () => {
+      document.removeEventListener("pointerdown", flush, true);
+      document.removeEventListener("click", flush, true);
+      clearTimeout(timer.current);
+    };
+  }, []);
+
   const onScroll = () => {
     if (onChange === undefined) {
       return;
     }
     clearTimeout(timer.current);
     timer.current = setTimeout(() => {
+      timer.current = undefined;
       report(scaleRef.current);
     }, scrollSettle);
   };
@@ -250,7 +269,7 @@ function useZoomReport(
 // 図はスクロールする場所に入れ、倍率を掛けた大きさの入れ物の中で transform で縮める。動かすのはスクロールなので、
 // ホイール・スクロールバー・矢印のキー（図にフォーカスがあるとき）でも動く。
 // 右下の操作とキー（+ と = で拡大、- で縮小、0 で 100%）は、図か操作にフォーカスがあるときに効く。
-// start は開いたときの倍率とスクロールの位置で、省くと 100%・左上。開いた後に倍率が変わっても読まないので、当て直すなら呼ぶ側が開き直す。onChange には、倍率を変えたときと、スクロールが止まったときに知らせる。
+// start は開いたときの倍率とスクロールの位置で、省くと 100%・左上。開いた後に倍率が変わっても読まないので、当て直すなら呼ぶ側が開き直す。onChange には、倍率を変えたときと、スクロールが止まったとき（止まる前にページのどこかを押したら、そのとき）に知らせる。
 // 版はそれぞれ別の HTML なので、持ち越すなら呼ぶ側が start に渡す。diagramClassName は、図の入れ物に足す class。
 export function ZoomView({
   width,
