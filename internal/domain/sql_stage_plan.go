@@ -787,12 +787,19 @@ func conditionCuts(toks []sqlToken, first, last int) ([]int, bool) {
 }
 
 // sourceColumns は、FROM の項目 0 から upTo までの列を、項目ごとに区切りの列を挟んで並べた SELECT の列を返す。
+// 項目が 2 つ以上なら、区切りの列は、その項目の行があれば 1、外部結合で NULL で埋めた側なら NULL にする。
+// 行全体（o.*）が NULL かで見分けるので、全部の列が NULL の行も、行があれば 1 になる。
 func sourceColumns(sources []SQLSource, upTo int) (string, []int) {
 	cols := make([]string, 0, upTo+1)
 	idx := make([]int, 0, upTo+1)
 
 	for i := 0; i <= upTo; i++ {
-		cols = append(cols, sources[i].ref+`.*, NULL AS "`+sqlPartEnd+`"`)
+		mark := "NULL"
+		if len(sources) > 1 {
+			mark = "CASE WHEN (" + sources[i].ref + ".*) IS DISTINCT FROM NULL THEN 1 END"
+		}
+
+		cols = append(cols, sources[i].ref+".*, "+mark+` AS "`+sqlPartEnd+`"`)
 		idx = append(idx, i)
 	}
 

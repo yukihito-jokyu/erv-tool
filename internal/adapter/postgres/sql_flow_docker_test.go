@@ -224,7 +224,7 @@ func TestSQLFlowShapes(t *testing.T) {
 			sql:        "SELECT n.id FROM allnull n LEFT JOIN b ON b.id = n.id",
 			stages:     "read:2,2/join:2/select:2",
 			dropped:    "4 no-partner",
-			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[1 -1] [0 0]/select:",
+			sourceRows: "read:[0 -1] [1 -1],[-1 0] [-1 1]/join:[0 0] [1 -1]/select:",
 		},
 		{
 			name:       "INNER JOIN の ON で使われた、全部の列が NULL の行は、結合の段階でも自分の行を指す",

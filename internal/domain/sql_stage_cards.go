@@ -161,7 +161,7 @@ func (s SQLStages) readCard(i, setIndex, limit int) SQLCard {
 
 // referencedReadRows は、段階 i までで行を FROM の項目の行につなげる最後の段階（結合か条件）の行が、
 // 項目 source の読む段階の何行目を元にしているかを返す。そのような段階が無いか、その段階が項目 source をまだ結合して
-// いなければ false。
+// いないか、項目 source のどの行を元にしたか見分けられない行があれば false。
 func (s SQLStages) referencedReadRows(i, source int) (map[int]bool, bool) {
 	for j := i; j > 0; j-- {
 		st := s.stages[j]
@@ -174,18 +174,28 @@ func (s SQLStages) referencedReadRows(i, source int) (map[int]bool, bool) {
 			return nil, false
 		}
 
-		refs := map[int]bool{}
-
-		for _, row := range st.sets[0].rows {
-			if source < len(row.sourceRows) && row.sourceRows[source] >= 0 {
-				refs[row.sourceRows[source]] = true
-			}
-		}
-
-		return refs, true
+		return st.sets[0].readRowsOf(source)
 	}
 
 	return nil, false
+}
+
+// readRowsOf は、行の集まりの行が、FROM の項目 source の読む段階の何行目を元にしているかを返す。
+// どの行を元にしたか見分けられない行があれば false。
+func (s SQLRowSet) readRowsOf(source int) (map[int]bool, bool) {
+	refs := map[int]bool{}
+
+	for _, row := range s.rows {
+		if source < len(row.unknown) && row.unknown[source] {
+			return nil, false
+		}
+
+		if source < len(row.sourceRows) && row.sourceRows[source] >= 0 {
+			refs[row.sourceRows[source]] = true
+		}
+	}
+
+	return refs, true
 }
 
 func (s SQLStages) stageCard(i int, kind SQLCardKind, limit int) SQLCard {
