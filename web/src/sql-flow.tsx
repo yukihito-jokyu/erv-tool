@@ -163,8 +163,12 @@ export function SqlFlowPage({ data }: { data: SqlFlowPageData }) {
   const [allColumns, setAllColumns] = useState(false);
   const flow = data.flows[position.flow];
   const last = (flow?.stages.length ?? 0) - 1;
-  // 再生は最後の段階で止まる。止まったことは段階から決まるので、状態には持たない。
+  // 再生は最後の段階で止まる。再生で進んでも、一覧や # で選んでも、最後の段階に着いたら再生をやめる。
+  // やめないと、前の段階へ戻ったときに再生が進み直す。
   const advancing = playing && position.stage < last;
+  if (playing && !advancing) {
+    setPlaying(false);
+  }
   useEffect(() => {
     if (!advancing) {
       return;
