@@ -79,11 +79,22 @@ function fold(text: string): string {
   return text.toLowerCase().toUpperCase();
 }
 
-// shownRows は、rows のうち、状態が filter で、指している列か指されている先のテーブルの、表示の名前か実際の名前に query を
-// 含むもの。名前は大文字と小文字を区別せずに比べ、query の前後の空白は無視する。
+// qualified は、実際のスキーマと名前を「<スキーマ>.<名前>」にしたもの。スキーマが空なら名前だけ。
+function qualified(schema: string, name: string): string {
+  return schema === "" ? name : `${schema}.${name}`;
+}
+
+// shownRows は、rows のうち、状態が filter で、指している列か指されている先のテーブルの、表示の名前か実際の
+// 「<スキーマ>.<名前>」に query を含むもの（実際の名前やスキーマ名だけでも合う）。名前は大文字と小文字を区別せずに比べ、
+// query の前後の空白は無視する。
 export function shownRows(rows: RelationRow[], filter: StateFilter, query: string): RelationRow[] {
   const q = fold(query.trim());
-  const names = (r: RelationRow) => [r.tableLabel, r.tableName, r.referencedTableLabel, r.referencedTableName];
+  const names = (r: RelationRow) => [
+    r.tableLabel,
+    qualified(r.tableSchema, r.tableName),
+    r.referencedTableLabel,
+    qualified(r.referencedTableSchema, r.referencedTableName),
+  ];
   return rows.filter(
     (r) => (filter === "all" || r.state === filter) && names(r).some((name) => fold(name).includes(q)),
   );

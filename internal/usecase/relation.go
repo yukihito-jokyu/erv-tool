@@ -75,7 +75,8 @@ func relationOutputs(relations []domain.Relation, dialect domain.Dialect) []Rela
 			TableLabel: r.Table().Label(dialect), ColumnLabels: displayNames(dialect, r.Columns()),
 			ReferencedTableLabel:   r.ReferencedTable().Label(dialect),
 			ReferencedColumnLabels: displayNames(dialect, r.ReferencedColumns()),
-			TableName:              r.Table().Name(), ReferencedTableName: r.ReferencedTable().Name(),
+			TableSchema:            r.Table().Namespace(), TableName: r.Table().Name(),
+			ReferencedTableSchema: r.ReferencedTable().Namespace(), ReferencedTableName: r.ReferencedTable().Name(),
 			State: string(r.State()), Comparison: string(r.Comparison()), Constraint: r.Constraint(),
 			Rule: string(r.Rule()), Reason: r.Reason(), Evidence: r.Evidence(), Since: r.Since().String(),
 		}

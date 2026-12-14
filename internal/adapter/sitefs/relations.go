@@ -56,7 +56,8 @@ func relationsPage(versions []usecase.VersionOutput) pageData {
 		d.Relations = append(d.Relations, relationRow{
 			Key: r.Key, TableLabel: r.TableLabel, ColumnLabels: nonNil(r.ColumnLabels),
 			ReferencedTableLabel: r.ReferencedTableLabel, ReferencedColumnLabels: nonNil(r.ReferencedColumnLabels),
-			TableName: r.TableName, ReferencedTableName: r.ReferencedTableName,
+			TableSchema: r.TableSchema, TableName: r.TableName,
+			ReferencedTableSchema: r.ReferencedTableSchema, ReferencedTableName: r.ReferencedTableName,
 			State: r.State, Comparison: r.Comparison, Grounds: nonNil(r.Grounds), Since: r.Since,
 			Drawn: r.State != "excluded" && drawn[r.Key],
 		})
@@ -65,21 +66,39 @@ func relationsPage(versions []usecase.VersionOutput) pageData {
 	return d
 }
 
-// drawnKeys は、版 v の ER 図「全体」に描く線の鍵を返す。全体は版で消したテーブルと、版で消えた外部キーを描かない。
+// drawnKeys は、版 v の ER 図「全体」に描く線の鍵を返す。
 func drawnKeys(v usecase.VersionOutput) map[string]bool {
 	out := map[string]bool{}
+	full := fullTableIDs(v)
 
 	for _, t := range slices.Concat(v.Diagram, v.Unchanged) {
-		if t.Status == "dropped" {
-			continue
-		}
-
 		for _, fk := range t.ForeignKeys {
-			if !fk.Dropped {
+			if drawnInFull(full, t, fk) {
 				out[fk.Key] = true
 			}
 		}
 	}
 
 	return out
+}
+
+// fullTableIDs は、版 v の ER 図「全体」に出すテーブルの id。全体は版で消したテーブルを出さない（web/src/drawing.ts の
+// fullTables）。
+func fullTableIDs(v usecase.VersionOutput) map[string]bool {
+	out := map[string]bool{}
+
+	for _, t := range slices.Concat(v.Diagram, v.Unchanged) {
+		if t.Status != "dropped" {
+			out[t.ID] = true
+		}
+	}
+
+	return out
+}
+
+// drawnInFull は、ER 図「全体」に、テーブル t の外部キー fk の線を描くか。full は fullTableIDs。描くのは、t と指す先の
+// テーブルが全体にあり、版で消えていない外部キー。ER 図の全体に描く線（foreignKey.InFull）と、リレーション定義の画面の行を
+// 押せるか（relationRow.Drawn）は、どちらもこれで決める。
+func drawnInFull(full map[string]bool, t usecase.DiagramTableOutput, fk usecase.ForeignKeyOutput) bool {
+	return full[t.ID] && full[fk.Table] && !fk.Dropped
 }

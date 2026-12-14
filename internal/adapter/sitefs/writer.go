@@ -323,18 +323,20 @@ func files(site usecase.Site) ([]file, error) {
 	bands := groups(site.Groups)
 
 	erPage := func(i int) pageData {
+		full := fullTableIDs(versions[i])
+
 		d := pageData{
 			Screen:   "er",
 			Version:  versions[i].Version,
 			Links:    siteLinks,
-			Diagram:  diagram(versions[i].Diagram),
+			Diagram:  diagram(versions[i].Diagram, full),
 			Versions: list,
 			Panel: &panel{
 				File:          versions[i].File,
 				Description:   versions[i].Description,
 				ObjectChanges: changes(versions[i].ObjectChanges),
 			},
-			Unchanged:     diagram(versions[i].Unchanged),
+			Unchanged:     diagram(versions[i].Unchanged, full),
 			Groups:        bands,
 			TenantColumns: tenantColumns,
 		}
@@ -422,7 +424,8 @@ func groups(gs []usecase.DiagramGroupOutput) []diagramGroup {
 	return out
 }
 
-func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
+// diagram は、tables を画面のデータにする。full は版の fullTableIDs で、線を全体に描くか（drawnInFull）を決めるのに使う。
+func diagram(tables []usecase.DiagramTableOutput, full map[string]bool) []diagramTable {
 	out := make([]diagramTable, 0, len(tables))
 
 	for _, t := range tables {
@@ -467,6 +470,7 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 				Referencing:            fk.Referencing,
 				Referenced:             fk.Referenced,
 				Dropped:                fk.Dropped,
+				InFull:                 drawnInFull(full, t, fk),
 				State:                  fk.State,
 				Detail:                 newRelationDetail(fk.Detail),
 			})

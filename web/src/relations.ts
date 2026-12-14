@@ -29,10 +29,10 @@ export function relations(tables: DiagramTable[]): Relation[] {
   return inDiagram(tables).filter(({ from, to }) => from.status !== "neighbor" || to.status !== "neighbor");
 }
 
-// fullRelations は、ER 図「全体」に描く関連。版の外部キーのうち、指す先が図にあるものすべて。全体は版の姿を出すので、
-// 版で消えた外部キーは描かない。
+// fullRelations は、ER 図「全体」に描く関連。描くかは Go が決めた inFull に従う（リレーション定義の画面の行を押せるかと同じ
+// 規則）。
 export function fullRelations(tables: DiagramTable[]): Relation[] {
-  return inDiagram(tables).filter(({ foreignKey }) => !foreignKey.dropped);
+  return inDiagram(tables).filter(({ foreignKey }) => foreignKey.inFull);
 }
 
 // linkedIds は、差分のみに描く線の両端のテーブルの id を返す。

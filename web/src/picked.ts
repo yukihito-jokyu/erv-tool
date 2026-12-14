@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 
-import { drawnLines } from "./drawing";
+import { drawnLines, fullTables } from "./drawing";
 import type { Selection } from "./er-diff";
-import type { ErPageData, ForeignKey } from "./page-data";
+import type { DiagramTable, ErPageData, ForeignKey } from "./page-data";
 import { chosenLine } from "./relation-focus";
+import { fullRelations } from "./relations";
 import type { Line } from "./relation-lines";
 import type { RelationSelection } from "./relation-svg";
 import type { ViewState } from "./view-state";
@@ -13,26 +14,24 @@ import { readRelationKey, readViewState, viewHash } from "./view-state";
 // 関連は線の外部キーで見分ける。# には載せない（テーブルの選択と同じ）。
 type Picked = { kind: "table"; id: string } | { kind: "relation"; foreignKey: ForeignKey } | null;
 
-// linkedRelation は、リレーション定義の画面の行から開いたとき（URL の # の relation）に選ぶ関連の線。鍵が同じで、版で
-// 消えていない線。tenant は、線の端の列にテナントの列があるか。無ければ null。
+// hasTenant は、テーブル t の列 names にテナントの列があるか。
+function hasTenant(t: DiagramTable, names: string[]): boolean {
+  return t.columns.some((c) => c.tenant && names.includes(c.name));
+}
+
+// linkedRelation は、リレーション定義の画面の行から開いたとき（URL の # の relation）に選ぶ関連の線。ER 図「全体」に描く
+// 線のうち、鍵が同じもの。tenant は、線の端の列にテナントの列があるか。無ければ null。
 function linkedRelation(data: ErPageData, hash: string): { foreignKey: ForeignKey; tenant: boolean } | null {
   const key = readRelationKey(hash);
   if (key === null) {
     return null;
   }
-  const tables = [...data.diagram, ...data.unchanged];
-  const isTenant = (id: string, names: string[]) =>
-    tables.some((t) => t.id === id && t.columns.some((c) => c.tenant && names.includes(c.name)));
-  for (const t of tables) {
-    const foreignKey = t.foreignKeys.find((fk) => fk.key === key && !fk.dropped);
-    if (foreignKey !== undefined) {
-      return {
-        foreignKey,
-        tenant: isTenant(t.id, foreignKey.columns) || isTenant(foreignKey.table, foreignKey.referencedColumns),
-      };
-    }
+  const found = fullRelations(fullTables(data)).find((r) => r.foreignKey.key === key);
+  if (found === undefined) {
+    return null;
   }
-  return null;
+  const { from, foreignKey, to } = found;
+  return { foreignKey, tenant: hasTenant(from, foreignKey.columns) || hasTenant(to, foreignKey.referencedColumns) };
 }
 
 // linkedView は、URL の # の表示。行から開いた関連の端にテナントの列があれば、隠したテナントの列では線を描かないので、
