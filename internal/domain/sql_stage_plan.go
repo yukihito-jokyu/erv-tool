@@ -43,6 +43,8 @@ type SQLSource struct {
 	// schema は、別名の無い表を schema.table と書いたときのスキーマ名。3 つつないだ列の名前（schema.table.列）と照らす。
 	// スキーマを書かない表と、3 つ以上つないだ表の名前では空。
 	schema string
+	// aliasColumns は、別名の後ろの列の別名の並び（AS x (a, b)・AS g (n int)）の名前。無ければ空。
+	aliasColumns []string
 	// body は、関数の引数か副問い合わせを囲む括弧の字句の番号。表なら -1。
 	body [2]int
 }
@@ -620,6 +622,7 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 		src.alias = s.text(alias, alias)
 		src.ref = src.alias
 		src.refName = sourceName(s.sql, toks[alias])
+		src.aliasColumns = aliasColumns(s, alias)
 
 	case nameLast == end:
 		src.ref = src.relation
@@ -698,6 +701,29 @@ func scanAlias(s selectSQL, i, last int) (int, int) {
 	}
 
 	return i, alias
+}
+
+// aliasColumns は、別名の字句 alias の後ろの列の別名の並び（(a, b)・(n int, …)）の、各項目の最初の名前を返す。
+func aliasColumns(s selectSQL, alias int) []string {
+	open := alias + 1
+	if open >= len(s.toks) || s.toks[open].kind != sqlTokenOpen {
+		return nil
+	}
+
+	closing := matchClose(s.toks, open)
+	if closing >= len(s.toks) || open+1 >= closing {
+		return nil
+	}
+
+	var names []string
+
+	for _, item := range splitTopLevel(s, open+1, closing-1) {
+		if item[0] <= item[1] && isName(s.toks[item[0]]) {
+			names = append(names, sourceName(s.sql, s.toks[item[0]]))
+		}
+	}
+
+	return names
 }
 
 // sourceName は、名前の字句 tok を、PostgreSQL が引くときの名前にする。解けない U&"…" と、ASCII の外の文字を含む

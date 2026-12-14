@@ -53,8 +53,8 @@ type scopeItem struct {
 	unsure bool
 }
 
-// sqlRef は、SQL の中の「別名.列」「schema.table.列」1 つ。qualifier は列の前の名前（1 つか 2 つ）、column は列の名前で、
-// 「別名.*」なら空。
+// sqlRef は、SQL の中の「別名.列」「schema.table.列」か裸の名前 1 つ。qualifier は列の前の名前（0 から 2 つ）、column は
+// 列の名前で、「別名.*」なら空。
 type sqlRef struct {
 	qualifier []string
 	column    string
@@ -98,11 +98,16 @@ func (sc *sqlScopes) add(s selectSQL, parent, first, last int) {
 
 // resolve は、字句 i から始まる「別名.列」か「schema.table.列」が指す、SQL 全体の FROM の項目の番号と、列の名前を返す。
 // 副問い合わせの中の項目を指すもの、名前の位置（型・関数・演算子・FROM の項目の名前）、どれを指すか分からないものは、
-// 項目を返さない。名前を読めない問い合わせは、そこで定めた項目が無いとして外へ引き、unsure にする。
+// 項目を返さない。名前を読めない問い合わせは、そこで定めた項目が無いとして外へ引き、unsure にする。裸の名前は
+// resolveWholeRow で引く。
 func (sc *sqlScopes) resolve(s selectSQL, i int) sqlResolved {
 	ref, ok := readRef(s, i)
-	if !ok {
+
+	switch {
+	case !ok:
 		return sqlResolved{}
+	case len(ref.qualifier) == 0:
+		return sc.resolveWholeRow(i, ref.column)
 	}
 
 	unsure := false
@@ -138,6 +143,85 @@ func (sc *sqlScopes) resolve(s selectSQL, i int) sqlResolved {
 	}
 
 	return sqlResolved{}
+}
+
+// scopeLevel は、字句から引ける項目を、問い合わせ 1 つ分まとめたもの。n は問い合わせの番号。
+type scopeLevel struct {
+	n     int
+	items []indexedItem
+}
+
+// resolveWholeRow は、字句 i の裸の名前 name が、SQL 全体の FROM の項目の行全体（関数の引数の t・(t).列）か、項目の列の
+// 別名の並びにある列を指すなら、その項目の番号を返す（列の名前は空）。PostgreSQL と同じく、まずどの問い合わせの項目の列かを
+// 内から外へ引き、無ければ項目の名前として内から外へ引く。項目の列は別名の並びでしか分からないので、並びに無ければ項目の名前と
+// して引く（同じ名前の列があっても、前の項目を使う側に倒す）。WITH の名前を定める位置は列ではない。
+func (sc *sqlScopes) resolveWholeRow(i int, name string) sqlResolved {
+	levels, ok := sc.levelsAt(i)
+	if !ok {
+		return sqlResolved{}
+	}
+
+	if lv, it, ok := aliasColumnOf(levels, name); ok {
+		if lv.n == 0 && it.index >= 0 {
+			return sqlResolved{sources: []int{it.index}}
+		}
+
+		return sqlResolved{}
+	}
+
+	for _, lv := range levels {
+		found, _ := matchRef(sqlRef{qualifier: []string{name}}, lv.items)
+
+		switch {
+		case len(found) == 0:
+			continue
+		case lv.n != 0:
+			return sqlResolved{}
+		}
+
+		return sqlResolved{sources: found}
+	}
+
+	return sqlResolved{}
+}
+
+// levelsAt は、字句 i から引ける項目を、内の問い合わせから順に返す。FROM を読めない問い合わせは飛ばす。i が名前の位置
+// （FROM の項目の名前・別名・WITH の名前）なら ok は偽。
+func (sc *sqlScopes) levelsAt(i int) ([]scopeLevel, bool) {
+	var levels []scopeLevel
+
+	for n := sc.of[i]; n >= 0; n = sc.scopes[n].parent {
+		arm := sc.scopes[n].armAt(i)
+		if arm == nil || n == sc.of[i] && i < arm.first {
+			return nil, false
+		}
+
+		if arm.unread {
+			continue
+		}
+
+		visible, ok := arm.visible(i)
+		if !ok {
+			return nil, false
+		}
+
+		levels = append(levels, scopeLevel{n: n, items: visible})
+	}
+
+	return levels, true
+}
+
+// aliasColumnOf は、列の別名の並びに name を持つ項目を、内の問い合わせから探す。
+func aliasColumnOf(levels []scopeLevel, name string) (scopeLevel, indexedItem, bool) {
+	for _, lv := range levels {
+		for _, it := range lv.items {
+			if slices.Contains(it.item.src.aliasColumns, name) {
+				return lv, it, true
+			}
+		}
+	}
+
+	return scopeLevel{}, indexedItem{}, false
 }
 
 // matchRef は、引ける項目 items のうち ref が指すものの番号を返す。名前を解けない項目があれば maybe は真。
@@ -420,6 +504,7 @@ func parseOnlyParenthesized(s selectSQL, e fromEntry) (SQLSource, bool) {
 	if alias >= 0 {
 		src.alias, src.ref, src.refName, src.schema = s.text(alias, alias), s.text(alias, alias),
 			sourceName(s.sql, toks[alias]), ""
+		src.aliasColumns = aliasColumns(s, alias)
 	}
 
 	return src, true
@@ -456,7 +541,10 @@ func (f *fromScope) addNestedJoin(s selectSQL, k int) bool {
 	f.nested[k] = inner
 
 	if alias >= 0 {
-		src := SQLSource{alias: s.text(alias, alias), refName: sourceName(s.sql, s.toks[alias]), body: [2]int{-1, -1}}
+		src := SQLSource{
+			alias: s.text(alias, alias), refName: sourceName(s.sql, s.toks[alias]), body: [2]int{-1, -1},
+			aliasColumns: aliasColumns(s, alias),
+		}
 		f.items = append(f.items, scopeItem{src: src, entry: k, unsure: src.refName == ""})
 
 		return true
@@ -469,8 +557,8 @@ func (f *fromScope) addNestedJoin(s selectSQL, k int) bool {
 	return true
 }
 
-// readRef は、字句 i から始まる「別名.列」「別名.*」「schema.table.列」を読む。名前の位置（関数・型・演算子・照合順序・
-// 型付きの文字列の型）と、4 つ以上つないだ名前は読まない。
+// readRef は、字句 i から始まる「別名.列」「別名.*」「schema.table.列」と、裸の名前（qualifier は空）を読む。名前の位置
+// （関数・型・演算子・照合順序・型付きの文字列の型）と、4 つ以上つないだ名前は読まない。
 func readRef(s selectSQL, i int) (sqlRef, bool) {
 	toks := s.toks
 	if !isName(toks[i]) || toks[i].kind == sqlTokenWord && isDigitByte(s.sql[toks[i].start]) ||
@@ -493,7 +581,7 @@ func readRef(s selectSQL, i int) (sqlRef, bool) {
 		ref.qualifier, ref.column = parts[:len(parts)-1], parts[len(parts)-1]
 	}
 
-	if len(ref.qualifier) == 0 || len(ref.qualifier) > 2 || slices.Contains(parts, "") {
+	if len(ref.qualifier) > 2 || slices.Contains(parts, "") {
 		return sqlRef{}, false
 	}
 
