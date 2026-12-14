@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -82,19 +83,36 @@ func TestProviderFailsWhenContainerStops(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newFake(t)
-			p := NewProvider(f.docker, append([]string{"FAKE_LOG=" + f.log, "FAKE_EXEC_FAILS=1"}, tt.env...),
-				testUnitOwner(t), func(int) bool { return true })
+			// 偽の時計（synctest）の中で動かす。偽の docker を待つ間は時計が進まず、上限まで待つ実装なら時計が
+			// 一気に上限まで進むので、CPU の取り合いに左右されずに「待たずに返った」ことを確かめられる。
+			synctest.Test(t, func(t *testing.T) {
+				f := newFake(t)
+				p := NewProvider(f.docker, append([]string{"FAKE_LOG=" + f.log, "FAKE_EXEC_FAILS=1"}, tt.env...),
+					testUnitOwner(t), func(int) bool { return true })
 
-			_, err := p.Provide(t.Context(), usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
-			if !errors.Is(err, ErrContainerStopped) || !strings.Contains(err.Error(), tt.wantMsg) {
-				t.Fatalf("err = %v, want %v containing %q", err, ErrContainerStopped, tt.wantMsg)
-			}
+				start := time.Now()
+				_, err := p.Provide(
+					t.Context(),
+					usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"},
+				)
 
-			want := []string{"ps", "image", "run", "run-finished", "exec", "inspect", "rm"}
-			if got := f.calls(t); !slices.Equal(got, want) {
-				t.Errorf("calls = %v, want %v", got, want)
-			}
+				if elapsed := time.Since(start); elapsed >= readyTimeout {
+					t.Errorf(
+						"Provide waited %v on the fake clock, want to return without waiting out %v",
+						elapsed,
+						readyTimeout,
+					)
+				}
+
+				if !errors.Is(err, ErrContainerStopped) || !strings.Contains(err.Error(), tt.wantMsg) {
+					t.Fatalf("err = %v, want %v containing %q", err, ErrContainerStopped, tt.wantMsg)
+				}
+
+				want := []string{"ps", "image", "run", "run-finished", "exec", "inspect", "rm"}
+				if got := f.calls(t); !slices.Equal(got, want) {
+					t.Errorf("calls = %v, want %v", got, want)
+				}
+			})
 		})
 	}
 }
