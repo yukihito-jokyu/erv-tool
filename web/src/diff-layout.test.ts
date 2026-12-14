@@ -169,6 +169,28 @@ describe("layoutDiff", () => {
     ]);
   });
 
+  it("主キーでない列を指す外部キーは、指される列も箱に出す", () => {
+    const codes = table("codes", {
+      status: "neighbor",
+      columns: [column("id", "bigint", { primaryKey: true }), column("code", "text"), column("label", "text")],
+    });
+    const items = table("items", {
+      columns: [column("id", "bigint", { primaryKey: true }), column("code", "text", { foreignKey: true })],
+      foreignKeys: [
+        {
+          columns: ["code"],
+          table: "public.codes",
+          referencedColumns: ["code"],
+          referencing: "many",
+          referenced: "one",
+        },
+      ],
+    });
+
+    const box = layoutDiff([items, codes]).boxes.find((b) => b.table.name === "codes");
+    expect(box?.rows.map((row) => describeRow(row))).toStrictEqual(["id", "code", "ほか 1 列"]);
+  });
+
   it("テーブルが無ければ何も置かない", () => {
     expect(positions([])).toStrictEqual(["size 0x0"]);
   });
