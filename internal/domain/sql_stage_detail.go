@@ -228,7 +228,7 @@ func qualifiedColumns(s selectSQL, sources []SQLSource, first, last int) []SQLCo
 			continue
 		}
 
-		name := sourceName(s.sql, s.toks[i])
+		name := s.refName(s.toks[i])
 		column := sourceName(s.sql, s.toks[i+2])
 
 		for k, src := range sources {

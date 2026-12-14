@@ -201,8 +201,8 @@ func checkMySQLSelectModifiers(toks []sqlToken) error {
 }
 
 // checkMySQLAliases は、FROM の項目の名前（別名）が、大文字と小文字の違いだけで重なれば誤りにする。MySQL（Linux）は表の
-// 別名の大文字と小文字を区別するが、erv は PostgreSQL と同じく引用符の無い名前を小文字にして比べるので、別の項目を
-// 同じ項目と読んでしまう。
+// 別名の大文字と小文字を区別するが、erv は ` の有無に依らず名前を小文字にそろえて比べる（selectSQL.refName）ので、
+// 別の項目を同じ項目と読んでしまう。
 func checkMySQLAliases(sources []SQLSource) error {
 	seen := map[string]bool{}
 

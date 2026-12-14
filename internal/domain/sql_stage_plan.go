@@ -558,7 +558,7 @@ func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
 			continue
 		}
 
-		name := sourceName(s.sql, s.toks[i])
+		name := s.refName(s.toks[i])
 		if slices.ContainsFunc(earlier, func(src SQLSource) bool { return src.refName == name }) &&
 			!definedInside(s, open, i, name) {
 			return true
@@ -605,7 +605,7 @@ func definedInside(s selectSQL, open, i int, name string) bool {
 			continue
 		}
 
-		sources := fromSources(selectSQL{sql: s.sql, toks: s.toks[p+1 : closing]})
+		sources := fromSources(selectSQL{sql: s.sql, toks: s.toks[p+1 : closing], dialect: s.dialect})
 		if slices.ContainsFunc(sources, func(src SQLSource) bool { return src.refName == name }) {
 			return true
 		}
@@ -687,16 +687,16 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 	case alias >= 0:
 		src.alias = s.text(alias, alias)
 		src.ref = src.alias
-		src.refName = sourceName(s.sql, toks[alias])
+		src.refName = s.refName(toks[alias])
 
 	case nameLast < 0:
 		return SQLSource{}, fmt.Errorf("%w: subquery without alias", ErrSQLStageUnsupported)
 	case nameLast == end:
 		src.ref = src.relation
-		src.refName = sourceName(s.sql, toks[nameLast])
+		src.refName = s.refName(toks[nameLast])
 	default:
 		src.ref = s.text(nameLast, nameLast)
-		src.refName = sourceName(s.sql, toks[nameLast])
+		src.refName = s.refName(toks[nameLast])
 	}
 
 	return src, nil
@@ -767,6 +767,20 @@ func scanAlias(s selectSQL, i, last int) (int, int) {
 
 func sourceName(sql string, tok sqlToken) string {
 	name, _ := relationName(sql, tok)
+
+	return name
+}
+
+// refName は、FROM の項目を指す名前（別名・表の名前）の字句 tok を、項目どうしを比べる名前にする。
+// PostgreSQL は、引用符の無い名前だけを小文字にする（sourceName）。
+// MySQL は、` を外した名前で比べ、` の有無で名前を変えない。別名と表の名前の大文字と小文字は、lower_case_table_names が 0
+// （Linux の既定）なら区別し、1・2 なら区別しない（https://dev.mysql.com/doc/refman/9.7/en/identifier-case-sensitivity.html）。
+// どちらでも同じ項目を指すよう小文字にそろえ、大文字と小文字だけが違う項目は checkMySQLAliases で 1 段階に落とす。
+func (s selectSQL) refName(tok sqlToken) string {
+	name := sourceName(s.sql, tok)
+	if s.dialect == DialectMySQL {
+		return strings.ToLower(name)
+	}
 
 	return name
 }
