@@ -27,7 +27,7 @@ type sqlScope struct {
 }
 
 // scopeArm は、問い合わせを UNION・INTERSECT・EXCEPT で分けた腕 1 つ。start から last までが腕の字句で、first は
-// WITH の後ろの SELECT。table は「TABLE 名前」の腕か。unread は、FROM を読めない（TABLESAMPLE など）か。
+// WITH の後ろの SELECT か TABLE。table は「TABLE 名前」の腕か。unread は、FROM を読めない（TABLESAMPLE など）か。
 type scopeArm struct {
 	start  int
 	first  int
@@ -256,7 +256,8 @@ func (f *fromScope) itemsUpTo(k int) []indexedItem {
 	return out
 }
 
-// readArms は、字句 first から last までの問い合わせを、UNION・INTERSECT・EXCEPT で腕に分けて読む。
+// readArms は、字句 first から last までの問い合わせを、UNION・INTERSECT・EXCEPT で腕に分けて読む。腕が 2 つ以上なら、
+// 括弧の外の末尾の ORDER BY・LIMIT・OFFSET・FETCH は集合演算の全体にかかり、どの腕の FROM も引けないので、FROM の無い腕にする。
 func readArms(s selectSQL, first, last int) []scopeArm {
 	var arms []scopeArm
 
@@ -276,8 +277,22 @@ func readArms(s selectSQL, first, last int) []scopeArm {
 		}
 	}
 
-	return append(arms, readArm(s, start, last))
+	if len(arms) == 0 {
+		return []scopeArm{readArm(s, start, last)}
+	}
+
+	tail := wordAtDepth0(
+		s.toks,
+		start,
+		last,
+		func(w string) bool { return slices.Contains(setOperationEnds, w) },
+		last+1,
+	)
+
+	return append(arms, readArm(s, start, tail-1), scopeArm{start: tail, first: last + 1, last: last})
 }
+
+var setOperationEnds = []string{clauseOrder, clauseLimit, clauseOffset, wordFetch}
 
 var fromEnds = []string{
 	clauseWhere, clauseGroup, clauseHaving, clauseWindow, clauseOrder, clauseLimit, clauseOffset, wordFetch, wordFor,
@@ -290,7 +305,13 @@ func readArm(s selectSQL, start, last int) scopeArm {
 	}
 
 	if s.toks[start].word == wordWith {
-		arm.first = wordAtDepth0(s.toks, start, last, func(w string) bool { return w == wordSelect }, last+1)
+		arm.first = wordAtDepth0(
+			s.toks,
+			start,
+			last,
+			func(w string) bool { return w == wordSelect || w == wordTable },
+			last+1,
+		)
 	}
 
 	if arm.first > last {
@@ -353,15 +374,52 @@ func readFrom(s selectSQL, first, last int) (fromScope, bool) {
 			continue
 		}
 
-		src, err := parseSource(s, e.first, e.last)
-		if err != nil {
-			return fromScope{}, false
+		src, ok := parseOnlyParenthesized(s, e)
+		if !ok {
+			var err error
+
+			src, err = parseSource(s, e.first, e.last)
+			if err != nil {
+				return fromScope{}, false
+			}
 		}
 
 		f.items = append(f.items, newScopeItem(src, k))
 	}
 
 	return f, true
+}
+
+// parseOnlyParenthesized は、FROM の項目 ONLY (表) [[AS] 別名] を読む。ONLY (表) は ONLY 表 と同じ表。
+func parseOnlyParenthesized(s selectSQL, e fromEntry) (SQLSource, bool) {
+	toks := s.toks
+
+	open := e.first + 1
+	if toks[e.first].word != wordOnly || open > e.last || toks[open].kind != sqlTokenOpen {
+		return SQLSource{}, false
+	}
+
+	closing := matchClose(toks, open)
+	if closing > e.last || open+1 >= closing {
+		return SQLSource{}, false
+	}
+
+	src, err := parseSource(s, open+1, closing-1)
+	if err != nil || src.body[0] >= 0 || src.alias != "" {
+		return SQLSource{}, false
+	}
+
+	j, alias := scanAlias(s, closing+1, e.last)
+	if j <= e.last {
+		return SQLSource{}, false
+	}
+
+	if alias >= 0 {
+		src.alias, src.ref, src.refName, src.schema = s.text(alias, alias), s.text(alias, alias),
+			sourceName(s.sql, toks[alias]), ""
+	}
+
+	return src, true
 }
 
 // newScopeItem は、FROM の項目 src の、名前を引く形を作る。名前（別名・表・関数の名前）を書いたのに refName が空なら、
