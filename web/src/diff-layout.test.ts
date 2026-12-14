@@ -23,8 +23,10 @@ function describeRow(row: Row): string {
 function toId(columns: string, target: string): ForeignKey {
   return {
     columns: [columns],
+    columnLabels: [columns],
     table: `public.${target}`,
     referencedColumns: ["id"],
+    referencedColumnLabels: ["id"],
     referencing: "many",
     referenced: "one",
     dropped: false,

@@ -5,6 +5,7 @@ import { ErDiff } from "./er-diff";
 import { Legend } from "./legend";
 import { ErFull } from "./er-full";
 import { ErHeader, SubHeader } from "./header";
+import { HistoryPage } from "./history";
 import type { ErPageData, OtherPageData, PageData } from "./page-data";
 import { Segmented } from "./segmented";
 import { VersionList } from "./version-list";
@@ -48,7 +49,6 @@ function useViewState(): [ViewState, (update: (current: ViewState) => ViewState)
 
 const titles: Record<OtherPageData["screen"], string> = {
   relations: "リレーション定義",
-  history: "変更履歴",
   sqlFlow: "SQL の動き",
 };
 
@@ -181,6 +181,9 @@ function ErPage({ data }: { data: ErPageData }) {
 export function App({ data }: { data: PageData }) {
   if (data.screen === "er") {
     return <ErPage data={data} />;
+  }
+  if (data.screen === "history") {
+    return <HistoryPage data={data} />;
   }
   return (
     <div className="page">

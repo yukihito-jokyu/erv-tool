@@ -13,8 +13,10 @@ afterEach(() => {
 
 const toOrders: ForeignKey = {
   columns: ["order_id"],
+  columnLabels: ["order_id"],
   table: "public.orders",
   referencedColumns: ["id"],
+  referencedColumnLabels: ["id"],
   referencing: "many",
   referenced: "zeroOrOne",
   dropped: false,

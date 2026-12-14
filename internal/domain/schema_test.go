@@ -1219,6 +1219,61 @@ func TestTableNameKey(t *testing.T) {
 	}
 }
 
+func TestTableNameLabel(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		dialect   domain.Dialect
+		namespace string
+		table     string
+		want      string
+	}{
+		{name: "public は省く", dialect: domain.DialectPostgres, namespace: "public", table: "orders", want: "orders"},
+		{
+			name:      "public 以外のスキーマは付ける",
+			dialect:   domain.DialectPostgres,
+			namespace: "audit",
+			table:     "parent",
+			want:      "audit.parent",
+		},
+		{
+			name: "「.」のある名前は引用符で囲み、スキーマ audit の parent と混ざらない", dialect: domain.DialectPostgres,
+			namespace: "public", table: "audit.parent", want: `"audit.parent"`,
+		},
+		{
+			name: "「.」のあるスキーマも引用符で囲む", dialect: domain.DialectPostgres,
+			namespace: "public.audit", table: "parent", want: `"public.audit".parent`,
+		},
+		{name: "大文字は囲まない", dialect: domain.DialectPostgres, namespace: "public", table: "User", want: "User"},
+		{name: "キーワードは囲まない", dialect: domain.DialectPostgres, namespace: "public", table: "select", want: "select"},
+		{name: "空白は囲まない", dialect: domain.DialectPostgres, namespace: "My Schema", table: "a b", want: "My Schema.a b"},
+		{name: "引用符は囲んで重ねる", dialect: domain.DialectPostgres, namespace: "public", table: `a"b`, want: `"a""b"`},
+		{name: "MySQL はスキーマが無く、名前だけ", dialect: domain.DialectMySQL, table: "orders", want: "orders"},
+		{name: "MySQL の大文字は囲まない", dialect: domain.DialectMySQL, table: "User", want: "User"},
+		{name: "MySQL の「.」のある名前は ` で囲む", dialect: domain.DialectMySQL, table: "a.b", want: "`a.b`"},
+		{name: "MySQL の ` は囲んで重ねる", dialect: domain.DialectMySQL, table: "a`b", want: "`a``b`"},
+		{name: "MySQL の \" は囲まない", dialect: domain.DialectMySQL, table: `a"b`, want: `a"b`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, err := domain.NewSchema(domain.SchemaParams{Tables: []domain.TableParams{{
+				Namespace: tt.namespace, Name: tt.table, Kind: domain.TableKindTable,
+				Columns: []domain.ColumnParams{{Number: 1, Name: "id", Type: "integer"}},
+			}}})
+			if err != nil {
+				t.Fatalf("NewSchema: %v", err)
+			}
+
+			if got := s.Tables()[0].Name().Label(tt.dialect); got != tt.want {
+				t.Errorf("Label = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // validTables は、customers と、customers を指す orders の 2 つのテーブル。テストごとに作り直して書き換える。
 func validTables() []domain.TableParams {
 	return []domain.TableParams{

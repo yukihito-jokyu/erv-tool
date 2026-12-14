@@ -11,8 +11,10 @@ import { fullRelations, relations } from "./relations";
 function fk(columns: string[], target: string, extra: Partial<ForeignKey> = {}): ForeignKey {
   return {
     columns,
+    columnLabels: columns,
     table: `public.${target}`,
     referencedColumns: ["id"],
+    referencedColumnLabels: extra.referencedColumns ?? ["id"],
     referencing: "many",
     referenced: "one",
     dropped: false,

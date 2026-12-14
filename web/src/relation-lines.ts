@@ -5,7 +5,6 @@ import type { Box, Row } from "./diff-layout";
 import { headerHeight, rowHeight } from "./diff-layout";
 import type { DiagramTable, Multiplicity } from "./page-data";
 import type { Relation } from "./relations";
-import { label } from "./table-label";
 
 export type Side = "left" | "right";
 
@@ -115,7 +114,7 @@ function mark(end: End): { path: string; circle: Point | null } {
 
 function columnsText(table: DiagramTable, columns: string[]): string {
   const list = columns.length === 1 ? (columns[0] ?? "") : `(${columns.join(", ")})`;
-  return `${label(table)}.${list}`;
+  return `${table.label}.${list}`;
 }
 
 function countOf(multiplicity: Multiplicity): string {
@@ -129,7 +128,7 @@ function lineLabel({ from, foreignKey, to }: Relation, dropped: boolean): string
   const count = `${countOf(foreignKey.referencing)}:${countOf(foreignKey.referenced)}`;
   const required = foreignKey.referenced === "one" ? "必須" : "任意";
   const head = dropped ? "削除した " : "";
-  return `${head}${columnsText(from, foreignKey.columns)} から ${columnsText(to, foreignKey.referencedColumns)} へ、${stateNames[foreignKey.state]}、${count}・${required}`;
+  return `${head}${columnsText(from, foreignKey.columnLabels)} から ${columnsText(to, foreignKey.referencedColumnLabels)} へ、${stateNames[foreignKey.state]}、${count}・${required}`;
 }
 
 // placeEnds は、線の両端の箱と、線をつなぐ行を返す。行は、外部キーの列と指される列の対のうち、両端の箱に出ている最初の

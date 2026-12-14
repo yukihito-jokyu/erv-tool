@@ -2,8 +2,23 @@
 
 import type { ChangeKind } from "./change-kind";
 import { changeKinds } from "./change-kind";
+import type { HistoryVersion } from "./history-data";
+import { parseHistory } from "./history-data";
+import {
+  boolField,
+  count,
+  isRecord,
+  oneOf,
+  optionalString,
+  PageDataError,
+  records,
+  stringField,
+  texts,
+} from "./read-json";
 
 export type { ChangeKind } from "./change-kind";
+export type { HistoryChange, HistoryData, HistoryDataKind, HistoryVersion } from "./history-data";
+export { PageDataError } from "./read-json";
 
 export type ScreenId = "er" | "relations" | "history" | "sqlFlow";
 
@@ -47,27 +62,37 @@ export type Multiplicity = "many" | "zeroOrOne" | "one";
 export type RelationState = "confirmed" | "inferred";
 
 // ForeignKey は、テーブルから出る関連の線 1 つ。外部キーと、外部キーの制約の無い確認済みか推定の関連（#28）。
-// table は指す先の DiagramTable.id。referencing・referenced は指す側・指される側の端の多重度で、Go が決める。
-// dropped は、版で消えた外部キー（前の版にあって版に無い）。
+// table は指す先の DiagramTable.id。columnLabels・referencedColumnLabels は、columns・referencedColumns を画面に出す形にしたもの
+// （Go の domain.Dialect.DisplayName）。referencing・referenced は指す側・指される側の端の多重度で、Go が決める。
+// dropped は、版で消えた外部キー（前の版にあって版に無い）。state は確認済みか推定か。
 export type ForeignKey = {
   columns: string[];
+  columnLabels: string[];
   table: string;
   referencedColumns: string[];
+  referencedColumnLabels: string[];
   dropped: boolean;
   state: RelationState;
 } & Record<"referencing" | "referenced", Multiplicity>;
 
-// Change は、スキーマの変更 1 つ。name は変わったものの名前で、テーブルそのものの変更では空。before・after は変わる前と後の値
+// Change は、スキーマの変更 1 つ。name は変わったものの名前で、テーブルそのものの変更では空。label は画面に出す変わったもの
+// （テーブルに属すものは「<テーブル>.<名前>」。Go の usecase.ChangeOutput.Label）。before・after は変わる前と後の値
 // （名前・型・定義・版など）で、追加と削除では空。Go の sitefs の change と同じ形。
-export type Change = { kind: ChangeKind; name: string; before: string; after: string };
+export type Change = { kind: ChangeKind; name: string; label: string; before: string; after: string };
+
+// Trigger は、テーブルのトリガー 1 つ。label は画面に出す「<テーブル>.<トリガー>」。Go の sitefs の trigger と同じ形。
+export type Trigger = { name: string; label: string };
 
 // DiagramTable は、ER 図「差分のみ」に出すテーブル 1 つ。Go の sitefs の diagramTable と同じ形。
-// constraints は制約（主キー・UNIQUE・外部キー・CHECK）の数。triggers はトリガーの名前（消したテーブルでは前の版のもの）。changes は版でのスキーマの変更で、行だけを変えたテーブルと
+// constraints は制約（主キー・UNIQUE・外部キー・CHECK）の数。triggers はトリガー（消したテーブルでは前の版のもの）。changes は版でのスキーマの変更で、行だけを変えたテーブルと
 // 関わるだけのテーブルでは空。
 export type DiagramTable = {
   id: string;
   schema: string;
   name: string;
+  // label は画面に出す名前。public と空のスキーマを省き、「.」か引用符の字を含む部分だけを引用符で囲んだもの（Go の
+  // domain.TableName.Label）。名前に「.」があっても、別のテーブルと同じ文字にならない。
+  label: string;
   comment: string;
   kind: TableKind;
   status: TableStatus;
@@ -77,7 +102,7 @@ export type DiagramTable = {
   indexChanged: boolean;
   foreignKeys: ForeignKey[];
   constraints: number;
-  triggers: string[];
+  triggers: Trigger[];
   changes: Change[];
 };
 
@@ -129,12 +154,19 @@ export type ErPageData = {
   tenantColumns: boolean;
 };
 
+export type HistoryPageData = {
+  screen: "history";
+  links: Links;
+  // versions は、全部の版を古い順に並べたもの。Go は版が無ければ省くので、無ければ空にする。
+  versions: HistoryVersion[];
+};
+
 export type OtherPageData = {
-  screen: Exclude<ScreenId, "er">;
+  screen: Exclude<ScreenId, "er" | "history">;
   links: Links;
 };
 
-export type PageData = ErPageData | OtherPageData;
+export type PageData = ErPageData | HistoryPageData | OtherPageData;
 
 const screenIds: readonly ScreenId[] = ["er", "relations", "history", "sqlFlow"];
 const tableStatuses: readonly TableStatus[] = ["added", "changed", "data", "dropped", "neighbor", "unchanged"];
@@ -153,30 +185,8 @@ const schemaSummaries: readonly SchemaSummary[] = [
   "tablesChanged",
 ];
 
-export class PageDataError extends Error {
-  constructor(message: string) {
-    super(`erv-data: ${message}`);
-    this.name = "PageDataError";
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isScreenId(value: unknown): value is ScreenId {
   return screenIds.some((id) => id === value);
-}
-
-function optionalString(record: Record<string, unknown>, key: string): string | null {
-  const value = record[key];
-  if (value === undefined || value === null) {
-    return null;
-  }
-  if (typeof value !== "string") {
-    throw new PageDataError(`${key} must be a string`);
-  }
-  return value;
 }
 
 function parseLinks(value: unknown): Links {
@@ -191,44 +201,6 @@ function parseLinks(value: unknown): Links {
     return link;
   };
   return { er: href("er"), relations: href("relations"), history: href("history"), sqlFlow: href("sqlFlow") };
-}
-
-function oneOf<T extends string>(values: readonly T[], value: unknown, key: string): T {
-  const found = values.find((v) => v === value);
-  if (found === undefined) {
-    throw new PageDataError(`unknown ${key}: ${String(value)}`);
-  }
-  return found;
-}
-
-function stringField(record: Record<string, unknown>, key: string): string {
-  const value = record[key];
-  if (typeof value !== "string") {
-    throw new PageDataError(`${key} must be a string`);
-  }
-  return value;
-}
-
-function boolField(record: Record<string, unknown>, key: string): boolean {
-  const value = record[key];
-  if (typeof value !== "boolean") {
-    throw new PageDataError(`${key} must be a boolean`);
-  }
-  return value;
-}
-
-function records(value: unknown, key: string): Array<Record<string, unknown>> {
-  if (!Array.isArray(value) || !value.every((v) => isRecord(v))) {
-    throw new PageDataError(`${key} must be an array of objects`);
-  }
-  return value;
-}
-
-function texts(value: unknown, key: string): string[] {
-  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
-    throw new PageDataError(`${key} must be an array of strings`);
-  }
-  return value;
 }
 
 function parseColumn(c: Record<string, unknown>): DiagramColumn {
@@ -248,16 +220,10 @@ function parseChanges(value: unknown, key: string): Change[] {
   return records(value, key).map((c) => ({
     kind: oneOf(changeKinds, c.kind, "change kind"),
     name: stringField(c, "name"),
+    label: stringField(c, "label"),
     before: stringField(c, "before"),
     after: stringField(c, "after"),
   }));
-}
-
-function count(value: unknown, key: string): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    throw new PageDataError(`${key} must be a non-negative integer`);
-  }
-  return value;
 }
 
 function parseTable(t: Record<string, unknown>): DiagramTable {
@@ -265,6 +231,7 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
     id: stringField(t, "id"),
     schema: stringField(t, "schema"),
     name: stringField(t, "name"),
+    label: stringField(t, "label"),
     comment: stringField(t, "comment"),
     kind: oneOf(tableKinds, t.kind, "table kind"),
     status: oneOf(tableStatuses, t.status, "table status"),
@@ -277,15 +244,20 @@ function parseTable(t: Record<string, unknown>): DiagramTable {
     indexChanged: boolField(t, "indexChanged"),
     foreignKeys: records(t.foreignKeys, "foreignKeys").map((fk) => ({
       columns: texts(fk.columns, "columns"),
+      columnLabels: texts(fk.columnLabels, "columnLabels"),
       table: stringField(fk, "table"),
       referencedColumns: texts(fk.referencedColumns, "referencedColumns"),
+      referencedColumnLabels: texts(fk.referencedColumnLabels, "referencedColumnLabels"),
       referencing: oneOf(multiplicities, fk.referencing, "multiplicity"),
       referenced: oneOf(multiplicities, fk.referenced, "multiplicity"),
       dropped: boolField(fk, "dropped"),
       state: oneOf(relationStates, fk.state, "relation state"),
     })),
     constraints: count(t.constraints, "constraints"),
-    triggers: texts(t.triggers, "triggers"),
+    triggers: records(t.triggers, "triggers").map((tr) => ({
+      name: stringField(tr, "name"),
+      label: stringField(tr, "label"),
+    })),
     changes: parseChanges(t.changes, "changes"),
   };
 }
@@ -373,6 +345,9 @@ export function parsePageData(text: string): PageData {
       groups: parseGroups(value.groups),
       tenantColumns: value.tenantColumns === undefined ? false : boolField(value, "tenantColumns"),
     };
+  }
+  if (screen === "history") {
+    return { screen, links, versions: parseHistory(value.history) };
   }
   return { screen, links };
 }
