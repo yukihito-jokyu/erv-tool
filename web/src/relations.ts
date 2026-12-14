@@ -1,4 +1,4 @@
-// 図に描く関連（#22）。線（relation-lines.ts）に渡す。
+// 図に描く関連（#22）。線（relation-lines.ts）に渡す。推定の関連は、ヘッダの「推定の関連」で隠せる（#28）。
 
 import type { DiagramTable, ForeignKey } from "./page-data";
 
@@ -16,6 +16,14 @@ function inDiagram(tables: DiagramTable[]): Relation[] {
   );
 }
 
+// withInferred は、inferred が偽なら、tables の関連の線から推定の線を除いたテーブルを返す。真なら tables のまま。
+export function withInferred(tables: DiagramTable[], inferred: boolean): DiagramTable[] {
+  if (inferred) {
+    return tables;
+  }
+  return tables.map((t) => ({ ...t, foreignKeys: t.foreignKeys.filter((fk) => fk.state !== "inferred") }));
+}
+
 // relations は、ER 図「差分のみ」に描く関連。指す先が図にあり、どちらかの端が変わったテーブル（関わるだけでない）のもの。
 export function relations(tables: DiagramTable[]): Relation[] {
   return inDiagram(tables).filter(({ from, to }) => from.status !== "neighbor" || to.status !== "neighbor");
@@ -25,4 +33,31 @@ export function relations(tables: DiagramTable[]): Relation[] {
 // 版で消えた外部キーは描かない。
 export function fullRelations(tables: DiagramTable[]): Relation[] {
   return inDiagram(tables).filter(({ foreignKey }) => !foreignKey.dropped);
+}
+
+// linkedIds は、差分のみに描く線の両端のテーブルの id を返す。
+function linkedIds(tables: DiagramTable[]): Set<string> {
+  return new Set(relations(tables).flatMap((r) => [r.from.id, r.to.id]));
+}
+
+function isTenant(table: DiagramTable | undefined, name: string | undefined): boolean {
+  return table?.columns.some((c) => c.name === name && c.tenant) === true;
+}
+
+// tenantOnly は、線 fk の列の対が、どれもテナントの列を端に持つか。from は指す側、to は指される側のテーブル。
+function tenantOnly(fk: ForeignKey, from: DiagramTable, to: DiagramTable | undefined): boolean {
+  return fk.columns.every((name, i) => isTenant(from, name) || isTenant(to, fk.referencedColumns[i]));
+}
+
+// diffTables は、ER 図「差分のみ」に出すテーブル。描かない線（inferred が偽なら推定の線、tenants が偽なら隠したテナントの列
+// だけを結ぶ線）を除き、描かない線だけで変わったテーブルと関わっていたテーブルも出さない。線の無い関わるテーブル（Go が線の端を
+// 決められなかったもの）は、そのまま出す。
+export function diffTables(tables: DiagramTable[], inferred: boolean, tenants = false): DiagramTable[] {
+  const byId = new Map(tables.map((t) => [t.id, t]));
+  const drawn = (fk: ForeignKey, from: DiagramTable) =>
+    (inferred || fk.state !== "inferred") && (tenants || !tenantOnly(fk, from, byId.get(fk.table)));
+  const shown = tables.map((t) => ({ ...t, foreignKeys: t.foreignKeys.filter((fk) => drawn(fk, t)) }));
+  const before = linkedIds(tables);
+  const after = linkedIds(shown);
+  return shown.filter((t) => t.status !== "neighbor" || !before.has(t.id) || after.has(t.id));
 }

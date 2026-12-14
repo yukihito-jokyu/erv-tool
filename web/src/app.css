@@ -276,6 +276,8 @@ button {
   --relation: #2f6f8f;
   --relation-soft: rgb(47 111 143 / 9%);
   --relation-dropped-soft: rgb(194 30 90 / 6%);
+  --relation-inferred: #7a4e9b;
+  --relation-inferred-soft: rgb(122 78 155 / 8%);
 }
 
 .legends {
@@ -347,6 +349,10 @@ button {
 
 .legend-line circle {
   fill: var(--surface);
+}
+
+.legend-line--inferred path {
+  stroke-dasharray: 4 3;
 }
 
 .diagram-empty {
@@ -452,6 +458,14 @@ button {
 .diagram-line--dropped {
   stroke: var(--danger);
   opacity: 0.7;
+}
+
+.diagram-line--inferred {
+  stroke: var(--relation-inferred);
+}
+
+.diagram-line--inferred .diagram-line-path {
+  stroke-dasharray: 5 4;
 }
 
 .diagram-table {
@@ -600,6 +614,11 @@ button {
 .diagram-row--link-dropped {
   --relation: var(--danger);
   --relation-soft: var(--relation-dropped-soft);
+}
+
+.diagram-row--link-inferred {
+  --relation: var(--relation-inferred);
+  --relation-soft: var(--relation-inferred-soft);
 }
 
 .diagram-row--added {

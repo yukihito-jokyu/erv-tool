@@ -20,6 +20,7 @@ describe("routeLines の読み上げの名前", () => {
           referencing: "many",
           referenced: "one",
           dropped: false,
+          state: "confirmed",
         },
       ],
     });
@@ -31,6 +32,6 @@ describe("routeLines の読み上げの名前", () => {
 
     const got = routeLines(relations(tables), layoutDiff(tables).boxes, boxWidth).map((l) => l.label);
 
-    expect(got).toStrictEqual(['c."p.id" から p."a.b" へ、外部キー、N:1・必須']);
+    expect(got).toStrictEqual(['c."p.id" から p."a.b" へ、確認済み、N:1・必須']);
   });
 });

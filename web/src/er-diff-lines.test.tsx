@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import css from "./app.css?raw";
 import { column, table, v1022 } from "./diagram-fixture";
-import { ErDiff, Legend } from "./er-diff";
+import { ErDiff } from "./er-diff";
+import { Legend } from "./legend";
 import type { ForeignKey, Multiplicity } from "./page-data";
 
 afterEach(cleanup);
@@ -32,6 +33,7 @@ function foreignKey(
     referencing: "many",
     referenced,
     dropped: false,
+    state: "confirmed",
   };
 }
 
@@ -46,9 +48,9 @@ describe("ER 図「差分のみ」の関連の線", () => {
 
     const lines = screen.getAllByRole("img");
     expect(lines.map((line) => line.getAttribute("aria-label"))).toStrictEqual([
-      "invoices.customer_id から customers.id へ、外部キー、N:1・必須",
-      "orders.customer_id から customers.id へ、外部キー、N:1・任意",
-      "削除した legacy_bills.customer_id から customers.id へ、外部キー、N:1・必須",
+      "invoices.customer_id から customers.id へ、確認済み、N:1・必須",
+      "orders.customer_id から customers.id へ、確認済み、N:1・任意",
+      "削除した legacy_bills.customer_id から customers.id へ、確認済み、N:1・必須",
     ]);
     const [firstBox] = screen.getAllByRole("article");
     for (const line of lines) {
@@ -106,7 +108,7 @@ describe("ER 図「差分のみ」の関連の線", () => {
 
   it.each([
     { tenants: false, want: [] },
-    { tenants: true, want: ["customers.tenant_id から tenants.id へ、外部キー、N:1・必須"] },
+    { tenants: true, want: ["customers.tenant_id から tenants.id へ、確認済み、N:1・必須"] },
   ])("テナントの列を出すのが $tenants なら、テナントの列から出る線は $want", ({ tenants, want }) => {
     const tenantsTable = table("tenants", { status: "neighbor" });
     const customers = table("customers", {
@@ -131,7 +133,7 @@ describe("ER 図「差分のみ」の関連の線", () => {
     });
     render(<ErDiff tables={[child, parent]} tenants={false} selection={selection} />);
 
-    expect(screen.getByRole("img").getAttribute("aria-label")).toBe("child.id から parent.id へ、外部キー、N:N・任意");
+    expect(screen.getByRole("img").getAttribute("aria-label")).toBe("child.id から parent.id へ、確認済み、N:N・任意");
   });
 
   it("凡例に多重度の記号を並べる", () => {

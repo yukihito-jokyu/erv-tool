@@ -203,6 +203,7 @@ type foreignKey struct {
 	Referencing            string   `json:"referencing"`
 	Referenced             string   `json:"referenced"`
 	Dropped                bool     `json:"dropped"`
+	State                  string   `json:"state"`
 }
 
 type links struct {
@@ -433,6 +434,7 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 				Referencing:            fk.Referencing,
 				Referenced:             fk.Referenced,
 				Dropped:                fk.Dropped,
+				State:                  fk.State,
 			})
 		}
 

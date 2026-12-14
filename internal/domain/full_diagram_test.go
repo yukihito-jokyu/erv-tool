@@ -44,7 +44,7 @@ func TestUnchangedTables(t *testing.T) {
 			t.Parallel()
 
 			before, after, diff := diagramPair(t, tt.before, tt.after)
-			shown := domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, domain.DataChanges{})
+			shown := domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, domain.DataChanges{}, nil)
 
 			var got []string
 
@@ -66,10 +66,10 @@ func TestDiagramTableRowCount(t *testing.T) {
 	t.Parallel()
 
 	v21, v22, diff := diagramPair(t, diagramV21(), diagramV22())
-	changed := domain.NewDiffDiagram(v21.Schema(), v22.Schema(), diff, domain.DataChanges{}).Tables()
+	changed := domain.NewDiffDiagram(v21.Schema(), v22.Schema(), diff, domain.DataChanges{}, nil).Tables()
 	_, same, sameDiff := diagramPair(t, diagramV22(), diagramV22())
 	unchanged := domain.UnchangedTables(same.Schema(), domain.NewDiffDiagram(v22.Schema(), same.Schema(), sameDiff,
-		domain.DataChanges{}))
+		domain.DataChanges{}, nil))
 
 	tables := map[string]domain.DiagramTable{}
 	for _, tbl := range append(changed, unchanged...) {
@@ -271,7 +271,7 @@ func diagramVersions(t *testing.T, schemas ...domain.SchemaParams) [][]domain.Di
 
 	for i := 1; i < len(schemas); i++ {
 		before, after, diff := diagramPair(t, schemas[i-1], schemas[i])
-		shown := domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, domain.DataChanges{})
+		shown := domain.NewDiffDiagram(before.Schema(), after.Schema(), diff, domain.DataChanges{}, nil)
 		out = append(out, append(shown.Tables(), domain.UnchangedTables(after.Schema(), shown)...))
 	}
 

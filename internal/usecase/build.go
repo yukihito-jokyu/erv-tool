@@ -112,7 +112,8 @@ type DiagramTableOutput struct {
 	AddedIndexes []DiagramIndexOutput
 	// IndexChanged は、版で索引を足したか、消したか、変えたか。
 	IndexChanged bool
-	// ForeignKeys は、テーブルの外部キー。消したテーブルでは前の版のもの。
+	// ForeignKeys は、テーブルから出る関連の線。外部キー（消したテーブルでは前の版のもの）の後に、外部キーの制約の無い
+	// 確認済みと推定の関連が続く。除外した関連は入れない。
 	ForeignKeys []ForeignKeyOutput
 	// Constraints は、テーブルの制約（主キー・UNIQUE・外部キー・CHECK）の数。消したテーブルでは前の版のもの。
 	Constraints int
@@ -152,7 +153,8 @@ type TriggerOutput struct {
 	Label string
 }
 
-// ForeignKeyOutput は、外部キー 1 つ。ColumnLabels・ReferencedColumnLabels は、Columns・ReferencedColumns を画面に出す形
+// ForeignKeyOutput は、関連の線 1 つ。外部キーか、外部キーの制約の無い確認済みか推定の関連。
+// ColumnLabels・ReferencedColumnLabels は、Columns・ReferencedColumns を画面に出す形
 // （domain.Dialect.DisplayName）にしたもの。
 type ForeignKeyOutput struct {
 	Columns      []string
@@ -163,10 +165,12 @@ type ForeignKeyOutput struct {
 	ReferencedColumnLabels []string
 	// Referencing は、指す側の端の多重度。"many"（0 以上）か "zeroOrOne"（0 か 1）。
 	Referencing string
-	// Referenced は、指される側の端の多重度。"one"（必ず 1）か "zeroOrOne"（0 か 1）。
+	// Referenced は、指される側の端の多重度。"one"（必ず 1）・"zeroOrOne"（0 か 1）・"many"（0 以上）のどれか。
 	Referenced string
 	// Dropped は、版で消えた外部キー（前の版にあって版に無い）か。
 	Dropped bool
+	// State は、"confirmed"（確認済み。外部キーと、記録で確認済みとした関連）か "inferred"（列名からの推定）。
+	State string
 }
 
 // DataChangeOutput は、版の文が 1 つのテーブルの行を変えたこと。
@@ -545,7 +549,7 @@ func summarize(
 	var before domain.Schema
 
 	for i, s := range snapshots.All() {
-		diagram := domain.NewDiffDiagram(before, s.Schema(), diffs[i], runs[i].data)
+		diagram := domain.NewDiffDiagram(before, s.Schema(), diffs[i], runs[i].data, relations[i])
 		unchanged := domain.UnchangedTables(s.Schema(), diagram)
 		full = append(full, append(diagram.Tables(), unchanged...))
 		summary := domain.NewVersionSummary(diffs[i], runs[i].data)
@@ -683,6 +687,21 @@ func diagramTableOutput(
 			Referencing:            string(fk.Referencing()),
 			Referenced:             string(fk.Referenced()),
 			Dropped:                fk.Dropped(),
+			State:                  string(domain.RelationConfirmed),
+		})
+	}
+
+	for _, d := range dt.Relations() {
+		r := d.Relation()
+		o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
+			Columns:                r.Columns(),
+			ColumnLabels:           displayNames(dialect, r.Columns()),
+			Table:                  r.ReferencedTable().Key(),
+			ReferencedColumns:      r.ReferencedColumns(),
+			ReferencedColumnLabels: displayNames(dialect, r.ReferencedColumns()),
+			Referencing:            string(d.Referencing()),
+			Referenced:             string(d.Referenced()),
+			State:                  string(r.State()),
 		})
 	}
 

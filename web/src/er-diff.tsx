@@ -8,9 +8,11 @@ import type { DiagramColumn, DiagramTable, TableKind, TableStatus } from "./page
 import type { LinkedRow } from "./relation-lines";
 import { linkedRows, routeLines } from "./relation-lines";
 import { RelationLines } from "./relation-svg";
-import { relations } from "./relations";
+import { diffTables, relations } from "./relations";
 import { dataNames } from "./version-summary";
 import { ZoomView } from "./zoom-view";
+
+export { Legend } from "./legend";
 
 const marks: Record<TableStatus, string> = {
   added: "+ ",
@@ -113,7 +115,7 @@ function linkClass(link: LinkedRow | undefined): string {
   if (link === undefined) {
     return "";
   }
-  return ` diagram-row--link-${link.side}${link.dropped ? " diagram-row--link-dropped" : ""}`;
+  return ` diagram-row--link-${link.side}${link.dropped ? " diagram-row--link-dropped" : ""}${link.inferred ? " diagram-row--link-inferred" : ""}`;
 }
 
 function RowView({
@@ -240,62 +242,27 @@ export function TableBox({
   );
 }
 
-const multiplicityGlyphs = [
-  { name: "0 以上(多)", d: "M0 7H28M18 7L28 1M18 7L28 13", circle: false },
-  { name: "0 か 1(任意)", d: "M0 7H28M23 1V13", circle: true },
-  { name: "必ず 1(必須)", d: "M0 7H28M18 1V13M23 1V13", circle: false },
-];
-
-export function Legend() {
-  return (
-    <div className="legends">
-      <ul className="legend" aria-label="凡例">
-        <li>
-          <span className="legend-swatch legend-swatch--added" />+ 追加
-        </li>
-        <li>
-          <span className="legend-swatch legend-swatch--changed" />~ 変更
-        </li>
-        <li>
-          <span className="legend-swatch legend-swatch--data" />
-          データ投入
-        </li>
-        <li>
-          <span className="legend-swatch legend-swatch--dropped" />− 削除
-        </li>
-      </ul>
-      <ul className="legend" aria-label="多重度">
-        {multiplicityGlyphs.map((g) => (
-          <li key={g.name}>
-            <svg className="legend-line" width="28" height="14" aria-hidden="true">
-              <path d={g.d} />
-              {g.circle && <circle cx="14" cy="7" r="3.5" />}
-            </svg>
-            {g.name}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 // ErDiff は、ER 図「差分のみ」を描く。関連の線は箱の下に描き、線の両端の列を強調する（#22）。
 // 変わったテーブルの箱を押すと選び、もう一度押すと外す（#20）。拡大・縮小とドラッグは ZoomView に任せる（#23）。
-// 関わるだけのテーブルはパネルにカードが無いので選べない。tenants は、テナントの列を箱に出すか。
+// 関わるだけのテーブルはパネルにカードが無いので選べない。tenants は、テナントの列を箱に出すか。inferred は、推定の関連を描くか
+// （#28）。描かない線（推定と、隠したテナントの列の線）だけで関わるテーブルは出さず、箱を並べ直す。
 export function ErDiff({
   tables,
   tenants,
+  inferred = true,
   selection,
 }: {
   tables: DiagramTable[];
   tenants: boolean;
+  inferred?: boolean;
   selection: Selection;
 }) {
   if (tables.length === 0) {
     return <p className="diagram-empty">この版で変わったテーブルはありません。</p>;
   }
-  const layout = layoutDiff(tables, tenants);
-  const lines = routeLines(relations(tables), layout.boxes, boxWidth);
+  const shown = diffTables(tables, inferred, tenants);
+  const layout = layoutDiff(shown, tenants);
+  const lines = routeLines(relations(shown), layout.boxes, boxWidth);
   const links = linkedRows(lines);
   return (
     <ZoomView width={layout.width} height={layout.height} label="ER 図">

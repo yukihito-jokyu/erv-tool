@@ -243,7 +243,12 @@ func TestWriterWriteDiagram(t *testing.T) {
 			{
 				Columns: []string{"customer_id"}, ColumnLabels: []string{"customer_id"}, Table: `"public"."customers"`,
 				ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
-				Referencing: "zeroOrOne", Referenced: "one", Dropped: true,
+				Referencing: "zeroOrOne", Referenced: "one", Dropped: true, State: "confirmed",
+			},
+			{
+				Columns: []string{"invoice_id"}, ColumnLabels: []string{"invoice_id"}, Table: `"public"."invoices"`,
+				ReferencedColumns: []string{"id"}, ReferencedColumnLabels: []string{"id"},
+				Referencing: "many", Referenced: "zeroOrOne", State: "inferred",
 			},
 		},
 		Constraints: 2,
@@ -272,7 +277,7 @@ func TestWriterWriteDiagram(t *testing.T) {
 		want    string
 	}{
 		{
-			name:    "列・足した索引・外部キーを持つ",
+			name:    "列・足した索引・関連の線を持つ",
 			diagram: []usecase.DiagramTableOutput{orders},
 			want: `[{"id":"\"public\".\"orders\"","schema":"public","name":"orders","label":"orders","comment":"注文",` +
 				`"kind":"table","status":"changed","data":"",` +
@@ -286,7 +291,10 @@ func TestWriterWriteDiagram(t *testing.T) {
 				`"addedIndexes":[{"name":"ix_orders_amount","keys":["amount"]}],"indexChanged":true,` +
 				`"foreignKeys":[{"columns":["customer_id"],"columnLabels":["customer_id"],` +
 				`"table":"\"public\".\"customers\"","referencedColumns":["id"],"referencedColumnLabels":["id"],` +
-				`"referencing":"zeroOrOne","referenced":"one","dropped":true}],` +
+				`"referencing":"zeroOrOne","referenced":"one","dropped":true,"state":"confirmed"},` +
+				`{"columns":["invoice_id"],"columnLabels":["invoice_id"],"table":"\"public\".\"invoices\"",` +
+				`"referencedColumns":["id"],"referencedColumnLabels":["id"],` +
+				`"referencing":"many","referenced":"zeroOrOne","dropped":false,"state":"inferred"}],` +
 				`"constraints":2,` +
 				`"triggers":[{"name":"trg_orders_updated_at","label":"orders.trg_orders_updated_at"}],` +
 				`"changes":[{"kind":"column_type_changed","name":"amount","label":"orders.amount",` +

@@ -57,6 +57,8 @@ const (
 // DiffDiagram は、ER 図「差分のみ」に出すテーブル。版で変わったテーブルと、それを外部キーで指すか、それに指されるテーブル。
 type DiffDiagram struct {
 	tables []DiagramTable
+	// links は、版の関連のうち、外部キーの制約が無く図に線を描くもの。UnchangedTables が使う。
+	links []Relation
 }
 
 // DiagramTable は、図に出すテーブル 1 つ。
@@ -68,6 +70,7 @@ type DiagramTable struct {
 	addedIndexes []Index
 	indexChanged bool
 	foreignKeys  []DiagramForeignKey
+	relations    []DiagramRelation
 	changes      []Change
 	// ends は、関連の線が入る列の名前。外部キーに指される列と、版で消えた外部キーの列。
 	ends map[string]bool
@@ -81,6 +84,14 @@ type DiagramForeignKey struct {
 	dropped     bool
 }
 
+// DiagramRelation は、図に線を描く、外部キーの制約の無い関連 1 つ（関連の記録で確認済みとした関連と、列名からの推定）と、
+// その両端の多重度。除外した関連は描かないので持たない。
+type DiagramRelation struct {
+	relation    Relation
+	referencing Multiplicity
+	referenced  Multiplicity
+}
+
 // DiagramColumn は、図に出すテーブルの列 1 つ。
 type DiagramColumn struct {
 	column     Column
@@ -91,9 +102,10 @@ type DiagramColumn struct {
 }
 
 // NewDiffDiagram は、前の版のスキーマ before、版のスキーマ after、その違い diff と、版の文が変えた行 data から、
-// 図に出すテーブルを決める。並びは、足した・変えた・行だけを変えた・消したテーブル、その後に関わるテーブルの順で、
-// 同じ状態の中では名前の順。
-func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges) DiffDiagram {
+// 図に出すテーブルを決める。relations は版 after の関連（Snapshots.Relations の版の分）で、外部キーの制約の無い確認済みと
+// 推定の関連も線にし、それで関わるテーブルも出す。除外した関連は描かない。
+// 並びは、足した・変えた・行だけを変えた・消したテーブル、その後に関わるテーブルの順で、同じ状態の中では名前の順。
+func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges, relations []Relation) DiffDiagram {
 	beforeTables := indexBy(before.tables, Table.Name)
 	afterTables := indexBy(after.tables, Table.Name)
 
@@ -106,11 +118,13 @@ func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges) Dif
 		}
 	}
 
-	for _, name := range neighbors(shown, after.tables, beforeTables) {
+	links := diagramLinks(relations)
+
+	for _, name := range neighbors(shown, after.tables, beforeTables, links) {
 		shown[name] = diagramEntry{table: afterTables[name], status: DiagramTableNeighbor}
 	}
 
-	ends := referencedColumns(before.tables, after.tables)
+	ends := linkEnds(referencedColumns(before.tables, after.tables), links)
 	match := newColumnMatch(diff, afterTables)
 
 	tables := make([]DiagramTable, 0, len(shown))
@@ -119,6 +133,7 @@ func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges) Dif
 		if e.status == DiagramTableDropped {
 			t.foreignKeys = match.droppedTableForeignKeys(t.foreignKeys)
 		} else {
+			t.relations = diagramRelations(t.table, links, afterTables)
 			dropped := match.droppedForeignKeys(t, beforeTables[name])
 			t.foreignKeys = append(t.foreignKeys, dropped...)
 
@@ -137,7 +152,7 @@ func NewDiffDiagram(before, after Schema, diff SchemaDiff, data DataChanges) Dif
 		)
 	})
 
-	return DiffDiagram{tables: tables}
+	return DiffDiagram{tables: tables, links: links}
 }
 
 // Tables は、図に出すテーブルを返す。
@@ -199,6 +214,28 @@ func (f DiagramForeignKey) Referenced() Multiplicity {
 // Dropped は、版で消えた外部キー（前の版にあって版に無い）かを返す。
 func (f DiagramForeignKey) Dropped() bool {
 	return f.dropped
+}
+
+// Relations は、テーブルから出る、外部キーの制約の無い関連の線（関連の記録で確認済みとした関連と、列名からの推定）を、
+// Snapshots.Relations の順に返す。消したテーブルでは空。
+func (t DiagramTable) Relations() []DiagramRelation {
+	return slices.Clone(t.relations)
+}
+
+// Relation は、関連を返す。状態は確認済みか推定。
+func (r DiagramRelation) Relation() Relation {
+	return r.relation
+}
+
+// Referencing は、指す側の端の多重度を返す。指す列が一意なら 0 か 1、そうでなければ 0 以上。
+func (r DiagramRelation) Referencing() Multiplicity {
+	return r.referencing
+}
+
+// Referenced は、指される側の端の多重度を返す。指される列が一意なら 0 か 1、そうでなければ 0 以上。
+// DB は指す先の行があることを確かめないので、列が NOT NULL でも必ず 1 とは言い切らない（#12。確かめられていない外部キーと同じ）。
+func (r DiagramRelation) Referenced() Multiplicity {
+	return r.referenced
 }
 
 // Changes は、版でのテーブルのスキーマの変更を、違いの順に返す。行だけを変えたテーブルと関わるだけのテーブルでは空。
@@ -286,10 +323,12 @@ func dataByTable(data DataChanges) map[TableName]DataSummary {
 	return out
 }
 
-// neighbors は、shown のテーブルが外部キーで指すテーブルと、shown のテーブルを外部キーで指すテーブルのうち、
-// shown に無く after にあるものを返す。shown のテーブルが前の版の外部キーで指していたもの（消したテーブルの外部キーと、
-// 版で消えた外部キー）も含める。
-func neighbors(shown map[TableName]diagramEntry, after []Table, beforeTables map[TableName]Table) []TableName {
+// neighbors は、shown のテーブルが外部キーか links の関連で指すテーブルと、shown のテーブルを外部キーか links の関連で
+// 指すテーブルのうち、shown に無く after にあるものを返す。shown のテーブルが前の版の外部キーで指していたもの
+// （消したテーブルの外部キーと、版で消えた外部キー）も含める。
+func neighbors(
+	shown map[TableName]diagramEntry, after []Table, beforeTables map[TableName]Table, links []Relation,
+) []TableName {
 	inAfter := indexBy(after, Table.Name)
 	found := map[TableName]bool{}
 
@@ -312,7 +351,66 @@ func neighbors(shown map[TableName]diagramEntry, after []Table, beforeTables map
 		}
 	}
 
+	for _, r := range links {
+		if _, ok := shown[r.table]; ok {
+			add(r.referencedTable)
+		}
+
+		if _, ok := shown[r.referencedTable]; ok {
+			add(r.table)
+		}
+	}
+
 	return slices.Collect(maps.Keys(found))
+}
+
+// diagramLinks は、relations のうち、外部キーの制約が無く図に線を描くもの（確認済みと推定）を返す。外部キーの関連は
+// テーブルの外部キーから描き、除外した関連は描かない。
+func diagramLinks(relations []Relation) []Relation {
+	return slices.DeleteFunc(slices.Clone(relations), func(r Relation) bool {
+		return r.constraint != "" || r.state == RelationExcluded
+	})
+}
+
+// linkEnds は、ends に、links の両端の列（指す列と指される列）を足して返す。links の列は外部キーの列ではないので、
+// 「主キーと変更」でも線の端の行を出すのに使う。
+func linkEnds(ends map[TableName]map[string]bool, links []Relation) map[TableName]map[string]bool {
+	for _, r := range links {
+		ends[r.table] = markEnds(ends[r.table], r.columns)
+		ends[r.referencedTable] = markEnds(ends[r.referencedTable], r.referencedColumns)
+	}
+
+	return ends
+}
+
+// diagramRelations は、links のうちテーブル table から出るものを、両端の多重度を付けて返す。tables は版のテーブルで、
+// 指される列が一意かを見るのに使う。
+func diagramRelations(table Table, links []Relation, tables map[TableName]Table) []DiagramRelation {
+	var out []DiagramRelation
+
+	for _, r := range links {
+		if r.table != table.name {
+			continue
+		}
+
+		d := DiagramRelation{relation: r, referencing: MultiplicityMany, referenced: MultiplicityMany}
+		if unique(table, r.columns) {
+			d.referencing = MultiplicityZeroOrOne
+		}
+
+		if target, ok := tables[r.referencedTable]; ok && unique(target, r.referencedColumns) {
+			d.referenced = MultiplicityZeroOrOne
+		}
+
+		out = append(out, d)
+	}
+
+	return out
+}
+
+// unique は、t の列 columns が一意か（主キーか UNIQUE が columns の中に収まるか）を返す。
+func unique(t Table, columns []string) bool {
+	return slices.ContainsFunc(uniqueKeys(t), func(key []string) bool { return containsAll(columns, key) })
 }
 
 func referencedTables(t Table) []TableName {
@@ -379,7 +477,7 @@ func diagramForeignKeys(table Table) []DiagramForeignKey {
 			continue
 		}
 
-		if slices.ContainsFunc(uniqueKeys(table), func(key []string) bool { return containsAll(c.columns, key) }) {
+		if unique(table, c.columns) {
 			fk.referencing = MultiplicityZeroOrOne
 		}
 
