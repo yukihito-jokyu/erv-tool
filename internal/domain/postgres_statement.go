@@ -1189,12 +1189,13 @@ func opensCTEBody(toks []sqlToken, label []bool, i int) bool {
 // そうした位置は、列や項目を選ぶ「.」の後ろ（「1.」のような数の「.」は除く）と、別名を付けるキーワードの AS の後ろと、
 // xmlelement・xmlpi の括弧の頭の NAME の後ろ。AS の後ろでも、WITH の問い合わせの MATERIALIZED・NOT MATERIALIZED は
 // キーワード。
+// lexSelect は「.」の後ろの名前の word を空にするので、word の空の語は、数ではなく名前と読む。
 func labelAt(toks []sqlToken, label []bool, i int) bool {
 	switch {
 	case i == 0:
 		return false
 	case toks[i-1].kind == sqlTokenDot:
-		return i < 2 || toks[i-2].kind != sqlTokenWord || !isDigitByte(toks[i-2].word[0])
+		return i < 2 || toks[i-2].kind != sqlTokenWord || toks[i-2].word == "" || !isDigitByte(toks[i-2].word[0])
 	case toks[i-1].word == "NAME" && i >= 3 && toks[i-2].kind == sqlTokenOpen:
 		return (toks[i-3].word == "XMLELEMENT" || toks[i-3].word == "XMLPI") && !label[i-3]
 	}
