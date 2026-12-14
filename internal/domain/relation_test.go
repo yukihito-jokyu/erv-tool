@@ -295,7 +295,10 @@ func TestSnapshotsRelationsRules(t *testing.T) {
 			t.Parallel()
 
 			snapshots := mustSnapshots(t, []domain.SchemaParams{tt.schema})
-			relations := snapshots.Relations(snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres))
+			relations := snapshots.Relations(
+				snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres),
+				domain.RelationRecords{},
+			)
 
 			got := make([]string, 0, len(relations[0]))
 			for _, r := range relations[0] {
@@ -540,7 +543,10 @@ func TestSnapshotsRelationsSince(t *testing.T) {
 			}
 
 			snapshots := renamedSnapshots(t, dialect, tt.schemas, tt.renames)
-			relations := snapshots.Relations(snapshots.Diffs(domain.MigrationFormatFlyway, dialect))
+			relations := snapshots.Relations(
+				snapshots.Diffs(domain.MigrationFormatFlyway, dialect),
+				domain.RelationRecords{},
+			)
 			last := relations[len(relations)-1]
 
 			got := make([]string, 0, len(last))
@@ -590,7 +596,7 @@ func renamedSnapshots(
 	return snapshots
 }
 
-// describeRelation は、関連を「<表>.<列> -> <表>.<列> <状態> [<比較>] [<制約>] [<規則> <理由>]」の 1 行にする。
+// describeRelation は、関連を「<表>.<列> -> <表>.<列> <状態> [<比較>] [<制約>] [<規則> <理由>] [根拠:<根拠>]」の 1 行にする。
 func describeRelation(r domain.Relation) string {
 	parts := []string{
 		r.Table().Name() + "." + strings.Join(r.Columns(), ","),
@@ -603,6 +609,10 @@ func describeRelation(r domain.Relation) string {
 		if s != "" {
 			parts = append(parts, s)
 		}
+	}
+
+	if e := r.Evidence(); e != "" {
+		parts = append(parts, "根拠:"+e)
 	}
 
 	return strings.Join(parts, " ")

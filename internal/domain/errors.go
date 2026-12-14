@@ -71,6 +71,33 @@ var (
 	// ErrColumnPatternTooLong は、列の型が MaxColumnPatternLength 文字より長いことを表す。
 	ErrColumnPatternTooLong = errors.New("build setting: column pattern is too long")
 
+	// ErrRelationRecordsTooMany は、関連の記録（relations）が MaxRelationRecords より多いことを表す。
+	ErrRelationRecordsTooMany = errors.New("relation record: too many relations")
+	// ErrRelationRecordStateInvalid は、記録の状態が confirmed・excluded のどちらでもないことを表す。
+	ErrRelationRecordStateInvalid = errors.New("relation record: state must be confirmed or excluded")
+	// ErrRelationRecordNameHasControlChar は、記録のスキーマ・テーブル・列の名前が改行などの見えない文字を含むことを表す。
+	ErrRelationRecordNameHasControlChar = errors.New(
+		"relation record: name must not contain control or invisible characters",
+	)
+	// ErrRelationRecordNameTooLong は、記録のスキーマ・テーブル・列の名前が MaxRelationRecordNameLen 文字より長いことを表す。
+	ErrRelationRecordNameTooLong = errors.New("relation record: name is too long")
+	// ErrRelationRecordReasonHasControlChar は、記録の根拠が改行などの見えない文字を含むことを表す。
+	ErrRelationRecordReasonHasControlChar = errors.New(
+		"relation record: reason must not contain control or invisible characters",
+	)
+	// ErrRelationRecordReasonTooLong は、記録の根拠が MaxRelationRecordReasonLen 文字より長いことを表す。
+	ErrRelationRecordReasonTooLong = errors.New("relation record: reason is too long")
+	// ErrRelationRecordTableNotFound は、記録のテーブルが、最後の版のスキーマに無いことを表す。
+	ErrRelationRecordTableNotFound = errors.New("relation record: table is not in the schema of the last version")
+	// ErrRelationRecordTableAmbiguous は、スキーマを書いていない記録のテーブルの名前が、最後の版の 2 つ以上のスキーマにあることを表す。
+	ErrRelationRecordTableAmbiguous = errors.New("relation record: table is in more than one schema")
+	// ErrRelationRecordColumnNotFound は、記録の列が、最後の版のスキーマのそのテーブルに無いことを表す。
+	ErrRelationRecordColumnNotFound = errors.New("relation record: column is not in the schema of the last version")
+	// ErrRelationRecordDuplicate は、同じ列から同じ先への関連の記録が 2 つ以上あることを表す。
+	ErrRelationRecordDuplicate = errors.New("relation record: relation is recorded more than once")
+	// ErrRelationRecordExcludedForeignKey は、最後の版で外部キーの制約がある関連を、除外と記録したことを表す。
+	ErrRelationRecordExcludedForeignKey = errors.New("relation record: relation with a foreign key cannot be excluded")
+
 	// ErrDatabaseURLInvalid は、接続先が DB の種類の scheme を持つ URL でないことを表す。
 	ErrDatabaseURLInvalid = errors.New("database url: must be a URL with the scheme of the dialect and a host")
 	// ErrDatabaseURLNameInQuery は、接続先の DB 名を問い合わせの dbname・database で選んでいることを表す。

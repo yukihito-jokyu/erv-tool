@@ -11,22 +11,26 @@ import (
 type RelationState string
 
 const (
-	// RelationConfirmed は「確認済み」。外部キーの制約がある関連。
+	// RelationConfirmed は「確認済み」。外部キーの制約がある関連と、関連の記録で確認済みとした関連。
 	RelationConfirmed RelationState = "confirmed"
-	// RelationInferred は「推定」。外部キーの制約が無く、列名から推定した関連。
+	// RelationInferred は「推定」。外部キーの制約も記録も無く、列名から推定した関連。
 	RelationInferred RelationState = "inferred"
+	// RelationExcluded は「除外」。関連の記録で、参照ではないとした関連。ER 図には描かない。
+	RelationExcluded RelationState = "excluded"
 )
 
-// RelationComparison は、確認済みの関連と、列名からの推定との比較。リレーション定義の画面の「推定との比較」。
+// RelationComparison は、確認済みか除外の関連と、列名からの推定との比較。リレーション定義の画面の「推定との比較」。
 type RelationComparison string
 
 const (
-	// RelationNotCompared は、比べていないこと（推定だけの関連。画面では「―」）。
+	// RelationNotCompared は、比べていないこと（推定だけの関連と、推定していない関連の除外。画面では「―」）。
 	RelationNotCompared RelationComparison = ""
-	// RelationAgreed は「一致」。列名からの推定が、同じ列から同じ先を指す。
+	// RelationAgreed は「一致」。確認済みの関連を、列名からの推定が、同じ列から同じ先を指す。
 	RelationAgreed RelationComparison = "agreed"
-	// RelationMissed は「漏れ」。列名からは、その先を推定できない。
+	// RelationMissed は「漏れ」。確認済みの関連の先を、列名からは推定できない。
 	RelationMissed RelationComparison = "missed"
+	// RelationWrong は「誤り」。除外した関連を、列名から推定していた。
+	RelationWrong RelationComparison = "wrong"
 )
 
 // InferenceRule は、列名から関連を推定した規則。
@@ -66,7 +70,9 @@ type Relation struct {
 	rule InferenceRule
 	// matched は、推定でテーブルに合わせた語（role_prefix の customer など）。
 	matched string
-	since   MigrationVersion
+	// evidence は、関連の記録に書いた根拠。記録が無ければ空。
+	evidence string
+	since    MigrationVersion
 }
 
 // Table は、指している列のテーブルを返す。
@@ -104,6 +110,11 @@ func (r Relation) Constraint() string {
 	return r.constraint
 }
 
+// Evidence は、関連の記録に書いた根拠（「OrderService の取引先の取得」など）を返す。記録の無い関連では空。
+func (r Relation) Evidence() string {
+	return r.evidence
+}
+
 // Rule は、推定した規則を返す。推定できなかった確認済みの関連では空。
 func (r Relation) Rule() InferenceRule {
 	return r.rule
@@ -136,8 +147,17 @@ func (r Relation) Reason() string {
 
 // Relations は、版ごとに、その版のスキーマの関連を返す。版の順に並ぶ。diffs は Snapshots.Diffs の結果で、
 // 列を足した版を、列の追加・名前の変更・テーブルの追加から追うのに使う。
-// 1 つの版の中では、テーブルの名前の順、同じテーブルの中では列の順に並ぶ。外部キーは最初の列の位置に、制約の名前の順に並ぶ。
-func (s Snapshots) Relations(diffs []SchemaDiff) [][]Relation {
+// records は関連の記録で、版ごとに、その版のスキーマに両端のテーブルと列がある記録だけを使う。
+// 1 つの版の中では、テーブルの名前の順、同じテーブルの中では列の順に並ぶ。1 つの列の中では、外部キー（制約の名前の順）、
+// 記録だけの関連（確認済み、除外の順）、推定の順に並ぶ。外部キーは最初の列の位置に並ぶ。
+//
+// 記録と外部キー・推定は、次のように合わせる。
+//   - 外部キーと同じ関連を確認済みと記録すれば、外部キーの関連に記録の根拠を付ける
+//   - 記録だけの確認済みは、推定が同じ先なら一致、推定できないか別の先なら漏れ。その列の推定の関連は出さない
+//   - 記録だけの除外は、推定が同じ先なら誤りで、推定の関連は出さない。推定していなければ比べない（#12）。
+//     推定が別の先なら、推定の関連は残す
+//   - 外部キーと同じ関連の除外は使わない（最後の版では RelationRecords.Check が誤りにする）
+func (s Snapshots) Relations(diffs []SchemaDiff, records RelationRecords) [][]Relation {
 	out := make([][]Relation, 0, len(s.items))
 
 	var since columnSince
@@ -149,7 +169,7 @@ func (s Snapshots) Relations(diffs []SchemaDiff) [][]Relation {
 		}
 
 		since = since.next(snap, diff)
-		out = append(out, relationsOf(snap.schema, since))
+		out = append(out, relationsOf(snap.schema, since, records.byColumn(snap.schema)))
 	}
 
 	return out
@@ -237,7 +257,7 @@ func (e columnEvents) carried(table TableName, name string) (string, bool) {
 	return name, true
 }
 
-func relationsOf(schema Schema, since columnSince) []Relation {
+func relationsOf(schema Schema, since columnSince, records map[TableName]map[string][]resolvedRecord) []Relation {
 	byKey := map[[2]string][]Table{}
 
 	for _, t := range schema.tables {
@@ -250,16 +270,19 @@ func relationsOf(schema Schema, since columnSince) []Relation {
 	var out []Relation
 
 	for _, t := range schema.tables {
-		if t.kind == TableKindTable {
-			out = append(out, tableRelations(t, byKey, since)...)
+		if t.kind == TableKindTable || len(records[t.name]) > 0 {
+			out = append(out, tableRelations(t, byKey, since, records[t.name])...)
 		}
 	}
 
 	return out
 }
 
-// tableRelations は、テーブル t の列が指す関連を、列の順に返す。外部キーのある列と、パーティションの子には、推定の関連を出さない。
-func tableRelations(t Table, byKey map[[2]string][]Table, since columnSince) []Relation {
+// tableRelations は、テーブル t の列が指す関連を、列の順に返す。records は t の列ごとの記録。
+// 外部キーか確認済みの記録のある列と、パーティションの子には、推定の関連を出さない。
+func tableRelations(
+	t Table, byKey map[[2]string][]Table, since columnSince, records map[string][]resolvedRecord,
+) []Relation {
 	var (
 		out     []Relation
 		covered = map[string]bool{}
@@ -279,20 +302,99 @@ func tableRelations(t Table, byKey map[[2]string][]Table, since columnSince) []R
 
 	for _, col := range t.columns {
 		inferred, ok := infer(t, col, byKey)
+		guess := inference{relation: inferred, ok: ok}
+		colFKs := slices.DeleteFunc(slices.Clone(fks), func(c Constraint) bool { return c.columns[0] != col.name })
+		fkRelations, rest := foreignKeyRelations(t, colFKs, records[col.name], guess, since)
+		out = append(out, fkRelations...)
+		hidden := covered[col.name]
 
-		for _, c := range fks {
-			if c.columns[0] == col.name {
-				out = append(out, confirmed(t, c, inferred, ok, since))
-			}
+		for _, rec := range rest {
+			r, hides := recorded(rec, guess, since)
+			hidden = hidden || hides
+
+			out = append(out, r)
 		}
 
-		if ok && !covered[col.name] && relatable(t) {
+		if ok && !hidden && relatable(t) {
 			inferred.since = since[t.name][col.name]
 			out = append(out, inferred)
 		}
 	}
 
 	return out
+}
+
+// inference は、1 つの列からの推定。ok が偽なら推定できなかった。
+type inference struct {
+	relation Relation
+	ok       bool
+}
+
+// same は、推定が、指す先 table・columns と同じ先を指すかを返す。
+func (g inference) same(table TableName, columns []string) bool {
+	return g.ok && g.relation.referencedTable == table && slices.Equal(g.relation.referencedColumns, columns)
+}
+
+// foreignKeyRelations は、同じ列から始まる外部キー fks の関連と、それらと同じ関連の記録を除いた残りの記録を返す。
+// 外部キーと同じ関連の確認済みの記録は、その根拠を外部キーの関連に付ける。同じ関連の除外の記録は使わない。
+func foreignKeyRelations(
+	t Table, fks []Constraint, recs []resolvedRecord, guess inference, since columnSince,
+) ([]Relation, []resolvedRecord) {
+	var out []Relation
+
+	rest := slices.Clone(recs)
+
+	for _, c := range fks {
+		r := confirmed(t, c, guess.relation, guess.ok, since)
+
+		if i := slices.IndexFunc(rest, func(rec resolvedRecord) bool { return sameAsForeignKey(c, rec) }); i >= 0 {
+			if rest[i].state == RelationConfirmed {
+				r.evidence = rest[i].reason
+			}
+
+			rest = slices.Delete(rest, i, i+1)
+		}
+
+		out = append(out, r)
+	}
+
+	return out, rest
+}
+
+// recorded は、外部キーの無い記録 rec の関連を返す。guess は、同じ列からの推定。
+// hides は、その列の推定の関連を出さないか（確認済みの記録か、推定と同じ先の除外の記録）。
+func recorded(rec resolvedRecord, guess inference, since columnSince) (Relation, bool) {
+	r := Relation{
+		table: rec.table, columns: []string{rec.column}, referencedTable: rec.refTable,
+		referencedColumns: []string{rec.refColumn}, state: rec.state, evidence: rec.reason,
+		since: since[rec.table][rec.column],
+	}
+
+	same := guess.same(rec.refTable, r.referencedColumns)
+	if same {
+		r.rule, r.matched = guess.relation.rule, guess.relation.matched
+	}
+
+	switch rec.state {
+	case RelationConfirmed:
+		r.comparison = RelationMissed
+		if same {
+			r.comparison = RelationAgreed
+		}
+
+		return r, true
+
+	case RelationExcluded:
+		if same {
+			r.comparison = RelationWrong
+		}
+
+		return r, same
+
+	case RelationInferred:
+	}
+
+	return r, false
 }
 
 // confirmed は、外部キー c の関連を返す。inferred は、c の最初の列からの推定（ok が偽なら推定できなかった）。
