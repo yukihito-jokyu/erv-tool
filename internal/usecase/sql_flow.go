@@ -37,6 +37,8 @@ type SQLFlowOutput struct {
 	ResultRowCount *int
 	// Unsplit は、段階に分けず 1 段階で流した理由。分けたら空。
 	Unsplit string
+	// Parts は、Stages の前に段階に分けた CTE と、UNION・INTERSECT・EXCEPT の腕。無ければ空。
+	Parts []SQLFlowPartOutput
 }
 
 // SQLSourceOutput は、FROM と JOIN に書いたもの 1 つ。
@@ -50,7 +52,7 @@ type SQLSourceOutput struct {
 
 // SQLStageOutput は段階 1 つ。
 type SQLStageOutput struct {
-	// Kind は read・join・filter・group・having・select・order・update・delete・whole のどれか。
+	// Kind は read・join・filter・group・having・select・order・combine・update・delete・whole のどれか。
 	Kind string
 	// Clause は段階の句を、SQL に書いたとおりに持つ（条件の式・JOIN の句など）。読む段階では空。
 	Clause string
@@ -91,9 +93,9 @@ const SQLCardRowLimit = 100
 
 // SQLCardOutput は、画面のテーブルのカード 1 つ。
 type SQLCardOutput struct {
-	// Kind は read（FROM の項目を読んだ行）・middle（途中の段階の行）・result（結果）のどれか。
+	// Kind は read（FROM の項目を読んだ行）・part（腕の結果）・middle（途中の段階の行）・result（結果）のどれか。
 	Kind string
-	// Source は、read のカードで読んだ FROM の項目の番号。ほかでは -1。
+	// Source は、read のカードで読んだ FROM の項目の番号、part のカードで腕の部分の番号（Parts の順）。ほかでは -1。
 	Source  int
 	Columns []SQLColumnOutput
 	Rows    []SQLCardRowOutput
@@ -206,18 +208,17 @@ func collectStages(ctx context.Context, session SQLQuerySession, in CollectSQLFl
 		return domain.WholeSQLStages(in.Flow.SQL(), original, plan.Unsplit()), nil
 	}
 
-	results, err := runStages(ctx, session, plan)
+	stages, err := collectPlan(ctx, session, plan, original)
+
+	var unjoined unjoinedError
 
 	switch {
 	case errors.Is(err, domain.ErrSQLQueryRejected):
 		return domain.WholeSQLStages(in.Flow.SQL(), original, err), nil
+	case errors.As(err, &unjoined):
+		return domain.WholeSQLStages(in.Flow.SQL(), original, unjoined.err), nil
 	case err != nil:
 		return domain.SQLStages{}, err
-	}
-
-	stages, err := domain.CollectSQLStages(plan, original, results)
-	if err != nil {
-		return domain.WholeSQLStages(in.Flow.SQL(), original, err), nil
 	}
 
 	return stages, nil
@@ -294,9 +295,22 @@ func toSQLFlowOutput(flow domain.SQLFlow, stages domain.SQLStages) SQLFlowOutput
 		out.Unsplit = reason.Error()
 	}
 
+	out.Sources, out.Stages = stagesOutput(stages)
+	out.Parts = partOutputs(stages.Parts())
+
+	return out
+}
+
+// stagesOutput は、SELECT 1 つ（本体か部分）の FROM の項目と段階を出力の形にする。
+func stagesOutput(stages domain.SQLStages) ([]SQLSourceOutput, []SQLStageOutput) {
+	var (
+		sources []SQLSourceOutput
+		out     []SQLStageOutput
+	)
+
 	for _, s := range stages.Sources() {
-		out.Sources = append(
-			out.Sources,
+		sources = append(
+			sources,
 			SQLSourceOutput{Relation: s.Relation(), Alias: s.Alias(), Lateral: s.Lateral(), Columns: s.Columns()},
 		)
 	}
@@ -319,10 +333,10 @@ func toSQLFlowOutput(flow domain.SQLFlow, stages domain.SQLStages) SQLFlowOutput
 			})
 		}
 
-		out.Stages = append(out.Stages, stage)
+		out = append(out, stage)
 	}
 
-	return out
+	return sources, out
 }
 
 func toRowSetOutput(set domain.SQLRowSet) SQLRowSetOutput {
