@@ -39,6 +39,9 @@ type SQLSource struct {
 	ref      string
 	refName  string
 	lateral  bool
+	columns  []string
+	// nameAt は、項目の名前（schema.table・関数の名前）の最初の字句の番号。副問い合わせなら -1。
+	nameAt int
 }
 
 // Relation は書いたもの（customers・(SELECT ...)・generate_series(1, 3) など）を返す。
@@ -81,6 +84,12 @@ type SQLPlannedStage struct {
 	// joined は、結合の段階で付けた項目の番号。ほかの段階では -1。
 	joined  int
 	queries []SQLStageSQL
+	// lines は、句が SQL の何行目にあるか。uses は、条件の段階で条件が使う FROM の項目の番号。
+	// order は並べて絞る段階の並べ方と件数で、ordered はそれを読めたか。
+	lines   SQLLines
+	columns []SQLColumn
+	order   SQLOrder
+	ordered bool
 }
 
 // Kind は段階の種類を返す。
@@ -149,8 +158,10 @@ func PlanSQLStages(dialect Dialect, sql string, params []SQLParam) SQLStagePlan 
 
 func wholePlan(sql string, reason error) SQLStagePlan {
 	return SQLStagePlan{
-		sql:     sql,
-		stages:  []SQLPlannedStage{{kind: SQLStageWhole, clause: strings.TrimSpace(sql), joined: -1}},
+		sql: sql,
+		stages: []SQLPlannedStage{{
+			kind: SQLStageWhole, clause: strings.TrimSpace(sql), joined: -1, lines: trimmedLines(sql),
+		}},
 		unsplit: reason,
 	}
 }
@@ -243,6 +254,8 @@ func planPostgres(sql string, params []SQLParam) (SQLStagePlan, error) {
 	if err != nil {
 		return SQLStagePlan{}, err
 	}
+
+	markUsedColumns(s, sources)
 
 	stages := buildStages(s, sources, entries)
 	for i := range stages {
@@ -501,7 +514,7 @@ func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
 	)
 
 	for i := open + 1; i < matchClose(s.toks, open); i++ {
-		if !qualifiesColumn(s.toks, i) {
+		if !qualifiesColumn(s, i) {
 			continue
 		}
 
@@ -515,8 +528,10 @@ func usesEarlierSource(s selectSQL, e fromEntry, earlier []SQLSource) bool {
 	return false
 }
 
-func qualifiesColumn(toks []sqlToken, i int) bool {
-	if !isName(toks[i]) || toks[i+1].kind != sqlTokenDot || toks[i-1].kind == sqlTokenDot {
+// qualifiesColumn は、字句 i から「名前.名前」が続き、関数の呼び出しでも型の名前でもないかを返す。
+func qualifiesColumn(s selectSQL, i int) bool {
+	toks := s.toks
+	if !isName(toks[i]) || toks[i+1].kind != sqlTokenDot || toks[i-1].kind == sqlTokenDot || namesType(s, i) {
 		return false
 	}
 
@@ -528,9 +543,20 @@ func qualifiesColumn(toks []sqlToken, i int) bool {
 	return j+1 >= len(toks) || toks[j+1].kind != sqlTokenOpen
 }
 
+// namesType は、字句 i が、キャストの型の名前（x::schema.type・CAST(x AS schema.type)）の始まりかを返す。
+func namesType(s selectSQL, i int) bool {
+	if s.toks[i-1].word == "AS" {
+		return true
+	}
+
+	prev := s.toks[i-1]
+
+	return prev.start > 0 && s.sql[prev.start-1:prev.end] == "::"
+}
+
 func definedInside(s selectSQL, open, i int, name string) bool {
 	for p := open + 1; p < i; p++ {
-		if s.toks[p].kind != sqlTokenOpen || s.toks[p+1].word != wordSelect {
+		if !opensQuery(s.toks, p) {
 			continue
 		}
 
@@ -546,6 +572,13 @@ func definedInside(s selectSQL, open, i int, name string) bool {
 	}
 
 	return false
+}
+
+// opensQuery は、toks[i] が副問い合わせ（SELECT・VALUES・WITH・TABLE で始まる問い合わせ）を開く括弧かを返す。
+// 括弧を重ねたもの（((SELECT …))）は、内側の括弧で見分ける。
+func opensQuery(toks []sqlToken, i int) bool {
+	return toks[i].kind == sqlTokenOpen && i+1 < len(toks) &&
+		slices.Contains([]string{wordSelect, wordValues, wordWith, wordTable}, toks[i+1].word)
 }
 
 func fromSources(s selectSQL) []SQLSource {
@@ -599,6 +632,11 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 	}
 
 	src.relation = s.text(i, end)
+	src.nameAt = -1
+
+	if nameLast >= 0 {
+		src.nameAt = i
+	}
 
 	j, alias := scanAlias(s, end+1, last)
 	if j <= last {
@@ -634,7 +672,7 @@ func scanPrimary(toks []sqlToken, i, last int) (int, int, error) {
 			return 0, 0, ErrSQLStageUnsupported
 		}
 
-		if !slices.Contains([]string{wordSelect, "VALUES", "WITH", "TABLE"}, toks[i+1].word) {
+		if !opensQuery(toks, i) {
 			return 0, 0, fmt.Errorf("%w: parenthesized join", ErrSQLStageUnsupported)
 		}
 
@@ -711,23 +749,23 @@ func matchClose(toks []sqlToken, open int) int {
 	return len(toks)
 }
 
-// splitConditions は、WHERE の中身をトップレベルの AND で分ける。
+// splitConditions は、WHERE の中身をトップレベルの AND で分け、条件ごとの最初と最後の字句を返す。
 // 括弧・CASE の中の AND と、BETWEEN の AND では分けない。トップレベルに OR があれば、全体を 1 つの条件にする。
-func splitConditions(s selectSQL, first, last int) []string {
+func splitConditions(s selectSQL, first, last int) [][2]int {
 	cuts, hasOr := conditionCuts(s.toks, first, last)
 	if hasOr {
-		return []string{s.text(first, last)}
+		return [][2]int{{first, last}}
 	}
 
-	conds := make([]string, 0, len(cuts)+1)
+	conds := make([][2]int, 0, len(cuts)+1)
 	start := first
 
 	for _, cut := range append(cuts, last+1) {
 		if start > cut-1 {
-			return []string{s.text(first, last)}
+			return [][2]int{{first, last}}
 		}
 
-		conds = append(conds, s.text(start, cut-1))
+		conds = append(conds, [2]int{start, cut - 1})
 		start = cut + 1
 	}
 
@@ -769,12 +807,19 @@ func conditionCuts(toks []sqlToken, first, last int) ([]int, bool) {
 }
 
 // sourceColumns は、FROM の項目 0 から upTo までの列を、項目ごとに区切りの列を挟んで並べた SELECT の列を返す。
+// 項目が 2 つ以上なら、区切りの列は、その項目の行があれば 1、外部結合で NULL で埋めた側なら NULL にする。
+// 行全体（o.*）が NULL かで見分けるので、全部の列が NULL の行も、行があれば 1 になる。
 func sourceColumns(sources []SQLSource, upTo int) (string, []int) {
 	cols := make([]string, 0, upTo+1)
 	idx := make([]int, 0, upTo+1)
 
 	for i := 0; i <= upTo; i++ {
-		cols = append(cols, sources[i].ref+`.*, NULL AS "`+sqlPartEnd+`"`)
+		mark := "NULL"
+		if len(sources) > 1 {
+			mark = "CASE WHEN (" + sources[i].ref + ".*) IS DISTINCT FROM NULL THEN 1 END"
+		}
+
+		cols = append(cols, sources[i].ref+".*, "+mark+` AS "`+sqlPartEnd+`"`)
 		idx = append(idx, i)
 	}
 
@@ -789,14 +834,15 @@ func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPla
 	for k := 1; k < len(entries); k++ {
 		e := entries[k]
 		cols, idx := sourceColumns(sources, k)
-		clause := s.text(e.op, e.end)
 
+		op := e.op
 		if s.toks[e.op].kind == sqlTokenComma {
-			clause = s.text(e.first, e.end)
+			op = e.first
 		}
 
 		stages = append(stages, SQLPlannedStage{
-			kind: SQLStageJoin, clause: clause, joined: k,
+			kind: SQLStageJoin, clause: s.text(op, e.end), joined: k, lines: s.tokenLines(op, e.end),
+			columns: joinColumns(s, sources, op, e),
 			queries: []SQLStageSQL{{
 				sql:     "SELECT " + cols + "\nFROM " + s.sql[fromStart:s.toks[e.end].end],
 				sources: idx,
@@ -807,14 +853,21 @@ func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPla
 	if where, ok := s.clauses[clauseWhere]; ok {
 		cols, idx := sourceColumns(sources, len(sources)-1)
 		fromText := s.text(from.first, from.last)
-		conds := splitConditions(s, where.first, where.last)
+		ranges := splitConditions(s, where.first, where.last)
+		conds := make([]string, 0, len(ranges))
+
+		for _, r := range ranges {
+			conds = append(conds, s.text(r[0], r[1]))
+		}
 
 		for i, c := range conds {
 			where := "(" + strings.Join(conds[:i+1], ")\n  AND (") + ")"
 			stages = append(stages, SQLPlannedStage{
-				kind:   SQLStageFilter,
-				clause: c,
-				joined: -1,
+				kind:    SQLStageFilter,
+				clause:  c,
+				joined:  -1,
+				lines:   s.tokenLines(ranges[i][0], ranges[i][1]),
+				columns: clauseColumns(s, sources, ranges[i][0], ranges[i][1]),
 				queries: []SQLStageSQL{
 					{sql: "SELECT " + cols + "\nFROM " + fromText + "\nWHERE " + where, sources: idx},
 				},
@@ -826,7 +879,8 @@ func buildStages(s selectSQL, sources []SQLSource, entries []fromEntry) []SQLPla
 }
 
 func readStage(s selectSQL, sources []SQLSource, entries []fromEntry) SQLPlannedStage {
-	stage := SQLPlannedStage{kind: SQLStageRead, joined: -1}
+	from := s.clauses[clauseFrom]
+	stage := SQLPlannedStage{kind: SQLStageRead, joined: -1, lines: s.tokenLines(from.kw, from.last)}
 
 	for i, src := range sources {
 		if src.lateral {
@@ -857,21 +911,24 @@ func shapeStages(s selectSQL) []SQLPlannedStage {
 		base = clauseWhere
 	}
 
-	stage := func(kind SQLStageKind, sql, clause string) SQLPlannedStage {
-		return SQLPlannedStage{kind: kind, clause: clause, joined: -1, queries: []SQLStageSQL{{sql: sql}}}
+	stage := func(kind SQLStageKind, sql string, first, last, from int) SQLPlannedStage {
+		return SQLPlannedStage{
+			kind: kind, clause: s.text(first, last), joined: -1, lines: s.tokenLines(from, last),
+			queries: []SQLStageSQL{{sql: sql}},
+		}
 	}
 
 	var stages []SQLPlannedStage
 
 	if g, ok := s.clauses[clauseGroup]; ok {
-		stages = append(stages, stage(SQLStageGroup, s.upTo(clauseGroup)+window, s.text(g.first, g.last)))
+		stages = append(stages, stage(SQLStageGroup, s.upTo(clauseGroup)+window, g.first, g.last, g.kw))
 	} else {
 		from := s.clauses[clauseFrom]
-		stages = append(stages, stage(SQLStageSelect, s.upTo(base)+window, s.text(1, from.kw-1)))
+		stages = append(stages, stage(SQLStageSelect, s.upTo(base)+window, 1, from.kw-1, 0))
 	}
 
 	if h, ok := s.clauses[clauseHaving]; ok {
-		stages = append(stages, stage(SQLStageHaving, s.upTo(clauseHaving)+window, s.text(h.first, h.last)))
+		stages = append(stages, stage(SQLStageHaving, s.upTo(clauseHaving)+window, h.first, h.last, h.kw))
 	}
 
 	first := len(s.toks)
@@ -884,7 +941,8 @@ func shapeStages(s selectSQL) []SQLPlannedStage {
 
 	if first < len(s.toks) {
 		last := len(s.toks) - 1
-		order := stage(SQLStageOrder, s.sql[:s.toks[last].end], s.text(first, last))
+		order := stage(SQLStageOrder, s.sql[:s.toks[last].end], first, last, first)
+		order.order, order.ordered = parseOrder(s)
 
 		// DISTINCT ON は、ORDER BY で残す行が変わる。LIMIT・OFFSET の前の行を取り、前の段階の行と同じかを確かめる。
 		if s.has(clauseOrder) && (s.has(clauseLimit) || s.has(clauseOffset)) {

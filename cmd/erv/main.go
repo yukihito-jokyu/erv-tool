@@ -62,9 +62,11 @@ func run() int {
 			Docker: docker.NewProvider("docker", config.Environ(), owner, process.Alive),
 			Dialects: map[domain.Dialect]usecase.DialectDatabases{
 				domain.DialectPostgres: {
-					Server:  postgres.NewWorkDatabaseProvider(),
-					Runner:  postgres.NewMigrationRunner(),
-					Schemas: postgres.NewCatalogReader(),
+					Server:     postgres.NewWorkDatabaseProvider(),
+					Runner:     postgres.NewMigrationRunner(),
+					Schemas:    postgres.NewCatalogReader(),
+					SampleRows: postgres.NewSampleRowsWriter(),
+					Queries:    postgres.NewSQLQueryRunner(),
 				},
 				domain.DialectMySQL: {
 					Server:  mysql.NewWorkDatabaseProvider(),

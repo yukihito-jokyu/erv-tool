@@ -629,6 +629,7 @@ func (w *walker) skipMergedKeys(l mappingList, i int, item *yaml.Node, written m
 
 var sqlFlowKeys = []string{
 	domain.SQLFlowKeyName, domain.SQLFlowKeyVersion, domain.SQLFlowKeySQL, domain.SQLFlowKeyParams,
+	domain.SQLFlowKeyRows,
 }
 
 func (w *walker) walkSQLFlow(i int, item *yaml.Node) {
@@ -640,6 +641,8 @@ func (w *walker) walkSQLFlow(i int, item *yaml.Node) {
 			w.walkLeafNullAtKey(domain.FieldSQLFlow(i, key), k, v)
 		case domain.SQLFlowKeyParams:
 			w.sqlFlows[i].Params = w.walkParams(i, k, v)
+		case domain.SQLFlowKeyRows:
+			w.sqlFlows[i].Rows = w.walkRows(domain.FieldSQLFlow(i, key), k, v)
 		default:
 			return false
 		}

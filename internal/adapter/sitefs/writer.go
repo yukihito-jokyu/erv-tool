@@ -77,6 +77,8 @@ type pageData struct {
 	TenantColumns bool `json:"tenantColumns,omitempty"`
 	// History は、変更履歴に出す全部の版。古い順に並ぶ。変更履歴の画面だけが持ち、版が無ければ省く。
 	History []historyVersion `json:"history,omitempty"`
+	// SQLFlows は、SQL の動きの画面に出す SQL。設定に書いた順に並ぶ。SQL の動きの画面だけが持ち、無ければ省く。
+	SQLFlows []sqlFlow `json:"sqlFlows,omitempty"`
 }
 
 // historyVersion は、web/src/page-data.ts の HistoryVersion と同じ形。配列は空でも null にしない。
@@ -290,6 +292,11 @@ func files(site usecase.Site) ([]file, error) {
 		names[i] = name
 	}
 
+	erFiles := make(map[string]string, len(versions))
+	for i, v := range versions {
+		erFiles[v.Version] = names[i]
+	}
+
 	list := make([]versionItem, 0, len(versions))
 	for i, v := range versions {
 		list = append(list, versionItem{
@@ -343,7 +350,9 @@ func files(site usecase.Site) ([]file, error) {
 		file{name: siteLinks.History, title: "変更履歴", data: pageData{
 			Screen: "history", Links: siteLinks, History: history(versions, names),
 		}},
-		file{name: siteLinks.SQLFlow, title: "SQL の動き", data: pageData{Screen: "sqlFlow", Links: siteLinks}},
+		file{name: siteLinks.SQLFlow, title: "SQL の動き", data: pageData{
+			Screen: "sqlFlow", Links: siteLinks, SQLFlows: sqlFlows(site.SQLFlows, erFiles),
+		}},
 	), nil
 }
 
@@ -462,9 +471,9 @@ func changes(cs []usecase.ChangeOutput) []change {
 	return out
 }
 
-func nonNil(s []string) []string {
+func nonNil[T any](s []T) []T {
 	if s == nil {
-		return []string{}
+		return []T{}
 	}
 
 	return s

@@ -125,6 +125,13 @@ func TestPlanSQLStages(t *testing.T) {
 			reads:   2,
 		},
 		{
+			name:    "WITH で始まる引数の副問い合わせの中で同じ別名を定めた列も、前の項目の列にしない",
+			sql:     "SELECT t.id, g FROM lt t, generate_series(1, (WITH x AS (TABLE lt) SELECT max(t.n) FROM x t)) g",
+			kinds:   "read/join/select",
+			clauses: []string{"", "generate_series(1, (WITH x AS (TABLE lt) SELECT max(t.n) FROM x t)) g", "t.id, g"},
+			reads:   2,
+		},
+		{
 			name:    "引数の副問い合わせの中から前の項目の列を使えば、読む段階に出さない",
 			sql:     "SELECT t.id, g FROM lt t, generate_series(1, (SELECT max(x.n) FROM lt x WHERE x.id = t.id)) g",
 			kinds:   "read/join/select",
