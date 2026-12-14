@@ -168,6 +168,23 @@ func TestSQLFlowShapes(t *testing.T) {
 			unsplit: "aliases o that differ only in case",
 		},
 		{
+			name:    "副問い合わせの中の別名が、外の別名と大文字と小文字だけ違う",
+			sql:     "SELECT O.id FROM a AS O WHERE EXISTS (SELECT 1 FROM b AS o WHERE o.id = O.k)",
+			unsplit: "aliases o that differ only in case",
+		},
+		{
+			name:    "副問い合わせの中の別名の無い表の名前が、外の別名と大文字と小文字だけ違う",
+			sql:     "SELECT B.id FROM a AS B WHERE EXISTS (SELECT 1 FROM b WHERE b.id = B.k)",
+			unsplit: "aliases b that differ only in case",
+		},
+		{
+			name:    "別名で修飾した列を SET で書き換える（o は列でなく項目の別名）",
+			sql:     "UPDATE a o SET o.k = 5 WHERE o.id = ?",
+			params:  []string{"2"},
+			stages:  "read:3/filter:1/update:1",
+			columns: "[id k]",
+		},
+		{
 			name:   "# のコメントの中の ? と /*! は、ただの文字",
 			sql:    "SELECT a.id FROM a # ? and /*! are comment text\nWHERE a.id = ?",
 			params: []string{"2"},
@@ -201,6 +218,78 @@ func TestSQLFlowShapes(t *testing.T) {
 	}
 }
 
+// TestSQLFlowSQLMode は、字句の読み方を変える sql_mode の DB では、その文字（ANSI_QUOTES の "、NO_BACKSLASH_ESCAPES の \）を
+// 含む SQL を 1 段階に落とし、含まない SQL と、字句の読み方を変えない sql_mode は今までどおり分けることを確かめる。
+func TestSQLFlowSQLMode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		mode    string
+		sql     string
+		stages  string
+		unsplit string
+	}{
+		{
+			name: "NO_BACKSLASH_ESCAPES では \\ は文字列を閉じる前のただの文字", mode: "NO_BACKSLASH_ESCAPES",
+			sql:     `SELECT a.id FROM a WHERE a.name = 'a\' OR a.id = 1 /* ' */ AND a.k = 1`,
+			unsplit: "sql_mode NO_BACKSLASH_ESCAPES",
+		},
+		{
+			name: "ANSI_QUOTES では \" は名前を囲む", mode: "ANSI_QUOTES",
+			sql:     `SELECT "a".id FROM a WHERE "a".k = 1`,
+			unsplit: "sql_mode ANSI_QUOTES",
+		},
+		{
+			name: "ANSI は ANSI_QUOTES を含む", mode: "ANSI",
+			sql:     `SELECT a.id FROM a WHERE "c\" = 1 OR a.id = 1 /* " */ AND a.k = 1`,
+			unsplit: "sql_mode ANSI_QUOTES",
+		},
+		{
+			name: "ANSI_QUOTES でも \" の無い SQL は分ける", mode: "ANSI_QUOTES",
+			sql:    "SELECT a.id FROM a WHERE a.k = 1 AND a.id > 1",
+			stages: "read:2/filter:2/filter:1/select:1",
+		},
+		{
+			name: "PIPES_AS_CONCAT の || は文字をつなぐ。OR と同じく条件を分けない", mode: "PIPES_AS_CONCAT",
+			sql:    "SELECT a.id FROM a WHERE a.name = 'x' || 'y' AND a.k = 1",
+			stages: "read:2/filter:1/select:1",
+		},
+		{
+			// HIGH_NOT_PRECEDENCE では (NOT a.k) BETWEEN 2 AND 3 で、どの行も合わない（既定なら 2 行とも合う）。段階の SQL も
+			// 同じ接続で流すので、同じ読み方になる。
+			name: "HIGH_NOT_PRECEDENCE でも、段階の条件は元の SQL と同じに読む", mode: "HIGH_NOT_PRECEDENCE",
+			sql:    "SELECT a.id FROM a WHERE NOT a.k BETWEEN 2 AND 3 AND a.id > 0",
+			stages: "read:2/filter:0/filter:0/select:0",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			work := workDatabase(t)
+			execAll(t, work,
+				"CREATE TABLE a (id int PRIMARY KEY, name varchar(20), k int, `c\\` int)",
+				"INSERT INTO a VALUES (1, 'x', 1, 0), (2, 'xy', 1, 1)",
+			)
+
+			db, err := domain.NewDatabaseURL(domain.DialectMySQL, work.Reveal()+"?sql_mode=%27"+tt.mode+"%27")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			out := collectFlow(t, db, tt.sql)
+			if !strings.Contains(out.Unsplit, tt.unsplit) || (tt.unsplit == "") != (out.Unsplit == "") {
+				t.Fatalf("unsplit = %q, want %q", out.Unsplit, tt.unsplit)
+			}
+
+			if got := strings.Join(flowCounts(out), "/"); tt.stages != "" && got != tt.stages {
+				t.Errorf("stages = %s, want %s", got, tt.stages)
+			}
+		})
+	}
+}
+
 // TestSQLFlowRowChange は、RETURNING の無い MySQL で、UPDATE・DELETE を、流した後に読み直した表と照らして段階に分け、
 // 照らせないものは 1 段階に落とすことを確かめる。流したものは取り消し、DB の行は変わらない。
 func TestSQLFlowRowChange(t *testing.T) {
@@ -222,6 +311,13 @@ func TestSQLFlowRowChange(t *testing.T) {
 			params:  []string{"billed", "11"},
 			stages:  "read:5/filter:2/filter:2/update:2",
 			changed: []string{"101 updated status", "102 updated status"},
+		},
+		{
+			name:    "UPDATE の SET の列を、別名で修飾して書く",
+			sql:     "UPDATE orders o SET o.status = 'billed' WHERE o.id = ?",
+			params:  []string{"102"},
+			stages:  "read:5/filter:1/update:1",
+			changed: []string{"102 updated status"},
 		},
 		{
 			name:    "DELETE",

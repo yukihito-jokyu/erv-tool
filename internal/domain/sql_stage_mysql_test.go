@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -280,6 +281,28 @@ func TestPlanSQLStagesMySQLUnsplit(t *testing.T) {
 			want: "aliases o that differ only in case",
 		},
 		{
+			name: "副問い合わせの中の別名が、外の別名と大文字と小文字だけ違う",
+			sql:  "SELECT O.id FROM orders AS O WHERE EXISTS (SELECT 1 FROM customers AS o WHERE o.id = O.customer_id)",
+			want: "aliases o that differ only in case",
+		},
+		{
+			name: "副問い合わせの中の別名の無い表の名前が、外の別名と大文字と小文字だけ違う",
+			sql: "SELECT C.id FROM orders AS C\n" +
+				"WHERE EXISTS (SELECT 1 FROM customers WHERE customers.id = C.customer_id)",
+			want: "aliases",
+		},
+		{
+			name: "派生表の中の別名が、外の別名と大文字と小文字だけ違う",
+			sql:  "SELECT O.id FROM orders AS O JOIN (SELECT o.id FROM customers AS o) AS d ON d.id = O.customer_id",
+			want: "aliases o that differ only in case",
+		},
+		{
+			name: "UPDATE の条件の副問い合わせの中の別名が、対象の別名と大文字と小文字だけ違う",
+			sql: "UPDATE orders AS O SET status = 'x'\n" +
+				"WHERE EXISTS (SELECT 1 FROM customers AS o WHERE o.id = O.customer_id)",
+			want: "aliases o that differ only in case",
+		},
+		{
 			name: "SELECT の最適化のヒント",
 			sql:  "SELECT /*+ SET_VAR(div_precision_increment = 0) */ o.id FROM orders o WHERE o.a / 3 > 0.3",
 			want: "optimizer hint",
@@ -332,6 +355,50 @@ func TestPlanSQLStagesMySQLUnsplit(t *testing.T) {
 
 			if len(plan.Stages()) != 1 || plan.Stages()[0].Kind() != domain.SQLStageWhole {
 				t.Errorf("stages = %d, want 1 whole stage", len(plan.Stages()))
+			}
+		})
+	}
+}
+
+// MySQL の UPDATE の SET の左辺の「別名.列」「表.列」は、対象の列を指す（PostgreSQL の SET s.x の s は列で、x はフィールド）。
+func TestCollectSQLStagesMySQLSetColumns(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+	}{
+		{name: "別名で修飾した列", sql: "UPDATE orders o SET o.status = 'billed' WHERE o.customer_id = ?"},
+		{name: "表の名前で修飾した列", sql: "UPDATE orders SET `orders`.status = 'billed' WHERE orders.customer_id = ?"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectMySQL, tt.sql, params(1))
+			if err := plan.Unsplit(); err != nil {
+				t.Fatalf("unsplit = %v", err)
+			}
+
+			stages, err := domain.CollectSQLStages(plan, command(t, 2), [][]domain.SQLQueryResult{
+				{result(t, targetCols, read(targetRows...)...)},
+				{result(t, targetCols, read(targetRows[:2]...)...)},
+				{
+					result(t, mysqlKeyCols, mysqlKeyRow),
+					command(t, 2),
+					result(t, targetCols, read(slices.Concat(billedRows("101", "102"), targetRows[2:])...)...),
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := stages.Sources()[0].Columns(); !slices.Equal(got, []string{"customer_id", "status"}) {
+				t.Errorf("used columns = %q, want [customer_id status]", got)
+			}
+
+			if changed := stageColumns(stages.Stages()[2]); !slices.Equal(changed, []string{"0.status"}) {
+				t.Errorf("update columns = %q, want [0.status]", changed)
 			}
 		})
 	}
@@ -755,4 +822,14 @@ func describeLastQueries(plan domain.SQLStagePlan) ([]string, []string, string) 
 	}
 
 	return sqls, ps, last.Then()
+}
+
+// stageColumns は、段階 st の句が使う列を「項目.列」で返す。
+func stageColumns(st domain.SQLStage) []string {
+	var cols []string
+	for _, c := range st.Columns() {
+		cols = append(cols, fmt.Sprintf("%d.%s", c.Source(), c.Name()))
+	}
+
+	return cols
 }
