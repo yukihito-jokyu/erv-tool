@@ -37,8 +37,7 @@ func TestNewBuildSettingTenantColumns(t *testing.T) {
 		{
 			name: "Unicode の Default_Ignorable_Code_Point",
 			patterns: []string{
-				"\u034f", "tenant\u115fid", "\u3164", "tenant\ufe0fid", "tenant\U000e0100id", "tenant\u180bid",
-				"tenant\u17b4id", "tenant\ufff0id",
+				"\u034f", "tenant\u115fid", "\u3164", "tenant\u17b4id", "tenant\ufff0id",
 			},
 			want: []wantErr{
 				{"tenantColumns[0]", domain.ErrColumnPatternHasControlChar},
@@ -46,14 +45,16 @@ func TestNewBuildSettingTenantColumns(t *testing.T) {
 				{"tenantColumns[2]", domain.ErrColumnPatternHasControlChar},
 				{"tenantColumns[3]", domain.ErrColumnPatternHasControlChar},
 				{"tenantColumns[4]", domain.ErrColumnPatternHasControlChar},
-				{"tenantColumns[5]", domain.ErrColumnPatternHasControlChar},
-				{"tenantColumns[6]", domain.ErrColumnPatternHasControlChar},
-				{"tenantColumns[7]", domain.ErrColumnPatternHasControlChar},
 			},
 		},
 		{
 			name:     "日本語・韓国語と、結合文字を含む名前",
 			patterns: []string{"テナント_id", "か\u3099いしゃ_id", "cafe\u0301_id", "테넌트_id", "x\u0303"},
+			any:      true,
+		},
+		{
+			name:     "異体字セレクタを含む名前",
+			patterns: []string{"\u2699\ufe0f_設定", "\u845b\U000e0100_id", "\u1820\u180b_id", "\u1820\u180f_id"},
 			any:      true,
 		},
 		{name: "型が多すぎる", patterns: many, want: []wantErr{{"tenantColumns", domain.ErrTenantColumnsTooMany}}},

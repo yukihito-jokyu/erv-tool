@@ -220,13 +220,13 @@ func validateRelativeDir(field, dir string) error {
 	}
 }
 
-// isInvisible は、制御文字（Cc）・行と段落の区切り（Zl・Zp）と、Unicode の Default_Ignorable_Code_Point かを返す。
-// Default_Ignorable_Code_Point は DerivedCoreProperties.txt で Other_Default_Ignorable_Code_Point・Cf・Variation_Selector
-// から組まれ、U+034F（見えない結合文字）・ハングルの埋め字・異体字セレクタなどの、ふつうは描かれない文字を含む。
-// どれも画面では見えないか改行に見え、名前やパスに入ると、見た目が同じでも別の名前になる。
+// isInvisible は、制御文字（Cc）・行と段落の区切り（Zl・Zp）と、Unicode の Default_Ignorable_Code_Point のうち
+// 異体字セレクタ（Variation_Selector）を除いたもの（Other_Default_Ignorable_Code_Point・Cf）かを返す。
+// U+034F（見えない結合文字）・ハングルの埋め字などは、画面では見えないか改行に見え、名前やパスに入ると、見た目が同じでも別の名前になる。
+// 異体字セレクタ（絵文字の U+FE0F・漢字の IVS・モンゴル文字の U+180B〜180D・180F）は、前の見える字の形を選ぶだけで値を見えなくしないので通す。
 func isInvisible(r rune) bool {
 	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp,
-		unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+		unicode.Other_Default_Ignorable_Code_Point)
 }
 
 func validateMigrationFormat(format string) error {
