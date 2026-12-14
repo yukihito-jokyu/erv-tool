@@ -1,6 +1,7 @@
 package usecase_test
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 
@@ -111,4 +112,253 @@ func TestBuildUsecaseBuildRelations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildUsecaseBuildRelationRecords(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		dialect   string
+		namespace string
+	}{
+		{name: "PostgreSQL", dialect: "postgres", namespace: "public"},
+		{name: "MySQL", dialect: "mysql", namespace: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ns := tt.namespace
+			db := newFakeDB()
+			db.schemas = []domain.SchemaParams{recordSchema(ns)}
+
+			records, err := domain.NewRelationRecords([]domain.RelationRecordParams{
+				{
+					Table: "orders", Column: "billing_ref", ReferencedTable: "invoices", ReferencedColumn: "invoice_no",
+					State: "confirmed", Reason: "OrderService で請求書番号から請求書を引く",
+				},
+				{
+					Table: "orders", Column: "customer_id", ReferencedTable: "customers", ReferencedColumn: "id",
+					State: "confirmed", Reason: "OrderService の取引先の取得",
+				},
+				{
+					Table: "contacts", Column: "customer_id", ReferencedTable: "customers", ReferencedColumn: "id",
+					State: "excluded", Reason: "取引先の削除後も残す控えで、参照ではない",
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewRelationRecords: %v", err)
+			}
+
+			reader := &fakeReader{setting: recordSetting(t, tt.dialect), records: records}
+
+			got, err := recordUsecase(
+				reader,
+				&fakeProvider{},
+				db,
+				&fakeWriter{},
+				newMigrationsOf(t, oneVersion(), nil),
+			).
+				Build(t.Context(), usecase.BuildInput{ConfigPath: "/repo/erv.yaml"})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+
+			id := func(name string) string { return `"` + ns + `"."` + name + `"` }
+			want := []usecase.RelationOutput{
+				{
+					Table: id("contacts"), Columns: []string{"customer_id"},
+					ReferencedTable: id("customers"), ReferencedColumns: []string{"id"},
+					State: "excluded", Comparison: "wrong", Rule: "plural",
+					Reason: "列名 customer_id から customers を指すと推定", Evidence: "取引先の削除後も残す控えで、参照ではない",
+					Since: "1",
+				},
+				{
+					Table: id("orders"), Columns: []string{"customer_id"},
+					ReferencedTable: id("customers"), ReferencedColumns: []string{"id"},
+					State: "confirmed", Comparison: "agreed", Constraint: "fk_orders_customer_id",
+					Rule: "plural", Reason: "列名 customer_id から customers を指すと推定",
+					Evidence: "OrderService の取引先の取得", Since: "1",
+				},
+				{
+					Table: id("orders"), Columns: []string{"billing_ref"},
+					ReferencedTable: id("invoices"), ReferencedColumns: []string{"invoice_no"},
+					State: "confirmed", Comparison: "missed", Evidence: "OrderService で請求書番号から請求書を引く",
+					Since: "1",
+				},
+			}
+
+			type result struct {
+				Relations []usecase.RelationOutput
+				Counts    usecase.RelationCountsOutput
+				Paths     []string
+			}
+
+			gotResult := result{got.Versions[0].Relations, got.Versions[0].RelationCounts, reader.gotRecordPaths}
+			wantResult := result{
+				want,
+				usecase.RelationCountsOutput{All: 3, Confirmed: 2, Inferred: 0, Excluded: 1},
+				[]string{"/repo/erv-relations.yaml"},
+			}
+
+			if !reflect.DeepEqual(gotResult, wantResult) {
+				t.Errorf("got %+v, want %+v", gotResult, wantResult)
+			}
+		})
+	}
+}
+
+func TestBuildUsecaseBuildRelationRecordsErrors(t *testing.T) {
+	t.Parallel()
+
+	errReadRecords := errors.New("read records failed")
+
+	missing, err := domain.NewRelationRecords([]domain.RelationRecordParams{{
+		Table: "orders", Column: "billing_no", ReferencedTable: "invoices", ReferencedColumn: "invoice_no",
+		State: "confirmed", Reason: "r",
+	}})
+	if err != nil {
+		t.Fatalf("NewRelationRecords: %v", err)
+	}
+
+	tests := []struct {
+		name        string
+		versions    map[string][]string
+		records     domain.RelationRecords
+		recordsErr  error
+		wantErr     []error
+		wantDB      bool
+		wantLocates []string
+	}{
+		{
+			name:       "記録ファイルが読めなければ、DB を用意しない",
+			recordsErr: errReadRecords,
+			wantErr:    []error{errReadRecords},
+		},
+		{
+			name:    "記録の列が最後の版に無ければ、場所を付けて返し、書き出さない",
+			records: missing,
+			wantErr: []error{errLocated, domain.ErrRelationRecordColumnNotFound},
+			wantDB:  true,
+			wantLocates: []string{
+				"/repo/erv-relations.yaml relations[0].column: " + domain.ErrRelationRecordColumnNotFound.Error(),
+			},
+		},
+		{
+			name:     "マイグレーションが無くても、記録を空のスキーマと照らして誤りにする",
+			versions: map[string][]string{},
+			records:  missing,
+			wantErr:  []error{errLocated, domain.ErrRelationRecordTableNotFound},
+			wantDB:   true,
+			wantLocates: []string{
+				"/repo/erv-relations.yaml relations[0].table: " + domain.ErrRelationRecordTableNotFound.Error() + "\n" +
+					"relations[0].referencedTable: " + domain.ErrRelationRecordTableNotFound.Error(),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			db := newFakeDB()
+			db.schemas = []domain.SchemaParams{recordSchema("public")}
+			reader := &fakeReader{
+				setting: recordSetting(t, "postgres"), records: tt.records, recordsErr: tt.recordsErr,
+			}
+			server, writer := &fakeProvider{}, &fakeWriter{}
+
+			versions := tt.versions
+			if versions == nil {
+				versions = oneVersion()
+			}
+
+			_, err := recordUsecase(reader, server, db, writer, newMigrationsOf(t, versions, nil)).
+				Build(t.Context(), usecase.BuildInput{ConfigPath: "/repo/erv.yaml"})
+
+			if !isAll(err, tt.wantErr) {
+				t.Errorf("err = %v, want %v", err, tt.wantErr)
+			}
+
+			got := []any{len(server.gotCalls) > 0, len(writer.gotPaths), reader.gotRecordLocates}
+			if want := []any{tt.wantDB, 0, tt.wantLocates}; !reflect.DeepEqual(got, want) {
+				t.Errorf("(database provided, written, locates) = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// isAll は、err が wants のどれでもあるかを返す。
+func isAll(err error, wants []error) bool {
+	for _, want := range wants {
+		if !errors.Is(err, want) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// oneVersion は、版が 1 つのマイグレーションの文を返す。
+func oneVersion() map[string][]string {
+	return map[string][]string{"1": {"CREATE TABLE customers (id bigint)"}}
+}
+
+// recordSchema は、customers・invoices（invoice_no）・contacts（customer_id）・orders（customer_id に外部キー、billing_ref）を
+// 持つスキーマを返す。ns はテーブルのスキーマ（MySQL では空）。
+func recordSchema(ns string) domain.SchemaParams {
+	column := func(number int, name, typ string) domain.ColumnParams {
+		return domain.ColumnParams{Number: number, Name: name, Type: typ}
+	}
+	table := func(id uint32, name string, columns ...domain.ColumnParams) domain.TableParams {
+		return domain.TableParams{
+			ID: id, Namespace: ns, Name: name, Kind: domain.TableKindTable,
+			Columns: append([]domain.ColumnParams{column(1, "id", "bigint")}, columns...),
+			Constraints: []domain.ConstraintParams{{
+				Name: name + "_pkey", Kind: domain.ConstraintKindPrimaryKey, Columns: []string{"id"},
+				Definition: "PRIMARY KEY (id)",
+			}},
+		}
+	}
+
+	orders := table(4, "orders", column(2, "customer_id", "bigint"), column(3, "billing_ref", "text"))
+	orders.Constraints = append(orders.Constraints, domain.ConstraintParams{
+		Name: "fk_orders_customer_id", Kind: domain.ConstraintKindForeignKey, Columns: []string{"customer_id"},
+		ReferencedNamespace: ns, ReferencedTable: "customers", ReferencedColumns: []string{"id"},
+		Definition: "FOREIGN KEY (customer_id) REFERENCES customers(id)",
+	})
+
+	return domain.SchemaParams{Tables: []domain.TableParams{
+		table(1, "contacts", column(2, "customer_id", "bigint")), table(2, "customers"),
+		table(3, "invoices", column(2, "invoice_no", "text")), orders,
+	}}
+}
+
+func recordSetting(t *testing.T, dialect string) domain.BuildSetting {
+	t.Helper()
+
+	setting, err := domain.NewBuildSetting(domain.BuildSettingParams{
+		BaseDir: "/repo", MigrationsDir: "db", MigrationsFormat: "flyway", Dialect: dialect,
+		DatabaseURL: dialect + "://erv:" + password + "@db.example.com/app", OutputDir: "out",
+	})
+	if err != nil {
+		t.Fatalf("NewBuildSetting: %v", err)
+	}
+
+	return setting
+}
+
+// recordUsecase は、migrations の版（db.schemas のスキーマに順になる）を流す BuildUsecase を返す。server は作業用の DB を作る。
+func recordUsecase(
+	reader *fakeReader, server *fakeProvider, db *fakeDB, writer *fakeWriter, migrations domain.Migrations,
+) *usecase.BuildUsecase {
+	return usecase.NewBuildUsecase(
+		reader,
+		usecase.MigrationReaders{Flyway: &fakeMigrationReader{migrations: migrations}},
+		usecase.Databases{Docker: &fakeProvider{}, Dialects: dialects(server, db)},
+		writer,
+		db.now,
+	)
 }

@@ -11,6 +11,11 @@ type SettingReader interface {
 	Read(ctx context.Context, path string) (domain.BuildSetting, error)
 	// Locate は、設定を読んだ後に見つかった設定の誤り（*domain.FieldError をまとめたもの）に、設定ファイルの中の場所を付けて返す。
 	Locate(ctx context.Context, path string, err error) error
+	// ReadRelationRecords は、path の関連の記録ファイルを読む。ファイルが無ければ、記録は無い（誤りにしない）。
+	ReadRelationRecords(ctx context.Context, path string) (domain.RelationRecords, error)
+	// LocateRelationRecords は、記録をスキーマと照らした誤り（domain.RelationRecords.Check の誤り）に、
+	// path の記録ファイルの中の場所を付けて返す。
+	LocateRelationRecords(ctx context.Context, path string, err error) error
 }
 
 // Site は、書き出すサイトの中身。

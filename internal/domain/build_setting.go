@@ -192,6 +192,14 @@ func (s BuildSetting) OutputPath() string {
 	return filepath.Join(s.baseDir, s.outputDir)
 }
 
+// RelationRecordsFile は、関連の記録ファイルの名前。設定ファイルと同じフォルダに置く。
+const RelationRecordsFile = "erv-relations.yaml"
+
+// RelationRecordsPath は、関連の記録ファイルのパス（設定ファイルと同じフォルダの RelationRecordsFile）を返す。
+func (s BuildSetting) RelationRecordsPath() string {
+	return filepath.Join(s.baseDir, RelationRecordsFile)
+}
+
 // SQLFlows は、段階ごとの行を見たい SQL を、設定に書いた順に返す。
 func (s BuildSetting) SQLFlows() []SQLFlow {
 	return slices.Clone(s.sqlFlows)

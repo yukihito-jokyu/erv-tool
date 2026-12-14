@@ -33,7 +33,24 @@ type fakeReader struct {
 	err      error
 	gotPaths []string
 	// gotLocates は、Locate に渡されたパスと誤りを「<パス> <誤り>」の形で持つ。
-	gotLocates []string
+	gotLocates     []string
+	records        domain.RelationRecords
+	recordsErr     error
+	gotRecordPaths []string
+	// gotRecordLocates は、LocateRelationRecords に渡されたパスと誤りを「<パス> <誤り>」の形で持つ。
+	gotRecordLocates []string
+}
+
+func (f *fakeReader) ReadRelationRecords(_ context.Context, path string) (domain.RelationRecords, error) {
+	f.gotRecordPaths = append(f.gotRecordPaths, path)
+
+	return f.records, f.recordsErr
+}
+
+func (f *fakeReader) LocateRelationRecords(_ context.Context, path string, err error) error {
+	f.gotRecordLocates = append(f.gotRecordLocates, path+" "+err.Error())
+
+	return fmt.Errorf("%w: %w", errLocated, err)
 }
 
 // Locate は、渡された誤りを errLocated で包んで返す。

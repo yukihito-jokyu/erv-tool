@@ -61,9 +61,11 @@ type VersionOutput struct {
 	// Unchanged は、版のスキーマのテーブルのうち Diagram に無いもの（Status は "unchanged"）。名前の順に並ぶ。
 	// ER 図「全体」は Diagram と合わせて出す。無ければ nil。
 	Unchanged []DiagramTableOutput
-	// Relations は、版のスキーマの関連（外部キーと、列名からの推定）。テーブルの名前の順、同じテーブルの中では列の順に並ぶ。
+	// Relations は、版のスキーマの関連（外部キー、関連の記録、列名からの推定）。テーブルの名前の順、同じテーブルの中では列の順に並ぶ。
 	// 無ければ nil。
 	Relations []RelationOutput
+	// RelationCounts は、Relations の状態ごとの数。
+	RelationCounts RelationCountsOutput
 }
 
 // DiagramGroupOutput は、ER 図「全体」の帯 1 つ。
@@ -262,6 +264,11 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 		return BuildOutput{}, fmt.Errorf("read setting: %w", err)
 	}
 
+	records, err := u.reader.ReadRelationRecords(ctx, setting.RelationRecordsPath())
+	if err != nil {
+		return BuildOutput{}, fmt.Errorf("read relation records: %w", err)
+	}
+
 	migrations, err := u.readMigrations(ctx, setting)
 	if err != nil {
 		return BuildOutput{}, err
@@ -287,7 +294,12 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 			return snapErr
 		}
 
-		versions, groups = summarize(setting, migrations, snapshots, runs)
+		if checkErr := checkRecords(records, snapshots); checkErr != nil {
+			return fmt.Errorf("check relation records: %w",
+				u.reader.LocateRelationRecords(ctx, setting.RelationRecordsPath(), checkErr))
+		}
+
+		versions, groups = summarize(setting, migrations, snapshots, runs, records)
 
 		site := Site{
 			OutputPath: setting.OutputPath(), Versions: versions, Groups: groups,
@@ -308,6 +320,17 @@ func (u *BuildUsecase) Build(ctx context.Context, in BuildInput) (BuildOutput, e
 		OutputPath:     setting.OutputPath(),
 		Versions:       versions,
 	}, nil
+}
+
+// checkRecords は、関連の記録を最後の版のスキーマと照らす。記録は今のコードを調べて書くので、最後の版と照らす。
+// 版が無ければ、空のスキーマと照らす（記録があれば、テーブルが無い誤りになる）。
+func checkRecords(records domain.RelationRecords, snapshots domain.Snapshots) error {
+	var last domain.Schema
+	if all := snapshots.All(); len(all) > 0 {
+		last = all[len(all)-1].Schema()
+	}
+
+	return records.Check(last)
 }
 
 func (u *BuildUsecase) readMigrations(ctx context.Context, setting domain.BuildSetting) (domain.Migrations, error) {
@@ -509,11 +532,12 @@ func execAll(ctx context.Context, session MigrationSession, statements []string,
 // ファイルは、マイグレーションのフォルダからの相対パスにする。
 func summarize(
 	setting domain.BuildSetting, migrations domain.Migrations, snapshots domain.Snapshots, runs []versionRun,
+	records domain.RelationRecords,
 ) ([]VersionOutput, []DiagramGroupOutput) {
 	all := migrations.All()
 	dialect := setting.Dialect()
 	diffs := snapshots.Diffs(setting.MigrationsFormat(), dialect)
-	relations := snapshots.Relations(diffs)
+	relations := snapshots.Relations(diffs, records)
 	out := make([]VersionOutput, 0, snapshots.Len())
 	full := make([][]domain.DiagramTable, 0, snapshots.Len())
 	tenants := setting.TenantColumns()
@@ -529,22 +553,23 @@ func summarize(
 
 		changes := changeOutputs(diffs[i].Changes(), dialect)
 		v := VersionOutput{
-			Version:       s.Version().String(),
-			File:          relativeFile(setting.MigrationsPath(), all[i].File()),
-			Description:   all[i].Description(),
-			Elapsed:       runs[i].elapsed,
-			Tables:        len(s.Schema().Tables()),
-			Functions:     len(s.Schema().Functions()),
-			Extensions:    len(s.Schema().Extensions()),
-			Changes:       changes,
-			ObjectChanges: objectChanges(changes),
-			DataSummary:   string(summary.Data()),
-			DataChanges:   dataChangeOutputs(runs[i].data, dialect),
-			SchemaSummary: string(summary.Schema()),
-			SummaryTables: summary.Tables(),
-			Diagram:       diagramOutputs(diagram.Tables(), tenants, dialect),
-			Unchanged:     diagramOutputs(unchanged, tenants, dialect),
-			Relations:     relationOutputs(relations[i]),
+			Version:        s.Version().String(),
+			File:           relativeFile(setting.MigrationsPath(), all[i].File()),
+			Description:    all[i].Description(),
+			Elapsed:        runs[i].elapsed,
+			Tables:         len(s.Schema().Tables()),
+			Functions:      len(s.Schema().Functions()),
+			Extensions:     len(s.Schema().Extensions()),
+			Changes:        changes,
+			ObjectChanges:  objectChanges(changes),
+			DataSummary:    string(summary.Data()),
+			DataChanges:    dataChangeOutputs(runs[i].data, dialect),
+			SchemaSummary:  string(summary.Schema()),
+			SummaryTables:  summary.Tables(),
+			Diagram:        diagramOutputs(diagram.Tables(), tenants, dialect),
+			Unchanged:      diagramOutputs(unchanged, tenants, dialect),
+			Relations:      relationOutputs(relations[i]),
+			RelationCounts: relationCountsOutput(relations[i]),
 		}
 
 		for _, t := range s.Schema().Tables() {
