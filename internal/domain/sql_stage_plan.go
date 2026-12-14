@@ -120,8 +120,7 @@ type SQLStagePlan struct {
 	// 変わるのは、行の順で決まる集約（string_agg・sum(float8) など）の値だけ。HAVING・DISTINCT があると、
 	// その値で残るまとまりや、まとまりと行の対応が変わりうる。
 	groupsKept bool
-	// statement は文の種類。
-	statement SQLStatementKind
+	statement  SQLStatementKind
 	// unsplit は、段階に分けなかった理由。分けたら nil。
 	unsplit error
 }

@@ -196,7 +196,6 @@ describe("再生", () => {
 
 // UPDATE・DELETE の SQL の動き。orders（id・customer_id・status・amount）の 101・102 を読み、102 を書き換える・消す。
 const changeColumns = ["id", "customer_id", "status", "amount"].map((name) => ({ source: 0, name }));
-// statusColumn は、changeColumns の status の番号。
 const statusColumn = 2;
 
 function changeCard(kind: Card["kind"], rows: CardRow[]): Card {

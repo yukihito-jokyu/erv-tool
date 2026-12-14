@@ -15,7 +15,6 @@ async function stepThrough(page, pause) {
   await pause();
 }
 
-// stepToEnd は、最後の段階まで「次の段階」で 1 つずつ進む。
 async function stepToEnd(page, pause) {
   await pause();
   // oxlint-disable-next-line eslint/no-await-in-loop -- 進めるかは今の段階で決まるので、順に確かめる

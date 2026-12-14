@@ -2,7 +2,6 @@
 // SQL を読み直す決まりはここに持たない（どの列を使うか・並べ方は Go の domain が読む）。
 import type { Card, DropReason, Order, SqlColumn, SqlFlow, SqlSource, Stage } from "./sql-flow-data";
 
-// isRowChange は、UPDATE か DELETE の SQL の動きかを返す。
 export function isRowChange(flow: SqlFlow): boolean {
   return flow.statement === "update" || flow.statement === "delete";
 }

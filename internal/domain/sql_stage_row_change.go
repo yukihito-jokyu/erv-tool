@@ -27,7 +27,6 @@ const (
 	SQLStatementOther SQLStatementKind = "other"
 )
 
-// statementWords は、文の種類を決める語。
 var statementWords = map[string]SQLStatementKind{
 	wordSelect: SQLStatementSelect, wordValues: SQLStatementSelect, wordTable: SQLStatementSelect,
 	wordUpdate: SQLStatementUpdate, wordDelete: SQLStatementDelete,
@@ -531,7 +530,6 @@ func (s SQLStages) changedTableCard(i, limit int) SQLCard {
 	return card
 }
 
-// changedColumns は、before と after で値が違う列の番号を返す。
 func changedColumns(before, after []SQLValue) []int {
 	out := []int{}
 
