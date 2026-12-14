@@ -44,7 +44,7 @@ func TestCollectSQLStagesDesign(t *testing.T) {
 		t.Errorf("stages =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
-	if n := stages.ResultRowCount(); n != 2 {
+	if n, ok := stages.ResultRowCount(); !ok || n != 2 {
 		t.Errorf("result rows = %d, want 2", n)
 	}
 
@@ -581,7 +581,7 @@ func TestCollectSQLStagesUnsplit(t *testing.T) {
 		t.Errorf("stages = %q, clause %q", got, stages.Stages()[0].Clause())
 	}
 
-	if n := stages.ResultRowCount(); n != 2 {
+	if n, ok := stages.ResultRowCount(); !ok || n != 2 {
 		t.Errorf("result rows = %d, want 2", n)
 	}
 }

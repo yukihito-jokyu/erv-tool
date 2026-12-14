@@ -452,6 +452,48 @@ func TestCollectSQLStagesRowChangeMismatch(t *testing.T) {
 	}
 }
 
+// 段階に分けなかった UPDATE・DELETE の元の文の結果は、書き換えた・消した行ではないので、カードも行数も出さない。
+// 文の種類は WITH の本体で決めるので、CTE の名前が update の SELECT は、結果のカードと行数を出す。
+func TestWholeSQLStagesRowChange(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		sql   string
+		rows  []string
+		cards []string
+		count int
+	}{
+		{name: "UPDATE", sql: "UPDATE orders SET a = 1 RETURNING *", rows: []string{"1"}, count: -1},
+		{name: "WITH で始まる DELETE", sql: "WITH x AS (SELECT 1) DELETE FROM orders", count: -1},
+		{
+			name: "CTE の名前が update の SELECT", sql: "WITH update AS (SELECT 42 AS n) SELECT n FROM update",
+			rows: []string{"42"}, cards: []string{"result 42"}, count: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, tt.sql, nil)
+
+			stages, err := domain.CollectSQLStages(plan, result(t, []string{"n"}, tt.rows...), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := describeCards(stages.Cards(0, 10)); !slices.Equal(got, tt.cards) {
+				t.Errorf("cards = %q, want %q", got, tt.cards)
+			}
+
+			n, ok := stages.ResultRowCount()
+			if ok != (tt.count >= 0) || ok && n != tt.count {
+				t.Errorf("result rows = %d %v, want %d", n, ok, tt.count)
+			}
+		})
+	}
+}
+
 // describeChanged は、カードの書き換えた行ごとに「書き換える前の値の最初の列:変わった列の番号」を返す。
 func describeChanged(card domain.SQLCard) string {
 	var out []string
@@ -545,8 +587,10 @@ func checkChangedCards(t *testing.T, stages domain.SQLStages, want []string, cha
 	t.Helper()
 
 	last := len(stages.Stages()) - 1
-	if n := len(stages.Stages()[last].Sets()[0].Rows()); stages.ResultRowCount() != n {
-		t.Errorf("result rows = %d, want %d", stages.ResultRowCount(), n)
+
+	n := len(stages.Stages()[last].Sets()[0].Rows())
+	if got, ok := stages.ResultRowCount(); !ok || got != n {
+		t.Errorf("result rows = %d %v, want %d", got, ok, n)
 	}
 
 	cards := stages.Cards(last, 10)

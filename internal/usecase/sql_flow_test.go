@@ -191,8 +191,9 @@ func TestSQLFlowUsecaseCollect(t *testing.T) {
 			checkCollected(t, out, tt.want, tt.wantDropped, tt.wantUnsplit)
 			checkLastValues(t, out, tt.wantLast)
 
-			if out.Name != "q" || out.ResultRowCount != 2 || len(runner.queries) != tt.wantQueries || !runner.closed {
-				t.Errorf("name %q, %d result rows, queries %q, closed %v", out.Name, out.ResultRowCount, runner.queries,
+			if out.Name != "q" || out.ResultRowCount == nil || *out.ResultRowCount != 2 ||
+				len(runner.queries) != tt.wantQueries || !runner.closed {
+				t.Errorf("name %q, %v result rows, queries %q, closed %v", out.Name, out.ResultRowCount, runner.queries,
 					runner.closed)
 			}
 
@@ -232,7 +233,7 @@ func TestSQLFlowUsecaseCollectParams(t *testing.T) {
 // updateSQL は、読む・条件・書き換えるの 3 段階に分かれる UPDATE。
 const updateSQL = "UPDATE orders o SET status = 'billed' WHERE o.id > $1"
 
-// TestSQLFlowUsecaseCollectRowChange は、UPDATE の文の種類・書き換えた行の数・書き換える前の値と変わった列を出すことと、
+// TestSQLFlowUsecaseCollectRowChange は、UPDATE の書き換えた行の数・書き換える前の値と変わった列を出すことと、
 // 書き換える段階の SQL を DB が断れば（PostgreSQL 17 以前の RETURNING WITH (OLD …)）1 段階に落とすことを確かめる。
 func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 	t.Parallel()
@@ -253,17 +254,20 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 		wantUnsplit error
 		// wantResult は、結果のカードの行ごとの「状態 値 書き換える前の値 変わった列」。
 		wantResult []string
+		// wantCount は結果の行数。-1 なら行数を出さない。
+		wantCount int
 	}{
 		{
 			name: "書き換えた行を出す",
 			last: answer{res: queryResult(t, slices.Concat(cols, cols), "6|placed|NULL|6|billed|NULL")},
 			want: "read:2 filter:1 update:1", wantDropped: "0/0/0 condition o.id > $1",
 			wantResult: []string{"plain [5 placed] [] []", "updated [6 billed] [6 placed] [1]"},
+			wantCount:  1,
 		},
 		{
 			name: "書き換える段階を DB が断れば 1 段階に落とす",
 			last: answer{err: errRejected},
-			want: "whole:0", wantUnsplit: domain.ErrSQLQueryRejected,
+			want: "whole:0", wantUnsplit: domain.ErrSQLQueryRejected, wantCount: -1,
 		},
 	}
 	for _, tt := range tests {
@@ -281,19 +285,7 @@ func TestSQLFlowUsecaseCollectRowChange(t *testing.T) {
 			}
 
 			checkCollected(t, out, tt.want, tt.wantDropped, tt.wantUnsplit)
-
-			if out.Statement != "update" {
-				t.Errorf("statement = %q, want update", out.Statement)
-			}
-
-			if got := describeResultCard(out); !slices.Equal(got, tt.wantResult) {
-				t.Errorf("result card = %q, want %q", got, tt.wantResult)
-			}
-
-			// 段階に分けなかった UPDATE の結果は、書き換えた行ではないので、カードを出さない。
-			if cards := out.Stages[len(out.Stages)-1].Cards; tt.wantUnsplit != nil && len(cards) != 0 {
-				t.Errorf("cards of the unsplit UPDATE = %v, want none", cards)
-			}
+			checkRowChangeResult(t, out, tt.wantResult, tt.wantCount)
 		})
 	}
 }
@@ -505,4 +497,22 @@ func describeResultCard(out usecase.SQLFlowOutput) []string {
 	}
 
 	return rows
+}
+
+// checkRowChangeResult は、結果のカードと行数を確かめる。wantCount が -1 なら、段階に分けなかった UPDATE で、
+// 結果が書き換えた行ではないので、カードも行数も出さない。
+func checkRowChangeResult(t *testing.T, out usecase.SQLFlowOutput, wantResult []string, wantCount int) {
+	t.Helper()
+
+	if got := describeResultCard(out); !slices.Equal(got, wantResult) {
+		t.Errorf("result card = %q, want %q", got, wantResult)
+	}
+
+	if got := out.ResultRowCount; (got == nil) != (wantCount < 0) || got != nil && *got != wantCount {
+		t.Errorf("result rows = %v, want %d", got, wantCount)
+	}
+
+	if cards := out.Stages[len(out.Stages)-1].Cards; wantCount < 0 && len(cards) != 0 {
+		t.Errorf("cards of the unsplit UPDATE = %v, want none", cards)
+	}
 }

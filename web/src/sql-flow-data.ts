@@ -6,9 +6,6 @@
 export type StageKind =
   "read" | "join" | "filter" | "group" | "having" | "select" | "order" | "update" | "delete" | "whole";
 
-// StatementKind は SQL の文の種類。other は INSERT などと、種類を見分けられないもの。
-export type StatementKind = "select" | "update" | "delete" | "other";
-
 // CardKind は、テーブルのカードの種類。read は FROM の項目を読んだ行、middle は途中の段階の行、result は結果。
 export type CardKind = "read" | "middle" | "result";
 
@@ -59,16 +56,15 @@ export type Stage = {
 };
 
 // SqlFlow の erHref は version の ER 図のファイル（無ければ null）。params は $1 から順の値で、null は NULL。
-// unsplit は段階に分けなかった理由（分けたら null）。
+// unsplit は段階に分けなかった理由（分けたら null）。resultRowCount は結果の行数で、Go が言い切れなければ null。
 export type SqlFlow = {
   name: string;
   version: string;
   erHref: string | null;
   sql: string;
   params: Array<string | null>;
-  statement: StatementKind;
   unsplit: string | null;
-  resultRowCount: number;
+  resultRowCount: number | null;
   sources: SqlSource[];
   stages: Stage[];
 };
@@ -92,7 +88,6 @@ const stageKinds: readonly StageKind[] = [
   "delete",
   "whole",
 ];
-const statementKinds: readonly StatementKind[] = ["select", "update", "delete", "other"];
 const cardKinds: readonly CardKind[] = ["read", "middle", "result"];
 const rowStates: readonly RowState[] = ["plain", "matched", "made", "excluded", "dropped", "updated", "deleted"];
 const dropReasons: readonly DropReason[] = ["", "no-partner", "condition", "having", "outside-limit"];
@@ -137,6 +132,10 @@ function integer(record: Json, key: string): number {
     throw new SqlFlowDataError(`${key} must be an integer`);
   }
   return value;
+}
+
+function nullableInteger(record: Json, key: string): number | null {
+  return record[key] === null ? null : integer(record, key);
 }
 
 function oneOf<T extends string>(values: readonly T[], record: Json, key: string): T {
@@ -229,9 +228,8 @@ export function parseSqlFlows(value: unknown): SqlFlow[] {
     erHref: optionalText(f, "erHref"),
     sql: text(f, "sql"),
     params: nullableTexts(f.params, "params"),
-    statement: oneOf(statementKinds, f, "statement"),
     unsplit: optionalText(f, "unsplit"),
-    resultRowCount: integer(f, "resultRowCount"),
+    resultRowCount: nullableInteger(f, "resultRowCount"),
     sources: objects(f.sources, "sources").map((s) => ({
       relation: text(s, "relation"),
       alias: text(s, "alias"),

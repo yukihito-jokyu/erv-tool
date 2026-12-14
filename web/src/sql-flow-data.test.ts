@@ -23,7 +23,7 @@ describe("parseSqlFlows", () => {
       offset: "",
     });
     expect(flow.sources.map((s) => s.columns)).toContainEqual(["name", "id", "tenant_id"]);
-    expect(flow.statement).toBe("select");
+    expect(flow.resultRowCount).toBe(fixture[0]?.resultRowCount);
     expect(flow.stages[0]?.cards[0]?.rows[0]).toMatchObject({ before: [], changed: [] });
   });
 
@@ -31,7 +31,7 @@ describe("parseSqlFlows", () => {
     const row = { values: ["billed"], state: "updated", before: ["placed"], changed: [0] };
     const card = { kind: "result", source: -1, columns: [{ source: 0, name: "status" }], rows: [row], total: 1 };
     const stage = { kind: "update", clause: "", joined: -1, firstLine: 1, lastLine: 1, columns: [], cards: [card] };
-    const [flow] = parseSqlFlows([{ ...fixture[0], statement: "update", stages: [stage] }]);
+    const [flow] = parseSqlFlows([{ ...fixture[0], stages: [stage] }]);
 
     expect(flow?.stages[0]?.cards[0]?.rows[0]).toStrictEqual({
       values: ["billed"],
@@ -41,6 +41,12 @@ describe("parseSqlFlows", () => {
       before: ["placed"],
       changed: [0],
     });
+  });
+
+  it("行数を言い切れなければ、行数を null にする", () => {
+    const [flow] = parseSqlFlows([{ ...fixture[0], resultRowCount: null }]);
+
+    expect(flow?.resultRowCount).toBeNull();
   });
 
   it("無ければ空にする", () => {
@@ -53,7 +59,7 @@ describe("parseSqlFlows", () => {
     { name: "列でない", value: {} },
     { name: "知らない段階の種類", value: [{ ...fixture[0], stages: [{ ...fixture[0]?.stages[0], kind: "union" }] }] },
     { name: "値が文字でも null でもない", value: [{ ...fixture[0], params: [true] }] },
-    { name: "知らない文の種類", value: [{ ...fixture[0], statement: "merge" }] },
+    { name: "行数が整数でも null でもない", value: [{ ...fixture[0], resultRowCount: "1" }] },
   ];
 
   it.each(broken)("$name なら SqlFlowDataError を投げる", ({ value }) => {

@@ -7,7 +7,6 @@ import type { FlowPosition } from "./sql-flow-hash";
 import { flowHash, readFlowPosition } from "./sql-flow-hash";
 import type { Move } from "./sql-flow-panel";
 import { Icon, SqlPanel } from "./sql-flow-panel";
-import { isRowChange } from "./sql-flow-text";
 import "./sql-flow.css";
 
 const chevronLeft = "M15 6l-6 6 6 6";
@@ -137,10 +136,8 @@ function Canvas({ flow, stage, allColumns }: { flow: SqlFlow; stage: number; all
   if (current === undefined) {
     return <p className="sql-empty">段階がありません。{flow.unsplit ?? ""}</p>;
   }
-  // 段階に分けずに流した UPDATE・DELETE の結果は、文が返した行（RETURNING が無ければ 0 行）で、書き換えた・消した行ではない。
-  // 「行がありません」と言い切らないよう、カードを出さない。
-  if (current.kind === "whole" && isRowChange(flow)) {
-    return <p className="sql-empty">段階に分けずに流したので、書き換えた行・消した行は出せません。</p>;
+  if (current.cards.length === 0) {
+    return <p className="sql-empty">この SQL の行は出せません。</p>;
   }
   const card = (kind: string) =>
     current.cards

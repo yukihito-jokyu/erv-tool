@@ -99,9 +99,8 @@ describe("SQL の動きの画面", () => {
       erHref: "er-1.0.25.html",
       sql: "SELECT 1",
       params: [],
-      statement: "select",
       unsplit: "sql stage: unsupported: dialect mysql",
-      resultRowCount: 0,
+      resultRowCount: null,
       sources: [],
       stages: [],
     };
@@ -227,7 +226,6 @@ function changeFlow(kind: "update" | "delete", result: CardRow[], read: CardRow[
         ? "UPDATE orders o SET status = 'billed' WHERE o.id = 102"
         : "DELETE FROM orders o WHERE o.id = 102",
     params: [],
-    statement: kind,
     unsplit: null,
     resultRowCount: 1,
     sources: [{ relation: "orders", alias: "o", columns: kind === "update" ? ["id", "status"] : ["id"] }],
@@ -284,14 +282,13 @@ describe("UPDATE・DELETE の SQL の動き", () => {
     expect(screen.getByText("1 行を消した")).toBeTruthy();
   });
 
-  it("段階に分けずに流した UPDATE は、行数を言い切らず、分けなかった理由だけを出す", () => {
+  it("Go がカードと行数を出さない段階（段階に分けなかった UPDATE など）は、行が無いと言い切らない", () => {
     const whole: SqlFlow = {
       ...changeFlow("update", [], []),
       unsplit: "RETURNING",
-      resultRowCount: 3,
+      resultRowCount: null,
       sources: [],
-      // Go は、段階に分けなかった SQL にも、元の SQL の結果のカードを出す。RETURNING の無い UPDATE では列も行も無い。
-      stages: [{ ...wholeStage, cards: [{ kind: "result", source: -1, columns: [], rows: [], total: 0 }] }],
+      stages: [{ ...wholeStage, cards: [] }],
     };
     render(<App data={{ screen: "sqlFlow", links, flows: [whole] }} />);
 
@@ -299,20 +296,33 @@ describe("UPDATE・DELETE の SQL の動き", () => {
       "結果段階に分けずに流しました（RETURNING）",
     );
     expect(screen.queryByText("行がありません")).toBeNull();
-    expect(screen.getByText(/書き換えた行・消した行は出せません/u)).toBeTruthy();
+    expect(screen.getByText("この SQL の行は出せません。")).toBeTruthy();
   });
 
-  it("段階に分けずに流した INSERT などは、これまでどおり流した結果の行数を出す", () => {
-    const insert: SqlFlow = {
+  it("段階に分けずに流した SQL でも、Go が結果のカードと行数を出せば出す（CTE の名前が update の SELECT）", () => {
+    const select: SqlFlow = {
       ...changeFlow("update", [], []),
-      sql: "INSERT INTO orders (id) VALUES (1) RETURNING id",
-      statement: "other",
+      sql: "WITH update AS (SELECT 42 AS n) SELECT n FROM update",
       unsplit: "not a plain SELECT",
       sources: [],
-      stages: [{ ...wholeStage, cards: [] }],
+      stages: [
+        {
+          ...wholeStage,
+          cards: [
+            {
+              kind: "result",
+              source: -1,
+              columns: [{ source: -1, name: "n" }],
+              rows: [cardRow(["42"], "plain")],
+              total: 1,
+            },
+          ],
+        },
+      ],
     };
-    render(<App data={{ screen: "sqlFlow", links, flows: [insert] }} />);
+    render(<App data={{ screen: "sqlFlow", links, flows: [select] }} />);
 
     expect(screen.getByText("1 行")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "結果" }).textContent).toContain("42");
   });
 });

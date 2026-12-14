@@ -31,11 +31,9 @@ type SQLFlowOutput struct {
 	Sources []SQLSourceOutput
 	// Stages は段階を、SQL が処理する順に並べたもの。
 	Stages []SQLStageOutput
-	// Statement は文の種類。select・update・delete・other（INSERT など、見分けられないもの）のどれか。
-	Statement string
 	// ResultRowCount は、最後の段階の行の数（SQL の結果の行数）。UPDATE・DELETE を段階に分けたものでは、
-	// 書き換えた・消した行の数。分けなかった UPDATE・DELETE では、行数として使えない。
-	ResultRowCount int
+	// 書き換えた・消した行の数。分けなかった UPDATE・DELETE と、SQL を流していないものでは nil。
+	ResultRowCount *int
 	// Unsplit は、段階に分けず 1 段階で流した理由。分けたら空。
 	Unsplit string
 }
@@ -255,7 +253,7 @@ func runStages(
 // flowOutput は、段階を集める前の SQL の動き（名前・版・SQL・パラメータ）を返す。
 func flowOutput(flow domain.SQLFlow) SQLFlowOutput {
 	out := SQLFlowOutput{
-		Name: flow.Name(), Version: flow.Version().String(), SQL: flow.SQL(), Statement: string(flow.Statement()),
+		Name: flow.Name(), Version: flow.Version().String(), SQL: flow.SQL(),
 	}
 
 	for _, p := range flow.Params() {
@@ -276,7 +274,10 @@ func nullable(null bool, text string) *string {
 func toSQLFlowOutput(flow domain.SQLFlow, stages domain.SQLStages) SQLFlowOutput {
 	out := flowOutput(flow)
 
-	out.ResultRowCount = stages.ResultRowCount()
+	if n, ok := stages.ResultRowCount(); ok {
+		out.ResultRowCount = &n
+	}
+
 	if reason := stages.Unsplit(); reason != nil {
 		out.Unsplit = reason.Error()
 	}

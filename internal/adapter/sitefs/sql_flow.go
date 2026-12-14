@@ -12,9 +12,8 @@ type sqlFlow struct {
 	Params []*string `json:"params"`
 	// Unsplit は、段階に分けなかった理由。分けたら省く。
 	Unsplit string `json:"unsplit,omitempty"`
-	// Statement は文の種類（select・update・delete・other）。
-	Statement      string         `json:"statement"`
-	ResultRowCount int            `json:"resultRowCount"`
+	// ResultRowCount は結果の行数。行数を言い切れなければ null。
+	ResultRowCount *int           `json:"resultRowCount"`
 	Sources        []sqlSource    `json:"sources"`
 	Stages         []sqlFlowStage `json:"stages"`
 }
@@ -79,7 +78,7 @@ func sqlFlows(flows []usecase.SQLFlowOutput, erFiles map[string]string) []sqlFlo
 	for _, f := range flows {
 		d := sqlFlow{
 			Name: f.Name, Version: f.Version, ERHref: erFiles[f.Version], SQL: f.SQL, Params: nonNil(f.Params),
-			Unsplit: f.Unsplit, Statement: f.Statement, ResultRowCount: f.ResultRowCount,
+			Unsplit: f.Unsplit, ResultRowCount: f.ResultRowCount,
 			Sources: make([]sqlSource, 0, len(f.Sources)), Stages: make([]sqlFlowStage, 0, len(f.Stages)),
 		}
 

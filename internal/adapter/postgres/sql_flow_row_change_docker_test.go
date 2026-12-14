@@ -162,7 +162,7 @@ func checkRowChange(t *testing.T, out usecase.SQLFlowOutput, wantStages string, 
 		t.Errorf("changed rows = %q, want %q", got, wantChanged)
 	}
 
-	if out.ResultRowCount != len(wantChanged) {
-		t.Errorf("result rows = %d, want %d", out.ResultRowCount, len(wantChanged))
+	if rowCount(out) != len(wantChanged) {
+		t.Errorf("result rows = %d, want %d", rowCount(out), len(wantChanged))
 	}
 }

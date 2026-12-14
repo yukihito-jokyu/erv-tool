@@ -63,9 +63,9 @@ func TestSQLFlowParamType(t *testing.T) {
 
 	t.Logf("unsplit: %s", out.Unsplit)
 
-	if !strings.Contains(out.Unsplit, "$1::int") || len(out.Stages) != 1 || out.ResultRowCount != 5 {
+	if !strings.Contains(out.Unsplit, "$1::int") || len(out.Stages) != 1 || rowCount(out) != 5 {
 		t.Errorf("got unsplit %q, %d stages, %d rows; want one stage of 5 rows with the $1::int hint",
-			out.Unsplit, len(out.Stages), out.ResultRowCount)
+			out.Unsplit, len(out.Stages), rowCount(out))
 	}
 
 	// 型を書けば、読む・条件・列を選ぶの 3 段階に分けられる。
@@ -74,9 +74,9 @@ func TestSQLFlowParamType(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out.Unsplit != "" || len(out.Stages) != 3 || out.ResultRowCount != 5 {
+	if out.Unsplit != "" || len(out.Stages) != 3 || rowCount(out) != 5 {
 		t.Errorf("typed: got unsplit %q, %d stages, %d rows; want 3 stages of 5 rows", out.Unsplit, len(out.Stages),
-			out.ResultRowCount)
+			rowCount(out))
 	}
 
 	// 元の SQL で型が決まらなければ、誤りとして返す。
@@ -573,8 +573,8 @@ func checkSQLFlowDesign(t *testing.T, db domain.DatabaseURL) {
 		checkStep(t, out, i, w)
 	}
 
-	if out.ResultRowCount != 2 {
-		t.Errorf("result rows = %d, want 2", out.ResultRowCount)
+	if rowCount(out) != 2 {
+		t.Errorf("result rows = %d, want 2", rowCount(out))
 	}
 
 	// 段階 3 で残る行の元になった取引先は 11 と 12 だけ。13（南風物産）は、デザインのとおり対象外になる。
@@ -698,4 +698,13 @@ func usedSourceRows(out usecase.SQLFlowOutput, stage, source int) []string {
 	slices.Sort(ids)
 
 	return ids
+}
+
+// rowCount は結果の行数。行数を出さなければ -1。
+func rowCount(out usecase.SQLFlowOutput) int {
+	if out.ResultRowCount == nil {
+		return -1
+	}
+
+	return *out.ResultRowCount
 }
