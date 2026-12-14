@@ -107,13 +107,21 @@ func TestBuildUsecaseBuildDiagram(t *testing.T) {
 			Constraints:  2,
 			Changes: []usecase.ChangeOutput{
 				{
-					Kind:   "column_type_changed",
-					Table:  "public.orders",
-					Name:   "amount",
-					Before: "integer",
-					After:  "bigint",
+					Kind:        "column_type_changed",
+					Table:       "public.orders",
+					TableSchema: "public",
+					TableName:   "orders",
+					Name:        "amount",
+					Before:      "integer",
+					After:       "bigint",
 				},
-				{Kind: "index_added", Table: "public.orders", Name: "ix_orders_amount"},
+				{
+					Kind:        "index_added",
+					Table:       "public.orders",
+					TableSchema: "public",
+					TableName:   "orders",
+					Name:        "ix_orders_amount",
+				},
 			},
 		},
 		{

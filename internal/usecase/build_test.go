@@ -797,10 +797,22 @@ func TestBuildUsecaseBuildDataChanges(t *testing.T) {
 			want: map[string]usecase.VersionOutput{
 				"1": {},
 				"2": {DataSummary: "insert", DataChanges: []usecase.DataChangeOutput{
-					{Kind: "insert", Table: "public.categories", Rows: 4},
+					{
+						Kind:        "insert",
+						Table:       "public.categories",
+						TableSchema: "public",
+						TableName:   "categories",
+						Rows:        4,
+					},
 				}},
 				"3": {DataSummary: "update", DataChanges: []usecase.DataChangeOutput{
-					{Kind: "update", Table: "public.categories", Rows: 4},
+					{
+						Kind:        "update",
+						Table:       "public.categories",
+						TableSchema: "public",
+						TableName:   "categories",
+						Rows:        4,
+					},
 				}},
 			},
 		},
@@ -826,7 +838,7 @@ func TestBuildUsecaseBuildDataChanges(t *testing.T) {
 			retryOnFail:   true,
 			want: map[string]usecase.VersionOutput{
 				"1": {DataSummary: "insert", DataChanges: []usecase.DataChangeOutput{
-					{Kind: "insert", Table: "public.tenants", Rows: 1},
+					{Kind: "insert", Table: "public.tenants", TableSchema: "public", TableName: "tenants", Rows: 1},
 				}},
 			},
 		},
@@ -1269,7 +1281,9 @@ func newMigrations(t *testing.T, versions ...string) domain.Migrations {
 func tablesAdded(names ...string) []usecase.ChangeOutput {
 	changes := make([]usecase.ChangeOutput, 0, len(names))
 	for _, name := range names {
-		changes = append(changes, usecase.ChangeOutput{Kind: "table_added", Table: "public." + name})
+		changes = append(changes, usecase.ChangeOutput{
+			Kind: "table_added", Table: "public." + name, TableSchema: "public", TableName: name,
+		})
 	}
 
 	return changes

@@ -159,6 +159,10 @@ type DataChangeOutput struct {
 	Kind string
 	// Table は「<スキーマ>.<名前>」。テーブルが分からなければ空。
 	Table string
+	// TableSchema・TableName は、Table のスキーマと名前。名前に「.」があっても Table を割らずに済むよう分けて持つ。
+	// テーブルが分からなければ両方とも空。
+	TableSchema string
+	TableName   string
 	// Rows は変えた行の数。行数が分からなければ（TRUNCATE、DO・CALL など）0。
 	Rows int64
 }
@@ -169,6 +173,10 @@ type ChangeOutput struct {
 	Kind string
 	// Table は、変わったもののテーブル（<スキーマ>.<名前>）。列挙型・シーケンス・関数・拡張では空。
 	Table string
+	// TableSchema・TableName は、Table のスキーマと名前。名前に「.」があっても Table を割らずに済むよう分けて持つ。
+	// 列挙型・シーケンス・関数・拡張では両方とも空。
+	TableSchema string
+	TableName   string
 	// Name は、変わったもの（列・制約・索引・トリガー・列挙型・シーケンス・関数・拡張）の名前。テーブルそのものの変更では空。
 	// 名前の変更では後の名前。関数は <スキーマ>.<名前>(<引数の型>)。
 	Name string
@@ -626,7 +634,7 @@ func dataChangeOutputs(data domain.DataChanges) []DataChangeOutput {
 		o := DataChangeOutput{Kind: string(c.Kind())}
 
 		if table, ok := c.Table(); ok {
-			o.Table = table.String()
+			o.Table, o.TableSchema, o.TableName = table.String(), table.Namespace(), table.Name()
 		}
 
 		if rows, ok := c.Rows(); ok {
@@ -656,8 +664,8 @@ func changeOutputs(changes []domain.Change) []ChangeOutput {
 	out := make([]ChangeOutput, 0, len(changes))
 	for _, c := range changes {
 		o := ChangeOutput{Kind: string(c.Kind()), Name: c.Name(), Before: c.Before(), After: c.After()}
-		if c.Table() != (domain.TableName{}) {
-			o.Table = c.Table().String()
+		if table := c.Table(); table != (domain.TableName{}) {
+			o.Table, o.TableSchema, o.TableName = table.String(), table.Namespace(), table.Name()
 		}
 
 		out = append(out, o)
