@@ -157,6 +157,7 @@ func (r Relation) Reason() string {
 //   - 記録だけの除外は、推定が同じ先なら誤りで、推定の関連は出さない。推定していなければ比べない（#12）。
 //     推定が別の先なら、推定の関連は残す
 //   - 外部キーと同じ関連の除外は使わない（最後の版では RelationRecords.Check が誤りにする）
+//   - 推定の対象でないテーブル（ビュー・パーティションの子）の記録は、推定と比べない（#12）
 func (s Snapshots) Relations(diffs []SchemaDiff, records RelationRecords) [][]Relation {
 	out := make([][]Relation, 0, len(s.items))
 
@@ -303,7 +304,7 @@ func tableRelations(
 	for _, col := range t.columns {
 		inferred, ok := infer(t, col, byKey)
 		// 推定の関連を出さないテーブル（ビュー・パーティションの子）では、記録と外部キーを推定と比べない（#12）。
-		guess := inference{relation: inferred, ok: ok && relatable(t)}
+		guess := inference{relation: inferred, ok: ok && relatable(t), compared: relatable(t)}
 		colFKs := slices.DeleteFunc(slices.Clone(fks), func(c Constraint) bool { return c.columns[0] != col.name })
 		fkRelations, rest := foreignKeyRelations(t, colFKs, records[col.name], guess, since)
 		out = append(out, fkRelations...)
@@ -325,10 +326,11 @@ func tableRelations(
 	return out
 }
 
-// inference は、1 つの列からの推定。ok が偽なら推定できなかった。
+// inference は、1 つの列からの推定。ok が偽なら推定できなかった。compared が偽なら、推定の対象でない列で、記録を比べない。
 type inference struct {
 	relation Relation
 	ok       bool
+	compared bool
 }
 
 // same は、推定が、指す先 table・columns と同じ先を指すかを返す。
@@ -378,9 +380,11 @@ func recorded(rec resolvedRecord, guess inference, since columnSince) (Relation,
 
 	switch rec.state {
 	case RelationConfirmed:
-		r.comparison = RelationMissed
-		if same {
+		switch {
+		case same:
 			r.comparison = RelationAgreed
+		case guess.compared:
+			r.comparison = RelationMissed
 		}
 
 		return r, true
