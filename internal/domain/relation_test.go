@@ -327,7 +327,36 @@ func TestSnapshotsRelationsSince(t *testing.T) {
 
 		return p
 	}
+	items := func(columns ...domain.ColumnParams) domain.TableParams {
+		p := orders(columns...)
+		p.ID, p.Name = 10, "items"
+		p.Constraints = []domain.ConstraintParams{pk("items_pkey", "id")}
+
+		return p
+	}
+	// child は、items の子 items_2026 で、column を受け継ぎ、外部キーで customers を指す。kind が空なら親から外した子。
+	child := func(kind domain.ParentKind, column domain.ColumnParams) domain.TableParams {
+		column.Inherited = kind != ""
+		id := domain.ColumnParams{Number: 1, Name: "id", Type: "bigint", Inherited: kind != ""}
+		p := diffTable("items_2026", id, column)
+		p.ID = 20
+		p.Constraints = []domain.ConstraintParams{fkTo("fk_items_2026_customer", column.Name, "customers")}
+
+		if kind != "" {
+			p.Parents = []domain.TableNameParams{{Namespace: "public", Name: "items"}}
+			p.ParentKind = kind
+		}
+
+		return p
+	}
 	schema := func(ts ...domain.TableParams) domain.SchemaParams { return domain.SchemaParams{Tables: ts} }
+	// family は、customers と、列 column を持つ items と、その子 items_2026 のスキーマ。
+	family := func(kind domain.ParentKind, column domain.ColumnParams) domain.SchemaParams {
+		return schema(customers, items(column), child(kind, column))
+	}
+	cust := col(2, "cust", "bigint")
+	customerID := col(2, "customer_id", "bigint")
+	renumbered := col(3, "customer_id", "bigint")
 
 	tests := []struct {
 		name    string
@@ -418,6 +447,51 @@ func TestSnapshotsRelationsSince(t *testing.T) {
 				schema(customers, renamed("purchases")),
 			},
 			want: []string{"purchases.customer_id 1.0.3"},
+		},
+		{
+			name: "パーティションの子の列は、親で名前を変えても、前の名前の列を足した版",
+			schemas: []domain.SchemaParams{
+				family(domain.ParentKindPartition, cust),
+				family(domain.ParentKindPartition, cust),
+				family(domain.ParentKindPartition, customerID),
+			},
+			want: []string{"items.customer_id 1.0.1", "items_2026.customer_id 1.0.1"},
+		},
+		{
+			name: "パーティションの子の列は、親で同じ版に消して足し直すと、その版",
+			schemas: []domain.SchemaParams{
+				family(domain.ParentKindPartition, customerID),
+				family(domain.ParentKindPartition, customerID),
+				family(domain.ParentKindPartition, renumbered),
+			},
+			want: []string{"items.customer_id 1.0.3", "items_2026.customer_id 1.0.3"},
+		},
+		{
+			name: "継承の子の列は、親で名前を変えても、前の名前の列を足した版",
+			schemas: []domain.SchemaParams{
+				family(domain.ParentKindInheritance, cust),
+				family(domain.ParentKindInheritance, cust),
+				family(domain.ParentKindInheritance, customerID),
+			},
+			want: []string{"items.customer_id 1.0.1", "items_2026.customer_id 1.0.1"},
+		},
+		{
+			name: "継承の子の列は、親で同じ版に消して足し直すと、その版",
+			schemas: []domain.SchemaParams{
+				family(domain.ParentKindInheritance, customerID),
+				family(domain.ParentKindInheritance, customerID),
+				family(domain.ParentKindInheritance, renumbered),
+			},
+			want: []string{"items.customer_id 1.0.3", "items_2026.customer_id 1.0.3"},
+		},
+		{
+			name: "同じ版で親で名前を変えてから外した子の列は、前の名前の列を足した版",
+			schemas: []domain.SchemaParams{
+				family(domain.ParentKindPartition, cust),
+				family(domain.ParentKindPartition, cust),
+				family("", customerID),
+			},
+			want: []string{"items.customer_id 1.0.1", "items_2026.customer_id 1.0.1"},
 		},
 	}
 
