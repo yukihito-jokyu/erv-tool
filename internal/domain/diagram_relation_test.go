@@ -52,6 +52,41 @@ func TestDiagramTableDroppedForeignKeys(t *testing.T) {
 			},
 		},
 		{
+			name:   "外部キーの列の名前を変えても、消えたものにしない",
+			before: relationSchema("ref_parent_fkey", "code", true),
+			after: func() domain.SchemaParams {
+				p := relationSchema("ref_parent_fkey", "code", true)
+				p.Tables[1].Columns[1].Name = "parent_code"
+				p.Tables[1].Constraints[1].Columns = []string{"parent_code"}
+
+				return p
+			}(),
+			want: []string{
+				"changed ref: parent_code -> public.parent(code) many/zeroOrOne",
+				"  keys: id,parent_code",
+				"neighbor parent:",
+				"  keys: id,code",
+			},
+		},
+		{
+			name:   "指される列の名前を変えても、消えたものにしない",
+			before: relationSchema("ref_parent_fkey", "code", true),
+			after: func() domain.SchemaParams {
+				p := relationSchema("ref_parent_fkey", "code", true)
+				p.Tables[0].Columns[1].Name = "parent_code"
+				p.Tables[0].Constraints[1].Columns = []string{"parent_code"}
+				p.Tables[1].Constraints[1].ReferencedColumns = []string{"parent_code"}
+
+				return p
+			}(),
+			want: []string{
+				"changed parent:",
+				"  keys: id,parent_code",
+				"changed ref: parent_id -> public.parent(parent_code) many/zeroOrOne",
+				"  keys: id,parent_id",
+			},
+		},
+		{
 			name:   "主キーでない列を指す外部キーでは、指される列も出す",
 			before: relationSchema("", "", true),
 			after:  relationSchema("ref_parent_fkey", "code", true),
