@@ -65,6 +65,9 @@ const data: ErPageData = {
   ],
 };
 
+// longBandRepeat は、「受注管理」を並べて、設定で書ける最も長い 100 文字の帯の名前にする回数。
+const longBandRepeat = 25;
+
 function rowsOf(name: string): string[] {
   return Array.from(screen.getByRole("article", { name }).children, (row) => row.textContent).slice(1);
 }
@@ -112,7 +115,7 @@ describe("ER 図「全体」", () => {
   });
 
   it("帯の見出しは 1 行に収め、名前の全体を title で見せる", () => {
-    const name = "受注管理".repeat(25);
+    const name = "受注管理".repeat(longBandRepeat);
     render(<App data={{ ...data, groups: data.groups.map((g, i) => (i === 0 ? { ...g, name } : g)) }} />);
     fireEvent.click(screen.getByRole("button", { name: "全体" }));
 
