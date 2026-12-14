@@ -224,6 +224,28 @@ func TestNewDiagramSlotsKeepsDroppedTable(t *testing.T) {
 	}
 }
 
+func TestNewDiagramSlotsIgnoresDroppedRows(t *testing.T) {
+	t.Parallel()
+
+	created := diffTable("notes", col(1, "id", "bigint"), col(2, "a", "text"), col(3, "b", "text"))
+	created.Constraints = []domain.ConstraintParams{pk("notes_pkey", "id")}
+	widened := created
+	widened.Columns = append(slices.Clone(created.Columns), col(4, "c", "text"))
+
+	// 作った版は 3 列すべて、列を足した版は id・c と「ほか 2 列」の 3 行。消した版は 4 列すべてを出すが、全体には出さない。
+	slots := domain.NewDiagramSlots(nil, diagramVersions(t,
+		domain.SchemaParams{},
+		domain.SchemaParams{Tables: []domain.TableParams{created}},
+		domain.SchemaParams{Tables: []domain.TableParams{widened}},
+		domain.SchemaParams{},
+	))
+
+	slot := slots.Groups()[0].Slots()[0]
+	if got := [2]int{slot.Rows(domain.DiagramRowsKeys), slot.Rows(domain.DiagramRowsAll)}; got != [2]int{3, 4} {
+		t.Errorf("rows (keys, all) = %v, want [3 4]", got)
+	}
+}
+
 func diagramPair(
 	t *testing.T, before, after domain.SchemaParams,
 ) (domain.Snapshot, domain.Snapshot, domain.SchemaDiff) {
