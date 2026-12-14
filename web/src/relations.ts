@@ -29,10 +29,10 @@ export function relations(tables: DiagramTable[]): Relation[] {
   return inDiagram(tables).filter(({ from, to }) => from.status !== "neighbor" || to.status !== "neighbor");
 }
 
-// fullRelations は、ER 図「全体」に描く関連。版の外部キーのうち、指す先が図にあるものすべて。全体は版の姿を出すので、
-// 版で消えた外部キーは描かない。
+// fullRelations は、ER 図「全体」に描く関連。描くかは Go が決めた inFull に従う（リレーション定義の画面の行を押せるかと同じ
+// 規則）。
 export function fullRelations(tables: DiagramTable[]): Relation[] {
-  return inDiagram(tables).filter(({ foreignKey }) => !foreignKey.dropped);
+  return inDiagram(tables).filter(({ foreignKey }) => foreignKey.inFull);
 }
 
 // linkedIds は、差分のみに描く線の両端のテーブルの id を返す。
@@ -47,6 +47,14 @@ function isTenant(table: DiagramTable | undefined, name: string | undefined): bo
 // tenantOnly は、線 fk の列の対が、どれもテナントの列を端に持つか。from は指す側、to は指される側のテーブル。
 function tenantOnly(fk: ForeignKey, from: DiagramTable, to: DiagramTable | undefined): boolean {
   return fk.columns.every((name, i) => isTenant(from, name) || isTenant(to, fk.referencedColumns[i]));
+}
+
+// tenantEnd は、関連 r の端の列（複合なら全部）にテナントの列があるか。隠したテナントの列では、その端が箱に見えない。
+export function tenantEnd({ from, foreignKey, to }: Relation): boolean {
+  return (
+    foreignKey.columns.some((name) => isTenant(from, name)) ||
+    foreignKey.referencedColumns.some((name) => isTenant(to, name))
+  );
 }
 
 // diffTables は、ER 図「差分のみ」に出すテーブル。描かない線（inferred が偽なら推定の線、tenants が偽なら隠したテナントの列

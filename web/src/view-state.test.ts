@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ViewState } from "./view-state";
-import { readViewState, viewHash, withView } from "./view-state";
+import { readRelationKey, readViewState, relationLink, viewHash, withView } from "./view-state";
 
 const home = { scale: 1, left: 0, top: 0 };
 
@@ -109,5 +109,22 @@ describe("表示の切り替えを URL の # に載せる", () => {
     expect(
       withView("er-1.0.22.html", { view: "diff", columns: "keys", inferred: true, tenants: true, zoom: home }),
     ).toBe("er-1.0.22.html#tenants=shown");
+  });
+});
+
+describe("リレーション定義の行から ER 図の関連を開くリンク", () => {
+  it("全体の図で開き、引用符・&・# を含む鍵を、そのまま読み戻せる", () => {
+    const key = '"public"."a&b" "fk#1"';
+    const link = relationLink("index.html#view=diff", key);
+
+    expect(link.startsWith("index.html#view=full&relation=")).toBe(true);
+    const hash = link.slice(link.indexOf("#"));
+    expect(readRelationKey(hash)).toBe(key);
+    expect(readViewState(hash).view).toBe("full");
+    expect(viewHash(readViewState(hash))).toBe("#view=full");
+  });
+
+  it("relation が無ければ null", () => {
+    expect(readRelationKey("#view=full")).toBeNull();
   });
 });

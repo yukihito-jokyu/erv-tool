@@ -87,3 +87,15 @@ export function viewHash(state: ViewState): string {
 export function withView(href: string, state: ViewState): string {
   return href.replace(/#.*$/u, "") + viewHash(state);
 }
+
+// relationLink は、ER 図のファイル href を、鍵が key の関連の線を選んで開くリンクにする（#31）。線は「差分のみ」に無いことが
+// あるので「全体」で開く。選んだものは # に残さない（#29）ので、relation は開いたときに一度だけ読み、消す（usePicked）。
+export function relationLink(href: string, key: string): string {
+  const params = new URLSearchParams({ view: "full", relation: key });
+  return `${href.replace(/#.*$/u, "")}#${params.toString()}`;
+}
+
+// readRelationKey は、URL の # から、開いたときに選ぶ関連の鍵（relationLink）を読む。無ければ null。
+export function readRelationKey(hash: string): string | null {
+  return new URLSearchParams(hash.replace(/^#/u, "")).get("relation");
+}

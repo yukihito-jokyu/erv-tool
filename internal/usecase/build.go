@@ -1,7 +1,6 @@
 package usecase
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -61,8 +60,8 @@ type VersionOutput struct {
 	// Unchanged は、版のスキーマのテーブルのうち Diagram に無いもの（Status は "unchanged"）。名前の順に並ぶ。
 	// ER 図「全体」は Diagram と合わせて出す。無ければ nil。
 	Unchanged []DiagramTableOutput
-	// Relations は、版のスキーマの関連（外部キー、関連の記録、列名からの推定）。テーブルの名前の順、同じテーブルの中では列の順に並ぶ。
-	// 無ければ nil。
+	// Relations は、版のスキーマの関連（外部キー、関連の記録、列名からの推定）。列を足した版の新しい順に並び、同じ版の中は
+	// テーブルの名前の順、同じテーブルの中では列の順に並ぶ。無ければ nil。
 	Relations []RelationOutput
 	// RelationCounts は、Relations の状態ごとの数。
 	RelationCounts RelationCountsOutput
@@ -143,7 +142,7 @@ type DiagramColumnOutput struct {
 // DiagramIndexOutput は、索引 1 つ。
 type DiagramIndexOutput struct {
 	Name string
-	// Keys は、キーの列の名前か式。キーの順に並ぶ。
+	// Keys は、キーの列の名前（domain.Dialect.DisplayNameInList）か式。キーの順に並ぶ。
 	Keys []string
 }
 
@@ -155,8 +154,10 @@ type TriggerOutput struct {
 
 // ForeignKeyOutput は、関連の線 1 つ。外部キーか、外部キーの制約の無い確認済みか推定の関連。
 // ColumnLabels・ReferencedColumnLabels は、Columns・ReferencedColumns を画面に出す形
-// （domain.Dialect.DisplayName）にしたもの。
+// （domain.Dialect.DisplayNameInList）にしたもの。
 type ForeignKeyOutput struct {
+	// Key は、線の関連の鍵。版の関連のうち同じ関連の RelationOutput.Key と同じ値になる。
+	Key          string
 	Columns      []string
 	ColumnLabels []string
 	// Table は、指す先のテーブルの DiagramTableOutput.ID。
@@ -604,7 +605,7 @@ func summarize(
 			SummaryTables:  summary.Tables(),
 			Diagram:        diagramOutputs(diagram.Tables(), tenants, dialect),
 			Unchanged:      diagramOutputs(unchanged, tenants, dialect),
-			Relations:      relationOutputs(relations[i]),
+			Relations:      relationOutputs(relations[i], dialect),
 			RelationCounts: relationCountsOutput(relations[i]),
 		}
 
@@ -702,7 +703,12 @@ func diagramTableOutput(
 	for _, ix := range dt.AddedIndexes() {
 		keys := make([]string, 0, len(ix.Keys()))
 		for _, k := range ix.Keys() {
-			keys = append(keys, cmp.Or(k.Column(), k.Expression()))
+			key := k.Expression()
+			if k.Column() != "" {
+				key = dialect.DisplayNameInList(k.Column())
+			}
+
+			keys = append(keys, key)
 		}
 
 		o.AddedIndexes = append(o.AddedIndexes, DiagramIndexOutput{Name: ix.Name(), Keys: keys})
@@ -711,6 +717,13 @@ func diagramTableOutput(
 	for _, fk := range dt.ForeignKeys() {
 		c := fk.Constraint()
 		o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
+			Key: relationKey(
+				t.Name(),
+				c.Name(),
+				c.Columns(),
+				c.ReferencedTable(),
+				c.ReferencedColumns(),
+			),
 			Columns:                c.Columns(),
 			ColumnLabels:           displayNames(dialect, c.Columns()),
 			Table:                  c.ReferencedTable().Key(),
@@ -730,6 +743,13 @@ func diagramTableOutput(
 	for _, d := range dt.Relations() {
 		r := d.Relation()
 		o.ForeignKeys = append(o.ForeignKeys, ForeignKeyOutput{
+			Key: relationKey(
+				r.Table(),
+				r.Constraint(),
+				r.Columns(),
+				r.ReferencedTable(),
+				r.ReferencedColumns(),
+			),
 			Columns:                r.Columns(),
 			ColumnLabels:           displayNames(dialect, r.Columns()),
 			Table:                  r.ReferencedTable().Key(),
@@ -834,11 +854,11 @@ func subLabel(table string, dialect domain.Dialect, name string) string {
 	return table + "." + dialect.DisplayName(name)
 }
 
-// displayNames は、names を 1 つずつ表示の形（domain.Dialect.DisplayName）にする。
+// displayNames は、列の並び names を 1 つずつ表示の形（domain.Dialect.DisplayNameInList）にする。
 func displayNames(dialect domain.Dialect, names []string) []string {
 	out := make([]string, 0, len(names))
 	for _, n := range names {
-		out = append(out, dialect.DisplayName(n))
+		out = append(out, dialect.DisplayNameInList(n))
 	}
 
 	return out

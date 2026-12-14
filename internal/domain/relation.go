@@ -196,6 +196,15 @@ func (s Snapshots) Relations(diffs []SchemaDiff, records RelationRecords) [][]Re
 	return out
 }
 
+// NewestRelationsFirst は、relations を、列を足した版（Since）の新しい順に並べ替えた写しを返す。リレーション定義の画面の並び。
+// 同じ版の中は relations の並びのまま。版が分からない関連（Since がゼロ値）は最後に並ぶ。
+func NewestRelationsFirst(relations []Relation) []Relation {
+	out := slices.Clone(relations)
+	slices.SortStableFunc(out, func(a, b Relation) int { return b.since.Compare(a.since) })
+
+	return out
+}
+
 // columnSince は、テーブルごとの、列の名前から、その列を足した版への対応。
 type columnSince map[TableName]map[string]MigrationVersion
 
