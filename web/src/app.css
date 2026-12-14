@@ -561,10 +561,6 @@ button {
   color: var(--success);
 }
 
-.diagram-table--added .diagram-row--same {
-  background: transparent;
-}
-
 .diagram-table--changed {
   border: 1.5px solid var(--warning);
 }
