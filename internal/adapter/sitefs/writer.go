@@ -135,6 +135,8 @@ type foreignKey struct {
 	Columns           []string `json:"columns"`
 	Table             string   `json:"table"`
 	ReferencedColumns []string `json:"referencedColumns"`
+	Referencing       string   `json:"referencing"`
+	Referenced        string   `json:"referenced"`
 }
 
 type links struct {
@@ -287,6 +289,7 @@ func diagram(tables []usecase.DiagramTableOutput) []diagramTable {
 		for _, fk := range t.ForeignKeys {
 			d.ForeignKeys = append(d.ForeignKeys, foreignKey{
 				Columns: nonNil(fk.Columns), Table: fk.Table, ReferencedColumns: nonNil(fk.ReferencedColumns),
+				Referencing: fk.Referencing, Referenced: fk.Referenced,
 			})
 		}
 

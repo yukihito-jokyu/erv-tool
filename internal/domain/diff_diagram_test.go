@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -219,6 +220,180 @@ func TestDiagramTableChanges(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDiagramTableForeignKeys(t *testing.T) {
+	t.Parallel()
+
+	notNull := func(c domain.ColumnParams) domain.ColumnParams {
+		c.NotNull = true
+
+		return c
+	}
+	unique := func(name string, columns ...string) domain.ConstraintParams {
+		return domain.ConstraintParams{
+			Name: name, Kind: domain.ConstraintKindUnique, Columns: columns,
+			Definition: "UNIQUE (" + strings.Join(columns, ", ") + ")",
+		}
+	}
+	plain := []domain.ConstraintParams{pk("items_pkey", "id"), fkTo("fk_items_order", "order_id", "orders")}
+	twoColumnFK := domain.ConstraintParams{
+		Name: "fk_items_order", Kind: domain.ConstraintKindForeignKey, Columns: []string{"order_id", "line_no"},
+		ReferencedNamespace: "public", ReferencedTable: "orders", ReferencedColumns: []string{"id", "line_no"},
+		Definition: "FOREIGN KEY (order_id, line_no) REFERENCES orders(id, line_no)",
+	}
+
+	tests := []struct {
+		name string
+		// columns・constraints・indexes は、版で列 note を足した items の、note のほかの列・制約・索引。
+		columns     []domain.ColumnParams
+		constraints []domain.ConstraintParams
+		indexes     []domain.IndexParams
+		// want は、items の外部キーごとの「<列> -> <指す先>: <指す側の多重度>/<指される側の多重度>」。
+		want []string
+	}{
+		{
+			name:        "NULL を許し一意でない列は、0 以上と 0 か 1",
+			columns:     []domain.ColumnParams{col(1, "id", "bigint"), col(2, "order_id", "bigint")},
+			constraints: plain,
+			want:        []string{"order_id -> public.orders: many/zeroOrOne"},
+		},
+		{
+			name:        "NOT NULL の列は、指される側が必ず 1",
+			columns:     []domain.ColumnParams{col(1, "id", "bigint"), notNull(col(2, "order_id", "bigint"))},
+			constraints: plain,
+			want:        []string{"order_id -> public.orders: many/one"},
+		},
+		{
+			name:    "UNIQUE の列は、指す側が 0 か 1",
+			columns: []domain.ColumnParams{col(1, "id", "bigint"), notNull(col(2, "order_id", "bigint"))},
+			constraints: []domain.ConstraintParams{
+				pk("items_pkey", "id"), unique("uq_items_order", "order_id"),
+				fkTo("fk_items_order", "order_id", "orders"),
+			},
+			want: []string{"order_id -> public.orders: zeroOrOne/one"},
+		},
+		{
+			name:        "主キーの列は、指す側が 0 か 1",
+			columns:     []domain.ColumnParams{notNull(col(1, "id", "bigint"))},
+			constraints: []domain.ConstraintParams{pk("items_pkey", "id"), fkTo("fk_items_order", "id", "orders")},
+			want:        []string{"id -> public.orders: zeroOrOne/one"},
+		},
+		{
+			name:        "一意の索引の列は、指す側が 0 か 1",
+			columns:     []domain.ColumnParams{col(1, "id", "bigint"), col(2, "order_id", "bigint")},
+			constraints: plain,
+			indexes: []domain.IndexParams{{
+				Name: "ux_items_order", Unique: true, Keys: []domain.IndexKeyParams{{Column: "order_id"}},
+				Definition: "CREATE UNIQUE INDEX ux_items_order ON public.items USING btree (order_id)",
+			}},
+			want: []string{"order_id -> public.orders: zeroOrOne/zeroOrOne"},
+		},
+		{
+			name:        "一意の部分索引と、式を含む一意の索引では、一意と言えない",
+			columns:     []domain.ColumnParams{col(1, "id", "bigint"), col(2, "order_id", "bigint")},
+			constraints: plain,
+			indexes: []domain.IndexParams{
+				{
+					Name: "ux_items_order_live", Unique: true, Partial: true,
+					Keys:       []domain.IndexKeyParams{{Column: "order_id"}},
+					Definition: "CREATE UNIQUE INDEX ux_items_order_live ON public.items (order_id) WHERE id > 0",
+				},
+				{
+					Name: "ux_items_order_expr", Unique: true,
+					Keys:       []domain.IndexKeyParams{{Column: "order_id"}, {Expression: "(id % 2)"}},
+					Definition: "CREATE UNIQUE INDEX ux_items_order_expr ON public.items (order_id, (id % 2))",
+				},
+			},
+			want: []string{"order_id -> public.orders: many/zeroOrOne"},
+		},
+		{
+			name: "一意の列が外部キーの列より多いときは、一意と言えない",
+			columns: []domain.ColumnParams{
+				col(1, "id", "bigint"),
+				col(2, "order_id", "bigint"),
+				col(3, "kind", "text"),
+			},
+			constraints: []domain.ConstraintParams{
+				pk("items_pkey", "id"), unique("uq_items_order_kind", "order_id", "kind"),
+				fkTo("fk_items_order", "order_id", "orders"),
+			},
+			want: []string{"order_id -> public.orders: many/zeroOrOne"},
+		},
+		{
+			name: "複数列の外部キーは、一部の列が一意なら一意、1 列でも NULL を許せば 0 か 1",
+			columns: []domain.ColumnParams{
+				notNull(col(1, "id", "bigint")), notNull(col(2, "order_id", "bigint")), col(3, "line_no", "integer"),
+			},
+			constraints: []domain.ConstraintParams{
+				pk("items_pkey", "id"),
+				unique("uq_items_order", "order_id"),
+				twoColumnFK,
+			},
+			want: []string{"order_id,line_no -> public.orders: zeroOrOne/zeroOrOne"},
+		},
+		{
+			name: "複数列の外部キーは、すべての列が NOT NULL なら必ず 1",
+			columns: []domain.ColumnParams{
+				notNull(col(1, "id", "bigint")), notNull(col(2, "order_id", "bigint")),
+				notNull(col(3, "line_no", "integer")),
+			},
+			constraints: []domain.ConstraintParams{pk("items_pkey", "id"), twoColumnFK},
+			want:        []string{"order_id,line_no -> public.orders: many/one"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			items := diffTable("items", tt.columns...)
+			items.Constraints, items.Indexes = tt.constraints, tt.indexes
+			got := describeForeignKeys(t, items)
+
+			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
+				t.Errorf("foreign keys:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
+	}
+}
+
+// describeForeignKeys は、items と、それが指す orders のスキーマに、items へ列 note を足した版を続け、図の items の外部キーを
+// 「<列> -> <指す先>: <指す側の多重度>/<指される側の多重度>」で返す。
+func describeForeignKeys(t *testing.T, items domain.TableParams) []string {
+	t.Helper()
+
+	orders := diffTable("orders", col(1, "id", "bigint"), col(2, "line_no", "integer"))
+	orders.Constraints = []domain.ConstraintParams{pk("orders_pkey", "id")}
+	before := domain.SchemaParams{Tables: []domain.TableParams{items, orders}}
+
+	items.Columns = append(slices.Clone(items.Columns), col(len(items.Columns)+1, "note", "text"))
+	after := domain.SchemaParams{Tables: []domain.TableParams{items, orders}}
+
+	b, a := mustSnapshot(t, "1.0.1", before), mustSnapshot(t, "1.0.2", after)
+
+	snapshots, err := domain.NewSnapshots([]domain.Snapshot{b, a})
+	if err != nil {
+		t.Fatalf("NewSnapshots: %v", err)
+	}
+
+	diff := snapshots.Diffs(domain.MigrationFormatFlyway, domain.DialectPostgres)[1]
+
+	var out []string
+
+	for _, tbl := range domain.NewDiffDiagram(b.Schema(), a.Schema(), diff, domain.DataChanges{}).Tables() {
+		if tbl.Table().Name().Name() != "items" {
+			continue
+		}
+
+		for _, fk := range tbl.ForeignKeys() {
+			c := fk.Constraint()
+			out = append(out, fmt.Sprintf("%s -> %s: %s/%s", strings.Join(c.Columns(), ","),
+				c.ReferencedTable(), fk.Referencing(), fk.Referenced()))
+		}
+	}
+
+	return out
 }
 
 func describeDiagram(d domain.DiffDiagram) []string {

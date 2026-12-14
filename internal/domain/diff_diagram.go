@@ -40,6 +40,18 @@ const (
 	DiagramColumnDropped DiagramColumnChange = "dropped"
 )
 
+// Multiplicity は、外部キーの関連の、一方の端の多重度。
+type Multiplicity string
+
+const (
+	// MultiplicityMany は、0 以上。
+	MultiplicityMany Multiplicity = "many"
+	// MultiplicityZeroOrOne は、0 か 1。
+	MultiplicityZeroOrOne Multiplicity = "zeroOrOne"
+	// MultiplicityOne は、必ず 1。
+	MultiplicityOne Multiplicity = "one"
+)
+
 // DiffDiagram は、ER 図「差分のみ」に出すテーブル。版で変わったテーブルと、それを外部キーで指すか、それに指されるテーブル。
 type DiffDiagram struct {
 	tables []DiagramTable
@@ -53,7 +65,15 @@ type DiagramTable struct {
 	columns      []DiagramColumn
 	addedIndexes []Index
 	indexChanged bool
+	foreignKeys  []DiagramForeignKey
 	changes      []Change
+}
+
+// DiagramForeignKey は、図に出すテーブルの外部キー 1 つと、その両端の多重度。
+type DiagramForeignKey struct {
+	constraint  Constraint
+	referencing Multiplicity
+	referenced  Multiplicity
 }
 
 // DiagramColumn は、図に出すテーブルの列 1 つ。
@@ -133,6 +153,26 @@ func (t DiagramTable) AddedIndexes() []Index {
 // IndexChanged は、版で索引を足したか、消したか、変えたかを返す。
 func (t DiagramTable) IndexChanged() bool {
 	return t.indexChanged
+}
+
+// ForeignKeys は、外部キーを制約の順に返す。消したテーブルでは前の版のもの。
+func (t DiagramTable) ForeignKeys() []DiagramForeignKey {
+	return slices.Clone(t.foreignKeys)
+}
+
+// Constraint は、外部キーの制約を返す。
+func (f DiagramForeignKey) Constraint() Constraint {
+	return f.constraint
+}
+
+// Referencing は、指す側の端の多重度を返す。外部キーの列が一意なら 0 か 1、そうでなければ 0 以上。
+func (f DiagramForeignKey) Referencing() Multiplicity {
+	return f.referencing
+}
+
+// Referenced は、指される側の端の多重度を返す。外部キーの列がすべて NOT NULL なら必ず 1、そうでなければ 0 か 1。
+func (f DiagramForeignKey) Referenced() Multiplicity {
+	return f.referenced
 }
 
 // Changes は、版でのテーブルのスキーマの変更を、違いの順に返す。行だけを変えたテーブルと関わるだけのテーブルでは空。
@@ -265,6 +305,7 @@ func referencedTables(t Table) []TableName {
 func newDiagramTable(e diagramEntry, changes []Change, before Table) DiagramTable {
 	t := DiagramTable{table: e.table, status: e.status, data: e.data, changes: slices.Clone(changes)}
 	t.addedIndexes, t.indexChanged = indexChanges(e.table, changes)
+	t.foreignKeys = diagramForeignKeys(e.table)
 
 	if e.status == DiagramTableAdded {
 		t.addedIndexes = slices.Clone(e.table.indexes)
@@ -288,6 +329,68 @@ func newDiagramTable(e diagramEntry, changes []Change, before Table) DiagramTabl
 	})...)
 
 	return t
+}
+
+// diagramForeignKeys は、table の外部キーと、NOT NULL と一意のキーから決めた両端の多重度を返す。
+// 一意と言えるのは、主キー・UNIQUE か、部分でなく列だけをキーにする一意の索引の列が、すべて外部キーの列に含まれるときだけ。
+// 決められないときは、弱い方（0 以上・0 か 1）にする。
+func diagramForeignKeys(table Table) []DiagramForeignKey {
+	var out []DiagramForeignKey
+
+	for _, c := range table.constraints {
+		if c.kind != ConstraintKindForeignKey {
+			continue
+		}
+
+		fk := DiagramForeignKey{constraint: c, referencing: MultiplicityMany, referenced: MultiplicityOne}
+
+		if slices.ContainsFunc(uniqueKeys(table), func(key []string) bool { return containsAll(c.columns, key) }) {
+			fk.referencing = MultiplicityZeroOrOne
+		}
+
+		for _, name := range c.columns {
+			if col, ok := table.column(name); !ok || !col.notNull {
+				fk.referenced = MultiplicityZeroOrOne
+			}
+		}
+
+		out = append(out, fk)
+	}
+
+	return out
+}
+
+// uniqueKeys は、table の主キー・UNIQUE と、部分でなく列だけをキーにする一意の索引の、列の名前を返す。
+func uniqueKeys(table Table) [][]string {
+	var out [][]string
+
+	for _, c := range table.constraints {
+		if c.kind == ConstraintKindPrimaryKey || c.kind == ConstraintKindUnique {
+			out = append(out, c.columns)
+		}
+	}
+
+	for _, ix := range table.indexes {
+		if !ix.unique || ix.partial {
+			continue
+		}
+
+		columns := make([]string, 0, len(ix.keys))
+		for _, k := range ix.keys {
+			columns = append(columns, k.column)
+		}
+
+		if !slices.Contains(columns, "") {
+			out = append(out, columns)
+		}
+	}
+
+	return out
+}
+
+// containsAll は、key が空でなく、key の名前がすべて names にあるかを返す。
+func containsAll(names, key []string) bool {
+	return len(key) > 0 && !slices.ContainsFunc(key, func(name string) bool { return !slices.Contains(names, name) })
 }
 
 var indexChangeKinds = []ChangeKind{ChangeIndexAdded, ChangeIndexDropped, ChangeIndexChanged}
