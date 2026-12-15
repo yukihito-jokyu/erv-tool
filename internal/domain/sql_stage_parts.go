@@ -363,6 +363,10 @@ func planQuery(sql string, start, end int, ctes []string) (SQLStagePlan, error) 
 			ErrSQLStageUnsupported, plan.sources[i].relation)
 	}
 
+	if err := checkCTEReads(masked, toks, 0, len(toks)-1, ctes); err != nil {
+		return SQLStagePlan{}, err
+	}
+
 	prefix := withPrefix(ctes)
 
 	for i := range plan.stages {
@@ -372,6 +376,44 @@ func planQuery(sql string, start, end int, ctes []string) (SQLStagePlan, error) 
 	}
 
 	return plan, nil
+}
+
+// checkCTEReads は、字句 first から last の、括弧の中で前の CTE ctes の名前を読むものを断る。checkCTEs が CTE の行と
+// 照らすのは、FROM の項目そのものとして読んだ行だけで、副問い合わせ・派生表・LATERAL の中で読んだ行は照らせない。
+// CTE を流すたびに行が変わると、本体が読んだ行と CTE の最後の段階の行が食い違っても分けてしまう（#12）。
+// 名前の分からない名前も、CTE を読むのかを決められないので断る。前か後ろに「.」のある名前（r.id）は、表を読まないので除く。
+func checkCTEReads(sql string, toks []sqlToken, first, last int, ctes []string) error {
+	if len(ctes) == 0 {
+		return nil
+	}
+
+	keys := cteKeys(ctes)
+	depth := 0
+
+	for i := first; i <= last; i++ {
+		depth += depthDelta(toks[i])
+		if depth == 0 || !isName(toks[i]) || i > 0 && toks[i-1].kind == sqlTokenDot ||
+			i+1 < len(toks) && toks[i+1].kind == sqlTokenDot {
+			continue
+		}
+
+		if name := sourceName(sql, toks[i]); name == "" || keys[name] {
+			return fmt.Errorf("%w: %s in a subquery: the rows read from a cte there cannot be checked",
+				ErrSQLStageUnsupported, sql[toks[i].start:toks[i].end])
+		}
+	}
+
+	return nil
+}
+
+// cteKeys は、前の CTE（「名前 AS (…)」）の名前を、PostgreSQL が引く名前にして返す。
+func cteKeys(ctes []string) map[string]bool {
+	keys := map[string]bool{}
+	for _, c := range ctes {
+		keys[sourceName(c, lexSelect(c)[0])] = true
+	}
+
+	return keys
 }
 
 // planParenthesized は、括弧で包んだ問い合わせの、括弧の中を段階に分ける。括弧の中の LIMIT・OFFSET・FETCH は、
@@ -565,6 +607,10 @@ func trailingOrder(
 		return SQLPlannedStage{}, nil, err
 	}
 
+	if err := checkCTEReads(masked, toks, tail, len(toks)-1, ctes); err != nil {
+		return SQLPlannedStage{}, nil, err
+	}
+
 	s := selectSQL{sql: masked, toks: toks, clauses: clauses}
 	last := len(toks) - 1
 	prefix := withPrefix(ctes)
@@ -632,10 +678,7 @@ func planWith(sql, masked string, toks []sqlToken, ctes []string) (SQLStagePlan,
 
 	own := slices.Clone(ctes)
 
-	keys := map[string]bool{}
-	for _, c := range ctes {
-		keys[sourceName(c, lexSelect(c)[0])] = true
-	}
+	keys := cteKeys(ctes)
 
 	var parts []SQLPlanPart
 
