@@ -753,6 +753,22 @@ func TestSQLFlowShapes(t *testing.T) {
 			count:   "3",
 		},
 		{
+			name:    "括弧の中の ORDER BY と括弧の外の LIMIT は、括弧の外に書いたものと同じに全体を並べて絞る（#82）",
+			sql:     "(SELECT a.id FROM a UNION ALL SELECT b.id FROM b ORDER BY id DESC) LIMIT 3",
+			parts:   "arm  read:3/select:3 | arm  read:2/select:2",
+			stages:  "combine:5/order:3",
+			dropped: "1 outside-limit, 1 outside-limit",
+			values:  "combine:1 1 2 3 4/order:2 3 4",
+			count:   "3",
+		},
+		{
+			name:   "CTE を派生表の中で読むと、読んだ行を CTE の行と照らせないので 1 段階に落とす（#82、#12）",
+			sql:    "WITH r AS (SELECT a.id FROM a) SELECT q.id FROM (SELECT r.id FROM r) AS q",
+			stages: "whole:3",
+			whole:  true,
+			reason: "cannot be checked",
+		},
+		{
 			name: "腕の列の型が合わせた列の型と違えば、腕の値の集まりがたまたま合っても 1 段階に落とす（#82）",
 			sql: "SELECT 0.1::float4 AS v FROM b UNION SELECT 0.1::float8 FROM b" +
 				" UNION SELECT 0.1::float4::float8 FROM b",

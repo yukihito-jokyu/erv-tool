@@ -85,6 +85,19 @@ func TestPlanSQLStagesParts(t *testing.T) {
 			clause: "UNION ALL",
 		},
 		{
+			name:   "括弧の中の集合演算の ORDER BY と括弧の外の LIMIT は、1 つの段階で全体を並べて絞る",
+			sql:    "(SELECT a.id FROM a UNION ALL SELECT b.id FROM b\nORDER BY id) LIMIT 2",
+			want:   []string{"arm  1-1:read/select", "arm  1-1:read/select", "- combine/order"},
+			clause: "UNION ALL",
+		},
+		{
+			name: "CTE を FROM の項目そのものとして読み、副問い合わせの中では列だけを引くなら分ける",
+			sql: "WITH r AS (SELECT a.id FROM a)\n" +
+				"SELECT r.id FROM r WHERE EXISTS (SELECT 1 FROM b WHERE b.id = r.id)",
+			want:   []string{"cte r 1-1:read/select", "- read/filter/select"},
+			clause: "",
+		},
+		{
 			name: "CTE の中の WITH は、その CTE の中の部分にする",
 			sql: "WITH r AS (SELECT a.id FROM a), s AS (WITH q AS (SELECT r.id FROM r) SELECT q.id FROM q)\n" +
 				"SELECT s.id FROM s",
@@ -218,6 +231,31 @@ func TestPlanSQLStagesPartQueriesNested(t *testing.T) {
 			},
 		},
 		{
+			name: "括弧の中の ORDER BY と括弧の外の LIMIT は、括弧を閉じたところまでで並べ、全体で絞る",
+			sql:  "(SELECT a.id FROM a UNION ALL SELECT b.id FROM b ORDER BY id) LIMIT 2",
+			want: []string{
+				"SELECT a.id FROM a",
+				"SELECT b.id FROM b",
+				"SELECT a.id FROM a UNION ALL SELECT b.id FROM b",
+				"(SELECT a.id FROM a UNION ALL SELECT b.id FROM b ORDER BY id)",
+				"(SELECT a.id FROM a UNION ALL SELECT b.id FROM b ORDER BY id) LIMIT 2",
+			},
+		},
+		{
+			name: "CTE の後の、括弧の中の ORDER BY と括弧の外の LIMIT・OFFSET にも、前の CTE を付ける",
+			sql: "WITH r AS (SELECT a.id FROM a)\n" +
+				"(SELECT r.id FROM r UNION ALL SELECT b.id FROM b ORDER BY id) LIMIT 2 OFFSET 1",
+			want: []string{
+				"SELECT a.id FROM a",
+				"WITH r AS (SELECT a.id FROM a) SELECT r.id FROM r",
+				"WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b",
+				"WITH r AS (SELECT a.id FROM a) SELECT r.id FROM r UNION ALL SELECT b.id FROM b",
+				"WITH r AS (SELECT a.id FROM a) (SELECT r.id FROM r UNION ALL SELECT b.id FROM b ORDER BY id)",
+				"WITH r AS (SELECT a.id FROM a) (SELECT r.id FROM r UNION ALL SELECT b.id FROM b ORDER BY id) " +
+					"LIMIT 2 OFFSET 1",
+			},
+		},
+		{
 			name: "CTE の本体の、括弧で包んだ集合演算にも、前の CTE を付ける",
 			sql: "WITH r AS (SELECT a.id FROM a)\n" +
 				"(SELECT r.id FROM r UNION ALL SELECT b.id FROM b) ORDER BY id LIMIT 2",
@@ -301,6 +339,91 @@ func TestPlanSQLStagesPartsUnsplit(t *testing.T) {
 			name: "括弧の中の集合演算に ORDER BY・LIMIT があり、括弧の外にもある",
 			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 LIMIT 1) ORDER BY 1",
 			want: "parenthesized",
+		},
+		{
+			name: "括弧の中の集合演算に ORDER BY があり、括弧の外にもある",
+			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1) ORDER BY 1",
+			want: "parenthesized",
+		},
+		{
+			name: "括弧の中の集合演算に LIMIT があり、括弧の外にもある",
+			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b LIMIT 1) LIMIT 1",
+			want: "parenthesized",
+		},
+		{
+			name: "括弧の中の集合演算に LIMIT があり、括弧の外に OFFSET がある",
+			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b LIMIT 1) OFFSET 1",
+			want: "parenthesized",
+		},
+		{
+			name: "括弧の中の集合演算に LIMIT があり、括弧の外に ORDER BY がある",
+			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b LIMIT 1) ORDER BY 1",
+			want: "parenthesized",
+		},
+		{
+			name: "括弧の中の集合演算に ORDER BY と LIMIT があり、括弧の外に OFFSET がある",
+			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 LIMIT 1) OFFSET 1",
+			want: "parenthesized",
+		},
+		{
+			name: "括弧を重ねた集合演算の ORDER BY と、括弧の外の LIMIT",
+			sql:  "((SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1)) LIMIT 1",
+			want: "parenthesized",
+		},
+		{
+			name: "本体が CTE を派生表の中で読む（#12）",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT q.id FROM (SELECT r.id FROM r) AS q",
+			want: "cannot be checked",
+		},
+		{
+			name: "本体が CTE を LATERAL の中で読む（#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) " +
+				"SELECT b.id, l.id FROM b CROSS JOIN LATERAL (SELECT r.id FROM r WHERE r.id = b.id) l",
+			want: "cannot be checked",
+		},
+		{
+			name: "本体が CTE を選ぶ列の副問い合わせの中で読む（#12）",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT b.id, (SELECT max(r.id) FROM r) AS m FROM b",
+			want: "cannot be checked",
+		},
+		{
+			name: "本体が CTE を WHERE の IN の中で読む（#12）",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b WHERE b.id IN (SELECT r.id FROM r)",
+			want: "cannot be checked",
+		},
+		{
+			name: "括弧の中で TABLE と書いて CTE を読む（#12）",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b WHERE b.id IN (TABLE r)",
+			want: "cannot be checked",
+		},
+		{
+			name: "後の CTE が前の CTE を副問い合わせの中で読む（#12）",
+			sql: "WITH r AS (SELECT a.id FROM a), s AS (SELECT b.id FROM b WHERE EXISTS (SELECT 1 FROM r)) " +
+				"SELECT s.id FROM s",
+			want: "cannot be checked",
+		},
+		{
+			name: "腕が CTE を副問い合わせの中で読む（#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) " +
+				"SELECT b.id FROM b WHERE b.id IN (SELECT r.id FROM r) UNION SELECT a.id FROM a",
+			want: "cannot be checked",
+		},
+		{
+			name: "集合演算の末尾の句が CTE を副問い合わせの中で読む（#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) " +
+				"SELECT a.id FROM a UNION SELECT b.id FROM b LIMIT (SELECT count(*) FROM r)",
+			want: "cannot be checked",
+		},
+		{
+			name: "括弧で包んだ集合演算の外の句が CTE を副問い合わせの中で読む（#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) " +
+				"(SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1) LIMIT (SELECT count(*) FROM r)",
+			want: "cannot be checked",
+		},
+		{
+			name: "CTE があるときに、ASCII でない字を U& で書いた名前を副問い合わせの中で読む（#12）",
+			sql:  `WITH "é" AS (SELECT a.id FROM a) SELECT b.id FROM b WHERE b.id IN (SELECT 0 FROM U&"\00E9")`,
+			want: "cannot be checked",
 		},
 		{
 			name: "括弧で包んだ集合演算の外の FETCH",
@@ -394,28 +517,27 @@ func TestCollectSQLStageParts(t *testing.T) {
 	}
 }
 
+// TestCollectSQLStagePartsOrder は、集合演算の全体を並べて絞る段階で、LIMIT の外の行を外れた行にすることを確かめる。
+// 括弧の中の ORDER BY と括弧の外の LIMIT は、PostgreSQL では括弧の外に書いたものと同じ 1 つの句になる。
 func TestCollectSQLStagePartsOrder(t *testing.T) {
 	t.Parallel()
 
-	plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{},
-		"SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 DESC LIMIT 2", nil)
-	combined := result(t, []string{"id"}, "1", "3", "2")
-	sorted := result(t, []string{"id"}, "3", "2", "1")
-	limited := result(t, []string{"id"}, "3", "2")
-
-	stages, err := collectParts(t, plan, [][]string{{"1", "2"}, {"3"}}, limited,
-		[]domain.SQLQueryResult{combined}, []domain.SQLQueryResult{sorted, limited})
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name string
+		sql  string
+	}{
+		{name: "末尾の ORDER BY・LIMIT", sql: "SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 DESC LIMIT 2"},
+		{
+			name: "括弧の中の ORDER BY と括弧の外の LIMIT",
+			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 DESC) LIMIT 2",
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	want := []string{"combine [1 3 2]", "order [3 2] × [0/0/0 1 outside-limit ORDER BY 1 DESC LIMIT 2]"}
-	if got := describe(stages); !slices.Equal(got, want) {
-		t.Errorf("stages = %q, want %q", got, want)
-	}
-
-	if n, ok := stages.ResultRowCount(); !ok || n != 2 {
-		t.Errorf("result rows = %d %v, want 2", n, ok)
+			checkPartsOrder(t, domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil))
+		})
 	}
 }
 
@@ -755,4 +877,37 @@ func retyped(t *testing.T, res domain.SQLQueryResult, typ string) domain.SQLQuer
 	}
 
 	return out
+}
+
+// checkPartsOrder は、腕が [1 2] と [3] の plan を、合わせて [1 3 2]、並べて [3 2 1]、LIMIT 2 で [3 2] として集めると、
+// 1 の行を LIMIT の外の行にし、結果を 2 行にすることを確かめる。
+func checkPartsOrder(t *testing.T, plan domain.SQLStagePlan) {
+	t.Helper()
+
+	if !plan.Split() {
+		t.Fatalf("unsplit: %v", plan.Unsplit())
+	}
+
+	combined := result(t, []string{"id"}, "1", "3", "2")
+	sorted := result(t, []string{"id"}, "3", "2", "1")
+	limited := result(t, []string{"id"}, "3", "2")
+
+	stages, err := collectParts(t, plan, [][]string{{"1", "2"}, {"3"}}, limited,
+		[]domain.SQLQueryResult{combined}, []domain.SQLQueryResult{sorted, limited})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"combine [1 3 2]", "order [3 2] × [0/0/0 1 outside-limit ORDER BY 1 DESC LIMIT 2]"}
+	if got := describe(stages); !slices.Equal(got, want) {
+		t.Errorf("stages = %q, want %q", got, want)
+	}
+
+	if n, ok := stages.ResultRowCount(); !ok || n != 2 {
+		t.Errorf("result rows = %d %v, want 2", n, ok)
+	}
+
+	if o, ok := plan.Stages()[1].Order(); !ok || o.Limit() != "2" {
+		t.Errorf("order = %+v %v, want LIMIT 2", o, ok)
+	}
 }
