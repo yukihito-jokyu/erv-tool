@@ -449,15 +449,38 @@ const (
 
 var namePlaces = map[string]namePlace{
 	clauseFrom: placeTable, wordJoin: placeTable, wordTable: placeTable, "ONLY": placeTable, "LATERAL": placeTable,
-	wordSelect: placeValue, clauseWhere: placeValue, "HAVING": placeValue, "BY": placeValue, clauseLimit: placeValue,
-	clauseOffset: placeValue, wordFetch: placeValue, "VALUES": placeValue, "WINDOW": placeValue,
+	wordSelect: placeValue, clauseWhere: placeValue, "HAVING": placeValue, clauseLimit: placeValue,
+	clauseOffset: placeValue, wordFetch: placeValue, "WINDOW": placeValue,
 	"ON": placeJoinCondition, wordUsing: placeJoinCondition,
-	// 後ろの名前の位置を決められない語。
-	wordWith: 0, wordUnion: 0, wordIntersect: 0, wordExcept: 0, "RETURNING": 0,
+	// 後ろの名前の位置を決められない語。BY・VALUES は PostgreSQL の予約語でなく、表の名前・別名にも書ける
+	// （「FROM a by, r」・「FROM a AS values, r」）。BY は、句の始まりと言い切れる形だけ wordPlace で値の位置にする。
+	wordWith: 0, wordUnion: 0, wordIntersect: 0, wordExcept: 0, "RETURNING": 0, "BY": 0, wordValues: 0,
+}
+
+// wordPlace は、字句 j の語が、後ろの名前の位置を決める語ならその種類と true を返す。後ろに「.」のある語は、
+// スキーマや表の名前（「by.t」）なので語と見ない。BY は、前が ORDER・GROUP か、「(PARTITION」のときだけ値の位置にする。
+// PARTITION も予約語でなく、「FROM partition by」では表の名前と別名になる。窓の PARTITION BY は括弧の始まりに来る。
+func wordPlace(toks []sqlToken, first, j int) (namePlace, bool) {
+	t := toks[j]
+
+	place, ok := namePlaces[t.word]
+	if t.kind != sqlTokenWord || !ok || j+1 < len(toks) && toks[j+1].kind == sqlTokenDot {
+		return 0, false
+	}
+
+	if t.word == "BY" && j > first && toks[j-1].kind == sqlTokenWord {
+		switch prev := toks[j-1].word; {
+		case prev == "ORDER" || prev == "GROUP",
+			prev == wordPartition && j-1 > first && toks[j-2].kind == sqlTokenOpen:
+			return placeValue, true
+		}
+	}
+
+	return place, true
 }
 
 // readsTable は、字句 i の名前が、表として読む位置にあるか、位置が分からないかを返す。名前の前を first まで戻り、
-// 同じ括弧の中で最初に出会う namePlaces の語で決める。閉じた括弧は飛ばす。名前を囲む括弧の前が名前なら、関数の引数か
+// 同じ括弧の中で最初に出会う namePlaces の語（wordPlace）で決める。閉じた括弧は飛ばす。名前を囲む括弧の前が名前なら、関数の引数か
 // 列の別名の並びなので、表として読まない。ほかの括弧は、外に出て戻り続ける（「FROM (r JOIN a …)」・「IN (r)」）。
 func readsTable(toks []sqlToken, first, i int) bool {
 	comma := false
@@ -487,7 +510,7 @@ func readsTable(toks []sqlToken, first, i int) bool {
 			continue
 		}
 
-		if place, ok := namePlaces[t.word]; t.kind == sqlTokenWord && ok {
+		if place, ok := wordPlace(toks, first, j); ok {
 			return place == placeTable || place == 0 || place == placeJoinCondition && comma
 		}
 	}

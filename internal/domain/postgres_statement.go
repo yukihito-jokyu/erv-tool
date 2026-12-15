@@ -489,6 +489,7 @@ const (
 	wordAlter     = "ALTER"
 	wordTable     = "TABLE"
 	wordIndex     = "INDEX"
+	wordPartition = "PARTITION"
 	wordSavepoint = "SAVEPOINT"
 	wordLocal     = "LOCAL"
 	wordSession   = "SESSION"

@@ -216,7 +216,7 @@ func lexMySQLSelect(sql string) []sqlToken {
 // 索引のヒント（USE・FORCE・IGNORE INDEX）・PARTITION・LOCK IN SHARE MODE は FROM の項目と句の読み方を変え、
 // STRAIGHT_JOIN は JOIN と同じ所に書ける。LOW_PRIORITY・IGNORE は UPDATE・DELETE の対象の前に書く。
 var mysqlUnsupportedWords = []string{
-	"USE", "FORCE", "IGNORE", "PARTITION", "LOCK", "STRAIGHT_JOIN", "LOW_PRIORITY", "HIGH_PRIORITY",
+	"USE", "FORCE", "IGNORE", wordPartition, "LOCK", "STRAIGHT_JOIN", "LOW_PRIORITY", "HIGH_PRIORITY",
 }
 
 // mysqlSelectModifiers は、SELECT の直後（DISTINCT・ALL の後）に書く修飾。DISTINCTROW は DISTINCT と同じだが、DISTINCT と
