@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
@@ -65,35 +66,54 @@ func TestProviderSkipsOrphanItCannotRemove(t *testing.T) {
 	}
 }
 
+// TestProviderFailsWhenContainerStops は、DB が接続を受けるのを待つ間にコンテナが止まったら、次に確かめる間隔
+// （readyInterval）を待たずに、すぐ返ることを確かめる。
 func TestProviderFailsWhenContainerStops(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		env  []string
+		name    string
+		env     []string
+		wantMsg string
 	}{
-		{name: "待つ間にコンテナが消えた", env: []string{"FAKE_GONE=1"}},
-		{name: "待つ間にコンテナが止まった", env: []string{"FAKE_STATUS=exited"}},
+		{name: "待つ間にコンテナが消えた", env: []string{"FAKE_GONE=1"}, wantMsg: "No such object"},
+		{name: "待つ間にコンテナが止まった", env: []string{"FAKE_STATUS=exited"}, wantMsg: "is exited"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newFake(t)
-			p := NewProvider(f.docker, append([]string{"FAKE_LOG=" + f.log, "FAKE_EXEC_FAILS=1"}, tt.env...),
-				testUnitOwner(t), func(int) bool { return true })
+			// 偽の時計（synctest）の中で動かす。偽の docker を待つ間は時計が進まないので、正しい実装の経過は 0 になる。
+			// 時計が進むのは、タイマーや ctx の上限を待ったときだけなので、CPU の取り合いに左右されずに、少しでも
+			// 待つ実装（上限まで、上限の手前まで、1 分おいてから確かめる、など）を落とせる。
+			synctest.Test(t, func(t *testing.T) {
+				f := newFake(t)
+				p := NewProvider(f.docker, append([]string{"FAKE_LOG=" + f.log, "FAKE_EXEC_FAILS=1"}, tt.env...),
+					testUnitOwner(t), func(int) bool { return true })
 
-			start := time.Now()
+				start := time.Now()
+				_, err := p.Provide(
+					t.Context(),
+					usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"},
+				)
 
-			_, err := p.Provide(t.Context(), usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"})
-			if !errors.Is(err, ErrContainerStopped) {
-				t.Fatalf("err = %v, want %v", err, ErrContainerStopped)
-			}
+				if elapsed := time.Since(start); elapsed >= readyInterval {
+					t.Errorf(
+						"Provide waited %v on the fake clock, want to return before the next check in %v",
+						elapsed,
+						readyInterval,
+					)
+				}
 
-			// 待つ時間の上限（2 分）まで待たずに返る。
-			if elapsed := time.Since(start); elapsed > 10*time.Second {
-				t.Errorf("Provide took %v, want to fail at once", elapsed)
-			}
+				if !errors.Is(err, ErrContainerStopped) || !strings.Contains(err.Error(), tt.wantMsg) {
+					t.Fatalf("err = %v, want %v containing %q", err, ErrContainerStopped, tt.wantMsg)
+				}
+
+				want := []string{"ps", "image", "run", "run-finished", "exec", "inspect", "rm"}
+				if got := f.calls(t); !slices.Equal(got, want) {
+					t.Errorf("calls = %v, want %v", got, want)
+				}
+			})
 		})
 	}
 }
