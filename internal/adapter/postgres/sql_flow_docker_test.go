@@ -832,6 +832,30 @@ func TestSQLFlowShapes(t *testing.T) {
 			reason: "cannot be checked",
 		},
 		{
+			name: "副問い合わせの中で、別名 by の後ろのカンマの後で CTE を読むと 1 段階に落とす（#82、#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b" +
+				" WHERE EXISTS (SELECT 1 FROM a by, r)",
+			stages: "whole:2",
+			whole:  true,
+			reason: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中で、別名 AS values の後ろのカンマの後で CTE を読むと 1 段階に落とす（#82、#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b" +
+				" WHERE EXISTS (SELECT 1 FROM a AS values, r)",
+			stages: "whole:2",
+			whole:  true,
+			reason: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中で、別名 by と別名を付けた CTE の後ろのカンマの後で CTE を読むと 1 段階に落とす（#82、#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b" +
+				" WHERE EXISTS (SELECT 1 FROM a by, r AS z)",
+			stages: "whole:2",
+			whole:  true,
+			reason: "cannot be checked",
+		},
+		{
 			name:   "腕の値がすべて NULL の列は、型を比べずに分ける（#82）",
 			sql:    "SELECT a.id, a.k FROM a UNION ALL SELECT b.id, NULL FROM b",
 			parts:  "arm  read:3/select:3 | arm  read:2/select:2",

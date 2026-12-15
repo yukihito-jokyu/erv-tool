@@ -503,6 +503,43 @@ func TestPlanSQLStagesPartsUnsplit(t *testing.T) {
 	}
 }
 
+// 句の始まりの語（BY・VALUES・WHERE など）と同じ綴りの名前が、FROM の項目の別名・表の名前・引用符で囲んだ別名に
+// あっても、その後ろのカンマの後で CTE を表として読むことを見落とさず、1 段階に落とす（#12）。予約語は別名に
+// 書けないので、引用符で囲んだ別名と、スキーマを付けた表の名前の形にする。
+func TestPlanSQLStagesPartsCTEAfterKeywordName(t *testing.T) {
+	t.Parallel()
+
+	var froms []string
+
+	for _, word := range []string{
+		"by", "values", "partition", "from", "join", "table", "only", "lateral", "select", "where", "having",
+		"limit", "offset", "fetch", "window", "on", "using", "with", "union", "intersect", "except", "returning",
+		"order", "group",
+	} {
+		froms = append(froms, `a AS "`+word+`", r`, "s."+word+", r", "s."+word+" x, r")
+	}
+
+	// PostgreSQL の非予約語の BY・VALUES・PARTITION は、そのまま別名や表の名前に書ける。
+	froms = append(froms,
+		"a by, r", "a AS by, r", "a by, r AS z", "a AS values, r", "a AS values, r AS z", "a partition, r",
+		"partition by, r", "s.order by, r", "s.group by, r", "by.t, r", "values.t, r", "a AS values(v), r",
+		"a CROSS JOIN b AS by, r")
+
+	for _, from := range froms {
+		t.Run(from, func(t *testing.T) {
+			t.Parallel()
+
+			sql := "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b WHERE EXISTS (SELECT 1 FROM " + from + ")"
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, nil)
+
+			err := plan.Unsplit()
+			if !errors.Is(err, domain.ErrSQLStageUnsupported) || !strings.Contains(err.Error(), "cannot be checked") {
+				t.Fatalf("unsplit = %v, want %v with %q", err, domain.ErrSQLStageUnsupported, "cannot be checked")
+			}
+		})
+	}
+}
+
 // 括弧の中で CTE と同じ名前を書いても、表として読む位置（FROM・JOIN の項目、TABLE の後ろ）でなければ、CTE を読まないので分ける。
 func TestPlanSQLStagesPartsCTENameNotRead(t *testing.T) {
 	t.Parallel()
@@ -536,6 +573,18 @@ func TestPlanSQLStagesPartsCTENameNotRead(t *testing.T) {
 			name: "副問い合わせの中の、ASCII でない字を U& で書いた列の別名",
 			sql: "WITH c AS (SELECT t.id FROM t) " +
 				`SELECT x.id FROM c x WHERE x.id IN (SELECT q.v FROM (SELECT 5 AS U&"\00E9v") q(v))`,
+		},
+		{
+			name: "副問い合わせの ORDER BY の列",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT x.id FROM r x WHERE EXISTS (SELECT 1 FROM t ORDER BY r)",
+		},
+		{
+			name: "副問い合わせの GROUP BY の列",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT x.id FROM r x WHERE EXISTS (SELECT 1 FROM t GROUP BY r)",
+		},
+		{
+			name: "別名 by の後ろの WHERE の列",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT x.id FROM r x WHERE EXISTS (SELECT 1 FROM t by WHERE r > 0)",
 		},
 		{
 			name: "窓の PARTITION BY",
