@@ -196,7 +196,7 @@ relations:
 
 `sqlFlows` に SQL を書くと、SQL を段階（読む・結合・条件・まとめる・並べて絞るなど）に分けて流し、段階ごとの行と、外れた行とわけを `erv-site/sql-flow.html` に書き出します。PostgreSQL と MySQL の SELECT・UPDATE・DELETE を段階に分けます。
 
-PostgreSQL では、UNION・INTERSECT・EXCEPT（ALL も）と再帰でない WITH を含む SELECT も、部分ごとに段階に分けます。部分は、WITH で定めた CTE と、UNION などでつないだ SELECT（腕）です。画面の段階の一覧では、部分の段階を本体の段階の前に並べ、「WITH <CTE の名前>」「1 つ目の SELECT」「本体」の見出しを挟みます。部分の最後の段階は「<部分の見出し> の結果」と出ます。この行は部分の結果で、SQL の結果ではありません。UNION などの本体には、腕の結果を合わせる段階（「UNION ALL で合わせる」など）が入ります。
+PostgreSQL では、文の先頭が WITH の SELECT（`WITH RECURSIVE` は除く）と、括弧の外で UNION・INTERSECT・EXCEPT（ALL も）でつないだ SELECT も、部分ごとに段階に分けます。副問い合わせの中だけにある WITH や UNION などは、部分に分けません。部分は、WITH で定めた CTE と、UNION などでつないだ SELECT（腕）です。画面の段階の一覧では、CTE、腕、本体の順に、それぞれ SQL に書いた順で並べ、「WITH <CTE の名前>」「1 つ目の SELECT」「本体」の見出しを挟みます。部分の中の部分（CTE の中の腕など）は親の段階より先に並べ、見出しを「WITH <CTE の名前> › 1 つ目の SELECT」のようにつなぎます。部分の最後の段階を選ぶと、その行を「<部分の見出し> の結果」という見出しのカードに出します。この行は部分の結果で、SQL の結果ではありません。UNION などの本体には、腕の結果を合わせる段階（「UNION ALL で合わせる」など）が入ります。
 
 ```yaml
 sqlFlows:
@@ -229,17 +229,18 @@ MySQL では、パラメータを `$1` でなく `?` で書きます（`examples
 | `rows` | 省ける | SQL を流す前に入れる仮の行。`テーブル: [{列: 値, ...}]` の形で、書いた順に入れる。テーブルは `スキーマ.名前` とも書ける |
 
 - erv は、`version` までマイグレーションを流した DB に `rows` を入れてから、SQL を流す
-- PostgreSQL で、UNION・INTERSECT・EXCEPT や WITH を含む SQL でも、主に次の形は段階に分けず、SQL の結果を 1 段階で出す。ほかにも 1 段階に落ちる形があり、段階に分けなかったわけは画面に出る
-  - 再帰の CTE（`WITH RECURSIVE`）や、データを変える CTE（WITH の中の INSERT・UPDATE・DELETE）を含むもの
-  - FROM の無い腕（`SELECT 1 UNION SELECT ...`）や、括弧の中に LIMIT・OFFSET・FETCH のある腕を含むもの
-  - 腕を単独で流した列の型が、合わせた結果の列の型と違うもの（`float4` の腕と `float8` の腕など）。ただし、値の文字が変わらない型の組（int2→int4、int2→int8、int4→int8、text→varchar、varchar→text）と、腕のその列の値がすべて NULL のときは分ける
+- PostgreSQL で、文の先頭が WITH のものや、括弧の外で UNION などでつないだ SQL でも、主に次の形は段階に分けず、SQL の結果を 1 段階で出す。ほかにも 1 段階に落ちる形があり、段階に分けなかったわけは画面に出る
+  - `WITH RECURSIVE` と書いたもの（CTE が自分を読むかによらない）や、データを変える CTE（WITH の中の INSERT・UPDATE・DELETE など）を含むもの
+  - FROM の無い腕（`SELECT 1 UNION SELECT ...`）や、腕を囲む括弧に LIMIT・OFFSET・FETCH が付く腕（`(SELECT ... LIMIT 1) UNION ...`）を含むもの。腕の中の副問い合わせに付く LIMIT などは、これに当たらない
+  - UNION などでつないだ全体の末尾に FETCH が付くもの。末尾の LIMIT・OFFSET は、これに当たらない
+  - 腕を単独で流した列の型が、合わせた結果の列の型と違うもの（`float4` の腕と `float8` の腕など）。ただし、型の組が値の文字の変わらないもの（int2→int4、int2→int8、int4→int8、text→varchar、varchar→text）のときと、腕のその列に NULL のほかの値が無いときは、型の違いだけでは 1 段階にしない
   - 副問い合わせや派生表の中で CTE を読むもの
 - 文が 2 つ以上の SQL は書けない。DB が断り、`erv build` は誤りで止まる
 - 対象の表で、SQL が直に変えた行のほかの行も変わるときは、1 段階で出す。たとえば、自己参照の外部キーの CASCADE で同じ表の子の行も消える DELETE。ほかの表の行が CASCADE で消える DELETE は段階に分け、ほかの表で消えた行は段階に出さない
 - PostgreSQL で UPDATE を段階に分けるのは 18 から。17 以前の UPDATE は 1 段階で出し、段階に分けなかったわけを画面に出す。DELETE は 17 でも段階に分ける
 - PostgreSQL で DB がパラメータの型を決められないときは、`$1::int` のように型を書く
 - MySQL では、次の SQL も 1 段階で出す
-  - UNION・INTERSECT・EXCEPT、WITH を含むもの
+  - 文の先頭が WITH のものと、括弧の外で UNION・INTERSECT・EXCEPT でつないだもの
   - MySQL だけの書き方を含むもの。索引のヒント（`USE`・`FORCE`・`IGNORE INDEX`）、`STRAIGHT_JOIN`、`PARTITION`、`SQL_NO_CACHE` などの SELECT の修飾、実行コメント（`/*! */`）、SELECT・UPDATE・DELETE の直後の最適化のヒント（`/*+ */`）
   - `FULL JOIN`。MySQL に FULL JOIN は無く、`FULL` は前の表の別名になる
   - 大文字小文字だけが違う別名を使うもの
