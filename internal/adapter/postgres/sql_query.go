@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/yukihito-jokyu/erv-tool/internal/domain"
 	"github.com/yukihito-jokyu/erv-tool/internal/usecase"
@@ -152,9 +154,11 @@ func collect(rows pgx.Rows) (domain.SQLQueryResult, error) {
 
 	fields := rows.FieldDescriptions()
 	columns := make([]string, 0, len(fields))
+	types := make([]string, 0, len(fields))
 
 	for _, f := range fields {
 		columns = append(columns, f.Name)
+		types = append(types, typeName(rows.Conn().TypeMap(), f.DataTypeOID))
 	}
 
 	var values [][]domain.SQLValue
@@ -180,10 +184,20 @@ func collect(rows pgx.Rows) (domain.SQLQueryResult, error) {
 
 	rows.Close()
 
-	res, err := domain.NewSQLCommandResult(columns, values, rows.CommandTag().RowsAffected())
+	res, err := domain.NewSQLTypedResult(columns, types, values, rows.CommandTag().RowsAffected())
 	if err != nil {
 		return domain.SQLQueryResult{}, fmt.Errorf("read rows: %w", err)
 	}
 
 	return res, nil
+}
+
+// typeName は、列の型の OID を、pgx の知る型なら名前に、知らない型（enum・利用者の作った型など）なら「oid <番号>」にする。
+// 型修飾子（varchar(3) の 3 など）は入れない。集合演算で修飾子だけが違う列を合わせても、値の文字は変わらないため。
+func typeName(types *pgtype.Map, oid uint32) string {
+	if t, ok := types.TypeForOID(oid); ok {
+		return t.Name
+	}
+
+	return "oid " + strconv.FormatUint(uint64(oid), 10)
 }

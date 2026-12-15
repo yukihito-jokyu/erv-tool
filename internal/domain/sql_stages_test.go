@@ -687,7 +687,7 @@ func read(rows ...string) []string {
 	return out
 }
 
-// result は、「|」で区切った値の行から SQLQueryResult を作る。NULL は NULL にする。
+// result は、「|」で区切った値の行から SQLQueryResult を作る。NULL は NULL にする。列の型はどれも int4 にする。
 func result(t *testing.T, columns []string, rows ...string) domain.SQLQueryResult {
 	t.Helper()
 
@@ -707,7 +707,12 @@ func result(t *testing.T, columns []string, rows ...string) domain.SQLQueryResul
 		values = append(values, row)
 	}
 
-	res, err := domain.NewSQLQueryResult(columns, values)
+	types := make([]string, 0, len(columns))
+	for range columns {
+		types = append(types, "int4")
+	}
+
+	res, err := domain.NewSQLTypedResult(columns, types, values, int64(len(values)))
 	if err != nil {
 		t.Fatal(err)
 	}

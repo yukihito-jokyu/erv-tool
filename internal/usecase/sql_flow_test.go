@@ -679,6 +679,7 @@ func paramsFor(sql string) []domain.SQLParam {
 	return nil
 }
 
+// queryResult は、「|」で区切った値の行から SQLQueryResult を作る。NULL は NULL にする。列の型はどれも int4 にする。
 func queryResult(t *testing.T, columns []string, rows ...string) domain.SQLQueryResult {
 	t.Helper()
 
@@ -698,7 +699,12 @@ func queryResult(t *testing.T, columns []string, rows ...string) domain.SQLQuery
 		values = append(values, row)
 	}
 
-	res, err := domain.NewSQLQueryResult(columns, values)
+	types := make([]string, 0, len(columns))
+	for range columns {
+		types = append(types, "int4")
+	}
+
+	res, err := domain.NewSQLTypedResult(columns, types, values, int64(len(values)))
 	if err != nil {
 		t.Fatal(err)
 	}

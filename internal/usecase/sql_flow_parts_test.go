@@ -29,6 +29,19 @@ func TestSQLFlowUsecaseCollectParts(t *testing.T) {
 
 		return answer{res: queryResult(t, []string{"id", "erv:end"}, rows...)}
 	}
+	// int2 は、列の型を int2 にした ids。
+	int2 := func(t *testing.T, ids ...string) answer {
+		t.Helper()
+
+		res := queryResult(t, []string{"id"}, ids...)
+
+		typed, err := domain.NewSQLTypedResult(res.Columns(), []string{"int2"}, res.Rows(), int64(len(ids)))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return answer{res: typed}
+	}
 
 	tests := []struct {
 		name    string
@@ -63,6 +76,20 @@ func TestSQLFlowUsecaseCollectParts(t *testing.T) {
 				return []answer{
 					ids(t, "1", "2"),
 					ids(t, "5"), read(t, "5"), ids(t, "5"),
+					ids(t, "2"), read(t, "2"), ids(t, "2"),
+					ids(t, "1", "2"),
+				}
+			},
+			want: "whole:2", wantUnsplit: domain.ErrSQLStageMismatch, wantQueries: 8,
+		},
+		{
+			name: "腕を単独で流した列の型が、合わせた列の型と違えば、値が合っても 1 段階にする",
+			answers: func(t *testing.T) []answer {
+				t.Helper()
+
+				return []answer{
+					ids(t, "1", "2"),
+					int2(t, "1"), read(t, "1"), ids(t, "1"),
 					ids(t, "2"), read(t, "2"), ids(t, "2"),
 					ids(t, "1", "2"),
 				}

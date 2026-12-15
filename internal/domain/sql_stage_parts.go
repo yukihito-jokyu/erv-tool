@@ -150,9 +150,15 @@ func (s SQLStages) checkCombine(ops []string) error {
 	var arms []map[string]int
 
 	for _, p := range s.parts {
-		if p.kind == SQLPartArm {
-			arms = append(arms, rowCounts(p.stages.lastSet()))
+		if p.kind != SQLPartArm {
+			continue
 		}
+
+		if err := s.sameTypes(len(arms)+1, p.stages.types); err != nil {
+			return err
+		}
+
+		arms = append(arms, rowCounts(p.stages.lastSet()))
 	}
 
 	if len(arms) != len(ops)+1 {
@@ -187,6 +193,28 @@ func (s SQLStages) checkCombine(ops []string) error {
 	for key, n := range want {
 		if got[key] != n {
 			return fmt.Errorf("%w: the combined rows differ from the rows of the arms", ErrSQLStageMismatch)
+		}
+	}
+
+	return nil
+}
+
+// sameTypes は、腕 arm（1 から）を単独で流した結果の列の型 types が、合わせた結果の列の型と同じかを確かめる。
+// 違えば、DB は腕の値をその型に直してから合わせており（float4 の 0.1 を float8 の 0.10000000149011612 にするなど）、
+// 腕を単独で流した値は合わせた値と違いうる。型が分からなければ、同じと言い切れないので違うとみなす。
+func (s SQLStages) sameTypes(arm int, types []string) error {
+	if s.types == nil || types == nil {
+		return fmt.Errorf("%w: arm %d: the column types are unknown", ErrSQLStageMismatch, arm)
+	}
+
+	if len(types) != len(s.types) {
+		return fmt.Errorf("%w: arm %d has %d columns for %d", ErrSQLStageMismatch, arm, len(types), len(s.types))
+	}
+
+	for i, t := range types {
+		if t != s.types[i] {
+			return fmt.Errorf("%w: arm %d: column %d is %s alone but %s in the combined rows",
+				ErrSQLStageMismatch, arm, i+1, t, s.types[i])
 		}
 	}
 

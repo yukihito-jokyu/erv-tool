@@ -419,6 +419,61 @@ func TestCollectSQLStagePartsOrder(t *testing.T) {
 	}
 }
 
+func TestCollectSQLStagePartsTypes(t *testing.T) {
+	t.Parallel()
+
+	const sql = "SELECT a.id FROM a UNION SELECT b.id FROM b UNION SELECT c.id FROM c"
+
+	// 腕の値は、PostgreSQL が float4 の 0.1 を float8 に直すと 0.10000000149011612 になる形（PR #155 の指摘）。
+	// 腕 1 を単独で流した値 0.1 と、合わせた値は違うが、腕の値の集まりと合わせた値の集まりはたまたま同じになる。
+	arms := [][]string{{"0.1"}, {"0.1"}, {"0.10000000149011612"}}
+
+	tests := []struct {
+		name string
+		// types は、腕ごとの、単独で流した結果の列の型。空なら型が分からない。合わせた結果の列の型は float8。
+		types []string
+		want  []string
+	}{
+		{
+			name: "腕の列の型が合わせた列の型と同じなら分ける", types: []string{"float8", "float8", "float8"},
+			want: []string{"combine [0.1 0.10000000149011612]"},
+		},
+		{
+			name:  "単独で流した腕の列の型が合わせた列の型と違えば、値の集まりが同じでも合わない",
+			types: []string{"float4", "float8", "float8"},
+		},
+		{
+			name: "腕の列の型が分からなければ合わない", types: []string{"", "float8", "float8"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, nil)
+			combined := retyped(t, result(t, []string{"id"}, "0.1", "0.10000000149011612"), "float8")
+
+			stages, err := domain.CollectSQLStageParts(plan, combined, [][]domain.SQLQueryResult{{combined}},
+				typedArms(t, plan, arms, tt.types))
+			if tt.want == nil {
+				if !errors.Is(err, domain.ErrSQLStageMismatch) {
+					t.Fatalf("err = %v, want %v", err, domain.ErrSQLStageMismatch)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := describe(stages); !slices.Equal(got, tt.want) {
+				t.Errorf("stages = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCollectSQLStagePartsCTE(t *testing.T) {
 	t.Parallel()
 
@@ -657,6 +712,46 @@ func planQueryTexts(plan domain.SQLStagePlan) []string {
 		for _, q := range s.Queries() {
 			out = append(out, strings.Join(strings.Fields(q.SQL()), " "))
 		}
+	}
+
+	return out
+}
+
+// typedArms は、plan の腕ごとに、腕の値 arms を、単独で流した結果の列の型を types にして集める。
+func typedArms(t *testing.T, plan domain.SQLStagePlan, arms [][]string, types []string) []domain.SQLStages {
+	t.Helper()
+
+	parts := make([]domain.SQLStages, 0, len(arms))
+
+	for k, p := range plan.Parts() {
+		results, alone := armResults(t, arms[k]...)
+
+		st, err := domain.CollectSQLStageParts(p.Plan(), retyped(t, alone, types[k]), results, nil)
+		if err != nil {
+			t.Fatalf("part %d: %v", k, err)
+		}
+
+		parts = append(parts, st)
+	}
+
+	return parts
+}
+
+// retyped は、res の列の型をどれも typ にしたものを返す。typ が空なら、型が分からないものにする。
+func retyped(t *testing.T, res domain.SQLQueryResult, typ string) domain.SQLQueryResult {
+	t.Helper()
+
+	var types []string
+
+	if typ != "" {
+		for range res.Columns() {
+			types = append(types, typ)
+		}
+	}
+
+	out, err := domain.NewSQLTypedResult(res.Columns(), types, res.Rows(), int64(len(res.Rows())))
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	return out
