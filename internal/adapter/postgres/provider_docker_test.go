@@ -125,10 +125,15 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 	// 正しい実装には、CPU を取り合っても返るまで十分な時間が残る。
 	var releasedEarly atomic.Bool
 
+	// 合図を出した時刻。cancel の前に取るので、合図から返るまでの経過は実際より短くはならない。
+	signaled := make(chan time.Time, 1)
+
 	if !tt.cancel {
 		time.AfterFunc(tt.block, release)
 	} else {
 		cancelWhenCreating(ctx, t, server, func() {
+			signaled <- time.Now()
+
 			cancel()
 			time.AfterFunc(signalGrace/2, func() {
 				releasedEarly.Store(true)
@@ -162,6 +167,10 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 		t.Errorf("err = %v, want to give up %v after the signal", err, p.signalGrace)
 	}
 
+	if tt.cancel {
+		checkWaitedGrace(t, signaled, p.signalGrace)
+	}
+
 	// 止めたときは、サーバーが CREATE DATABASE を取り消した（query_canceled）のを受けてから返る。erv は返った後
 	// すぐ終わるので、取り消しを後に回すと届かず、サーバーが CREATE を続けて印の無い DB が残る。
 	var pgErr *pgconn.PgError
@@ -180,6 +189,22 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 
 	if names := workDatabases(t, server); len(names) != 0 {
 		t.Errorf("work databases = %v, want none", names)
+	}
+}
+
+// checkWaitedGrace は、合図（signaled に入った時刻）から今までに grace たったことを確かめる。合図を受けてすぐ止める実装は、
+// 上限まで待たずに返るので落ちる。CPU を取り合っても、経過は長くなる向きにしかずれない。
+func checkWaitedGrace(t *testing.T, signaled <-chan time.Time, grace time.Duration) {
+	t.Helper()
+
+	select {
+	case at := <-signaled:
+		if waited := time.Since(at); waited < grace {
+			t.Errorf("Provide returned %v after the signal, want to wait at least %v", waited, grace)
+		}
+
+	default:
+		t.Errorf("Provide returned before the signal, want to return after it")
 	}
 }
 
