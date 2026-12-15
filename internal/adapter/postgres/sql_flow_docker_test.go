@@ -753,6 +753,35 @@ func TestSQLFlowShapes(t *testing.T) {
 			count:   "3",
 		},
 		{
+			name: "腕の列の型が合わせた列の型と違えば、腕の値の集まりがたまたま合っても 1 段階に落とす（#82）",
+			sql: "SELECT 0.1::float4 AS v FROM b UNION SELECT 0.1::float8 FROM b" +
+				" UNION SELECT 0.1::float4::float8 FROM b",
+			stages: "whole:2",
+			whole:  true,
+			reason: "column 1 is float4 alone but float8",
+		},
+		{
+			name: "text の腕を char に合わせて末尾の空白が消える形も、型が違うので 1 段階に落とす（#82）",
+			sql: "SELECT 'x'::char(3) AS v FROM b UNION SELECT 'x'::text FROM b" +
+				" UNION SELECT 'x  '::text FROM b",
+			stages: "whole:1",
+			whole:  true,
+			reason: "arm 2: column 1 is text alone but bpchar",
+		},
+		{
+			name:   "腕の列の型が合わせた列の型と同じなら分ける（#82）",
+			sql:    "SELECT 0.1::float8 AS v FROM b UNION SELECT 0.2::float8 FROM b",
+			parts:  "arm  read:2/select:2 | arm  read:2/select:2",
+			stages: "combine:2",
+			values: "combine:0.1 0.2",
+		},
+		{
+			name:   "型修飾子だけが違う腕は、合わせても値が変わらないので分ける（#82）",
+			sql:    "SELECT 'x'::varchar(3) AS v FROM b UNION ALL SELECT 'xy'::varchar(5) FROM b",
+			parts:  "arm  read:2/select:2 | arm  read:2/select:2",
+			stages: "combine:4",
+		},
+		{
 			name:    "全く同じ値の行を全部、同じ値に書き換えるなら分ける（#38）",
 			sql:     "UPDATE dup d SET k = 9 WHERE d.id = 1",
 			stages:  "read:3/filter:2/update:2",
