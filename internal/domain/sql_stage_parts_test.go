@@ -463,6 +463,23 @@ func TestPlanSQLStagesPartsUnsplit(t *testing.T) {
 			want: "cannot be checked",
 		},
 		{
+			name: "副問い合わせの中で、CTE を JOIN の USING の後ろのカンマの後で読む（#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) " +
+				"SELECT b.id FROM b WHERE EXISTS (SELECT 1 FROM a JOIN b c USING (id), r)",
+			want: "cannot be checked",
+		},
+		{
+			name: "ARRAY の中の副問い合わせの FROM のカンマの後で CTE を読む（#12）",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT b.id, ARRAY(SELECT 1 FROM a, r) AS ids FROM b",
+			want: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中で、CTE を FROM ONLY の後ろの括弧の JOIN の中で読む（#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) " +
+				"SELECT b.id FROM b WHERE EXISTS (SELECT 1 FROM ONLY (r CROSS JOIN a))",
+			want: "cannot be checked",
+		},
+		{
 			name: "括弧で包んだ集合演算の外の FETCH",
 			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b) FETCH FIRST 1 ROWS ONLY",
 			want: "FETCH",

@@ -847,6 +847,14 @@ func TestSQLFlowShapes(t *testing.T) {
 			values: "combine:alice b   other1 other4",
 		},
 		{
+			name:   "text の定数の腕を varchar の列に合わせても、値が変わらないので分ける（#82）",
+			sql:    "SELECT v.name FROM v UNION ALL SELECT 'other' FROM b WHERE b.id = 1",
+			setup:  "CREATE TABLE v (name varchar(20)); INSERT INTO v VALUES ('alice'), ('b  ')",
+			parts:  "arm  read:2/select:2 | arm  read:2/filter:1/select:1",
+			stages: "combine:3",
+			values: "combine:alice b   other",
+		},
+		{
 			name:   "int4 の腕を int8 の列に合わせても、値が変わらないので分ける（#82）",
 			sql:    "SELECT w.big FROM w UNION ALL SELECT a.id FROM a",
 			setup:  "CREATE TABLE w (big bigint); INSERT INTO w VALUES (9223372036854775807)",
