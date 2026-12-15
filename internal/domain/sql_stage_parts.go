@@ -438,7 +438,8 @@ func planParenthesized(sql string, toks []sqlToken, ctes []string) (SQLStagePlan
 }
 
 // planParenthesizedSet は、括弧で包んだ集合演算の後ろに ORDER BY・LIMIT・OFFSET を付けた問い合わせを、括弧を外した
-// 集合演算と同じく、腕の部分と、合わせる段階と、全体を並べて絞る段階に分ける。括弧の中に末尾の句があるものは分けない。
+// 集合演算と同じく、腕の部分と、合わせる段階と、全体を並べて絞る段階に分ける。括弧の中の末尾の句は、ORDER BY だけで、
+// 括弧の外が LIMIT・OFFSET だけのときに、外の句と 1 つの段階にまとめる（mergedOrder）。ほかは分けない。
 func planParenthesizedSet(sql, masked string, toks []sqlToken, ctes []string) (SQLStagePlan, error) {
 	closing := matchClose(toks, 0)
 	tail := closing + 1
@@ -456,8 +457,23 @@ func planParenthesizedSet(sql, masked string, toks []sqlToken, ctes []string) (S
 		return SQLStagePlan{}, err
 	}
 
-	if len(plan.setOps) == 0 || len(plan.stages) != 1 {
-		return SQLStagePlan{}, fmt.Errorf("%w: parenthesized query with %s", ErrSQLStageUnsupported, toks[tail].word)
+	unsupported := fmt.Errorf("%w: parenthesized query with %s", ErrSQLStageUnsupported, toks[tail].word)
+	if len(plan.setOps) == 0 || len(plan.stages) > 2 {
+		return SQLStagePlan{}, unsupported
+	}
+
+	plan.sql = masked
+
+	// 括弧の中の末尾の句が、2 つ目の段階になっている。
+	if len(plan.stages) > 1 {
+		plan.stages[1], err = mergedOrder(sql, masked, toks, closing, ctes)
+		if err != nil {
+			return SQLStagePlan{}, fmt.Errorf("%w: %w", unsupported, err)
+		}
+
+		plan.ordered, plan.limited = true, true
+
+		return plan, nil
 	}
 
 	order, names, err := trailingOrder(sql, masked, toks, tail, ctes)
@@ -465,12 +481,67 @@ func planParenthesizedSet(sql, masked string, toks []sqlToken, ctes []string) (S
 		return SQLStagePlan{}, err
 	}
 
-	plan.sql = masked
 	plan.stages = append(plan.stages, order)
 	plan.ordered = slices.Contains(names, clauseOrder)
 	plan.limited = slices.Contains(names, clauseLimit) || slices.Contains(names, clauseOffset)
 
 	return plan, nil
+}
+
+// mergedOrder は、括弧の中の集合演算の末尾の ORDER BY と、括弧の外（字句 closing の後ろ）の LIMIT・OFFSET を、
+// 1 つの並べて絞る段階にする。PostgreSQL は括弧の外の句を括弧の中の問い合わせに足すので、「(… ORDER BY id) LIMIT 1」は
+// 「… ORDER BY id LIMIT 1」と同じ問い合わせになる。並べる SQL は括弧を閉じたところまで、絞る SQL は全体。
+// 括弧の中に LIMIT・OFFSET があるか、括弧の外に ORDER BY があるものは、まとめると句の重なり方が変わりうるので分けない。
+func mergedOrder(sql, masked string, toks []sqlToken, closing int, ctes []string) (SQLPlannedStage, error) {
+	if len(setOperations(toks[1:closing])) == 0 {
+		return SQLPlannedStage{}, fmt.Errorf("%w: ORDER BY in nested parentheses", ErrSQLStageUnsupported)
+	}
+
+	split, err := splitArms(toks[1:closing])
+	if err != nil {
+		return SQLPlannedStage{}, err
+	}
+
+	first := split.tail + 1
+
+	inner, err := trailingClauses(toks[:closing], first)
+	if err != nil {
+		return SQLPlannedStage{}, err
+	}
+
+	outer, err := trailingClauses(toks, closing+1)
+	if err != nil {
+		return SQLPlannedStage{}, err
+	}
+
+	if _, ok := inner[clauseOrder]; !ok || len(inner) != 1 || len(outer) == 0 {
+		return SQLPlannedStage{}, fmt.Errorf("%w: clauses inside and outside", ErrSQLStageUnsupported)
+	}
+
+	if _, ok := outer[clauseOrder]; ok {
+		return SQLPlannedStage{}, fmt.Errorf("%w: clauses inside and outside", ErrSQLStageUnsupported)
+	}
+
+	if err := checkCTEReads(masked, toks, closing+1, len(toks)-1, ctes); err != nil {
+		return SQLPlannedStage{}, err
+	}
+
+	maps.Copy(outer, inner)
+
+	s := selectSQL{sql: masked, toks: toks, clauses: outer}
+	last := len(toks) - 1
+	prefix := withPrefix(ctes)
+	order := SQLPlannedStage{
+		kind: SQLStageOrder, clause: s.text(first, closing-1) + " " + s.text(closing+1, last), joined: -1,
+		lines: linesOf(sql, toks[first].start, toks[last].end),
+		queries: []SQLStageSQL{
+			{sql: prefix + masked[:toks[closing].end]},
+			{sql: prefix + masked[:toks[last].end]},
+		},
+	}
+	order.order, order.ordered = parseOrder(s)
+
+	return order, nil
 }
 
 // checkParenthesizedWith は、前の CTE があるときに、括弧の中が WITH で始まるものを断る。前の CTE の WITH を付けると、
