@@ -66,8 +66,8 @@ func TestProviderSkipsOrphanItCannotRemove(t *testing.T) {
 	}
 }
 
-// TestProviderFailsWhenContainerStops は、DB が接続を受けるのを待つ間にコンテナが止まったら、待つ時間の上限（2 分）まで
-// 待たずに返ることを確かめる。
+// TestProviderFailsWhenContainerStops は、DB が接続を受けるのを待つ間にコンテナが止まったら、次に確かめる間隔
+// （readyInterval）を待たずに、すぐ返ることを確かめる。
 func TestProviderFailsWhenContainerStops(t *testing.T) {
 	t.Parallel()
 
@@ -83,8 +83,9 @@ func TestProviderFailsWhenContainerStops(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			// 偽の時計（synctest）の中で動かす。偽の docker を待つ間は時計が進まず、上限まで待つ実装なら時計が
-			// 一気に上限まで進むので、CPU の取り合いに左右されずに「待たずに返った」ことを確かめられる。
+			// 偽の時計（synctest）の中で動かす。偽の docker を待つ間は時計が進まないので、正しい実装の経過は 0 になる。
+			// 時計が進むのは、タイマーや ctx の上限を待ったときだけなので、CPU の取り合いに左右されずに、少しでも
+			// 待つ実装（上限まで、上限の手前まで、1 分おいてから確かめる、など）を落とせる。
 			synctest.Test(t, func(t *testing.T) {
 				f := newFake(t)
 				p := NewProvider(f.docker, append([]string{"FAKE_LOG=" + f.log, "FAKE_EXEC_FAILS=1"}, tt.env...),
@@ -96,11 +97,11 @@ func TestProviderFailsWhenContainerStops(t *testing.T) {
 					usecase.DatabaseRequest{Dialect: domain.DialectPostgres, Version: "18"},
 				)
 
-				if elapsed := time.Since(start); elapsed >= readyTimeout {
+				if elapsed := time.Since(start); elapsed >= readyInterval {
 					t.Errorf(
-						"Provide waited %v on the fake clock, want to return without waiting out %v",
+						"Provide waited %v on the fake clock, want to return before the next check in %v",
 						elapsed,
-						readyTimeout,
+						readyInterval,
 					)
 				}
 
