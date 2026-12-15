@@ -154,7 +154,7 @@ func (s SQLStages) checkCombine(ops []string) error {
 			continue
 		}
 
-		if err := s.sameTypes(len(arms)+1, p.stages.types); err != nil {
+		if err := s.sameTypes(len(arms)+1, p.stages); err != nil {
 			return err
 		}
 
@@ -199,10 +199,12 @@ func (s SQLStages) checkCombine(ops []string) error {
 	return nil
 }
 
-// sameTypes は、腕 arm（1 から）を単独で流した結果の列の型 types が、合わせた結果の列の型と同じかを確かめる。
+// sameTypes は、腕 arm（1 から）を単独で流した結果 part の列の型が、合わせた結果の列の型と同じかを確かめる。
 // 違えば、DB は腕の値をその型に直してから合わせており（float4 の 0.1 を float8 の 0.10000000149011612 にするなど）、
 // 腕を単独で流した値は合わせた値と違いうる。型が分からなければ、同じと言い切れないので違うとみなす。
-func (s SQLStages) sameTypes(arm int, types []string) error {
+// ただし、腕の値がすべて NULL の列と、直しても値の文字が変わらない型の組（sameTextTypes）は比べない。
+func (s SQLStages) sameTypes(arm int, part SQLStages) error {
+	types := part.types
 	if s.types == nil || types == nil {
 		return fmt.Errorf("%w: arm %d: the column types are unknown", ErrSQLStageMismatch, arm)
 	}
@@ -211,15 +213,39 @@ func (s SQLStages) sameTypes(arm int, types []string) error {
 		return fmt.Errorf("%w: arm %d has %d columns for %d", ErrSQLStageMismatch, arm, len(types), len(s.types))
 	}
 
+	rows := part.lastSet().rows
+
 	for i, t := range types {
-		if t != s.types[i] {
-			return fmt.Errorf("%w: arm %d: column %d is %s alone but %s in the combined rows",
-				ErrSQLStageMismatch, arm, i+1, t, s.types[i])
+		if t == s.types[i] || slices.Contains(sameTextTypes[t], s.types[i]) ||
+			!slices.ContainsFunc(rows, func(r SQLStageRow) bool { return !r.values[i].null }) {
+			continue
 		}
+
+		return fmt.Errorf("%w: arm %d: column %d is %s alone but %s in the combined rows",
+			ErrSQLStageMismatch, arm, i+1, t, s.types[i])
 	}
 
 	return nil
 }
+
+// sameTextTypes は、腕の列の型（PostgreSQL の型の名前）から、合わせた列の型にしても値の文字が変わらない型を引く。
+// 整数を広い整数にしても、text と varchar（修飾子の長さで切らない）を互いにしても、値の文字は変わらない。
+// PostgreSQL 18 で、腕を単独で流した値の文字と合わせた値の文字が同じことを確かめた組だけを入れる。
+var sameTextTypes = map[string][]string{
+	pgInt2:    {pgInt4, pgInt8},
+	pgInt4:    {pgInt8},
+	pgText:    {pgVarchar},
+	pgVarchar: {pgText},
+}
+
+// PostgreSQL の型の名前（pgx の名前）。
+const (
+	pgInt2    = "int2"
+	pgInt4    = "int4"
+	pgInt8    = "int8"
+	pgText    = "text"
+	pgVarchar = "varchar"
+)
 
 func rowCounts(set SQLRowSet) map[string]int {
 	out := map[string]int{}
@@ -378,10 +404,11 @@ func planQuery(sql string, start, end int, ctes []string) (SQLStagePlan, error) 
 	return plan, nil
 }
 
-// checkCTEReads は、字句 first から last の、括弧の中で前の CTE ctes の名前を読むものを断る。checkCTEs が CTE の行と
+// checkCTEReads は、字句 first から last の、括弧の中で前の CTE ctes の名前を表として読むものを断る。checkCTEs が CTE の行と
 // 照らすのは、FROM の項目そのものとして読んだ行だけで、副問い合わせ・派生表・LATERAL の中で読んだ行は照らせない。
 // CTE を流すたびに行が変わると、本体が読んだ行と CTE の最後の段階の行が食い違っても分けてしまう（#12）。
-// 名前の分からない名前も、CTE を読むのかを決められないので断る。前か後ろに「.」のある名前（r.id）は、表を読まないので除く。
+// 名前の分からない名前も、CTE を読むのかを決められないので断る。前か後ろに「.」のある名前（r.id）と、表として読む位置に
+// ないと分かる名前（関数の名前・引数、列）は、表を読まないので除く。位置の分からない名前は断る。
 func checkCTEReads(sql string, toks []sqlToken, first, last int, ctes []string) error {
 	if len(ctes) == 0 {
 		return nil
@@ -397,13 +424,100 @@ func checkCTEReads(sql string, toks []sqlToken, first, last int, ctes []string) 
 			continue
 		}
 
-		if name := sourceName(sql, toks[i]); name == "" || keys[name] {
-			return fmt.Errorf("%w: %s in a subquery: the rows read from a cte there cannot be checked",
-				ErrSQLStageUnsupported, sql[toks[i].start:toks[i].end])
+		if name := sourceName(sql, toks[i]); name != "" && !keys[name] || !readsTable(toks, first, i) {
+			continue
 		}
+
+		return fmt.Errorf("%w: %s in a subquery: the rows read from a cte there cannot be checked",
+			ErrSQLStageUnsupported, sql[toks[i].start:toks[i].end])
 	}
 
 	return nil
+}
+
+// namePlace は、名前の前で、名前の位置を決める語の種類。
+type namePlace int
+
+const (
+	// placeTable は、後ろの名前を表として読む語（FROM・JOIN・TABLE など）。
+	placeTable namePlace = iota + 1
+	// placeValue は、後ろの名前を値として読む語（SELECT・WHERE・BY など）。
+	placeValue
+	// placeJoinCondition は、JOIN の ON・USING。後ろの名前は値だが、カンマの後なら FROM の次の項目になる。
+	placeJoinCondition
+)
+
+var namePlaces = map[string]namePlace{
+	clauseFrom: placeTable, wordJoin: placeTable, wordTable: placeTable, "ONLY": placeTable, "LATERAL": placeTable,
+	wordSelect: placeValue, clauseWhere: placeValue, "HAVING": placeValue, "BY": placeValue, clauseLimit: placeValue,
+	clauseOffset: placeValue, wordFetch: placeValue, "VALUES": placeValue, "WINDOW": placeValue,
+	"ON": placeJoinCondition, wordUsing: placeJoinCondition,
+	// 後ろの名前の位置を決められない語。
+	wordWith: 0, wordUnion: 0, wordIntersect: 0, wordExcept: 0, "RETURNING": 0,
+}
+
+// readsTable は、字句 i の名前が、表として読む位置にあるか、位置が分からないかを返す。名前の前を first まで戻り、
+// 同じ括弧の中で最初に出会う namePlaces の語で決める。閉じた括弧は飛ばす。名前を囲む括弧の前が名前なら、関数の引数か
+// 列の別名の並びなので、表として読まない。ほかの括弧は、外に出て戻り続ける（「FROM (r JOIN a …)」・「IN (r)」）。
+func readsTable(toks []sqlToken, first, i int) bool {
+	comma := false
+
+	for j := i - 1; j >= first; j-- {
+		t := toks[j]
+
+		if t.kind == sqlTokenClose {
+			j = matchOpen(toks, j)
+
+			continue
+		}
+
+		if t.kind == sqlTokenComma {
+			comma = true
+
+			continue
+		}
+
+		if t.kind == sqlTokenOpen {
+			if namedParens(toks, first, j) {
+				return false
+			}
+
+			comma = false
+
+			continue
+		}
+
+		if place, ok := namePlaces[t.word]; t.kind == sqlTokenWord && ok {
+			return place == placeTable || place == 0 || place == placeJoinCondition && comma
+		}
+	}
+
+	return true
+}
+
+// namedParens は、字句 open の ( の前が、namePlaces の語でない名前（関数の名前、列の別名の並びを付けた表の別名）かを返す。
+func namedParens(toks []sqlToken, first, open int) bool {
+	if open <= first || !isName(toks[open-1]) {
+		return false
+	}
+
+	_, ok := namePlaces[toks[open-1].word]
+
+	return !ok
+}
+
+// matchOpen は、toks[closing] の ) と対になる ( の番号を返す。無ければ -1。
+func matchOpen(toks []sqlToken, closing int) int {
+	depth := 0
+
+	for i := closing; i >= 0; i-- {
+		depth -= depthDelta(toks[i])
+		if depth == 0 {
+			return i
+		}
+	}
+
+	return -1
 }
 
 // cteKeys は、前の CTE（「名前 AS (…)」）の名前を、PostgreSQL が引く名前にして返す。
