@@ -36,7 +36,8 @@ func (v SQLValue) Text() string {
 // SQLQueryResult は、SQL を 1 つ流した結果。列の名前と、行ごとの値と、文が扱った行の数。
 type SQLQueryResult struct {
 	columns []string
-	// types は列の順の型。DB の型を見分ける値（PostgreSQL では型の名前か OID）で、等しいかだけを比べる。分からなければ nil。
+	// types は列の順の型。DB の型を見分ける値（PostgreSQL では型の名前か OID）。等しいかを比べ、PostgreSQL の型の名前は
+	// sameTextTypes で値の文字が変わらない組かも引く。分からなければ nil。
 	types []string
 	rows  [][]SQLValue
 	// affected は、文が扱った行の数（PostgreSQL のコマンドタグの行の数）。RETURNING の無い UPDATE・DELETE では、
