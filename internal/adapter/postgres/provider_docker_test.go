@@ -117,24 +117,24 @@ func testBoundsCreate(t *testing.T, tt boundsCase) {
 	server := startServer(t)
 	release, released := blockCreate(t, server)
 
-	// 合図を受ける行では、Provide が返るまでロックを放さない。CREATE DATABASE が終わるのを待つ実装は返らなくなる。
-	// そのときもコンテナを後片付けで消せるよう、テストの時間の上限の手前でロックを放し、失敗にする。
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// 合図を受ける行では、合図から既定の signalGrace の半分たつまでロックを放さず、放す前に返ることを確かめる。
+	// ロックが放されるまで待つ実装や、設定した上限（300 ミリ秒）でなく既定の上限で止める実装は、放されてから返るので落ちる。
+	// 正しい実装には、CPU を取り合っても返るまで十分な時間が残る。
 	var releasedEarly atomic.Bool
 
 	if !tt.cancel {
 		time.AfterFunc(tt.block, release)
-	} else if deadline, ok := t.Deadline(); ok {
-		time.AfterFunc(time.Until(deadline)-time.Minute, func() {
-			releasedEarly.Store(true)
-			release()
+	} else {
+		cancelWhenCreating(ctx, t, server, func() {
+			cancel()
+			time.AfterFunc(signalGrace/2, func() {
+				releasedEarly.Store(true)
+				release()
+			})
 		})
-	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	if tt.cancel {
-		cancelWhenCreating(ctx, t, server, cancel)
 	}
 
 	p := NewWorkDatabaseProvider()
