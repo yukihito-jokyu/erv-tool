@@ -46,6 +46,15 @@ func TestWriterWriteSQLFlows(t *testing.T) {
 		}},
 	}
 
+	union := usecase.SQLFlowOutput{
+		Name: "n", Version: "2", SQL: "SELECT 1 UNION SELECT 2", ParamMarker: "$", ResultRowCount: &one,
+		Stages: []usecase.SQLStageOutput{{Kind: "combine", Clause: "UNION", Joined: -1, FirstLine: 1, LastLine: 1}},
+		Parts: []usecase.SQLFlowPartOutput{{
+			Kind: "arm", FirstLine: 1, LastLine: 1,
+			Stages: []usecase.SQLStageOutput{{Kind: "select", Clause: "1", Joined: -1, FirstLine: 1, LastLine: 1}},
+		}},
+	}
+
 	tests := []struct {
 		name  string
 		flows []usecase.SQLFlowOutput
@@ -73,6 +82,17 @@ func TestWriterWriteSQLFlows(t *testing.T) {
 				`{"values":[null],"state":"dropped","drop":"outside-limit","clause":"LIMIT 1"}],"total":2}]}]},` +
 				`{"name":"m","version":"9","sql":"SELECT 1","params":[],"paramMarker":"?","unsplit":"rejected",` +
 				`"resultRowCount":null,"sources":[],"stages":[]}]`,
+		},
+		{
+			name:  "CTE と腕は、部分として段階を持つ",
+			flows: []usecase.SQLFlowOutput{union},
+			want: `[{"name":"n","version":"2","erHref":"er-2.html","sql":"SELECT 1 UNION SELECT 2","params":[],` +
+				`"paramMarker":"$","resultRowCount":1,"sources":[],` +
+				`"stages":[{"kind":"combine","clause":"UNION","joined":-1,` +
+				`"firstLine":1,"lastLine":1,"columns":[],"cards":[]}],` +
+				`"parts":[{"kind":"arm","name":"","firstLine":1,"lastLine":1,"sources":[],` +
+				`"stages":[{"kind":"select","clause":"1","joined":-1,"firstLine":1,"lastLine":1,"columns":[],` +
+				`"cards":[]}]}]}]`,
 		},
 		{name: "SQL の動きが無ければ省く"},
 	}

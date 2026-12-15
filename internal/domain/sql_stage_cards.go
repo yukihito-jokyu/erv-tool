@@ -130,7 +130,11 @@ func (s SQLStages) Cards(i, limit int) []SQLCard {
 		}
 	}
 
-	if i == 0 && len(s.stages) > 1 {
+	if s.stages[i].kind == SQLStageCombine {
+		cards = append(cards, s.partCards(limit)...)
+	}
+
+	if i == 0 && len(s.stages) > 1 && s.stages[0].kind == SQLStageRead {
 		return cards
 	}
 
@@ -139,7 +143,7 @@ func (s SQLStages) Cards(i, limit int) []SQLCard {
 	}
 
 	kind := SQLCardMiddle
-	if i == len(s.stages)-1 {
+	if i == len(s.stages)-1 && !s.inner {
 		kind = SQLCardResult
 	}
 

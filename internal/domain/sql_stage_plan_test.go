@@ -907,12 +907,8 @@ func TestPlanSQLStagesUnsplit(t *testing.T) {
 		sql     string
 		want    string
 	}{
-		{
-			name: "UNION と INTERSECT（Q32）",
-			sql:  "SELECT a FROM t UNION SELECT a FROM u INTERSECT SELECT a FROM v",
-			want: "UNION",
-		},
-		{name: "CTE", sql: "WITH x AS (SELECT 1) SELECT * FROM x", want: "not a plain SELECT"},
+		{name: "FROM の無い腕のある UNION", sql: "SELECT 1 UNION SELECT a FROM u", want: "no FROM"},
+		{name: "再帰の CTE", sql: "WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x", want: "WITH RECURSIVE"},
 		{name: "FETCH FIRST", sql: "SELECT a FROM t FETCH FIRST 1 ROWS ONLY", want: "FETCH"},
 		{name: "FOR UPDATE", sql: "SELECT a FROM t FOR UPDATE", want: "FOR"},
 		{name: "括弧で包んだ結合", sql: "SELECT * FROM a JOIN (b JOIN c ON true) ON true", want: "parenthesized join"},
@@ -921,6 +917,8 @@ func TestPlanSQLStagesUnsplit(t *testing.T) {
 		{name: "文が 2 つ", sql: "SELECT a FROM t; SELECT b FROM u", want: "more than one statement"},
 		{name: "句の順が違う", sql: "SELECT a FROM t LIMIT 1 WHERE a", want: "out of order"},
 		{name: "TABLESAMPLE", sql: "SELECT a FROM t TABLESAMPLE SYSTEM (10)", want: "FROM item"},
+		{name: "WITH の後ろが名前と「.」で続く数", sql: "WITH 00000000000 A.0.0", want: ": WITH"},
+		{name: "WITH の中の a.b.c の形の名前", sql: "WITH r AS (SELECT t.a.b FROM t) SELECT 1", want: "no FROM"},
 		{
 			name: "LATERAL の副問い合わせだけを読む（#104）",
 			sql:  "SELECT q.id FROM LATERAL (SELECT n.id FROM an n) q WHERE q.id IS NULL",

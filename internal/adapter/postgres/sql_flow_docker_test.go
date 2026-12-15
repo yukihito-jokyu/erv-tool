@@ -141,6 +141,8 @@ func TestSQLFlowShapes(t *testing.T) {
 		// count は、結果の行数。-1 なら行数もカードも出さない。空なら比べない。reason は、1 段階に落とした理由に含む言葉。
 		count  string
 		reason string
+		// parts は、本体の前に分けた部分ごとの「種類 名前 段階の種類:集まりごとの行の数/…」を「 | 」でつないだもの。
+		parts string
 	}{
 		{
 			name:    "LEFT JOIN は相手の無い右の行だけを外す",
@@ -643,6 +645,269 @@ func TestSQLFlowShapes(t *testing.T) {
 			count:   "1",
 		},
 		{
+			name:   "UNION ALL の腕をそれぞれ分け、腕の行を全部残して合わせる（#82）",
+			sql:    "SELECT a.id FROM a WHERE a.k = 1 UNION ALL SELECT b.id FROM b",
+			parts:  "arm  read:3/filter:2/select:2 | arm  read:2/select:2",
+			stages: "combine:4",
+			values: "combine:1 1 2 4",
+			count:  "4",
+		},
+		{
+			name:    "末尾の ORDER BY・LIMIT は、合わせた後に全体を並べて絞る（#82）",
+			sql:     "SELECT a.id FROM a UNION SELECT b.id FROM b ORDER BY 1 DESC LIMIT 2",
+			parts:   "arm  read:3/select:3 | arm  read:2/select:2",
+			stages:  "combine:4/order:2",
+			dropped: "1 outside-limit, 2 outside-limit",
+			values:  "combine:1 2 3 4/order:3 4",
+			count:   "2",
+		},
+		{
+			name:   "INTERSECT は両方の腕にある行だけを残す（#82）",
+			sql:    "SELECT a.id FROM a INTERSECT SELECT b.id FROM b",
+			parts:  "arm  read:3/select:3 | arm  read:2/select:2",
+			stages: "combine:1",
+			values: "combine:1",
+		},
+		{
+			name:   "EXCEPT は右の腕にある行を除く（#82）",
+			sql:    "SELECT a.id FROM a EXCEPT SELECT b.id FROM b",
+			parts:  "arm  read:3/select:3 | arm  read:2/select:2",
+			stages: "combine:2",
+			values: "combine:2 3",
+		},
+		{
+			name:   "INTERSECT を UNION より先に合わせる（#33 の Q32、#82）",
+			sql:    "SELECT b.id FROM b UNION SELECT a.id FROM a INTERSECT SELECT a.k FROM a",
+			parts:  "arm  read:2/select:2 | arm  read:3/select:3 | arm  read:3/select:3",
+			stages: "combine:3",
+			values: "combine:1 2 4",
+		},
+		{
+			name: "CTE を本体の前に分け、本体は CTE を表として読む（#82）",
+			sql: "WITH r AS (SELECT a.id, a.k FROM a WHERE a.k = 1)\n" +
+				"SELECT r.id, b.id FROM r JOIN b ON b.id = r.id",
+			parts:   "cte r read:3/filter:2/select:2",
+			stages:  "read:2,2/join:1/select:1",
+			dropped: "2 no-partner, 4 no-partner",
+			count:   "1",
+		},
+		{
+			name: "本体が UNION の CTE は、CTE の後に腕を分ける（#82）",
+			sql: "WITH r AS (SELECT a.id FROM a)\n" +
+				"SELECT r.id FROM r WHERE r.id > 1 UNION SELECT b.id FROM b",
+			parts:  "cte r read:3/select:3 | arm  read:3/filter:2/select:2 | arm  read:2/select:2",
+			stages: "combine:4",
+			values: "combine:1 2 3 4",
+		},
+		{
+			name: "再帰の CTE は 1 段階に落とす（#82）",
+			sql: "WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT r.n + 1 FROM r WHERE r.n < 3)" +
+				" SELECT r.n FROM r",
+			stages: "whole:3",
+			whole:  true,
+			reason: "RECURSIVE",
+		},
+		{
+			name:   "データを変える CTE は 1 段階に落とす（#82）",
+			sql:    "WITH d AS (DELETE FROM b RETURNING id) SELECT d.id FROM d",
+			stages: "whole:2",
+			whole:  true,
+			reason: "not a query",
+		},
+		{
+			name:   "腕の LIMIT は、単独で流して同じ行を選ぶと言い切れないので 1 段階に落とす（#82）",
+			sql:    "(SELECT a.id FROM a LIMIT 1) UNION SELECT b.id FROM b",
+			stages: "whole:2",
+			whole:  true,
+			reason: "LIMIT in parentheses",
+		},
+		{
+			name:   "流すたびに値の変わる CTE は、最後の段階の行が SQL の結果と合わないので 1 段階に落とす（#82）",
+			sql:    "WITH r AS (SELECT a.id, random() AS x FROM a) SELECT r.id, r.x FROM r",
+			stages: "whole:3",
+			whole:  true,
+		},
+		{
+			name:   "ASCII でない字を U& で書いた CTE の名前は、本体の読んだ行と照らせないので 1 段階に落とす（#82）",
+			sql:    `WITH U&"\00E9" AS (SELECT a.id FROM a) SELECT "é".id FROM "é"`,
+			stages: "whole:3",
+			whole:  true,
+			reason: "name",
+		},
+		{
+			name: "CTE の中の WITH は、前の CTE と 1 つの WITH にまとめて流す（#82）",
+			sql: "WITH r AS (SELECT a.id FROM a),\n" +
+				"s AS (WITH q AS (SELECT r.id FROM r WHERE r.id > 1) SELECT q.id FROM q)\n" +
+				"SELECT s.id FROM s",
+			parts:  "cte r read:3/select:3 | cte s read:2/select:2",
+			stages: "read:2/select:2",
+			count:  "2",
+		},
+		{
+			name:    "括弧で包んだ集合演算の外の ORDER BY・LIMIT は、合わせた後に全体を並べて絞る（#82）",
+			sql:     "(SELECT a.id FROM a UNION ALL SELECT b.id FROM b) ORDER BY id DESC LIMIT 3",
+			parts:   "arm  read:3/select:3 | arm  read:2/select:2",
+			stages:  "combine:5/order:3",
+			dropped: "1 outside-limit, 1 outside-limit",
+			values:  "combine:1 1 2 3 4/order:2 3 4",
+			count:   "3",
+		},
+		{
+			name:    "括弧の中の ORDER BY と括弧の外の LIMIT は、括弧の外に書いたものと同じに全体を並べて絞る（#82）",
+			sql:     "(SELECT a.id FROM a UNION ALL SELECT b.id FROM b ORDER BY id DESC) LIMIT 3",
+			parts:   "arm  read:3/select:3 | arm  read:2/select:2",
+			stages:  "combine:5/order:3",
+			dropped: "1 outside-limit, 1 outside-limit",
+			values:  "combine:1 1 2 3 4/order:2 3 4",
+			count:   "3",
+		},
+		{
+			name:   "CTE を派生表の中で読むと、読んだ行を CTE の行と照らせないので 1 段階に落とす（#82、#12）",
+			sql:    "WITH r AS (SELECT a.id FROM a) SELECT q.id FROM (SELECT r.id FROM r) AS q",
+			stages: "whole:3",
+			whole:  true,
+			reason: "cannot be checked",
+		},
+		{
+			name: "腕の列の型が合わせた列の型と違えば、腕の値の集まりがたまたま合っても 1 段階に落とす（#82）",
+			sql: "SELECT 0.1::float4 AS v FROM b UNION SELECT 0.1::float8 FROM b" +
+				" UNION SELECT 0.1::float4::float8 FROM b",
+			stages: "whole:2",
+			whole:  true,
+			reason: "column 1 is float4 alone but float8",
+		},
+		{
+			name: "text の腕を char に合わせて末尾の空白が消える形も、型が違うので 1 段階に落とす（#82）",
+			sql: "SELECT 'x'::char(3) AS v FROM b UNION SELECT 'x'::text FROM b" +
+				" UNION SELECT 'x  '::text FROM b",
+			stages: "whole:1",
+			whole:  true,
+			reason: "arm 2: column 1 is text alone but bpchar",
+		},
+		{
+			name:   "腕の列の型が合わせた列の型と同じなら分ける（#82）",
+			sql:    "SELECT 0.1::float8 AS v FROM b UNION SELECT 0.2::float8 FROM b",
+			parts:  "arm  read:2/select:2 | arm  read:2/select:2",
+			stages: "combine:2",
+			values: "combine:0.1 0.2",
+		},
+		{
+			name:   "型修飾子だけが違う腕は、合わせても値が変わらないので分ける（#82）",
+			sql:    "SELECT 'x'::varchar(3) AS v FROM b UNION ALL SELECT 'xy'::varchar(5) FROM b",
+			parts:  "arm  read:2/select:2 | arm  read:2/select:2",
+			stages: "combine:4",
+		},
+		{
+			name: "CTE と同じ名前の列を、腕の中の関数の引数に書いても分ける（#82）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT x.id FROM r x" +
+				" UNION ALL SELECT abs(r) FROM t",
+			setup:  "CREATE TABLE t (id int, r int); INSERT INTO t VALUES (1, -100), (5, 500)",
+			parts:  "cte r read:3/select:3 | arm  read:3/select:3 | arm  read:2/select:2",
+			stages: "combine:5",
+			values: "combine:1 100 2 3 500",
+		},
+		{
+			name: "CTE と同じ名前の関数を、腕の中で呼んでも分ける（#82）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT x.id FROM r x" +
+				" UNION ALL SELECT b.id + coalesce(r(), 0) FROM b",
+			setup:  "CREATE FUNCTION r() RETURNS int LANGUAGE sql AS $$ SELECT 40 $$",
+			parts:  "cte r read:3/select:3 | arm  read:3/select:3 | arm  read:2/select:2",
+			stages: "combine:5",
+			values: "combine:1 2 3 41 44",
+		},
+		{
+			name: "副問い合わせの中の、ASCII でない字を U& で書いた列の別名は、表を読まないので分ける（#82）",
+			sql: "WITH c AS (SELECT a.id FROM a) SELECT x.id FROM c x" +
+				` WHERE x.id IN (SELECT q.v FROM (SELECT 2 AS U&"\00E9v") q(v))`,
+			parts:   "cte c read:3/select:3",
+			stages:  "read:3/filter:1/select:1",
+			dropped: "1 condition, 3 condition",
+		},
+		{
+			name: "副問い合わせの中で、CTE の名前を引用符で囲んで読むと 1 段階に落とす（#82、#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b" +
+				` WHERE b.id IN (SELECT "r".id FROM "r")`,
+			stages: "whole:1",
+			whole:  true,
+			reason: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中で、別名 by の後ろのカンマの後で CTE を読むと 1 段階に落とす（#82、#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b" +
+				" WHERE EXISTS (SELECT 1 FROM a by, r)",
+			stages: "whole:2",
+			whole:  true,
+			reason: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中で、別名 AS values の後ろのカンマの後で CTE を読むと 1 段階に落とす（#82、#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b" +
+				" WHERE EXISTS (SELECT 1 FROM a AS values, r)",
+			stages: "whole:2",
+			whole:  true,
+			reason: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中で、別名 by と別名を付けた CTE の後ろのカンマの後で CTE を読むと 1 段階に落とす（#82、#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b" +
+				" WHERE EXISTS (SELECT 1 FROM a by, r AS z)",
+			stages: "whole:2",
+			whole:  true,
+			reason: "cannot be checked",
+		},
+		{
+			name:   "腕の値がすべて NULL の列は、型を比べずに分ける（#82）",
+			sql:    "SELECT a.id, a.k FROM a UNION ALL SELECT b.id, NULL FROM b",
+			parts:  "arm  read:3/select:3 | arm  read:2/select:2",
+			stages: "combine:5",
+			values: "combine:1|1 1|NULL 2|1 3|2 4|NULL",
+		},
+		{
+			name:   "text の腕を varchar の列に合わせても、値が変わらないので分ける（#82）",
+			sql:    "SELECT v.name FROM v UNION ALL SELECT 'other' || b.id FROM b",
+			setup:  "CREATE TABLE v (name varchar(20)); INSERT INTO v VALUES ('alice'), ('b  ')",
+			parts:  "arm  read:2/select:2 | arm  read:2/select:2",
+			stages: "combine:4",
+			values: "combine:alice b   other1 other4",
+		},
+		{
+			name:   "text の定数の腕を varchar の列に合わせても、値が変わらないので分ける（#82）",
+			sql:    "SELECT v.name FROM v UNION ALL SELECT 'other' FROM b WHERE b.id = 1",
+			setup:  "CREATE TABLE v (name varchar(20)); INSERT INTO v VALUES ('alice'), ('b  ')",
+			parts:  "arm  read:2/select:2 | arm  read:2/filter:1/select:1",
+			stages: "combine:3",
+			values: "combine:alice b   other",
+		},
+		{
+			name:   "int4 の腕を int8 の列に合わせても、値が変わらないので分ける（#82）",
+			sql:    "SELECT w.big FROM w UNION ALL SELECT a.id FROM a",
+			setup:  "CREATE TABLE w (big bigint); INSERT INTO w VALUES (9223372036854775807)",
+			parts:  "arm  read:1/select:1 | arm  read:3/select:3",
+			stages: "combine:4",
+			values: "combine:1 2 3 9223372036854775807",
+		},
+		{
+			name:   "int2 の腕を int4 の列に合わせても、値が変わらないので分ける（#82）",
+			sql:    "SELECT (-32768)::int2 AS v FROM b UNION ALL SELECT a.id FROM a",
+			parts:  "arm  read:2/select:2 | arm  read:3/select:3",
+			stages: "combine:5",
+			values: "combine:-32768 -32768 1 2 3",
+		},
+		{
+			name:   "int4 の腕を numeric に合わせると 1 段階に落とす（#82）",
+			sql:    "SELECT 1.5::numeric AS v FROM b UNION ALL SELECT a.id FROM a",
+			stages: "whole:5",
+			whole:  true,
+			reason: "column 1 is int4 alone but numeric",
+		},
+		{
+			name:   "date の腕を timestamp に合わせると 1 段階に落とす（#82）",
+			sql:    "SELECT '2026-01-01'::date AS v FROM b UNION ALL SELECT '2026-01-02 10:00'::timestamp FROM b",
+			stages: "whole:4",
+			whole:  true,
+			reason: "column 1 is date alone but timestamp",
+		},
+		{
 			name:    "全く同じ値の行を全部、同じ値に書き換えるなら分ける（#38）",
 			sql:     "UPDATE dup d SET k = 9 WHERE d.id = 1",
 			stages:  "read:3/filter:2/update:2",
@@ -668,13 +933,7 @@ func TestSQLFlowShapes(t *testing.T) {
 					tt.whole)
 			}
 
-			if tt.sourceRows != "" && strings.Join(refs, "/") != tt.sourceRows {
-				t.Errorf("source rows = %s, want %s", strings.Join(refs, "/"), tt.sourceRows)
-			}
-
-			if got := describeValues(out); tt.values != "" && got != tt.values {
-				t.Errorf("values = %s, want %s", got, tt.values)
-			}
+			checkShapeDetails(t, out, refs, shapeDetails{sourceRows: tt.sourceRows, values: tt.values, parts: tt.parts})
 
 			checkShapeCount(t, out, tt.count)
 			checkUnsplitReason(t, out, tt.reason)
@@ -752,6 +1011,45 @@ func describeShape(out usecase.SQLFlowOutput) ([]string, []string, []string) {
 	return stages, dropped, refs
 }
 
+// shapeDetails は、TestSQLFlowShapes の、段階の種類と行の数のほかに比べるもの。
+type shapeDetails struct {
+	sourceRows string
+	values     string
+	parts      string
+}
+
+// checkShapeDetails は、TestSQLFlowShapes の、SourceRows・まとめる段階などの値・部分を確かめる。空のものは比べない
+// （parts は空でも比べる）。
+func checkShapeDetails(t *testing.T, out usecase.SQLFlowOutput, refs []string, want shapeDetails) {
+	t.Helper()
+
+	sourceRows, values, parts := want.sourceRows, want.values, want.parts
+
+	if sourceRows != "" && strings.Join(refs, "/") != sourceRows {
+		t.Errorf("source rows = %s, want %s", strings.Join(refs, "/"), sourceRows)
+	}
+
+	if got := describeValues(out); values != "" && got != values {
+		t.Errorf("values = %s, want %s", got, values)
+	}
+
+	if got := strings.Join(describeShapeParts(out.Parts), " | "); got != parts {
+		t.Errorf("parts = %s, want %s", got, parts)
+	}
+}
+
+// describeShapeParts は、部分ごとに「種類 名前 段階の種類:集まりごとの行の数/…」にする。
+func describeShapeParts(parts []usecase.SQLFlowPartOutput) []string {
+	out := make([]string, 0, len(parts))
+
+	for _, p := range parts {
+		stages, _, _ := describeShape(usecase.SQLFlowOutput{Stages: p.Stages})
+		out = append(out, p.Kind+" "+p.Name+" "+strings.Join(stages, "/"))
+	}
+
+	return out
+}
+
 // sortedSourceRows は、行の SourceRows を並べてつなぐ。ORDER BY の無い段階の行の順は決まらないため。
 func sortedSourceRows(set usecase.SQLRowSetOutput) string {
 	var rows []string
@@ -771,7 +1069,7 @@ func describeValues(out usecase.SQLFlowOutput) string {
 	var stages []string
 
 	for _, s := range out.Stages {
-		if s.Kind != "group" && s.Kind != "order" {
+		if s.Kind != "group" && s.Kind != "order" && s.Kind != "combine" {
 			continue
 		}
 
@@ -780,7 +1078,11 @@ func describeValues(out usecase.SQLFlowOutput) string {
 		for _, r := range s.Sets[0].Rows {
 			values := make([]string, 0, len(r.Values))
 			for _, v := range r.Values {
-				values = append(values, *v)
+				if v == nil {
+					values = append(values, "NULL")
+				} else {
+					values = append(values, *v)
+				}
 			}
 
 			rows = append(rows, strings.Join(values, "|"))

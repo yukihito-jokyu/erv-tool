@@ -36,7 +36,10 @@ func (v SQLValue) Text() string {
 // SQLQueryResult は、SQL を 1 つ流した結果。列の名前と、行ごとの値と、文が扱った行の数。
 type SQLQueryResult struct {
 	columns []string
-	rows    [][]SQLValue
+	// types は列の順の型。DB の型を見分ける値（PostgreSQL では型の名前か OID）。等しいかを比べ、PostgreSQL の型の名前は
+	// sameTextTypes で値の文字が変わらない組かも引く。分からなければ nil。
+	types []string
+	rows  [][]SQLValue
 	// affected は、文が扱った行の数（PostgreSQL のコマンドタグの行の数）。RETURNING の無い UPDATE・DELETE では、
 	// 書き換えた・消した行の数で、返した行の数とは違う。SHOW・EXPLAIN はコマンドタグに数が無く、行を返しても 0。
 	affected int64
@@ -53,6 +56,17 @@ func NewSQLQueryResult(columns []string, rows [][]SQLValue) (SQLQueryResult, err
 // NewSQLCommandResult は、NewSQLQueryResult と同じく確かめ、文が扱った行の数を affected にした SQLQueryResult を作る。
 // affected は 0 から maxSQLQueryAffected まで。
 func NewSQLCommandResult(columns []string, rows [][]SQLValue, affected int64) (SQLQueryResult, error) {
+	return NewSQLTypedResult(columns, nil, rows, affected)
+}
+
+// NewSQLTypedResult は、NewSQLCommandResult と同じく確かめ、列の型 types も持つ SQLQueryResult を作る。
+// types は nil（分からない）か、列と同じ数。
+func NewSQLTypedResult(columns, types []string, rows [][]SQLValue, affected int64) (SQLQueryResult, error) {
+	if types != nil && len(types) != len(columns) {
+		return SQLQueryResult{}, fmt.Errorf("%w: %d types for %d columns",
+			ErrSQLQueryResultWidth, len(types), len(columns))
+	}
+
 	for i, r := range rows {
 		if len(r) != len(columns) {
 			return SQLQueryResult{}, fmt.Errorf("%w: row %d has %d values for %d columns",
@@ -69,7 +83,9 @@ func NewSQLCommandResult(columns []string, rows [][]SQLValue, affected int64) (S
 		out = append(out, slices.Clone(r))
 	}
 
-	return SQLQueryResult{columns: slices.Clone(columns), rows: out, affected: affected}, nil
+	return SQLQueryResult{
+		columns: slices.Clone(columns), types: slices.Clone(types), rows: out, affected: affected,
+	}, nil
 }
 
 // Columns は列の名前を返す。
@@ -260,6 +276,12 @@ type SQLStages struct {
 	sources []SQLSource
 	stages  []SQLStage
 	unsplit error
+	// types は、段階を照らした SQL の結果（CollectSQLStages の original）の列の型。分からなければ nil。
+	types []string
+	// parts は、本体の前に段階に分けた CTE と腕。
+	parts []SQLStagePart
+	// inner は、CTE か腕（部分）の段階であること。部分の最後の段階の行は SQL の結果ではないので、結果のカードにしない。
+	inner bool
 	// uncounted は、段階に分けなかった文の結果の行が、行数として出せないこと。UPDATE・DELETE では結果の行が書き換えた・
 	// 消した行ではなく、行を返さない文（RETURNING の無い INSERT・MERGE など）では行が無いのは返さないからである。
 	uncounted bool
@@ -364,7 +386,7 @@ func CollectSQLStages(plan SQLStagePlan, original SQLQueryResult, results [][]SQ
 			original.affected)
 	}
 
-	return SQLStages{sources: slices.Clone(plan.sources), stages: c.stages}, nil
+	return SQLStages{sources: slices.Clone(plan.sources), stages: c.stages, types: slices.Clone(original.types)}, nil
 }
 
 // collector は、段階を 1 つずつ集める。
@@ -571,7 +593,7 @@ func (c *collector) drops(i int, ps SQLPlannedStage, stage SQLStage) ([]SQLDropp
 		return c.subsetDrops(i, stage.sets[0], SQLDropHaving, ps.clause)
 	case SQLStageOrder:
 		return c.subsetDrops(i, stage.sets[0], SQLDropOutsideLimit, ps.clause)
-	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole, SQLStageUpdate, SQLStageDelete:
+	case SQLStageRead, SQLStageGroup, SQLStageSelect, SQLStageWhole, SQLStageUpdate, SQLStageDelete, SQLStageCombine:
 		return nil, nil
 	}
 

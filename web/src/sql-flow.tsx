@@ -5,6 +5,7 @@ import { SqlCard } from "./sql-flow-card";
 import type { SqlFlow } from "./sql-flow-data";
 import type { FlowPosition } from "./sql-flow-hash";
 import { flowHash, readFlowPosition } from "./sql-flow-hash";
+import { flowSteps } from "./sql-flow-steps";
 import type { Move } from "./sql-flow-panel";
 import { Icon, SqlPanel } from "./sql-flow-panel";
 import "./sql-flow.css";
@@ -29,7 +30,7 @@ const changeLegends: ReadonlyArray<{ state: string; text: string }> = [
 
 // usePosition は、見ている SQL と段階。URL の # から読み、変えたら # を書き換える。
 function usePosition(flows: SqlFlow[]): [FlowPosition, (next: FlowPosition) => void] {
-  const counts = flows.map((f) => f.stages.length);
+  const counts = flows.map((f) => flowSteps(f).length);
   const [position, setPosition] = useState(() => readFlowPosition(globalThis.location.hash, counts));
   useEffect(() => {
     const onHash = () => {
@@ -130,28 +131,32 @@ function Arrow() {
   );
 }
 
-// Canvas は、段階のカード。左に読む行、真ん中に途中の段階の行、右に結果を並べる。
+// Canvas は、段階のカード。左に読む行（合わせる段階では腕の結果）、真ん中に途中の段階の行、右に結果を並べる。
 function Canvas({ flow, stage, allColumns }: { flow: SqlFlow; stage: number; allColumns: boolean }) {
-  const current = flow.stages[stage];
-  if (current === undefined) {
+  const step = flowSteps(flow)[stage];
+  if (step === undefined) {
     return <p className="sql-empty">段階がありません。{flow.unsplit ?? ""}</p>;
   }
+  const current = step.stage;
   if (current.cards.length === 0) {
     return <p className="sql-empty">この SQL の行は出せません。</p>;
   }
-  const card = (kind: string) =>
+  const card = (...kinds: string[]) =>
     current.cards
-      .filter((c) => c.kind === kind)
+      .filter((c) => kinds.includes(c.kind))
       .map((c) => (
         <SqlCard
           key={`${c.kind}-${c.source}`}
           card={c}
           stage={current}
-          sources={flow.sources}
+          sources={step.sources}
+          parts={step.parts}
+          path={step.path}
           allColumns={allColumns}
+          title={c.kind === "middle" && step.ending !== "" ? `${step.ending} の結果` : undefined}
         />
       ));
-  const reads = card("read");
+  const reads = card("read", "part");
   const middle = card("middle");
   const result = card("result");
   return (
@@ -180,7 +185,7 @@ export function SqlFlowPage({ data }: { data: SqlFlowPageData }) {
   const [playing, setPlaying] = useState(false);
   const [allColumns, setAllColumns] = useState(false);
   const flow = data.flows[position.flow];
-  const last = (flow?.stages.length ?? 0) - 1;
+  const last = (flow === undefined ? 0 : flowSteps(flow).length) - 1;
   // 再生は最後の段階で止まる。再生で進んでも、一覧や # で選んでも、最後の段階に着いたら再生をやめる。
   // やめないと、前の段階へ戻ったときに再生が進み直す。
   const advancing = playing && position.stage < last;

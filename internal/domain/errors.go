@@ -159,7 +159,7 @@ var (
 	ErrSQLStageUnsupported = errors.New("sql stages: cannot split the sql into stages")
 	// ErrSQLStageMismatch は、段階の SQL の結果が、元の SQL の結果につながらないことを表す（分け方の誤り）。
 	ErrSQLStageMismatch = errors.New("sql stages: the stages do not lead to the result of the sql")
-	// ErrSQLQueryResultWidth は、SQL の結果の行の値の数が、列の数と違うことを表す。
+	// ErrSQLQueryResultWidth は、SQL の結果の行の値の数か列の型の数が、列の数と違うことを表す。
 	ErrSQLQueryResultWidth = errors.New("sql query: a row must have one value for each column")
 	// ErrSQLQueryResultAffected は、文が扱った行の数が 0 から 2147483647 の外にあることを表す。
 	ErrSQLQueryResultAffected = errors.New("sql query: affected rows must be between 0 and 2147483647")

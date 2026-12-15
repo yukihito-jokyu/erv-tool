@@ -47,6 +47,10 @@ type SQLSource struct {
 	schema string
 	// body は、関数の引数か副問い合わせを囲む括弧の字句の番号。表なら -1。
 	body [2]int
+	// table は、スキーマを付けない名前 1 つの表の、PostgreSQL が引く名前。CTE の名前と照らす。ほかの項目では空。
+	table string
+	// unknownTable は、スキーマを付けない名前 1 つの表だが、PostgreSQL が引く名前が分からない（sourceName が空）か。
+	unknownTable bool
 }
 
 // Relation は書いたもの（customers・(SELECT ...)・generate_series(1, 3) など）を返す。
@@ -137,6 +141,9 @@ type SQLStagePlan struct {
 	unsplit error
 	// dialect は、段階の SQL を流す DB の種類。分けなかったら空。
 	dialect Dialect
+	// parts は、本体の前に段階に分ける CTE と腕。setOps は、腕の間の集合演算（UNION・INTERSECT ALL など）を書いた順に持つ。
+	parts  []SQLPlanPart
+	setOps []string
 }
 
 // Stages は段階を返す。
@@ -169,7 +176,7 @@ func PlanSQLStages(dialect Dialect, mode SQLMode, sql string, params []SQLParam)
 	case DialectPostgres:
 		plan, err = planStatement(sql, lexSelect(sql), DialectPostgres)
 		if err == nil {
-			renumberStageParams(plan.stages, params)
+			renumberPlan(&plan, params)
 		}
 
 	case DialectMySQL:
@@ -261,6 +268,15 @@ func planStatement(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, 
 		return planRowChange(sql, toks, dialect)
 	}
 
+	if dialect == DialectPostgres && nestedQuery(toks) {
+		return planQuery(sql, 0, len(sql), nil)
+	}
+
+	return planSelect(sql, toks, dialect)
+}
+
+// planSelect は、字句 toks に分けた SELECT 1 つを段階に分ける。
+func planSelect(sql string, toks []sqlToken, dialect Dialect) (SQLStagePlan, error) {
 	if len(toks) == 0 || toks[0].word != wordSelect {
 		return SQLStagePlan{}, fmt.Errorf("%w: not a plain SELECT", ErrSQLStageUnsupported)
 	}
@@ -700,6 +716,11 @@ func parseSource(s selectSQL, first, last int) (SQLSource, error) {
 	j, alias := scanAlias(s, end+1, last)
 	if j <= last {
 		return SQLSource{}, fmt.Errorf("%w: FROM item %s", ErrSQLStageUnsupported, s.text(first, last))
+	}
+
+	if i == end {
+		src.table = sourceName(s.sql, toks[i])
+		src.unknownTable = src.table == ""
 	}
 
 	switch {

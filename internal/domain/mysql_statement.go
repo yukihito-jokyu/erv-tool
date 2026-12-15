@@ -493,7 +493,7 @@ func changedColumn(sql string, spec []sqlToken) (columnChange, bool) {
 }
 
 func droppedNotColumn(spec []sqlToken) bool {
-	for _, word := range []string{wordIndex, "KEY", "PRIMARY", "FOREIGN", "CHECK", "CONSTRAINT", "PARTITION"} {
+	for _, word := range []string{wordIndex, "KEY", "PRIMARY", "FOREIGN", "CHECK", "CONSTRAINT", wordPartition} {
 		if wordAt(spec, 1, word) {
 			return true
 		}
