@@ -798,6 +798,84 @@ func TestSQLFlowShapes(t *testing.T) {
 			stages: "combine:4",
 		},
 		{
+			name: "CTE と同じ名前の列を、腕の中の関数の引数に書いても分ける（#82）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT x.id FROM r x" +
+				" UNION ALL SELECT abs(r) FROM t",
+			setup:  "CREATE TABLE t (id int, r int); INSERT INTO t VALUES (1, -100), (5, 500)",
+			parts:  "cte r read:3/select:3 | arm  read:3/select:3 | arm  read:2/select:2",
+			stages: "combine:5",
+			values: "combine:1 100 2 3 500",
+		},
+		{
+			name: "CTE と同じ名前の関数を、腕の中で呼んでも分ける（#82）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT x.id FROM r x" +
+				" UNION ALL SELECT b.id + coalesce(r(), 0) FROM b",
+			setup:  "CREATE FUNCTION r() RETURNS int LANGUAGE sql AS $$ SELECT 40 $$",
+			parts:  "cte r read:3/select:3 | arm  read:3/select:3 | arm  read:2/select:2",
+			stages: "combine:5",
+			values: "combine:1 2 3 41 44",
+		},
+		{
+			name: "副問い合わせの中の、ASCII でない字を U& で書いた列の別名は、表を読まないので分ける（#82）",
+			sql: "WITH c AS (SELECT a.id FROM a) SELECT x.id FROM c x" +
+				` WHERE x.id IN (SELECT q.v FROM (SELECT 2 AS U&"\00E9v") q(v))`,
+			parts:   "cte c read:3/select:3",
+			stages:  "read:3/filter:1/select:1",
+			dropped: "1 condition, 3 condition",
+		},
+		{
+			name: "副問い合わせの中で、CTE の名前を引用符で囲んで読むと 1 段階に落とす（#82、#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b" +
+				` WHERE b.id IN (SELECT "r".id FROM "r")`,
+			stages: "whole:1",
+			whole:  true,
+			reason: "cannot be checked",
+		},
+		{
+			name:   "腕の値がすべて NULL の列は、型を比べずに分ける（#82）",
+			sql:    "SELECT a.id, a.k FROM a UNION ALL SELECT b.id, NULL FROM b",
+			parts:  "arm  read:3/select:3 | arm  read:2/select:2",
+			stages: "combine:5",
+			values: "combine:1|1 1|NULL 2|1 3|2 4|NULL",
+		},
+		{
+			name:   "text の腕を varchar の列に合わせても、値が変わらないので分ける（#82）",
+			sql:    "SELECT v.name FROM v UNION ALL SELECT 'other' || b.id FROM b",
+			setup:  "CREATE TABLE v (name varchar(20)); INSERT INTO v VALUES ('alice'), ('b  ')",
+			parts:  "arm  read:2/select:2 | arm  read:2/select:2",
+			stages: "combine:4",
+			values: "combine:alice b   other1 other4",
+		},
+		{
+			name:   "int4 の腕を int8 の列に合わせても、値が変わらないので分ける（#82）",
+			sql:    "SELECT w.big FROM w UNION ALL SELECT a.id FROM a",
+			setup:  "CREATE TABLE w (big bigint); INSERT INTO w VALUES (9223372036854775807)",
+			parts:  "arm  read:1/select:1 | arm  read:3/select:3",
+			stages: "combine:4",
+			values: "combine:1 2 3 9223372036854775807",
+		},
+		{
+			name:   "int2 の腕を int4 の列に合わせても、値が変わらないので分ける（#82）",
+			sql:    "SELECT (-32768)::int2 AS v FROM b UNION ALL SELECT a.id FROM a",
+			parts:  "arm  read:2/select:2 | arm  read:3/select:3",
+			stages: "combine:5",
+			values: "combine:-32768 -32768 1 2 3",
+		},
+		{
+			name:   "int4 の腕を numeric に合わせると 1 段階に落とす（#82）",
+			sql:    "SELECT 1.5::numeric AS v FROM b UNION ALL SELECT a.id FROM a",
+			stages: "whole:5",
+			whole:  true,
+			reason: "column 1 is int4 alone but numeric",
+		},
+		{
+			name:   "date の腕を timestamp に合わせると 1 段階に落とす（#82）",
+			sql:    "SELECT '2026-01-01'::date AS v FROM b UNION ALL SELECT '2026-01-02 10:00'::timestamp FROM b",
+			stages: "whole:4",
+			whole:  true,
+			reason: "column 1 is date alone but timestamp",
+		},
+		{
 			name:    "全く同じ値の行を全部、同じ値に書き換えるなら分ける（#38）",
 			sql:     "UPDATE dup d SET k = 9 WHERE d.id = 1",
 			stages:  "read:3/filter:2/update:2",
@@ -968,7 +1046,11 @@ func describeValues(out usecase.SQLFlowOutput) string {
 		for _, r := range s.Sets[0].Rows {
 			values := make([]string, 0, len(r.Values))
 			for _, v := range r.Values {
-				values = append(values, *v)
+				if v == nil {
+					values = append(values, "NULL")
+				} else {
+					values = append(values, *v)
+				}
 			}
 
 			rows = append(rows, strings.Join(values, "|"))

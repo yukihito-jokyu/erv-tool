@@ -29,13 +29,13 @@ func TestSQLFlowUsecaseCollectParts(t *testing.T) {
 
 		return answer{res: queryResult(t, []string{"id", "erv:end"}, rows...)}
 	}
-	// int2 は、列の型を int2 にした ids。
-	int2 := func(t *testing.T, ids ...string) answer {
+	// float4 は、列の型を float4 にした ids。
+	float4 := func(t *testing.T, ids ...string) answer {
 		t.Helper()
 
 		res := queryResult(t, []string{"id"}, ids...)
 
-		typed, err := domain.NewSQLTypedResult(res.Columns(), []string{"int2"}, res.Rows(), int64(len(ids)))
+		typed, err := domain.NewSQLTypedResult(res.Columns(), []string{"float4"}, res.Rows(), int64(len(ids)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,7 +89,7 @@ func TestSQLFlowUsecaseCollectParts(t *testing.T) {
 
 				return []answer{
 					ids(t, "1", "2"),
-					int2(t, "1"), read(t, "1"), ids(t, "1"),
+					float4(t, "1"), read(t, "1"), ids(t, "1"),
 					ids(t, "2"), read(t, "2"), ids(t, "2"),
 					ids(t, "1", "2"),
 				}

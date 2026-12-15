@@ -426,6 +426,43 @@ func TestPlanSQLStagesPartsUnsplit(t *testing.T) {
 			want: "cannot be checked",
 		},
 		{
+			name: "副問い合わせの中で、CTE の名前を引用符で囲んで読む（#12）",
+			sql:  `WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b WHERE b.id IN (SELECT "r".id FROM "r")`,
+			want: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中で、CTE の名前を U& で書いて読む（#12）",
+			sql:  `WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b WHERE b.id IN (SELECT 0 FROM U&"\0072")`,
+			want: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中で、CTE を JOIN で読む（#12）",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b WHERE EXISTS (SELECT 1 FROM a JOIN r ON true)",
+			want: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中で、CTE を JOIN の ON の後ろのカンマの後で読む（#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) " +
+				"SELECT b.id FROM b WHERE EXISTS (SELECT 1 FROM a JOIN b c ON c.id = a.id, r)",
+			want: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中で、CTE を括弧で包んだ JOIN の中で読む（#12）",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT b.id FROM b WHERE EXISTS (SELECT 1 FROM (r CROSS JOIN a))",
+			want: "cannot be checked",
+		},
+		{
+			name: "ARRAY の中で TABLE と書いて CTE を読む（#12）",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT b.id, ARRAY(TABLE r) AS ids FROM b",
+			want: "cannot be checked",
+		},
+		{
+			name: "副問い合わせの中の WITH で CTE と同じ名前を定めると、どこを読むのかを決めない（#12）",
+			sql: "WITH r AS (SELECT a.id FROM a) " +
+				"SELECT b.id FROM b WHERE b.id IN (WITH r AS (SELECT 1 AS id) SELECT 1)",
+			want: "cannot be checked",
+		},
+		{
 			name: "括弧で包んだ集合演算の外の FETCH",
 			sql:  "(SELECT a.id FROM a UNION SELECT b.id FROM b) FETCH FIRST 1 ROWS ONLY",
 			want: "FETCH",
@@ -444,6 +481,58 @@ func TestPlanSQLStagesPartsUnsplit(t *testing.T) {
 
 			if len(plan.Parts()) != 0 {
 				t.Errorf("parts = %d, want none", len(plan.Parts()))
+			}
+		})
+	}
+}
+
+// 括弧の中で CTE と同じ名前を書いても、表として読む位置（FROM・JOIN の項目、TABLE の後ろ）でなければ、CTE を読まないので分ける。
+func TestPlanSQLStagesPartsCTENameNotRead(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sql  string
+	}{
+		{
+			name: "関数の引数",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT x.id FROM r x UNION ALL SELECT abs(r) FROM t",
+		},
+		{
+			name: "集約の引数",
+			sql:  "WITH total AS (SELECT o.id FROM o) SELECT x.id FROM total x UNION ALL SELECT sum(total) FROM o",
+		},
+		{
+			name: "関数の名前",
+			sql:  "WITH r AS (SELECT a.id FROM a) SELECT x.id FROM r x UNION ALL SELECT t.id + coalesce(r(), 0) FROM t",
+		},
+		{
+			name: "副問い合わせの WHERE の列",
+			sql:  `WITH r AS (SELECT a.id FROM a) SELECT x.id FROM r x WHERE EXISTS (SELECT 1 FROM t WHERE "r" > 0)`,
+		},
+		{
+			name: "派生表の列の別名",
+			sql: "WITH r AS (SELECT a.id FROM a) " +
+				"SELECT x.id FROM r x WHERE x.id IN (SELECT q.r FROM (SELECT 5) q(r))",
+		},
+		{
+			name: "副問い合わせの中の、ASCII でない字を U& で書いた列の別名",
+			sql: "WITH c AS (SELECT t.id FROM t) " +
+				`SELECT x.id FROM c x WHERE x.id IN (SELECT q.v FROM (SELECT 5 AS U&"\00E9v") q(v))`,
+		},
+		{
+			name: "窓の PARTITION BY",
+			sql: "WITH r AS (SELECT a.id FROM a) " +
+				"SELECT x.id, (SELECT max(t.id) OVER (PARTITION BY r) FROM t) FROM r x",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, tt.sql, nil)
+			if !plan.Split() {
+				t.Errorf("unsplit: %v", plan.Unsplit())
 			}
 		})
 	}
@@ -591,6 +680,108 @@ func TestCollectSQLStagePartsTypes(t *testing.T) {
 
 			if got := describe(stages); !slices.Equal(got, tt.want) {
 				t.Errorf("stages = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// 腕の列の型が合わせた列の型と違っても、値の文字が変わらないと言い切れる組と、腕の値がすべて NULL の列は比べない。
+func TestCollectSQLStagePartsWidened(t *testing.T) {
+	t.Parallel()
+
+	const sql = "SELECT a.id FROM a UNION ALL SELECT b.id FROM b"
+
+	tests := []struct {
+		name string
+		// arms と types は、腕ごとの値と、単独で流した結果の列の型。combined は、合わせた結果の列の型。
+		arms     [][]string
+		types    []string
+		combined string
+		split    bool
+	}{
+		{
+			name:     "int4 を int8 に広げる",
+			arms:     [][]string{{"1"}, {"9"}},
+			types:    []string{"int4", "int8"},
+			combined: "int8",
+			split:    true,
+		},
+		{
+			name:     "int2 を int4 に広げる",
+			arms:     [][]string{{"1"}, {"9"}},
+			types:    []string{"int2", "int4"},
+			combined: "int4",
+			split:    true,
+		},
+		{
+			name:     "int2 を int8 に広げる",
+			arms:     [][]string{{"1"}, {"9"}},
+			types:    []string{"int2", "int8"},
+			combined: "int8",
+			split:    true,
+		},
+		{
+			name:     "text を varchar に合わせる",
+			arms:     [][]string{{"x"}, {"y"}},
+			types:    []string{"varchar", "text"},
+			combined: "varchar",
+			split:    true,
+		},
+		{
+			name:     "varchar を text に合わせる",
+			arms:     [][]string{{"x"}, {"y"}},
+			types:    []string{"varchar", "text"},
+			combined: "text",
+			split:    true,
+		},
+		{
+			name:     "腕の値がすべて NULL の列",
+			arms:     [][]string{{"1"}, {"NULL"}},
+			types:    []string{"int4", "text"},
+			combined: "int4",
+			split:    true,
+		},
+		{
+			name:     "腕の値に NULL でないものがある列",
+			arms:     [][]string{{"1"}, {"NULL", "2"}},
+			types:    []string{"int4", "text"},
+			combined: "int4",
+		},
+		{name: "int8 を int4 に狭める", arms: [][]string{{"1"}, {"9"}}, types: []string{"int4", "int8"}, combined: "int4"},
+		{
+			name:     "int4 を numeric に合わせる",
+			arms:     [][]string{{"1"}, {"9"}},
+			types:    []string{"int4", "numeric"},
+			combined: "numeric",
+		},
+		{
+			name:     "text を bpchar に合わせる",
+			arms:     [][]string{{"x"}, {"y"}},
+			types:    []string{"bpchar", "text"},
+			combined: "bpchar",
+		},
+		{
+			name:     "date を timestamp に合わせる",
+			arms:     [][]string{{"1"}, {"9"}},
+			types:    []string{"date", "timestamp"},
+			combined: "timestamp",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := domain.PlanSQLStages(domain.DialectPostgres, domain.SQLMode{}, sql, nil)
+			combined := retyped(t, result(t, []string{"id"}, slices.Concat(tt.arms...)...), tt.combined)
+
+			_, err := domain.CollectSQLStageParts(plan, combined, [][]domain.SQLQueryResult{{combined}},
+				typedArms(t, plan, tt.arms, tt.types))
+			if tt.split && err != nil {
+				t.Fatal(err)
+			}
+
+			if !tt.split && !errors.Is(err, domain.ErrSQLStageMismatch) {
+				t.Fatalf("err = %v, want %v", err, domain.ErrSQLStageMismatch)
 			}
 		})
 	}
