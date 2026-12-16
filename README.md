@@ -139,17 +139,17 @@ erv のイメージには、erv と、使い捨ての DB を立てる docker の
 
 ### イメージを用意する
 
-版のタグを打つと、`ghcr.io/yukihito-jokyu/erv:<版>`（`<版>` は `v1.2.3` の形）にイメージが置かれます。まだ版を出していないので、今はこのイメージがありません。それまでは、リポジトリのフォルダで、手元でイメージを作ります。
+`v` で始まる版のタグ（`v1.2.3` など）を GitHub に push し、リリースの処理が通ると、`ghcr.io/yukihito-jokyu/erv:<版>`（`<版>` は push したタグ）にイメージが置かれます。まだ版を出していないので、今はこのイメージがありません。それまでは、リポジトリのフォルダで、手元でイメージを作ります。
 
 要るものは、Nix（リポジトリの開発の環境で `task dist` を流す）と、Docker の BuildKit（`docker buildx`）です。
 
 ```sh
 nix develop -c task dist VERSION=v0.0.0-local
-docker buildx build --build-arg VERSION=v0.0.0-local -t erv-local .
+docker buildx build --load --build-arg VERSION=v0.0.0-local -t erv-local .
 docker run --rm erv-local --version
 ```
 
-`erv v0.0.0-local` と出れば、イメージができています。buildx の無い Docker の `docker build` では、`dist/erv_v0.0.0-local_linux_.tar.gz` が無いと出て止まります。
+`erv v0.0.0-local` と出れば、イメージができています。`--load` は、できたイメージを手元の Docker に置き、`docker run` で使えるようにします。BuildKit のコンテナで作る builder（`docker-container` のドライバー）では、これが無いとイメージが置かれません。Dockerfile は BuildKit が入れる `TARGETARCH` を使うので、buildx が要ります。
 
 下の例は `erv-local` で書きます。版が出た後は、`ghcr.io/yukihito-jokyu/erv:<版>` に置き換えます。
 
@@ -157,9 +157,11 @@ docker run --rm erv-local --version
 
 イメージの既定の利用者は root です。Linux で root のまま動かすと、書き出し先のフォルダが root の持ち物（`drwxr-x---`）になり、自分では中を読めません。下の例のように `--user "$(id -u):$(id -g)"` を付けて、自分の uid と gid で動かします。
 
+一度 root で作った書き出し先は、`--user` を付けて流し直しても root の持ち物のままで、erv は `permission denied` で止まります。自分では消せないので、Linux では `sudo rm -rf erv-site` のように消してから流し直します。
+
 ### 使い捨ての DB を Docker で立てる
 
-`database.url` を書かないときは、コンテナの中の erv が Docker のソケットを使い、DB のコンテナを立てます。`docker run` には次の 3 つを付けます。
+`database.url` を書かないときは、コンテナの中の erv が Docker のソケットを使い、DB のコンテナを立てます。この形は、Docker のデーモンの側に `/var/run/docker.sock` があり、`--network host` が使える環境で動きます。`docker run` には次の 3 つを付けます。
 
 - `-v /var/run/docker.sock:/var/run/docker.sock`：Docker のソケットを渡す
 - `--network host`：erv は DB のコンテナのポートを Docker のホストの `127.0.0.1` に出してつなぐ。erv のコンテナを Docker のホストのネットワークに入れないと、そこへ届かない
@@ -176,13 +178,13 @@ docker run --rm --network host --user "$(id -u):$(id -g)" --group-add "$gid" \
 
 最後に `erv build: wrote erv-site` と出て、`erv-site/index.html` が自分の持ち物で書かれます。この形は、colima（macOS）と Linux の Docker で動かしました。Docker Desktop では試していません。
 
-ソケットに書けるコンテナは、ホストの root と同じことができます。そのため、この形では `--user` は安全の境目になりません。信頼できないリポジトリを、この形で読まないでください。
+ソケットを渡すと、デーモンが動くマシンや VM の root に当たる権限を、コンテナに渡すことになります。そのため、この形では `--user` は安全の境目になりません。信頼できないリポジトリを、この形で読まないでください。
 
 erv を強制終了で止めると、DB のコンテナが残ることがあります。`docker run` のたびに erv は別のコンテナで動くので、残ったコンテナは次の erv では消えません。「使い捨ての DB」の `docker ps -a --filter label=erv` で探して消します。
 
 ### 既にある DB を渡す
 
-`database.url` に、erv のコンテナから届く DB を書きます。ソケットも `--network host` も要りません。次は、同じ Docker のネットワークに PostgreSQL のコンテナを置く例です。
+`database.url` に、erv のコンテナから届く DB を書きます。ソケットも `--network host` も要りません。次は、同じ Docker のネットワークに PostgreSQL のコンテナを置く例です。`examples/postgres` で流すので、リポジトリのルートにいるときは、先に `cd examples/postgres` します。
 
 1. ネットワークと DB のコンテナを作り、DB が接続を受け付けるまで待つ
 
@@ -192,9 +194,9 @@ erv を強制終了で止めると、DB のコンテナが残ることがあり�
    until docker exec erv-db pg_isready -h localhost -U postgres; do sleep 1; done
    ```
 
-   待たずに次へ進むと、erv は `connection refused` で止まります。
+   待たずに次へ進むと、erv が接続の誤りで止まることがあります。
 
-2. `erv.yaml` の `database` に `url` を足す
+2. `erv.yaml` の `database` に `url` を足す。自分の設定に `database.version` があれば消す（`url` と一緒には書けない）
 
    ```yaml
    database:
