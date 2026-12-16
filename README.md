@@ -6,7 +6,7 @@ erv は、マイグレーションの SQL を版の順に流し、版ごとの E
 
 ## 入れ方
 
-リポジトリの `develop` の枝から作ります。
+`go install` で入れます。
 
 要るもの
 
@@ -16,26 +16,21 @@ erv は、マイグレーションの SQL を版の順に流し、版ごとの E
 
 手順
 
-1. リポジトリを取ってくる
+1. 入れる
 
    ```sh
-   git clone -b develop https://github.com/yukihito-jokyu/erv-tool.git
-   cd erv-tool
+   go install github.com/yukihito-jokyu/erv-tool/cmd/erv@latest
    ```
 
-2. 作る
+   `erv` は `go env GOBIN` のフォルダに入ります。`go env GOBIN` が空なら、`go env GOPATH` の先頭のパスの `bin` です（既定は `~/go/bin`）。このフォルダを `PATH` に入れておきます。
+
+2. 版を出して、動くことを確かめる
 
    ```sh
-   go build -o erv ./cmd/erv
+   erv --version
    ```
 
-3. 版を出して、動くことを確かめる
-
-   ```sh
-   ./erv --version
-   ```
-
-   `erv v0.0.0-20261214195009-9a550257d44a` のように、版の後ろにコミットの時刻とハッシュが出ます。
+   版のタグがまだ無いので、`erv v0.0.0-20261216111132-21d135661e1c` のように、`v0.0.0` の後ろに main の先のコミットの時刻とハッシュが出ます。版のタグを付けた後は、`@latest` で入れるとその版（`erv v1.2.3` など）が出ます。
 
 Go を入れずに Docker のイメージで動かすときは、下の「Docker のイメージで動かす」を読みます。
 
@@ -43,16 +38,17 @@ Go を入れずに Docker のイメージで動かすときは、下の「Docker
 
 `examples/postgres` と `examples/mysql` に、マイグレーション 11 版と `erv.yaml` の例があります。どちらも `database.url` を書いていないので、Docker で使い捨ての DB を立てます。
 
-1. 例のフォルダに入る
+1. リポジトリを取ってきて、例のフォルダに入る
 
    ```sh
-   cd examples/postgres
+   git clone https://github.com/yukihito-jokyu/erv-tool.git
+   cd erv-tool/examples/postgres
    ```
 
 2. 書き出す
 
    ```sh
-   ../../erv build
+   erv build
    ```
 
    版ごとに、流した結果と変わったものを出し、最後に `erv build: wrote erv-site` と出ます。
@@ -66,7 +62,12 @@ Go を入れずに Docker のイメージで動かすときは、下の「Docker
 
 3. `erv-site/index.html` をブラウザで開く
 
-MySQL の例は、1 で `cd examples/mysql` にします。
+MySQL の例は、postgres の例を流した `examples/postgres` から移って書き出します。clone はやり直しません。
+
+```sh
+cd ../mysql
+erv build
+```
 
 ## 設定ファイル（erv.yaml）
 
@@ -139,11 +140,13 @@ erv のイメージには、erv と、使い捨ての DB を立てる docker の
 
 ### イメージを用意する
 
-`v` で始まる版のタグ（`v1.2.3` など）を GitHub に push し、リリースの処理が通ると、`ghcr.io/yukihito-jokyu/erv:<版>`（`<版>` は push したタグ）にイメージが置かれます。まだ版を出していないので、今はこのイメージがありません。それまでは、リポジトリのフォルダで、手元でイメージを作ります。
+`v` で始まる版のタグ（`v1.2.3` など）を GitHub に push し、リリースの処理が通ると、`ghcr.io/yukihito-jokyu/erv:<版>`（`<版>` は push したタグ）にイメージが置かれます。まだ版を出していないので、今はこのイメージがありません。それまでは、手元でイメージを作ります。次の命令は、リポジトリを取得し、そのルートで作ります。取得済みなら、そのルートで流し、`git clone` と `cd erv-tool` を飛ばします。
 
 要るものは、Nix（リポジトリの開発の環境で `task dist` を流す）と、Docker の BuildKit（`docker buildx`）です。
 
 ```sh
+git clone https://github.com/yukihito-jokyu/erv-tool.git
+cd erv-tool
 nix develop -c task dist VERSION=v0.0.0-local
 docker buildx build --load --build-arg VERSION=v0.0.0-local -t erv-local .
 docker run --rm erv-local --version
