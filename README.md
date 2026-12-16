@@ -37,6 +37,8 @@ erv は、マイグレーションの SQL を版の順に流し、版ごとの E
 
    `erv v0.0.0-20261214195009-9a550257d44a` のように、版の後ろにコミットの時刻とハッシュが出ます。
 
+Go を入れずに Docker のイメージで動かすときは、下の「Docker のイメージで動かす」を読みます。
+
 ## 例を書き出す
 
 `examples/postgres` と `examples/mysql` に、マイグレーション 11 版と `erv.yaml` の例があります。どちらも `database.url` を書いていないので、Docker で使い捨ての DB を立てます。
@@ -130,6 +132,91 @@ erv が強制終了で止まると、使い捨ての DB が残ることがあり
 - `database.url` のサーバー（PostgreSQL）：`SELECT datname FROM pg_database WHERE datname ~ '^erv_[a-z2-7]{26}$';`
 
 消す前に、そのサーバーや Docker を使う erv が動いていないことを確かめます。
+
+## Docker のイメージで動かす
+
+erv のイメージには、erv と、使い捨ての DB を立てる docker の CLI、宣言型（`declarative`）で履歴を読む git が入っています。
+
+### イメージを用意する
+
+`v` で始まる版のタグ（`v1.2.3` など）を GitHub に push し、リリースの処理が通ると、`ghcr.io/yukihito-jokyu/erv:<版>`（`<版>` は push したタグ）にイメージが置かれます。まだ版を出していないので、今はこのイメージがありません。それまでは、リポジトリのフォルダで、手元でイメージを作ります。
+
+要るものは、Nix（リポジトリの開発の環境で `task dist` を流す）と、Docker の BuildKit（`docker buildx`）です。
+
+```sh
+nix develop -c task dist VERSION=v0.0.0-local
+docker buildx build --load --build-arg VERSION=v0.0.0-local -t erv-local .
+docker run --rm erv-local --version
+```
+
+`erv v0.0.0-local` と出れば、イメージができています。`--load` は、できたイメージを手元の Docker に置き、`docker run` で使えるようにします。BuildKit のコンテナで作る builder（`docker-container` のドライバー）では、これが無いとイメージが置かれません。Dockerfile は BuildKit が入れる `TARGETARCH` を使うので、buildx が要ります。
+
+下の例は `erv-local` で書きます。版が出た後は、`ghcr.io/yukihito-jokyu/erv:<版>` に置き換えます。
+
+### 書き出したファイルを自分の持ち物にする
+
+イメージの既定の利用者は root です。Linux で root のまま動かすと、書き出し先のフォルダが root の持ち物（`drwxr-x---`）になり、自分では中を読めません。下の例のように `--user "$(id -u):$(id -g)"` を付けて、自分の uid と gid で動かします。
+
+一度 root で作った書き出し先は、`--user` を付けて流し直しても root の持ち物のままで、erv は `permission denied` で止まります。自分では消せないので、Linux では `sudo rm -rf erv-site` のように消してから流し直します。
+
+### 使い捨ての DB を Docker で立てる
+
+`database.url` を書かないときは、コンテナの中の erv が Docker のソケットを使い、DB のコンテナを立てます。この形は、Docker のデーモンの側に `/var/run/docker.sock` があり、`--network host` が使える環境で動きます。`docker run` には次の 3 つを付けます。
+
+- `-v /var/run/docker.sock:/var/run/docker.sock`：Docker のソケットを渡す
+- `--network host`：erv は DB のコンテナのポートを Docker のホストの `127.0.0.1` に出してつなぐ。erv のコンテナを Docker のホストのネットワークに入れないと、そこへ届かない
+- `--group-add`：`--user` で動かす erv が、ソケットに書けるようにする。ソケットの gid を渡す
+
+ソケットの gid は、コンテナから見た値を使います。macOS（colima など）では、macOS で `stat` した値と違います。`examples/postgres` で書き出す例です。
+
+```sh
+cd examples/postgres
+gid=$(docker run --rm -v /var/run/docker.sock:/s --entrypoint stat erv-local -c %g /s)
+docker run --rm --network host --user "$(id -u):$(id -g)" --group-add "$gid" \
+  -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/work" erv-local build
+```
+
+最後に `erv build: wrote erv-site` と出て、`erv-site/index.html` が自分の持ち物で書かれます。この形は、colima（macOS）と Linux の Docker で動かしました。Docker Desktop では試していません。
+
+ソケットを渡すと、デーモンが動くマシンや VM の root に当たる権限を、コンテナに渡すことになります。そのため、この形では `--user` は安全の境目になりません。信頼できないリポジトリを、この形で読まないでください。
+
+erv を強制終了で止めると、DB のコンテナが残ることがあります。`docker run` のたびに erv は別のコンテナで動くので、残ったコンテナは次の erv では消えません。「使い捨ての DB」の `docker ps -a --filter label=erv` で探して消します。
+
+### 既にある DB を渡す
+
+`database.url` に、erv のコンテナから届く DB を書きます。ソケットも `--network host` も要りません。次は、同じ Docker のネットワークに PostgreSQL のコンテナを置く例です。`examples/postgres` で流すので、リポジトリのルートにいるときは、先に `cd examples/postgres` します。
+
+1. ネットワークと DB のコンテナを作り、DB が接続を受け付けるまで待つ
+
+   ```sh
+   docker network create erv-net
+   docker run -d --name erv-db --network erv-net -e POSTGRES_PASSWORD=pw postgres:18.7-alpine3.24
+   until docker exec erv-db pg_isready -h localhost -U postgres; do sleep 1; done
+   ```
+
+   待たずに次へ進むと、erv が接続の誤りで止まることがあります。
+
+2. `erv.yaml` の `database` に `url` を足す。自分の設定に `database.version` があれば消す（`url` と一緒には書けない）
+
+   ```yaml
+   database:
+     dialect: postgres
+     url: postgres://postgres:pw@erv-db:5432/postgres?sslmode=disable
+   ```
+
+3. 同じネットワークで書き出す
+
+   ```sh
+   docker run --rm --network erv-net --user "$(id -u):$(id -g)" -v "$PWD:/work" erv-local build
+   ```
+
+4. 終わったら、DB のコンテナとネットワークを消し、`erv.yaml` を元に戻す
+
+   ```sh
+   docker rm -f -v erv-db
+   docker network rm erv-net
+   git restore erv.yaml
+   ```
 
 ## 関連の記録ファイル（erv-relations.yaml）
 
