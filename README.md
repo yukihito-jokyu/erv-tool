@@ -62,7 +62,12 @@ Go を入れずに Docker のイメージで動かすときは、下の「Docker
 
 3. `erv-site/index.html` をブラウザで開く
 
-MySQL の例は、1 で `cd erv-tool/examples/mysql` にします。
+MySQL の例は、postgres の例を流した `examples/postgres` から移って書き出します。clone はやり直しません。
+
+```sh
+cd ../mysql
+erv build
+```
 
 ## 設定ファイル（erv.yaml）
 
@@ -135,7 +140,7 @@ erv のイメージには、erv と、使い捨ての DB を立てる docker の
 
 ### イメージを用意する
 
-`v` で始まる版のタグ（`v1.2.3` など）を GitHub に push し、リリースの処理が通ると、`ghcr.io/yukihito-jokyu/erv:<版>`（`<版>` は push したタグ）にイメージが置かれます。まだ版を出していないので、今はこのイメージがありません。それまでは、手元でイメージを作ります。次の命令は、リポジトリを取得し、そのルートで作ります。取得済みなら、そのルートで流し、 `git clone` と `cd erv-tool` を飛ばします。
+`v` で始まる版のタグ（`v1.2.3` など）を GitHub に push し、リリースの処理が通ると、`ghcr.io/yukihito-jokyu/erv:<版>`（`<版>` は push したタグ）にイメージが置かれます。まだ版を出していないので、今はこのイメージがありません。それまでは、手元でイメージを作ります。次の命令は、リポジトリを取得し、そのルートで作ります。取得済みなら、そのルートで流し、`git clone` と `cd erv-tool` を飛ばします。
 
 要るものは、Nix（リポジトリの開発の環境で `task dist` を流す）と、Docker の BuildKit（`docker buildx`）です。
 
