@@ -210,11 +210,12 @@ erv を強制終了で止めると、DB のコンテナが残ることがあり�
    docker run --rm --network erv-net --user "$(id -u):$(id -g)" -v "$PWD:/work" erv-local build
    ```
 
-4. 終わったら、DB のコンテナとネットワークを消す
+4. 終わったら、DB のコンテナとネットワークを消し、`erv.yaml` を元に戻す
 
    ```sh
    docker rm -f -v erv-db
    docker network rm erv-net
+   git restore erv.yaml
    ```
 
 ## 関連の記録ファイル（erv-relations.yaml）
