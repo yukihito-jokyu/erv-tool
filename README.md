@@ -6,36 +6,31 @@ erv は、マイグレーションの SQL を版の順に流し、版ごとの E
 
 ## 入れ方
 
-リポジトリの `develop` の枝から作ります。
+`go install` で入れます。
 
 要るもの
 
 - Go 1.27.0 以上（`go.mod` の `go` の行）
-- git
+- git（「例を書き出す」でリポジトリを取ってくる）
 - Docker（`erv.yaml` に `database.url` を書かないとき。使い捨ての DB を立てる）
 
 手順
 
-1. リポジトリを取ってくる
+1. 入れる
 
    ```sh
-   git clone -b develop https://github.com/yukihito-jokyu/erv-tool.git
-   cd erv-tool
+   go install github.com/yukihito-jokyu/erv-tool/cmd/erv@latest
    ```
 
-2. 作る
+   `erv` は `go env GOBIN` のフォルダに入ります。`GOBIN` を決めていなければ `$(go env GOPATH)/bin`（`GOPATH` も決めていなければ `~/go/bin`）です。このフォルダを `PATH` に入れておきます。
+
+2. 版を出して、動くことを確かめる
 
    ```sh
-   go build -o erv ./cmd/erv
+   erv --version
    ```
 
-3. 版を出して、動くことを確かめる
-
-   ```sh
-   ./erv --version
-   ```
-
-   `erv v0.0.0-20261214195009-9a550257d44a` のように、版の後ろにコミットの時刻とハッシュが出ます。
+   版のタグがまだ無いので、`erv v0.0.0-20261216111132-21d135661e1c` のように、`v0.0.0` の後ろに main の先のコミットの時刻とハッシュが出ます。版のタグを付けた後は、`@latest` で入れるとその版（`erv v1.2.3` など）が出ます。
 
 Go を入れずに Docker のイメージで動かすときは、下の「Docker のイメージで動かす」を読みます。
 
@@ -43,16 +38,17 @@ Go を入れずに Docker のイメージで動かすときは、下の「Docker
 
 `examples/postgres` と `examples/mysql` に、マイグレーション 11 版と `erv.yaml` の例があります。どちらも `database.url` を書いていないので、Docker で使い捨ての DB を立てます。
 
-1. 例のフォルダに入る
+1. リポジトリを取ってきて、例のフォルダに入る
 
    ```sh
-   cd examples/postgres
+   git clone https://github.com/yukihito-jokyu/erv-tool.git
+   cd erv-tool/examples/postgres
    ```
 
 2. 書き出す
 
    ```sh
-   ../../erv build
+   erv build
    ```
 
    版ごとに、流した結果と変わったものを出し、最後に `erv build: wrote erv-site` と出ます。
@@ -66,7 +62,7 @@ Go を入れずに Docker のイメージで動かすときは、下の「Docker
 
 3. `erv-site/index.html` をブラウザで開く
 
-MySQL の例は、1 で `cd examples/mysql` にします。
+MySQL の例は、1 で `cd erv-tool/examples/mysql` にします。
 
 ## 設定ファイル（erv.yaml）
 
