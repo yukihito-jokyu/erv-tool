@@ -22,7 +22,7 @@ erv は、マイグレーションの SQL を版の順に流し、版ごとの E
    go install github.com/yukihito-jokyu/erv-tool/cmd/erv@latest
    ```
 
-   `erv` は `go env GOBIN` のフォルダに入ります。`GOBIN` を決めていなければ `$(go env GOPATH)/bin`（`GOPATH` も決めていなければ `~/go/bin`）です。このフォルダを `PATH` に入れておきます。
+   `erv` は `go env GOBIN` のフォルダに入ります。`go env GOBIN` が空なら、`go env GOPATH` の先頭のパスの `bin` です（既定は `~/go/bin`）。このフォルダを `PATH` に入れておきます。
 
 2. 版を出して、動くことを確かめる
 
@@ -135,11 +135,13 @@ erv のイメージには、erv と、使い捨ての DB を立てる docker の
 
 ### イメージを用意する
 
-`v` で始まる版のタグ（`v1.2.3` など）を GitHub に push し、リリースの処理が通ると、`ghcr.io/yukihito-jokyu/erv:<版>`（`<版>` は push したタグ）にイメージが置かれます。まだ版を出していないので、今はこのイメージがありません。それまでは、リポジトリのフォルダで、手元でイメージを作ります。
+`v` で始まる版のタグ（`v1.2.3` など）を GitHub に push し、リリースの処理が通ると、`ghcr.io/yukihito-jokyu/erv:<版>`（`<版>` は push したタグ）にイメージが置かれます。まだ版を出していないので、今はこのイメージがありません。それまでは、手元でイメージを作ります。次の命令は、リポジトリを取得し、そのルートで作ります。取得済みなら、そのルートで流し、 `git clone` と `cd erv-tool` を飛ばします。
 
 要るものは、Nix（リポジトリの開発の環境で `task dist` を流す）と、Docker の BuildKit（`docker buildx`）です。
 
 ```sh
+git clone https://github.com/yukihito-jokyu/erv-tool.git
+cd erv-tool
 nix develop -c task dist VERSION=v0.0.0-local
 docker buildx build --load --build-arg VERSION=v0.0.0-local -t erv-local .
 docker run --rm erv-local --version
