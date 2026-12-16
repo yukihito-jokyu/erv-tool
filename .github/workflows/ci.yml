@@ -1,0 +1,118 @@
+# プルリクエストと develop への push で、整形・lint・テストの合否と、全ジョブ・全ステップの処理時間を PR に出す
+name: ci
+on:
+  pull_request:
+  push:
+    branches:
+      - develop
+permissions: {}
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Download Go modules
+        run: nix develop .#ci -c go mod download
+      - name: Run checks
+        run: nix develop .#ci -c task check
+  test-docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      # テストの中の pull は時間を測るテストに混ざるので、先に pull する。版を 2 か所に書かないよう、tag は domain の既定の版から読む
+      - name: Download database images
+        run: |
+          for image in postgres:DefaultPostgresVersion mysql:DefaultMySQLVersion; do
+            constant="${image#*:}"
+            tag="$(sed -n "s/^const $constant = \"\(.*\)\"\$/\1/p" internal/domain/database.go)"
+            if [ -z "$tag" ]; then
+              echo "::error file=internal/domain/database.go::cannot read $constant; fix the sed above"
+              exit 1
+            fi
+            docker pull "${image%%:*}:$tag"
+          done
+      - name: Run Docker integration tests
+        run: nix develop .#ci -c task test:docker
+  test-action:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      postgres:
+        # domain の DefaultPostgresVersion と同じ版にする
+        image: postgres:18.7-alpine3.24
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+        ports:
+          - 5432:5432
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      # Release がまだ無い版でも Action を通せるよう、Release と同じ形の置き場を手元に作る
+      - name: Build release archives
+        run: nix develop .#ci -c task dist VERSION=v0.0.0-ci OUT="$RUNNER_TEMP/release/v0.0.0-ci"
+      - name: Create service setting
+        run: |
+          sed '/^  dialect: postgres$/a\  url: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable' \
+            examples/postgres/erv.yaml >examples/postgres/erv.ci.yaml
+      - name: Build site
+        id: erv
+        uses: ./.github/actions/erv-build
+        with:
+          config: examples/postgres/erv.ci.yaml
+          release-url: file://${{ runner.temp }}/release
+          version: v0.0.0-ci
+      - name: Check site directory
+        env:
+          SITE_PATH: ${{ steps.erv.outputs.site-path }}
+        run: test -d "$SITE_PATH"
+  report:
+    needs:
+      - check
+      - test-action
+      - test-docker
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/run-report
+      - name: Report run timings
+        uses: ./.github/actions/run-report
+        with:
+          needs: ${{ toJSON(needs) }}

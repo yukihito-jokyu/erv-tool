@@ -1,0 +1,3 @@
+# erv のイメージの /etc/gitconfig。宣言型の形で、コンテナの uid と持ち主の違う、マウントしたリポジトリを git が読めるようにする
+[safe]
+	directory = *

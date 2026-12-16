@@ -1,0 +1,1408 @@
+/* 晴天（明）のトークン。値はデザイン「erv 画面デザイン」の晴天の tokens.json から取った */
+:root {
+  --ground: #f1f7ff;
+  --surface: #ffffff;
+  --tint: #e1edff;
+  --hairline: #d6e4f5;
+  --ink: #0b1215;
+  --muted: #56626f;
+  --brand: #0e96ff;
+  --link: #0a6ade;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --shadow-card: 0 6px 16px -8px rgba(14, 150, 255, 0.28);
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-lg: 16px;
+  --space-2xl: 24px;
+  --font-sans: "PlemolJP", "Hiragino Sans", "Yu Gothic", monospace;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  background: var(--ground);
+  color: var(--ink);
+}
+
+button {
+  font-family: inherit;
+}
+
+.page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-lg);
+  padding: 10px var(--space-2xl);
+  background: var(--surface);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.brand-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--brand);
+}
+
+.version-step {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.version-current {
+  min-width: 92px;
+  font-size: 16px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.iconbtn {
+  flex: none;
+  width: 44px;
+  height: 40px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.iconbtn:hover {
+  background: var(--tint);
+}
+
+.iconbtn:disabled,
+.iconbtn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background: transparent;
+}
+
+.spacer {
+  flex: 1 1 0;
+}
+
+.screen-links {
+  display: flex;
+  gap: var(--space-sm);
+}
+
+.quietbtn {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.quietbtn:hover {
+  background: var(--tint);
+}
+
+.back-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: 44px;
+  padding: 0 var(--space-sm);
+  font-size: 14px;
+  color: var(--link);
+  text-decoration: none;
+}
+
+.sub-brand {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.iconbtn:focus-visible,
+.zoom-reset:focus-visible,
+.zoom-fit:focus-visible,
+.diagram-scroll:focus-visible,
+.quietbtn:focus-visible,
+.back-link:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+.main {
+  flex: 1 1 auto;
+  padding: var(--space-lg) var(--space-2xl);
+}
+
+/* ER 図の画面の、左の版の一覧と図。幅と印はデザインの「版(古い順)」から取った */
+.er-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  min-height: 0;
+  container: er-body / inline-size;
+}
+
+.er-body > .main {
+  flex: 999 1 560px;
+  min-width: 0;
+}
+
+.version-list {
+  flex: 0 0 232px;
+  box-sizing: border-box;
+  padding: var(--space-lg) 0;
+  border-right: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+/* 一覧の 232px と、図の 560px に左右の余白 48px を足した幅が 1 行に収まらず、図が一覧の下へ回る幅では、一覧を全幅にし、境目を下の線にする。
+   版を横 1 列に並べて横にスクロールさせ、図と右下の拡大・縮小の操作が最初の画面に入るようにする（#23） */
+@container er-body (width < 840px) {
+  .version-list {
+    flex-basis: 100%;
+    min-width: 0;
+    padding: var(--space-sm) 0 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .version-list .version-list-items {
+    flex-direction: row;
+    overflow-x: auto;
+  }
+
+  .version-list-items > li {
+    flex: none;
+  }
+}
+
+.version-list-title {
+  padding: 0 20px var(--space-sm);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.version-list-items {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.version-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  box-sizing: border-box;
+  min-height: 52px;
+  padding: 6px 20px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.version-item:hover {
+  background: var(--ground);
+}
+
+.version-item:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
+.version-item[aria-current="page"] {
+  padding-left: 17px;
+  border-left: 3px solid var(--ink);
+  background: var(--tint);
+}
+
+.version-item-name {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.version-item-summary {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.version-item[aria-current="page"] .version-item-summary {
+  color: var(--ink);
+}
+
+.title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+}
+
+/* ER 図「差分のみ」。色はデザインの晴天のトークン（成功・注意・危険）から取った */
+:root {
+  --danger: #c21e5a;
+  --danger-soft: #fce9f0;
+  --success: #00786a;
+  --success-soft: #dff5f1;
+  --warning: #8f5b00;
+  --warning-soft: #fff3d6;
+  /* 関連の線と、線の両端の列（#22）。デザインの差分のみの線の色から取った */
+  --relation: #2f6f8f;
+  --relation-soft: rgb(47 111 143 / 9%);
+  --relation-dropped-soft: rgb(194 30 90 / 6%);
+  --relation-inferred: #7a4e9b;
+  --relation-inferred-soft: rgb(122 78 155 / 8%);
+}
+
+.legends {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.main-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-lg);
+  padding-bottom: 12px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 14px;
+  height: 10px;
+  border: 1.5px solid;
+  border-radius: 3px;
+}
+
+.legend-swatch--added {
+  border-color: var(--success);
+  background: var(--success-soft);
+}
+
+.legend-swatch--changed {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+}
+
+.legend-swatch--data {
+  border-color: var(--link);
+  background: var(--tint);
+}
+
+.legend-swatch--dropped {
+  border: 1.5px dashed var(--danger);
+  background: var(--danger-soft);
+}
+
+.legend-line {
+  flex: none;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+
+.legend-line circle {
+  fill: var(--surface);
+}
+
+.legend-line--inferred path {
+  stroke-dasharray: 4 3;
+}
+
+.diagram-empty {
+  margin: var(--space-lg) 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* ER 図を拡大・縮小し、ドラッグで動かす場所（#23）。高さは画面に合わせて決め、図が大きければ中でスクロールする。
+   140px は、上の帯と、版の名前の行と、上下の余白の分 */
+.zoom-frame {
+  display: flex;
+  flex-direction: column;
+  height: max(360px, calc(100dvh - 140px));
+}
+
+@container er-body (width < 840px) {
+  .zoom-frame {
+    height: max(240px, calc(100dvh - 320px));
+  }
+}
+
+.diagram-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  cursor: grab;
+}
+
+.diagram-scroll--panning,
+.diagram-scroll--panning * {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.diagram {
+  position: relative;
+  transform-origin: 0 0;
+}
+
+/* 右下の拡大・縮小の操作。形はデザインの Main・Full の右下から取った。図の下の端が画面の外に出ているときは、
+   画面の下の端に付いて見えるままにする（sticky）。上の負の余白は、操作の高さ 50px と下の余白 20px の分で、図の上に重ねる */
+.zoom-controls {
+  position: sticky;
+  bottom: 20px;
+  align-self: flex-end;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: -70px 20px 20px 0;
+  min-inline-size: 0;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+}
+
+.zoom-reset,
+.zoom-fit {
+  height: 40px;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.zoom-reset {
+  min-width: 56px;
+  font-weight: 700;
+  border-radius: var(--radius-sm);
+}
+
+.zoom-fit {
+  padding: 0 12px;
+  border-left: 1px solid var(--hairline);
+}
+
+.zoom-reset:hover,
+.zoom-fit:hover {
+  background: var(--tint);
+}
+
+/* 関連の線（#22）。箱の下に描き、押すのは箱に任せる */
+.diagram-line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--relation);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.diagram-line circle {
+  fill: var(--surface);
+}
+
+.diagram-line--dropped {
+  stroke: var(--danger);
+  opacity: 0.7;
+}
+
+.diagram-line--inferred {
+  stroke: var(--relation-inferred);
+}
+
+.diagram-line--inferred .diagram-line-path {
+  stroke-dasharray: 5 4;
+}
+
+/* 関連を選ぶ（#29。デザインの Full）。選んだ線を太く濃くし、ほかの線を薄くする */
+.diagram-line--selected {
+  stroke: var(--ink);
+  stroke-width: 3;
+  opacity: 1;
+}
+
+.diagram-line--selected.diagram-line--inferred .diagram-line-path {
+  stroke-dasharray: 6 5;
+}
+
+.diagram-line--faded {
+  opacity: 0.25;
+}
+
+/* 線を押す当たり。線に沿った太い透明の線にし、帯の見出しより上、箱より下に置く。太さは線ごとに relation-svg.tsx で決める */
+.diagram-line-hit {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: transparent;
+  stroke-linecap: round;
+}
+
+.diagram-line-hit g {
+  pointer-events: stroke;
+  cursor: pointer;
+  outline: none;
+}
+
+.diagram-line-hit g:hover path,
+.diagram-line-hit g:focus-visible path {
+  stroke: rgb(11 18 21 / 12%);
+}
+
+.diagram-table {
+  position: absolute;
+  z-index: 1;
+  width: 220px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.diagram-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+  height: 52px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+/* 見出しは 52px の高さに収める。長い名前とコメントは 1 行で省き、全体は title で見られる。札は切らない */
+.diagram-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.diagram-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.diagram-comment {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.diagram-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.diagram-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+}
+
+.diagram-mark {
+  flex: none;
+  width: 22px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.diagram-mark--key {
+  font-size: 11px;
+}
+
+/* 列の名前を先に見せ、長い型（timestamp with time zone など）は右で切って省く。全体は title で見られる */
+.diagram-col-name {
+  flex: 0 1 auto;
+  min-width: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diagram-col-type {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+/* 型の前後は、前の型を先に省く。後の型が欄より長いときは、「→」と型の頭を残して右で省く */
+.diagram-col-type--changed {
+  display: flex;
+  justify-content: flex-end;
+  font-size: 12px;
+  color: var(--warning);
+}
+
+.diagram-type-before {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diagram-type-after {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.diagram-row--more {
+  padding-left: 40px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.diagram-row--link-left,
+.diagram-row--link-right,
+.diagram-row--link-both {
+  background: var(--relation-soft);
+}
+
+.diagram-row--link-left {
+  box-shadow: inset 3px 0 0 var(--relation);
+}
+
+.diagram-row--link-right {
+  box-shadow: inset -3px 0 0 var(--relation);
+}
+
+.diagram-row--link-both {
+  box-shadow:
+    inset 3px 0 0 var(--relation),
+    inset -3px 0 0 var(--relation);
+}
+
+.diagram-row--link-dropped {
+  --relation: var(--danger);
+  --relation-soft: var(--relation-dropped-soft);
+}
+
+.diagram-row--link-inferred {
+  --relation: var(--relation-inferred);
+  --relation-soft: var(--relation-inferred-soft);
+}
+
+/* 選んだ関連の線の端の列（#29）。線が出入りする側に濃い縁を付け、列の名前を太くする */
+.diagram-row--chosen {
+  --relation: var(--ink);
+
+  background: rgb(11 18 21 / 6%);
+}
+
+.diagram-row--chosen .diagram-col-name {
+  font-weight: 700;
+}
+
+.diagram-row--chosen-left {
+  box-shadow: inset 3px 0 0 var(--relation);
+}
+
+.diagram-row--chosen-right {
+  box-shadow: inset -3px 0 0 var(--relation);
+}
+
+.diagram-row--chosen-both {
+  box-shadow:
+    inset 3px 0 0 var(--relation),
+    inset -3px 0 0 var(--relation);
+}
+
+.diagram-row--added {
+  background: var(--success-soft);
+}
+
+.diagram-row--added .diagram-mark {
+  color: var(--success);
+}
+
+.diagram-row--changed {
+  background: var(--warning-soft);
+}
+
+.diagram-row--changed .diagram-mark {
+  color: var(--warning);
+}
+
+.diagram-row--dropped {
+  background: var(--danger-soft);
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.diagram-row--index {
+  border-top: 1px dashed var(--hairline);
+  background: var(--success-soft);
+  font-size: 12px;
+}
+
+.diagram-row--index .diagram-mark {
+  color: var(--success);
+}
+
+.diagram-table--added {
+  border: 1.5px solid var(--success);
+}
+
+.diagram-table--added .diagram-head {
+  background: var(--success-soft);
+  border-bottom: 0;
+}
+
+.diagram-table--added .diagram-mark {
+  color: var(--success);
+}
+
+.diagram-table--changed {
+  border: 1.5px solid var(--warning);
+}
+
+.diagram-table--changed .diagram-head {
+  background: var(--warning-soft);
+  border-bottom: 0;
+}
+
+.diagram-table--changed .diagram-badge {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border: 1px solid var(--warning);
+}
+
+.diagram-table--data {
+  border: 1.5px solid var(--link);
+}
+
+.diagram-table--data .diagram-head {
+  background: var(--tint);
+  border-bottom: 0;
+}
+
+.diagram-table--data .diagram-badge {
+  background: var(--surface);
+  color: var(--link);
+  border: 1px solid var(--link);
+}
+
+.diagram-table--dropped {
+  border: 1.5px dashed var(--danger);
+}
+
+.diagram-table--dropped .diagram-head {
+  background: var(--danger-soft);
+  border-bottom: 0;
+}
+
+.diagram-table--dropped .diagram-name,
+.diagram-table--dropped .diagram-row {
+  text-decoration: line-through;
+}
+
+.diagram-table--dropped .diagram-row {
+  color: var(--muted);
+}
+
+.diagram-table--dropped .diagram-badge {
+  background: var(--danger);
+  color: var(--surface);
+  text-decoration: none;
+}
+
+/* 選んだテーブルの箱（#20）。デザインの差分のみの、選んだ orders の外枠から取った */
+.diagram-table--selected,
+.diagram-table--relation-end {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+.diagram-table--faded {
+  opacity: 0.35;
+}
+
+.diagram-table--added .diagram-head,
+.diagram-table--changed .diagram-head,
+.diagram-table--data .diagram-head,
+.diagram-table--dropped .diagram-head {
+  position: relative;
+}
+
+.diagram-select {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+label.diagram-row {
+  cursor: pointer;
+}
+
+.diagram-select:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
+/* 右の版の説明のパネル（#20）。幅と余白はデザインの差分のみの右のパネルから取った */
+.version-panel {
+  flex: 0 0 360px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  padding: 20px var(--space-2xl);
+  border-left: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+/* 一覧の 232px、図の 560px に左右の余白 48px を足した幅、パネルの 360px が 1 行に収まらず、パネルが下へ回る幅では、パネルを全幅にする */
+@container er-body (width < 1200px) {
+  .version-panel {
+    flex-basis: 100%;
+    border-left: 0;
+    border-top: 1px solid var(--hairline);
+  }
+}
+
+.panel-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.panel-file {
+  margin-top: 2px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.panel-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.panel-heading {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.panel-purpose {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.panel-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.panel-muted {
+  color: var(--muted);
+}
+
+.change-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.change-card {
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+}
+
+.change-card--selected {
+  border: 2px solid var(--ink);
+}
+
+.change-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: var(--ground);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.change-card-head:hover {
+  background: var(--tint);
+}
+
+.change-card-head:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
+.change-card-name {
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.change-card--dropped .change-card-name {
+  text-decoration: line-through;
+}
+
+.change-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-sm) 12px 10px;
+  font-size: 13px;
+}
+
+label.change-card-body {
+  cursor: pointer;
+}
+
+.change-card-section {
+  margin-bottom: 2px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.panel-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.panel-mark {
+  font-weight: 700;
+}
+
+.panel-mark--added {
+  color: var(--success);
+}
+
+.panel-mark--changed {
+  color: var(--warning);
+}
+
+.panel-mark--dropped {
+  color: var(--danger);
+}
+
+.panel-badges {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+/* 札。色はデザインの部品（st-badge の s・w・d と既定）から取った */
+.panel-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--space-sm);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.panel-badge--added {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.panel-badge--changed {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.panel-badge--data {
+  background: var(--tint);
+  color: var(--link);
+}
+
+.panel-badge--dropped {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* 切り替えのボタンの並び。デザインの部品 st-seg から取った */
+.seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-xs);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--tint);
+}
+
+.seg button {
+  height: 36px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.seg button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+.seg button:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+.seg--view {
+  width: 200px;
+}
+
+.seg--columns {
+  width: 260px;
+}
+
+/* チェックボックス。デザインの st-check から取った */
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.check input {
+  appearance: none;
+  display: grid;
+  flex: none;
+  place-content: center;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  border: 1.5px solid var(--muted);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+  transition:
+    background-color 0.2s,
+    border-color 0.2s;
+}
+
+.check input:checked {
+  border-color: var(--brand);
+  background: var(--brand);
+}
+
+.check input:checked::after {
+  content: "";
+  width: 10px;
+  height: 5px;
+  border-bottom: 2.5px solid var(--surface);
+  border-left: 2.5px solid var(--surface);
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.check input:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+/* ER 図「全体」。寸法はデザインの全体から取った */
+.title-note {
+  margin-left: var(--space-sm);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.column-mode {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.diagram--full .diagram-table {
+  width: 200px;
+}
+
+/* 帯の見出し。箱は見出しの上の端から決まった高さの所に置くので、長い名前は折り返さずに省く（全体は title で見せる） */
+.diagram-band {
+  position: absolute;
+  left: 40px;
+  width: 720px;
+  margin: 0;
+  padding-bottom: var(--space-xs);
+  overflow: hidden;
+  border-bottom: 1px solid var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ビューの印。デザインの部品 st-badge の既定の色 */
+.diagram-badge--kind {
+  border-radius: 6px;
+  background: var(--tint);
+  color: var(--link);
+}
+
+.history {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: var(--space-2xl) 32px 48px;
+}
+
+.history-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-lg);
+  margin-bottom: var(--space-lg);
+}
+
+.seg--order {
+  width: 220px;
+}
+
+.history-version {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xl);
+  padding: var(--space-2xl) 0;
+  border-top: 1px solid var(--muted);
+}
+
+.history-head {
+  flex: 0 0 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-name {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.history-open {
+  align-self: flex-start;
+  font-size: 14px;
+  color: var(--link);
+}
+
+.history-open:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+.history-body {
+  flex: 1 1 480px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.history-purpose {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.7;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.history-empty {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.history-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.history-badge {
+  font-weight: 700;
+}
+
+.history-badge--added {
+  color: var(--success);
+}
+
+.history-badge--dropped {
+  color: var(--danger);
+}
+
+.history-badge--changed {
+  color: var(--warning);
+}
+
+.history-badge--data {
+  color: var(--link);
+}
+
+.history-muted {
+  color: var(--muted);
+}
+
+.panel-back {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  color: var(--link);
+  text-align: left;
+  cursor: pointer;
+}
+
+.relation-title {
+  margin: 4px 0 0;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.relation-facts {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 12px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.relation-facts dt {
+  color: var(--muted);
+}
+
+.relation-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.relation-record {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--hairline);
+}
+
+.relation-record-buttons {
+  display: flex;
+  gap: 10px;
+}
+
+.record-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 var(--space-lg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.record-button:hover {
+  background: var(--tint);
+}
+
+.record-button:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+.record-button--confirm {
+  flex: 1 1 0;
+  height: 48px;
+  margin-bottom: 3px;
+  border: 0;
+  background: var(--brand);
+  box-shadow: 0 3px 0 #0a72cc;
+  font-size: 19px;
+  color: #ffffff;
+}
+
+.record-button--confirm:hover {
+  background: var(--brand);
+  transform: translateY(-1px);
+}
+
+.record-button--confirm:active {
+  transform: translateY(3px);
+  box-shadow: none;
+}
+
+.relation-record-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.relation-record-status {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.relation-record-text {
+  box-sizing: border-box;
+  width: 100%;
+  height: 200px;
+  padding: var(--space-sm);
+  border: 1px solid var(--muted);
+  border-radius: var(--radius-sm);
+  background: var(--ground);
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.panel-badge--confirmed {
+  background: var(--relation-soft);
+  color: var(--relation);
+}
+
+.panel-badge--inferred {
+  background: var(--warning-soft);
+  color: var(--warning);
+}

@@ -1,0 +1,10 @@
+.DS_Store
+.direnv/
+/.agent-logs/
+/.agent-observer/
+/.codex/
+/.claude/settings.local.json
+__pycache__/
+dist/
+examples/*/erv-site/
+/web/node_modules/

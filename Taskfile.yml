@@ -1,0 +1,168 @@
+version: "3"
+
+tasks:
+  fmt:
+    desc: 整形する（Nix・Go・画面）
+    cmds:
+      - nix fmt
+      - golangci-lint fmt
+      - task: web:fmt
+
+  fmt:check:
+    desc: 整形の崩れがないか確かめる
+    cmds:
+      - nix fmt -- --ci
+      - golangci-lint fmt --diff
+      - task: web:fmt:check
+
+  lint:
+    desc: lint を動かす（Go・ワークフロー・画面）
+    cmds:
+      # Go の包みが無いうちは golangci-lint が「対象なし」で落ちるので飛ばす。最初のコードが入ったら効く
+      # Docker を使う結合テスト（ビルドタグ docker）も lint する。流すのは test:docker だけ
+      - if [ -n "$(go list -e ./... 2>/dev/null)" ]; then golangci-lint run --build-tags docker ./...; else echo "Go の包みが無いので Go の lint を飛ばす"; fi
+      - uv run --locked --script .gha/gha.py check
+      - task: web:lint
+
+  test:
+    desc: Go と画面のテストを流す
+    # go list に -e を付ける。付けないと1つの包みの誤りで一覧が空になり、go test が何も見ずに成功してしまう
+    # Go の包みが無いうちは go test が落ちるので飛ばす
+    cmds:
+      - pkgs="$(go list -e ./... 2>/dev/null)"; if [ -n "$pkgs" ]; then go test -race $pkgs; else echo "Go の包みが無いので Go のテストを飛ばす"; fi
+      - task: web:test
+
+  test:docker:
+    desc: Docker を使う結合テストも含めて流す（Docker が要る。test では流さない）
+    cmds:
+      - go test -race -count=1 -tags docker ./...
+
+  check:
+    desc: 検証一式（完了前に必須）
+    deps: [fmt:check, lint, test, web:dist:check]
+
+  # 書き出す画面（web/）。Go は Vite の出力（internal/adapter/sitefs/site/assets）を embed するので、出力もコミットする（#15）
+  web:install:
+    desc: 画面の npm の部品を pnpm-lock.yaml のとおりに入れる
+    dir: web
+    run: once
+    cmds:
+      - pnpm install --frozen-lockfile
+
+  web:fmt:
+    dir: web
+    deps: [web:install]
+    cmds:
+      - pnpm exec prettier --write .
+
+  web:fmt:check:
+    dir: web
+    deps: [web:install]
+    cmds:
+      - pnpm exec prettier --check .
+
+  web:lint:
+    dir: web
+    deps: [web:install]
+    cmds:
+      - pnpm exec oxlint --deny-warnings --report-unused-disable-directives-severity=error
+      - pnpm exec tsc
+
+  web:test:
+    dir: web
+    deps: [web:install]
+    cmds:
+      - pnpm exec vitest run
+
+  web:build:
+    desc: 画面を作り直し、Go が embed する internal/adapter/sitefs/site/assets に書き出す（web/ を変えたら流してコミットする）
+    dir: web
+    deps: [web:install]
+    cmds:
+      - pnpm exec tsc
+      - pnpm exec vite build
+
+  web:dist:check:
+    desc: コミットした画面の出力が web/ から作り直したものと同じかを確かめる
+    dir: web
+    deps: [web:install]
+    cmds:
+      # 別のフォルダに作って比べる。git の差分で比べると、コミットしていない手元の変更や、無視されたファイルを見落とす
+      - |
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        pnpm exec vite build --logLevel warn --outDir "$tmp"
+        if ! diff -r "$tmp" ../internal/adapter/sitefs/site/assets; then
+          echo "internal/adapter/sitefs/site/assets が web/ と合っていない。task web:build を流してコミットする" >&2
+          exit 1
+        fi
+
+  web:evidence:
+    desc: erv build で書き出したサイトの画面の画像と動画を撮る（task web:evidence SITE=<書き出したフォルダ> OUT=<置き場所> STAGE=impl|before|after ROUND=<見直しの回> [SCENES=er,version-step]。手元の nix develop で動かす）
+    deps: [web:install]
+    requires:
+      vars: [SITE, OUT, STAGE, ROUND]
+    # SITE と OUT は task を呼んだフォルダから読む
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - node "{{.TASKFILE_DIR}}/web/evidence/capture.mjs" --site "{{.SITE}}" --out "{{.OUT}}" --stage "{{.STAGE}}" --round "{{.ROUND}}" {{if .SCENES}}--scenes "{{.SCENES}}"{{end}}
+
+  dist:
+    desc: 配るバイナリを OS と CPU の組ごとに作って固め、チェックサムを付ける（task dist VERSION=v1.2.3）
+    requires:
+      vars: [VERSION]
+    # VERSION はシェルの文字列に入るので、先に Go のモジュールの版（SemVer 2.0 から +build を除いた形）かを確かめる
+    # 数は 0 か 0 で始まらない数。プレリリースの区切りは空にせず、数だけの区切りも 0 で始めない
+    preconditions:
+      - sh: '{{if regexMatch "^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$" .VERSION}}true{{else}}false{{end}}'
+        msg: "VERSION must be a Go module version such as v1.2.3 or v1.2.3-rc.1 (no +build): {{.VERSION}}"
+    vars:
+      OUT: '{{.OUT | default "dist"}}'
+      # アーカイブの中の時刻はコミットの時刻にそろえ、同じコミットと VERSION なら何度作っても同じバイト列にする
+      EPOCH:
+        sh: git log -1 --format=%ct 2>/dev/null || echo "${SOURCE_DATE_EPOCH:?no git commit and no SOURCE_DATE_EPOCH}"
+    cmds:
+      - rm -rf "{{.OUT}}" && mkdir -p "{{.OUT}}"
+      - for: [darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64, windows/arm64]
+        task: dist:target
+        vars: { TARGET: "{{.ITEM}}", OUT: "{{.OUT}}", EPOCH: "{{.EPOCH}}" }
+      # チェックサムは裸のファイル名で書き、落とした先のフォルダで sha256sum -c できるようにする
+      - cd "{{.OUT}}" && sha256sum erv_* > SHA256SUMS
+
+  dist:target:
+    internal: true
+    vars:
+      GOOS: '{{splitList "/" .TARGET | first}}'
+      GOARCH: '{{splitList "/" .TARGET | last}}'
+      NAME: "erv_{{.VERSION}}_{{.GOOS}}_{{.GOARCH}}"
+      EXE: '{{if eq .GOOS "windows"}}erv.exe{{else}}erv{{end}}'
+    env:
+      GOOS: "{{.GOOS}}"
+      GOARCH: "{{.GOARCH}}"
+      # cc がある Linux でも cgo を使わず、どこでも動く静的なバイナリにする
+      CGO_ENABLED: "0"
+    cmds:
+      - go build -trimpath -ldflags "-s -w -X main.version={{.VERSION}}" -o "{{.OUT}}/{{.NAME}}/{{.EXE}}" ./cmd/erv
+      # 実行ビットは Release からの取得で落ちるので固めて配る
+      # 持ち主は 0/0 にして名前を入れない。作った人の uid が残ると、root で展開したときの持ち主がその uid になる
+      # 時刻・並び・権限と gzip のヘッダを固定し、作った時刻や umask で中身が変わらないようにする
+      - cmd: >-
+          tar -cf "{{.OUT}}/{{.NAME}}.tar.gz" -I "gzip -n -9"
+          --sort=name --mtime=@{{.EPOCH}} --mode=0755
+          --owner=0 --group=0 --numeric-owner
+          -C "{{.OUT}}/{{.NAME}}" "{{.EXE}}"
+        if: '{{ne .GOOS "windows"}}'
+      # Nix の環境に zip は無いので、python の標準の zipfile で作る。zip の時刻は時差を持たないので UTC で書く
+      - cmd: |
+          python3 -I -c '
+          import sys, time, zipfile
+          src, arcname, dst, epoch = sys.argv[1:]
+          info = zipfile.ZipInfo(arcname, time.gmtime(int(epoch))[:6])
+          info.external_attr = 0o100755 << 16
+          info.create_system = 3
+          info.compress_type = zipfile.ZIP_DEFLATED
+          with open(src, "rb") as f, zipfile.ZipFile(dst, "w") as z:
+              z.writestr(info, f.read())
+          ' "{{.OUT}}/{{.NAME}}/{{.EXE}}" "{{.EXE}}" "{{.OUT}}/{{.NAME}}.zip" "{{.EPOCH}}"
+        if: '{{eq .GOOS "windows"}}'
+      - rm -rf "{{.OUT}}/{{.NAME}}"
