@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Nix
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Download Go modules
         run: nix develop .#ci -c go mod download
       - name: Run checks
@@ -40,7 +40,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Nix
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       # テストの中の pull は時間を測るテストに混ざるので、先に pull する。版を 2 か所に書かないよう、tag は domain の既定の版から読む
       - name: Download database images
         run: |
@@ -75,7 +75,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Nix
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       # Release がまだ無い版でも Action を通せるよう、Release と同じ形の置き場を手元に作る
       - name: Build release archives
         run: nix develop .#ci -c task dist VERSION=v0.0.0-ci OUT="$RUNNER_TEMP/release/v0.0.0-ci"
